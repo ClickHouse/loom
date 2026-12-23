@@ -600,9 +600,10 @@ whose inverse it spells.
 A closure reads one direction of the relation per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity
 is listed once, at the first hop that reaches it, through its strongest fact, so a cycle ends the chain it closes. Each
-node carries `chain`, the facts from the seed to it in order, each served under the relation asked: `entity_a` is the
-end nearer the seed, and `direction` is `out` when `entity_a` is the subject as served. A fact the closure read from the
-inverse carries `via_inverse: true` and `read_from`, and `relation_stored` names the verb as stored; the dashboard and
+node carries `chain`, the facts from the seed to it in order, each served under the name of the relation asked, the
+verb's name for an alias: `entity_a` is the end nearer the seed, and `direction` is `out` when `entity_a` is the
+subject as served. A fact the closure read from the inverse carries `via_inverse: true` and `read_from`, and
+`relation_stored` names the verb as stored; the dashboard and
 `loom ontology closure` name `read_from` on its arrow. `via_relation`, `via_direction`, `via_co_occur` and the validity
 fields are those of the chain's last fact. Identity clusters and hidden names apply as in a walk: a cluster is one
 node and takes one place under `max_nodes`, and a hidden name is neither listed nor walked through and takes none.

@@ -34,7 +34,7 @@ Relations = Annotated[list[str], AfterValidator(_named)]
 
 
 # A fact's or an edge's registered-name fields are left out of the wire at their
-# defaults, so a namespace with no registered verb answers as it did without them.
+# defaults, so a namespace with no registered verb answers without them.
 def _via_inverse() -> Any:
     return Field(default=False, exclude_if=lambda value: not value)
 
@@ -101,9 +101,10 @@ class SourceRef(BaseModel):
 
 class FactRow(BaseModel):
     subject: Annotated[str, CONTENT]
-    # The relation's registered name: the verb's name, or its inverse's for a row a read
-    # anchored by one end serves in that orientation. A verb the namespace does not
-    # register, or whose stored form two registered spellings share, as stored.
+    # The relation's registered name: the verb's name, or its inverse's for a read asked
+    # for the inverse, and for a row a read anchored by one end serves in that orientation.
+    # A verb the namespace does not register, or whose stored form two registered
+    # spellings share, as stored.
     relation: str
     object: Annotated[str, CONTENT]
     co_occur: int

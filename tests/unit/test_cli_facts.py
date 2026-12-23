@@ -224,3 +224,14 @@ def test_a_field_unknown_or_set_twice_is_refused_before_a_request(
     code, _, err = _run(capsys, "list", "--namespace", "team", "namespace=other")
     assert code == 2 and "namespace is set by a flag and by a field" in err
     assert wire.calls == []
+
+
+def test_a_refused_call_exits_1_with_the_refusal_on_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when a refusal prints as an empty answer and exits 0.
+    refusal = {"code": "AUTH_INSUFFICIENT", "message": "role viewer required"}
+    _wired(monkeypatch, tmp_path, lambda _: httpx.Response(403, json={"detail": refusal}))
+    code, out, err = _run(capsys, "list", "--namespace", "team")
+    assert (code, out) == (1, [])
+    assert err == "loom facts: [AUTH_INSUFFICIENT] role viewer required\n"

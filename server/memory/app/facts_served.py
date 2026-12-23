@@ -1,4 +1,4 @@
-"""How facts reads serve the namespace's registered relation names (R6a, R8).
+"""How facts reads serve the namespace's registered relation names.
 
 Triples keep the verb as the writer stored it. A read serves each stored form the relation
 map resolves under its registered name: a row stored under the inverse is served under the

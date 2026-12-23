@@ -1,6 +1,7 @@
 """Facts reads in a namespace that registers relation verbs: each row and edge is served
 under its registered name, a fact stored under the inverse is read both ways, and a
-namespace with no registered verb, or whose ontology cannot be read, reads as it did."""
+namespace with no registered verb, or whose ontology cannot be read, is served the
+verbs as stored."""
 
 from __future__ import annotations
 
@@ -111,7 +112,7 @@ def _served(out: Any) -> list[tuple[Any, ...]]:
         {"relation": "leases", "subject": "bob"},
     ],
 )
-async def test_a_read_a_registered_verb_reads_in_one_form_runs_todays_statement(
+async def test_a_read_a_registered_verb_reads_in_one_form_runs_the_unoriented_statement(
     monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
 ) -> None:
     # Fails when a read that is not over a registered relation with more than one form or
@@ -128,7 +129,7 @@ async def test_a_read_a_registered_verb_reads_in_one_form_runs_todays_statement(
 async def test_a_side_anchored_read_serves_each_row_under_its_own_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # §4.7.2 rows 1 and 2: the anchored end stays on its side.
+    # The anchored end stays on its side.
     _registered(monkeypatch, RMAP)
     rows = [_stored("bob", "hold", "acme"), _stored("bob", "own_by", "globex")]
     out, _ = await _list(monkeypatch, rows, subject="bob")
@@ -146,7 +147,7 @@ async def test_a_side_anchored_read_serves_each_row_under_its_own_name(
 async def test_an_unsided_read_serves_an_inverse_row_swapped_and_merges_the_fact(
     monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
 ) -> None:
-    # §4.7.2 rows 3, 4 and 4b: `bob owns acme` and `acme owned_by bob` are one fact.
+    # `bob owns acme` and `acme owned_by bob` are one fact.
     _registered(monkeypatch, RMAP)
     rows = [_stored("bob", "own", "acme", 2), _stored("acme", "own_by", "bob", 3)]
     out, _ = await _list(monkeypatch, rows, **ask)
@@ -159,7 +160,7 @@ async def test_an_unsided_read_serves_an_inverse_row_swapped_and_merges_the_fact
 async def test_a_trivial_relation_is_served_under_the_name_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # §4.7.2 row 5: one stored form, today's statement, the registered name served.
+    # One stored form reads in `list_sql`'s statement, served under the registered name.
     _registered(monkeypatch, RMAP)
     out, ch = await _list(monkeypatch, [_stored("bob", "rent", "flat")], relation="rents")
     ((sql, params),) = ch.triple_reads()
@@ -193,8 +194,8 @@ def _oriented_row(
 async def test_a_relation_with_an_inverse_reads_both_halves_in_the_orientation_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # §4.7.2 row 6: `owned_by` reads its own facts as stated and those of `owns` and
-    # `holds` with the ends swapped, the asked side on its side in both halves.
+    # `owned_by` reads its own facts as stated and those of `owns` and `holds` with the
+    # ends swapped, the asked side on its side in both halves.
     _registered(monkeypatch, RMAP)
     rows = [
         _oriented_row("acme", "bob", via=1, stored=["hold", "own_by"], co_occur=4),
@@ -206,6 +207,8 @@ async def test_a_relation_with_an_inverse_reads_both_halves_in_the_orientation_a
     assert params["shown"] == "owned_by" and params["subj"] == ["acme"]
     assert "subject IN {subj:Array(String)}" in sql and "object IN {subj:Array(String)}" in sql
     assert "relation = {rel:String}" not in sql
+    # The halves share no form, so the backward one leaves no row out.
+    assert "NOT (relation IN {fwd" not in sql
     assert _served(out) == [
         ("acme", "owned_by", "bob", 4, True, "owns"),
         ("acme", "owned_by", "carol", 1, False, None),
@@ -288,6 +291,8 @@ async def test_a_pair_read_of_a_symmetric_verb_reads_both_halves(
     ((sql, params),) = ch.triple_reads()
     assert params["fwd"] == params["bwd"] == ["marri_to"]
     assert "object IN {subj:Array(String)}" in sql and "subject IN {obj:Array(String)}" in sql
+    # Both halves read `marri_to`: the backward one leaves out the rows the forward reads.
+    assert "NOT (relation IN {fwd:Array(String)}" in sql
     assert _served(out) == [("ann", "married_to", "bob", 1, True, "married_to")]
 
 
@@ -351,7 +356,7 @@ async def test_an_oriented_read_is_tagged_and_counted(monkeypatch: pytest.Monkey
 async def test_a_failed_ontology_read_serves_the_verbs_as_stored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # §4.7.2 row 7: the read degrades to the stored names, and says so.
+    # The read degrades to the stored names, and says so.
     from server.observability import degradations
 
     _registered(monkeypatch, RuntimeError("snapshot down"))
@@ -459,8 +464,8 @@ def _edge(src: str, dst: str, relation: str, direction: str) -> dict[str, Any]:
 async def test_a_typed_walk_reads_the_inverse_and_serves_its_edges_as_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # §4.7.2 row 8: a walk over `owned_by` reads `owns`, `holds` and `owned_by`, and
-    # serves `bob owns acme` as acme's `owned_by` edge out to bob.
+    # A walk over `owned_by` reads `owns`, `holds` and `owned_by`, and serves `bob owns
+    # acme` as acme's `owned_by` edge out to bob.
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
 

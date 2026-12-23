@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from typing import Any
 
 import pytest
 
@@ -40,9 +41,17 @@ def _flat(sql: str) -> str:
     return re.sub(r"\s+", " ", sql).strip()
 
 
-def _oriented(anchor: str = "side", **kw: object) -> str:
-    page: dict[str, object] = {"backward": True, "min_co": False, "sort_by": "co_occur"}
-    return _flat(oriented_list_sql(WHERE, ends=ANCHORS[anchor], **(page | kw)))
+# An oriented page of a verb with an inverse of its own, ordered by `co_occur`.
+PAGE: dict[str, Any] = {
+    "backward": True,
+    "symmetric": False,
+    "min_co": False,
+    "sort_by": "co_occur",
+}
+
+
+def _oriented(anchor: str = "side", **kw: Any) -> str:
+    return _flat(oriented_list_sql(WHERE, ends=ANCHORS[anchor], **(PAGE | kw)))
 
 
 @pytest.mark.parametrize(
@@ -67,10 +76,18 @@ def test_each_oriented_page_reads_both_halves_and_serves_one_relation(
         assert fact_relations._ORIENTED_RANK[sort_by] in sql
 
 
+def _halves(anchor: str, *, symmetric: bool) -> tuple[str, str]:
+    """The forward and backward halves of an oriented page anchored by `anchor`."""
+    halves = fact_relations._oriented_halves(
+        WHERE, ANCHORS[anchor], backward=True, symmetric=symmetric, extra=""
+    )
+    forward, backward = _flat(halves).split(" UNION ALL ")
+    return forward, backward
+
+
 @pytest.mark.parametrize("anchor", list(ANCHORS))
 def test_the_backward_half_binds_each_end_on_the_other_side(anchor: str) -> None:
-    halves = _flat(fact_relations._oriented_halves(WHERE, ANCHORS[anchor], backward=True, extra=""))
-    forward, backward = halves.split(" UNION ALL ")
+    forward, backward = _halves(anchor, symmetric=False)
     expected = {
         "pair": (
             ["subject IN {subj:Array(String)}", "object IN {obj:Array(String)}"],
@@ -88,10 +105,25 @@ def test_the_backward_half_binds_each_end_on_the_other_side(anchor: str) -> None
         assert f"{swapped} AS swapped" in half
         # An unanchored read binds no end: each half reads its forms alone.
         assert ("IN {subj" in half or "IN {obj" in half or "IN {ent" in half) is bool(tests)
-    # A row the forward half reads is left out of the backward one: the forms of a verb
-    # that is its own inverse are in both, and `cy married_to cy` would count twice.
-    reads_forward = " AND ".join(["relation IN {fwd:Array(String)}", *expected[0]])
-    assert f"NOT ({reads_forward})" in backward and "NOT (" not in forward
+    # The halves of a verb with another inverse share no form: no row is left out.
+    assert "NOT (" not in forward + backward
+
+
+@pytest.mark.parametrize("anchor", ["pair", "side"])
+def test_a_symmetric_backward_half_leaves_out_the_rows_the_forward_half_reads(
+    anchor: str,
+) -> None:
+    # Fails when a verb that is its own inverse, whose forms are in both halves, serves a
+    # row both read twice: `cy married_to cy` from `cy`.
+    forward, backward = _halves(anchor, symmetric=True)
+    forward_ends = {
+        "pair": "subject IN {subj:Array(String)} AND object IN {obj:Array(String)}",
+        "side": "subject IN {subj:Array(String)}",
+    }[anchor]
+    assert f"NOT (relation IN {{fwd:Array(String)}} AND {forward_ends})" in backward
+    assert "NOT (" not in forward
+    sql = _oriented(anchor, symmetric=True)
+    assert sql.count("NOT (relation IN {fwd:Array(String)}") == 1
 
 
 def test_a_relation_with_no_inverse_reads_one_half() -> None:
@@ -123,14 +155,13 @@ def test_no_served_value_shadows_a_stored_column_below_the_outermost_select(
         WHERE,
         ["subj"],
         backward=True,
+        symmetric=False,
         extra=fact_relations._tested(past=False)[0] if supported else "",
     )
     sql = oriented_list_sql(
         WHERE,
         ends=["subj"],
-        backward=True,
-        min_co=True,
-        sort_by="co_occur",
+        **(PAGE | {"min_co": True}),
         supported=supported,
         scan=scan,
     )
@@ -142,14 +173,13 @@ def test_no_served_value_shadows_a_stored_column_below_the_outermost_select(
 
 
 def test_the_window_and_exact_reads_are_the_supported_pages() -> None:
-    first, second = oriented_statements(
-        WHERE, ends=["subj"], backward=True, min_co=False, sort_by="co_occur", past=True
-    )
-    page: dict[str, object] = {"backward": True, "min_co": False, "sort_by": "co_occur"}
-    assert first == oriented_list_sql(
-        WHERE, ends=["subj"], supported=True, past=True, scan=WINDOW, **page
-    )
-    assert second == oriented_list_sql(WHERE, ends=["subj"], supported=True, past=True, **page)
+    for symmetric in (False, True):
+        page = PAGE | {"symmetric": symmetric}
+        first, second = oriented_statements(WHERE, ends=["subj"], past=True, **page)
+        assert first == oriented_list_sql(
+            WHERE, ends=["subj"], supported=True, past=True, scan=WINDOW, **page
+        )
+        assert second == oriented_list_sql(WHERE, ends=["subj"], supported=True, past=True, **page)
 
 
 INV = "has(['own_by'], relation)"

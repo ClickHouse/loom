@@ -189,11 +189,12 @@ _ORIENTED_BOUND = {"co_occur": ("total", "total_co_occur"), "recency": ("latest"
 
 
 def _oriented_halves(
-    where: Sequence[str], ends: Sequence[str], *, backward: bool, extra: str
+    where: Sequence[str], ends: Sequence[str], *, backward: bool, symmetric: bool, extra: str
 ) -> str:
     """The stored rows of an oriented page: the forms `{fwd:Array(String)}` with the ends
     `ends` names as stated, and with `backward` the forms `{bwd:Array(String)}` with those
-    ends swapped, marked `swapped`, but for the rows the first half reads. Each half is
+    ends swapped, marked `swapped`. `symmetric`: both halves read the forms of a verb that
+    is its own inverse, so the second leaves out the rows the first reads. Each half is
     `list_sql`'s candidates."""
 
     def reads(forms: str, swapped: int) -> list[str]:
@@ -202,9 +203,9 @@ def _oriented_halves(
 
     def half(forms: str, swapped: int) -> str:
         tests = [*where, *reads(forms, swapped)]
-        if swapped:
-            # A verb that is its own inverse has its forms in both halves: a row both read
-            # (`cy married_to cy` from `cy`) is one stored row, served once, as stated.
+        if swapped and symmetric:
+            # A row both halves read (`cy married_to cy` from `cy`) is one stored row, served
+            # once, as stated. Other verbs' halves share no form, so no row is read twice.
             tests.append(f"NOT ({' AND '.join(reads('fwd', 0))})")
         return f"""
             SELECT subject, relation, object,
@@ -229,6 +230,7 @@ def oriented_list_sql(
     *,
     ends: Sequence[str],
     backward: bool,
+    symmetric: bool,
     min_co: bool,
     sort_by: str,
     supported: bool = False,
@@ -237,11 +239,12 @@ def oriented_list_sql(
 ) -> str:
     """One page of a `facts.list` over a registered relation: the stored rows of its
     halves (`_oriented_halves`; `where` holds the predicates both share, `ends` the names
-    of the ends bound), each served in the orientation asked and merged per served
-    `(subject, object)`: `co_occur` summed, the latest `last_seen` and the strongest tier,
-    `via_inverse` when a swapped row is among them, the forms behind it in
-    `stored_relations`, under the relation `{shown:String}`. `min_co` tests the merged sum
-    against `{min_co:UInt32}`. At most `{lim:UInt32}` rows, in the order `sort_by` names.
+    of the ends bound, `symmetric` says both halves read one verb's forms), each served in
+    the orientation asked and merged per served `(subject, object)`: `co_occur` summed,
+    the latest `last_seen` and the strongest tier, `via_inverse` when a swapped row is
+    among them, the forms behind it in `stored_relations`, under the relation
+    `{shown:String}`. `min_co` tests the merged sum against `{min_co:UInt32}`. At most
+    `{lim:UInt32}` rows, in the order `sort_by` names.
 
     `supported`, `past` and `scan` read as `list_sql` reads them. Under the support test
     each stored row is tested and a served row sums the rows that pass, so `source_keys`,
@@ -255,7 +258,7 @@ def oriented_list_sql(
     `loom.entity_triples` is shadowed, and takes the column's name only in the outermost
     SELECT, which aggregates nothing."""
     extra, names = _tested(past=past) if supported else ("", [])
-    halves = _oriented_halves(where, ends, backward=backward, extra=extra)
+    halves = _oriented_halves(where, ends, backward=backward, symmetric=symmetric, extra=extra)
     order = f"{_LIST_ORDER[sort_by]}, subject, object"
     served = """d_subject AS subject, {shown:String} AS relation, d_object AS object,
            total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier,
@@ -368,6 +371,7 @@ def oriented_statements(
     *,
     ends: Sequence[str],
     backward: bool,
+    symmetric: bool,
     min_co: bool,
     sort_by: str,
     past: bool,
@@ -381,6 +385,7 @@ def oriented_statements(
             where,
             ends=ends,
             backward=backward,
+            symmetric=symmetric,
             min_co=min_co,
             sort_by=sort_by,
             supported=True,

@@ -736,21 +736,48 @@ def test_closure_in_writes_each_chain_in_the_facts_direction(
     ]
 
 
+def _chain_fact(a: str, b: str, direction: str, **read: Any) -> dict[str, Any]:
+    """A chain fact as a closure over `depends_on` serves it."""
+    return {"entity_a": a, "entity_b": b, "relation": "depends_on", "direction": direction} | read
+
+
+# A chain fact read from `needed_by`, the inverse of `depends_on`.
+READ_FROM_INVERSE = {"via_inverse": True, "read_from": "needed_by"}
+
+
 def test_closure_names_on_its_arrow_the_inverse_a_fact_is_read_from(
     walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
 ) -> None:
     # `cart needed_by pricing` is stored; the closure reads it as `pricing depends_on cart`.
-    def fact(a: str, b: str, **read: Any) -> dict[str, Any]:
-        return {"entity_a": a, "entity_b": b, "relation": "depends_on", "direction": "in"} | read
-
-    inverse = {"via_inverse": True, "read_from": "needed_by"}
     node = _reached("pricing", "checkout", "cart", "pricing")
-    node["chain"] = [fact("checkout", "cart"), fact("cart", "pricing", **inverse)]
+    node["chain"] = [
+        _chain_fact("checkout", "cart", "in"),
+        _chain_fact("cart", "pricing", "in", **READ_FROM_INVERSE),
+    ]
     walks({"seed": "checkout", "nodes": [node], "truncated": False})
     _, out, _ = _run(capsys, "closure", "depends_on", "--from", "checkout", "--direction", "in")
     assert out.splitlines()[1] == (
         "    pricing  via: pricing -depends_on (read from needed_by)-> cart -depends_on-> checkout"
     )
+
+
+def test_closure_asked_by_an_alias_names_each_arrow_by_the_relation_it_serves(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when an arrow names the alias typed: `requires (read from needed_by)` puts an
+    # alias beside the inverse's registered name, where the chain fact says `depends_on`.
+    node = _reached("pricing", "checkout", "cart", "pricing")
+    node["chain"] = [
+        _chain_fact("checkout", "cart", "out"),
+        _chain_fact("cart", "pricing", "out", **READ_FROM_INVERSE),
+    ]
+    server = walks({"seed": "checkout", "nodes": [node], "truncated": False})
+    _, out, _ = _run(capsys, "closure", "requires", "--from", "checkout")
+    assert server.sent[-1]["relations"] == ["requires"]
+    assert out.splitlines() == [
+        "What checkout reaches by requires (facts recorded in memories):",
+        "    pricing  via: checkout -depends_on-> cart -depends_on (read from needed_by)-> pricing",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -100,7 +100,7 @@ export function edgeSource(n: Pick<XNode, "path" | "parent">): string | null {
 }
 
 /** The inverse an edge's facts are read from, on an edge that has one; nothing else, so a
- *  node of a server a release behind reads as before. */
+ *  node from a server a release behind, which sends neither field, carries no marker. */
 function readFrom(e: { via_inverse?: boolean; read_from?: string | null }): Pick<XNode, "via_inverse" | "read_from"> {
   return e.via_inverse ? { via_inverse: true, read_from: e.read_from ?? null } : {};
 }

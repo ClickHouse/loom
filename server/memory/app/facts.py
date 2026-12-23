@@ -225,7 +225,7 @@ def _list_filters(
 async def _facts_list(input: FactsListInput) -> FactsListOutput:
     """A page of relations, each served under its registered name: a `relation` with
     aliases or an inverse reads its halves in one statement (`_oriented_list_sql`), any
-    other read today's statement, whose rows are named and merged after the read
+    other read `list_sql`'s statement, whose rows are named and merged after the read
     (`facts_served.serve_rows`)."""
     named_ends = _asked(input)
     asked_names = list(named_ends.values())
@@ -390,6 +390,7 @@ def _oriented_list_sql(
     shape: dict[str, Any] = {
         "ends": list(_asked(input)),
         "backward": backward,
+        "symmetric": asked.symmetric,
         "min_co": input.min_co_occur > 1,
         "sort_by": input.sort_by,
     }

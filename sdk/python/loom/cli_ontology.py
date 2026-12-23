@@ -61,8 +61,9 @@ stands changes nothing.
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
 the chain of facts behind it. An alias of the relation walks as its name does, and its
-inverse walks the relation's facts the other way. A fact stored under the inverse is
-written as the closure reads it, its arrow naming the inverse:
+inverse walks the relation's facts the other way. Each arrow names the relation as the
+closure serves its fact, the verb's name for an alias, and a fact stored under the
+inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
 `--json` prints the operation's answer: the term as listed for `show`, for a run without
@@ -1122,8 +1123,10 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
 
 def render_closure(answer: Mapping[str, Any], seed: str, relation: str, direction: str) -> str:
     """What a closure reached, as a tree: each entity under the one it was reached from,
-    with the chain of facts behind it, written in the direction the closure serves them,
-    each arrow naming the inverse its fact is read from as `loom facts` does."""
+    with the chain of facts behind it, written in the direction the closure serves them.
+    Each arrow names its fact's relation as the closure serves it (the verb's name when
+    `relation` is an alias) and the inverse the fact is read from, as `loom facts` does, so
+    an arrow holds registered names alone. The head line keeps the spelling asked."""
     seed, relation = _line(seed), _line(relation)
     nodes = [n for n in answer.get("nodes") or () if isinstance(n, Mapping)]
     if not nodes:
@@ -1137,7 +1140,10 @@ def render_closure(answer: Mapping[str, Any], seed: str, relation: str, directio
         # The fact from path[i] to path[i + 1] is chain[i].
         chain = node.get("chain") or []
         facts = [chain[i] if i < len(chain) else {} for i in range(len(path) - 1)]
-        arrows = [relation_cell(relation, f.get("via_inverse"), f.get("read_from")) for f in facts]
+        arrows = [
+            relation_cell(f.get("relation") or relation, f.get("via_inverse"), f.get("read_from"))
+            for f in facts
+        ]
         if direction != "out":
             path.reverse()
             arrows.reverse()

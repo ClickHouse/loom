@@ -2363,7 +2363,8 @@ async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A `facts.list` over a registered relation with aliases or an inverse: its forms as
     stated and its inverse forms with the ends swapped, merged per served row, under each
     anchor, with and without the support test and its window, now and at a past time;
-    each with and without the inverse half and the merged `min_co_occur` test."""
+    each with and without the inverse half and the merged `min_co_occur` test, and from a
+    bound end the halves of a verb that is its own inverse."""
     from server.memory.store import fact_relations
 
     past = bool(c["past"])
@@ -2387,9 +2388,20 @@ async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
     }
     if past:
         params["as_of"] = _dt.datetime(2026, 1, 1)
-    for backward in (False, True):
+    # (backward, symmetric): a verb that is its own inverse reads its forms the other way
+    # only from a bound end (`Forms.read_by`).
+    halves = [(False, False), (True, False)]
+    if c["anchor"] in ("pair", "side"):
+        halves.append((True, True))
+    for backward, symmetric in halves:
         for min_co in (False, True):
-            shape = {"ends": ends, "backward": backward, "min_co": min_co, "sort_by": c["sort_by"]}
+            shape = {
+                "ends": ends,
+                "backward": backward,
+                "symmetric": symmetric,
+                "min_co": min_co,
+                "sort_by": c["sort_by"],
+            }
             if c["read"] == "plain":
                 sql = fact_relations.oriented_list_sql(where, **shape)
                 await ch.query_all(sql, params=params)
