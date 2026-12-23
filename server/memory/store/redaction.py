@@ -127,7 +127,11 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
-from server.memory.domain.delete_marks import TRACE_BODY_SQL, restore_carry_copied
+from server.memory.domain.delete_marks import (
+    RESTORE_CARRY_TRACE,
+    TRACE_BODY_SQL,
+    restore_carry_copied,
+)
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -500,27 +504,30 @@ _KEY_ROWS = (
     "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String}"
 )
 # The traces of the key's history tombstones an apply wrote, the versions it holds, and
-# the time of its first write, which every version of it keeps (`created_at`).
+# when the life of the memory id began: every version of one life keeps the `created_at`
+# of its first write, from which a namespace's retention counts, and a write after a
+# delete starts another, with an id of its own.
 _KEY_HISTORY = (
     "SELECT groupArrayIf(source_trace, tombstoned_at IS NOT NULL "
     "AND startsWith(source_trace, {carried:String})) AS traces, "
-    "groupArray(version) AS versions, min(created_at) AS first "
+    "groupArray(version) AS versions, minIf(created_at, memory_id = {mid:UUID}) AS first "
     f"FROM loom.memory_versions WHERE {_KEY_ROWS}"
 )
 
 
 async def _kept_key_history(ch: _CHClient, params: dict[str, Any]) -> dict[str, Any]:
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
-
+    """`_KEY_HISTORY` of `params`' key and memory id: one row, an aggregate's."""
     row = await ch.query_one(_KEY_HISTORY, params | {"carried": RESTORE_CARRY_TRACE})
-    return row or {"traces": [], "versions": [], "first": None}
+    assert row is not None
+    return row
 
 
 def _kept_row(params: dict[str, Any], at: datetime, first: Any, **cols: Any) -> dict[str, Any]:
     """A history row `loom restore-carry` keeps of `params`' version: its identity, key,
-    memory id and version, created when the key's first row the copy holds was, else at
-    `at`, the removal's time, from which a namespace's retention counts as from any row's
-    of the key, and `cols`. Inserted, it takes its namespace's retention stamps."""
+    memory id and version, created when its memory id's first row the copy holds was, else
+    at `at`, the removal's time, from which a namespace's retention counts as from the
+    other rows of its life, and `cols`. Inserted, it takes its namespace's retention
+    stamps."""
     created = first if isinstance(first, datetime) and first.year > 1970 else at
     return {
         "org": params["org"],
@@ -572,9 +579,17 @@ async def keep_history_tombstone(
         if below is not None and v >= below:
             return
         if v not in taken:
-            cols: dict[str, Any] = {"memory_type": memory_type, "value": "", "status": "tombstoned"}
-            cols |= {"tombstoned_at": at, "expire_reason": expire_reason, "source_trace": trace}
-            row = _kept_row(params | {"v": v}, at, history["first"], **cols)
+            row = _kept_row(
+                params | {"v": v},
+                at,
+                history["first"],
+                memory_type=memory_type,
+                value="",
+                status="tombstoned",
+                tombstoned_at=at,
+                expire_reason=expire_reason,
+                source_trace=trace,
+            )
             await ch.insert("loom.memory_versions", [row])
             return
     raise RuntimeError("the copy's history holds rows of the key at the delete's version and above")
@@ -603,10 +618,17 @@ async def keep_history_redaction(
     if held is not None and int(held["n"]):
         return
     history = await _kept_key_history(ch, params)
-    cols: dict[str, Any] = {"value": REDACTED_VALUE, "content_sha256": content_sha256}
-    cols |= {"redacted_at": at}
-    cols |= {"redaction_reason": reason, "source_trace": trace}
-    await ch.insert("loom.memory_versions", [_kept_row(params, at, history["first"], **cols)])
+    row = _kept_row(
+        params,
+        at,
+        history["first"],
+        value=REDACTED_VALUE,
+        content_sha256=content_sha256,
+        redacted_at=at,
+        redaction_reason=reason,
+        source_trace=trace,
+    )
+    await ch.insert("loom.memory_versions", [row])
 
 
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:

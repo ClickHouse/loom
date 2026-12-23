@@ -4110,6 +4110,84 @@ def test_a_kept_head_the_copy_held_without_its_history_row_is_kept_again_by_a_se
     assert head["holds_terms"] and head["terms"] != entry["head_terms"]
 
 
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local. The copy's history holds two lives of k1: memory _M, written in
+    January and tombstoned by the store at version 2, and memory _N, written again in
+    February at version 5. The tombstone an apply keeps for _N's delete is created with
+    _N's first row, so the namespace's retention takes it with that life; one for _M's
+    delete goes above the store's tombstone at 2, at 3. Another record's apply of the
+    same delete, whose trace differs only in its export time, writes none beside it, and
+    under a live head none goes at or above the head. The redacted row it keeps of a
+    version is written once, in its memory's life too, or at the redaction's time when
+    the copy holds no row of the memory."""
+    from server.memory.domain.delete_marks import Removed, restore_carry_trace
+    from server.memory.store import redaction
+    from tests.unit import clickhouse_local
+
+    key = ("o", "ns1", "a", "u", "-", "k1")
+    january, february = "2026-01-01 00:00:00", "2026-02-01 00:00:00"
+    rows = [
+        _version_row("ns1", "k1", _M, 1, "a" * 64, created_at=january),
+        _version_row("ns1", "k1", _M, 2, "a" * 64, created_at=january, tombstoned_at=january),
+        _version_row("ns1", "k1", _N, 5, "b" * 64, created_at=february),
+    ]
+    at = datetime(2026, 3, 1)
+    read = (
+        "SELECT memory_id, version, created_at, source_trace FROM loom.memory_versions "
+        "WHERE memory_key = 'k1' AND startsWith(source_trace, 'restore-carry:') ORDER BY version"
+    )
+
+    def trace(exported: str, version: int) -> str:
+        return restore_carry_trace(exported, version, None, 0, {"semantic": Removed(version, at)})
+
+    async def kept() -> list[Any]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_versions"))
+        ch.create(*(_insert("memory_versions", r) for r in rows))
+        for exported in ("2026-03-02T00:00:00+00:00", "2026-03-03T00:00:00+00:00"):
+            for mid, version in ((_N, 6), (_M, 2)):
+                await redaction.keep_history_tombstone(
+                    key,
+                    mid,
+                    version,
+                    memory_type="semantic",
+                    expire_reason="",
+                    at=at,
+                    trace=trace(exported, version),
+                    ch=ch,
+                )
+        # Under a live head at 9, the delete of 9 keeps nothing.
+        await redaction.keep_history_tombstone(
+            key, _N, 9, memory_type="semantic", expire_reason="", at=at, trace="t", below=9, ch=ch
+        )
+        for _ in range(2):
+            for mid, version in ((_N, 7), ("00000000-0000-0000-0000-00000000000f", 8)):
+                await redaction.keep_history_redaction(
+                    key,
+                    mid,
+                    version,
+                    content_sha256="b" * 64,
+                    at=at,
+                    reason="leak|human:erin",
+                    trace="restore-carry:2026-03-02T00:00:00+00:00@redaction//",
+                    ch=ch,
+                )
+        return await ch.query_all(read)
+
+    got = [(r["memory_id"], int(r["version"]), str(r["created_at"])) for r in asyncio.run(kept())]
+    assert got == [
+        (_M, 3, "2026-01-01 00:00:00"),
+        (_N, 6, "2026-02-01 00:00:00"),
+        (_N, 7, "2026-02-01 00:00:00"),
+        ("00000000-0000-0000-0000-00000000000f", 8, "2026-03-01 00:00:00"),
+    ]
+
+
 _SHARED = ("shared", "shared_versions")  # the shared copies a redaction scrubbed
 _TABLES = ("memory", "memory_versions", "audit_log", *_SHARED)
 
