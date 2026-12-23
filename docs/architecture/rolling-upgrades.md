@@ -16547,7 +16547,9 @@ in ClickHouse as before.
      for an entry the deployment configures, whose scope and denylist can leave a
      `go.mod` or `go.work` out of the fast tier, and the fast tier's live files for a
      namespace only uploads feed; with more `go.mod` files than the 4,000 the read of the
-     layout takes, every file below the `go.work`),
+     layout takes, every file below the `go.work`, and each file below a changed `go.mod`
+     or `go.sum` with no module the read holds between them, as a module the read left
+     out can hold it),
      but one whose newest build, by the
      entry's mirror, read each such manifest as the batch's commit holds it, a link read
      through to the file it leads to, unless the manifest's row holds bytes that commit
@@ -16599,17 +16601,29 @@ in ClickHouse as before.
      read: a module it does not name stays owed from that entry's base past its move
      unless a run of the pass built it from there or in full, or in full where a run of
      the pass from another base failed it, or wrote its rows once it had read the entry,
-     and one it names from another commit is owed in full. N writes a module that failed
-     to the key before it marks the module's files `unbuilt:`, so an N pass that stops
-     between leaves no mark that no retry ends; N-1 writes no such mark. N-1 writes the
-     key from the map it read, holding no such lease, just before its move, and after
-     its checkout where it drops a name that is no module of it, so where no
-     `code_tier:go` lease keeps the two builds' passes apart (the ClickHouse authority),
-     an N-1 pass that overlaps one of N's can drop a module N owes in full, or bring
+     and one it names from another commit is owed in full. An entry naming a module whose
+     `go.mod` N's checkout lacks, as one the branch took out again, N leaves out of the
+     key, and owes in its place, from that entry's base, or in full where the key names
+     it from another commit, each module of the checkout that holds a file under its
+     directory marked `unbuilt:` and that base, whether N read the entry or another pass
+     wrote it after N's read, but for a file the window from N's watermark hands on to
+     the module above or deletes with it, which N's run of that module over the window
+     applies or retires, or leaves the module owed from the window's base. N writes a
+     module that failed to the key before it marks the module's files `unbuilt:`, so an N
+     pass that stops between leaves no mark that no retry ends; N-1 writes no such mark.
+     N-1 writes the key from the map it read, holding no such lease, just before its
+     move, and after its checkout where it drops a name that is no module of it, so where
+     no `code_tier:go` lease keeps the two builds' passes apart (the ClickHouse
+     authority), an N-1 pass that overlaps one of N's can drop a module N owes in full,
+     or bring
      back one N built and dropped: the module then runs from its old base, and the rows
      of a later build can read as current after a window that puts that base back, as
      with two overlapping N-1 passes. Of a module N marked so and an N-1 pass dropped
      from the key, each file N-1 does not apply stays stale until a delta applies it.
+     N-1 drops an entry naming no module of its checkout and owes no module in its place,
+     so the files that entry's module left marked `unbuilt:` read stale on both builds
+     until a delta applies each, where N runs the module that holds them from the entry's
+     base, whose build ends the marks.
      N's harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
@@ -16774,11 +16788,24 @@ in ClickHouse as before.
      its first row (`pass:` and its commit), but for an apply of the commit its watermark
      holds, and its move gives the key up: a pass whose move does not follow leaves it, and
      the next N claim, or an N batch, marks the files that apply wrote or ended a mark of,
-     as below, and gives the key up, and the claim's pass goes on. N-1's passes neither name
-     nor mark, so a native move N-1 runs after an N pass's unmoved apply can leave such a
-     file reading current, as before. While the key names an apply its move did not follow,
-     N reads its files stale, from a minute before the key; N-1 reads no key, so such a
-     file reads current there until a claim marks it. A pass whose claim finds the named
+     as below, and gives the key up, and the claim's pass goes on. Each N native move, of
+     every tier, the Go tier's included, writes the apply its claim named as the
+     watermark's detail beside its commit (a JSON object whose `batch` is `pass:` and the
+     commit, its `digest` empty), so a pass that stops after its move and before it gives
+     the key up leaves a key that the next N claim, and N's stale read, read as moved:
+     the claim gives it up and marks nothing. N's Go pass reads a watermark so named as a
+     native move's, not an upload's: it runs the window from it, and a pass that finds the
+     tier current there can restamp it, where it keeps a Go batch's stamp. N-1 reads no
+     `_applying` key, and none of its passes or batches reads a compiler watermark's
+     detail, which its `code.index_status` returns as stored. An N-1 move that lands over
+     such an N move before N gave the key up writes no detail (a native pass) or the
+     batch ID alone, so the key names an apply the watermark no longer records: N reads
+     that apply's files stale, and its next claim marks the files the apply wrote or
+     ended a mark of, as for an apply whose move did not follow, though its move landed.
+     N-1's passes neither name nor mark, so a native move N-1 runs after an N pass's
+     unmoved apply can leave such a file reading current, as before. While the key names
+     an apply its move did not follow, N reads its files stale, from a minute before the
+     key; N-1 reads no key, so such a file reads current there until a claim marks it. A pass whose claim finds the named
      batch's parts or record expired marks stale each file of the tier with a row written,
      or a mark of the tier ended, since the batch's upload, which the key holds beside the
      ID, then clears the watermark and the key, so the next pass indexes in full; an N batch
