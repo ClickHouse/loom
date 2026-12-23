@@ -2247,7 +2247,7 @@ WHAT: Save a standing fact and protect it.
 | --- | --- | --- | --- |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
+| `derived_from_complete` | `bool` | `False` | Build the label from derived_from and labels alone. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
@@ -3050,7 +3050,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | --- | --- | --- | --- |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
+| `derived_from_complete` | `bool` | `False` | Build the label from derived_from and labels alone. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |

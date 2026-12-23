@@ -278,8 +278,9 @@ class ValidationError(LoomServerError):
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, and
-    `declares_derivation_required` for `derived_from_complete`. Nothing was written."""
+    for `labels` or `derived_from` naming a derived shadow, `label_person` for one naming
+    a person's label entry (`user:`), and `declares_derivation_required` for
+    `derived_from_complete`. Nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

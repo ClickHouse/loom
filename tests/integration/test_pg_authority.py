@@ -281,9 +281,16 @@ def org() -> str:
 
 @pytest.fixture
 def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
-    token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+    # One token per namespace a body names: a bot's write or read of a namespace is in its
+    # token's run, which would label the token's later write into another namespace.
+    tokens: dict[str, str] = {}
 
     async def _call(op: str, body: dict[str, Any], **headers: str) -> httpx.Response:
+        ns = str(body.get("namespace", ""))
+        if ns not in tokens:
+            roles = ["writer", "admin", "org_admin"]
+            tokens[ns] = mint_test_token(org=org, namespaces=["*"], roles=roles)
+        token = tokens[ns]
         # Erasure waits out publishers before waiting for ClickHouse mutations; a
         # redaction waits them out before it scrubs ClickHouse.
         read_s = {"erasure.request": 600.0, "memory.redact": 120 + publisher_wait_s()}.get(

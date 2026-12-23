@@ -15454,7 +15454,7 @@ export interface KnowledgeUpsertInput {
   derived_from_run?: string;
   /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
   labels?: string[] | null;
-  /** From a bot registered to declare derivations: build the label from derived_from and labels alone. Default false. */
+  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
   derived_from_complete?: boolean;
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -19450,7 +19450,7 @@ export interface MemorySetInput {
   derived_from_run?: string;
   /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
   labels?: string[] | null;
-  /** From a bot registered to declare derivations: build the label from derived_from and labels alone. Default false. */
+  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
   derived_from_complete?: boolean;
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;

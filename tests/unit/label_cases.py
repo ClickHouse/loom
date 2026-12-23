@@ -2,9 +2,10 @@
 or declared and what holds for its target, to the label it gets, the namespaces the
 removal rules drop, or its refusal. `test_labels_compute.py` runs every row.
 
-The world: a company-wide namespace `c` granted to everyone in the org, restricted
-namespaces `r1` and `r2`, `k` used as a default label, a collection `p` granted to the
-public, the org-readable code namespace `code-a`, and an access mirror."""
+The world: the default target `c`, restricted namespaces `r1` and `r2`, `e00` to `e09`,
+which some cases grant to everyone in the org, `k` used as a default label, a collection
+`p` granted to the public, the org-readable code namespace `code-a`, and an access
+mirror."""
 
 from __future__ import annotations
 

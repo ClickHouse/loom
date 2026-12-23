@@ -1457,6 +1457,7 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
+          tests/integration/test_write_labels_http.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py

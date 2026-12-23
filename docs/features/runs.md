@@ -1339,21 +1339,24 @@ empty is stored and answers `label_checked: true`. No labelled write is stored y
 write whose label names a namespace is refused 422 `label_too_wide` with `cause:
 unstored`, naming them. A bot's write that declares nothing after a run that read nothing
 is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
-`derivation_required` on `memory.pin` and `knowledge.upsert`. A record that cannot be read refuses the
-write 503 `derivation_pending`; retry after `Retry-After`.
+`derivation_required` on `memory.pin` and `knowledge.upsert`. A bot's write that declares
+`labels: []` after its run read another namespace is refused 422 `derivation_required` on
+every op. A record that cannot be read refuses the write 503 `derivation_pending`; retry
+after `Retry-After`.
 
 Nothing is recorded, and nothing refused, until every live replica runs the release that
 added the record; until then a process that cannot read which releases serve records
-nothing. The first process to find them all at it keeps that fact in the deployment's
-store, so a process started later knows it too. If an older release serves again after
-that, a bot that can write is refused 503 `OVERLOADED` with reason `rollout_incomplete`
-until the rollout finishes. Once the record has begun, or when a process cannot read
-whether it has, a process that cannot read which releases serve refuses a bot that can
-write with `run_label_unavailable`, cause `fleet_unread`. In both cases a person's read
-is served and nothing is written, not even a marker: the older release's erasure has no
-step for the record, so a row written then could outlive an erasure it runs. The older
-release records none of the reads it serves either, so a run that reads while it serves
-holds an incomplete record that is not marked as such.
+nothing, and a bot's write that declares nothing is stored unchecked on every op, as it is
+while an older release serves again after that. The first process to find them all at it
+keeps that fact in the deployment's store, so a process started later knows it too. If an
+older release serves again after that, a bot that can write is refused 503 `OVERLOADED`
+with reason `rollout_incomplete` until the rollout finishes. Once the record has begun, or
+when a process cannot read whether it has, a process that cannot read which releases serve
+refuses a bot that can write with `run_label_unavailable`, cause `fleet_unread`. In both
+cases a person's read is served and nothing is written, not even a marker: the older
+release's erasure has no step for the record, so a row written then could outlive an
+erasure it runs. The older release records none of the reads it serves either, so a run
+that reads while it serves holds an incomplete record that is not marked as such.
 
 ## What a run read
 

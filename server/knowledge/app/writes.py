@@ -1977,6 +1977,9 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     """knowledge.upsert over the wire: the write's label is computed once, from the
     caller's reads and declarations, before any claim or retry; a stored write leaves one
     audit row with the label's fields and the documents it cites."""
+    # A list past its setting is refused before the label reads each of its sources.
+    entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
+    link_targets.check_lengths([entry], bulk=False)
     refs = [
         write_labels.EvidenceRef("knowledge", d.namespace or input.namespace, d.source_uri)
         for d in input.derived_from or ()
@@ -1985,7 +1988,7 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
     out = await handle_knowledge_upsert(input)
     if out.written or out.outcome == "draft":
-        await audit.emit(
+        await audit.emit_unawaited(
             event_type=KNOWLEDGE_UPSERT,
             org=input.org,
             namespace=input.namespace,

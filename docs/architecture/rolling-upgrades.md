@@ -17701,6 +17701,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build's tree, derives the `mentions` link, defers no document and leaves the item's
   record `current` (`key_outputs_across`, rule 729; skipped where the base build runs no
   reference extractor);
+- `memory.set` with `labels: []` is answered `label_checked: true` by this build; a base
+  build that does not label writes stores it, names `labels` in `ignored_args`, and the
+  Python SDK raises `NotAppliedError` with `stored` true (`write_labels_across`);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

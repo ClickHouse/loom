@@ -445,8 +445,11 @@ compute none. The label is gathered from:
 - each `derived_from` item the writer reads (`memory:<namespace>/<key>` on the memory
   writes, a source document on `knowledge.upsert`): its namespace, the namespaces that
   namespace's default label names, and the entries and removals of the item's own label.
-  An item the writer may not read adds what a missing one does: nothing. A shadow name in
-  `labels` or `derived_from` is refused 422 `label_shadow` before any of it is read;
+  An item the writer may not read adds what a missing one does: nothing. An item named
+  twice is read once, and `knowledge.upsert` refuses a list longer than
+  `knowledge_derived_from_max` before reading any of it. A shadow name in `labels` or
+  `derived_from` is refused 422 `label_shadow`, and a name that starts with `user:`, the
+  prefix of a person's label entry, 422 `label_person`, both before any of it is read;
 - the namespaces `labels` names, with those their default labels name. `labels: []`
   declares content from outside Loom.
 
@@ -465,11 +468,14 @@ The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason
 | `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), or a run's record holds more reads than one label reads (`reads`) |
 | `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names                               |
 
-A stable op (`memory.set`) stores a bot's write that declares nothing and read nothing
-without a label instead: it answers `label_checked: false` with `label_unchecked_reason:
-"derivation_required"` and counts the write (`loom.write.derivation_missing`). A record or
-label state that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
-`derivation_pending`, retryable after 5 seconds.
+A bot's write that declares nothing and read nothing is stored without a label instead
+on a stable op (`memory.set`), and on every op until every live replica records runs'
+reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
+nothing. Such a write answers `label_checked: false` with `label_unchecked_reason:
+"derivation_required"` and is counted (`loom.write.derivation_missing`). `labels: []`
+after a recorded read stays refused on every op. A record or label state that cannot be
+read refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`,
+retryable after 5 seconds.
 
 No labelled row is stored yet: a write whose label still names a namespace is refused 422
 `label_too_wide` with `cause: unstored` and `limit: 0`, not retryable, after every other
@@ -481,8 +487,11 @@ references the write sent, never content.
 
 MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
 `derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
-call that sends it is still served. Over MCP the `derivation_required` refusal names only
-`labels`.
+call that sends it is still served. There `memory.set` stores a bot's undeclared write
+that read nothing unchecked, and the one refusal that names `labels` answers a call that
+sent it. Over MCP the `derivation_required` refusal names only `labels`.
+`derived_from_complete` is refused 422 `declares_derivation_required`: no build yet
+computes a label from the declaration alone.
 
 ## Erasure
 
@@ -514,8 +523,8 @@ default label instead of serving it.
 
 A build that does not compute write labels names the label fields in `ignored_args`
 (`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
-writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs report the fields as not applied
-(`server/operations/applied_fields.py`).
+writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs
+report the fields as not applied (`server/operations/applied_fields.py`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "pending"`: this
 deployment labels no write yet.

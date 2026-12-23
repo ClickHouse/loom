@@ -758,9 +758,13 @@ from elsewhere, the write says so:
 - `derived_from: ["memory:<namespace>/<key>", ...]` for the memories a write was built
   from.
 
+The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
+`labels` and `derived_from_run`; every field is on `agent.client`.
+
 A write whose label names a namespace that not every reader of the target reads is
 refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
-from content every reader of the target may read. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
+from content every reader of the target may read.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
 
 ## 5. Read mirrored documents
 

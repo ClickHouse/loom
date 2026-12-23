@@ -1,6 +1,7 @@
 """A write's label from its evidence (`server.memory.app.labels.label_for_write`), with
 the run records, label state, reach and item reads faked: which refusal wins, what a
-stable op stores instead, and what an unreadable or unverifiable item does."""
+stable op or a closed run-reads gate stores instead, what an unreadable or unverifiable
+item does, and how the op handlers carry the label to the write and its answer."""
 
 from __future__ import annotations
 
@@ -71,6 +72,7 @@ class World:
         self.counted: list[tuple[str, ...]] = []
         self.fail_records = self.fail_state = False
         self.companions: set[tuple[str, str]] = set()
+        self.gate: run_reads.Gate = "open"
 
 
 @pytest.fixture
@@ -112,6 +114,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def companion_of(org: str, parent: str, child: str) -> bool:
         return (parent, child) in w.companions
 
+    async def gate() -> run_reads.Gate:
+        return w.gate
+
+    monkeypatch.setattr(run_reads, "gate", gate)
     monkeypatch.setattr(run_reads, "reads_of", reads_of)
     monkeypatch.setattr(run_reads, "entries_of", entries_of)
     monkeypatch.setattr(run_reads, "companion_of", companion_of)
@@ -193,6 +199,26 @@ async def test_an_experimental_op_refuses_an_undeclared_bot_write(world: World) 
     assert world.counted == []
 
 
+@pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
+async def test_labels_empty_after_a_read_is_refused_on_every_op(world: World, op: Any) -> None:
+    world.records["tok:jti-x::"] = _reads("r1")
+    with pytest.raises(DerivationRequiredError) as e:
+        await _label(op=op, names=())
+    assert e.value.to_detail()["namespaces"] == ["r1"]
+    assert e.value.mcp_message == labels.DERIVATION_REQUIRED_READ_MCP_TEXT.format(names="r1")
+    assert world.counted == []
+
+
+@pytest.mark.parametrize("gate", ["closed", "lost", "unknown"])
+async def test_an_undeclared_write_is_stored_unchecked_while_the_gate_is_not_open(
+    world: World, gate: run_reads.Gate
+) -> None:
+    world.gate = gate
+    got = await _label(op=EXPERIMENTAL)
+    assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
+    assert world.counted == [("knowledge.upsert",)]
+
+
 async def test_a_label_naming_a_namespace_is_refused_unstored(world: World) -> None:
     world.records["tok:jti-x::"] = _reads("r1", "c")
     with pytest.raises(LabelTooWideError) as e:
@@ -245,6 +271,41 @@ async def test_a_shadow_name_is_refused_before_any_read(
             "reason": "label_shadow",
         }
     assert world.reach_asked == [] and world.read_keys == []
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        pytest.param({"names": ("user:p2@example.com",)}, id="labels"),
+        pytest.param({"refs": ("memory:user:p2/k",)}, id="memory item"),
+    ],
+)
+async def test_a_person_entry_is_refused_before_any_read(
+    world: World, declared: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError) as e:
+        await _label(**declared)
+    assert e.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": labels.LABEL_PERSON_TEXT,
+        "reason": "label_person",
+    }
+    assert world.reach_asked == [] and world.read_keys == []
+
+
+async def test_an_item_named_twice_is_read_once(world: World) -> None:
+    body = MemorySetInput(
+        org=ORG,
+        namespace="c",
+        agent="a",
+        memory_key="k",
+        value="v",
+        derived_from=["memory:c/k1", "memory:c/k1"],
+    )
+    declared = labels.Declared.of(body, [labels.parse_ref(r) for r in body.derived_from or ()])
+    assert declared.derived_from == (labels.EvidenceRef("memory", "c", "k1"),)
+    await labels.label_for_write(_ctx(), declared)
+    assert world.reach_asked == ["c"]
 
 
 async def test_derived_from_complete_is_refused(world: World) -> None:
@@ -398,6 +459,9 @@ def test_audit_fields_carry_the_label_and_the_sent_references() -> None:
     }
     assert "derived_from" not in labels.audit_fields(label, [])
     assert labels.audit_fields(None, []) == {}
+    # The op bounds the list before the label is computed; the row keeps all of it.
+    many = [f"knowledge:r1/{i}.md" for i in range(60)]
+    assert labels.audit_fields(None, many) == {"derived_from": many}
 
 
 @pytest.mark.parametrize("sent", [[], ["memory:r1/k"]], ids=["no references", "references"])
@@ -459,7 +523,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
 
     world.records["tok:jti-x::"] = _reads("c")
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
-    monkeypatch.setattr(writes.audit, "emit", emit)
+    monkeypatch.setattr(writes.audit, "emit_unawaited", emit)
     monkeypatch.setattr(writes, "writer_actor", lambda: "sa:x")
     monkeypatch.setattr(
         labels.WriteContext,
@@ -493,3 +557,58 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
             "derived_from_run": "",
             "derived_from": ["knowledge:c/b.md", "knowledge:r1/d.md"],
         }
+
+
+async def test_an_upsert_past_the_derived_from_bound_is_refused_before_any_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_derived_from_max", 2)
+    monkeypatch.setattr(
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+    )
+    body = KnowledgeUpsertInput(
+        org=ORG,
+        namespace="c",
+        source_uri="a.md",
+        content="text",
+        derived_from=[{"source_uri": f"{i}.md", "revision": 1} for i in range(3)],
+    )
+    with pytest.raises(ValidationError) as e:
+        await writes.handle_knowledge_upsert_op(body)
+    assert e.value.extra == {"reason": "derived_from_limit", "count": 3, "limit": 2}
+    assert world.reach_asked == [] and world.read_keys == []
+
+
+@pytest.mark.parametrize("op", ["memory.set", "memory.pin"])
+async def test_the_registered_memory_handlers_carry_the_label_to_the_write(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    from server.memory.app import handlers
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    stored: list[Any] = []
+
+    async def store(input: Any, **_: Any) -> Any:
+        # The write path rebinds its input with model_copy: the label rides it.
+        stored.append(input.model_copy(update={"tags": ["t"]}))
+        return MemorySetOutput(version=1)
+
+    monkeypatch.setattr(write, "handle_memory_set", store)
+    monkeypatch.setattr(handlers, "handle_memory_pin", store)
+    monkeypatch.setattr(
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, name: _ctx())
+    )
+    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+    out = await OPERATIONS_BY_NAME[op].handler(body)
+    assert isinstance(out, MemorySetOutput)
+    label = stored[0]._label
+    assert (label.writer_rule, label.checked, label.unchecked_reason) == (
+        "bot",
+        False,
+        "derivation_required",
+    )
+    assert (out.label_checked, out.label_unchecked_reason) == (False, "derivation_required")
