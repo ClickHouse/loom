@@ -80,9 +80,8 @@ def store_of(cfg: Any) -> str:
 
 def settings_refusal(cfg: Any) -> str:
     """Why `cfg` is not copied into its repository's store, "" when it may be: its settings
-    differ from those of the store's branches (`repos.store_settings_differ`)."""
-    store = content_stores.store_namespace(cfg.org, cfg.repo)
-    return repos.store_settings_differ(cfg.org, store, cfg.embed_exclude, cfg.namespace)
+    differ from those of the repository's branches (`repos.store_settings_differ`)."""
+    return repos.store_settings_differ(cfg.org, cfg.repo, cfg.embed_exclude, cfg.namespace)
 
 
 async def _newest(repo: Any, org: str, ns: str, tables: list[str]) -> int:

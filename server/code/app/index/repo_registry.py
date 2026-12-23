@@ -276,10 +276,9 @@ async def settle_operator_routes(ch: Any | None = None) -> None:
 
 async def _decide_operator_routes(ch: Any | None) -> None:
     """The existing indexes first, by their data: rows of their own keep them, member rows
-    share. Then each new entry, in the configuration's order, held against the settings of
-    the store's branches (`repos.store_settings_differ`): one whose settings differ is
-    refused and stays undecided, as is one whose settings differ from an entry whose read
-    failed, which may be the store's first branch."""
+    share. Then each new entry, held against the settings of the repository's other entries
+    (`repos.store_settings_differ`): one whose settings differ is refused and stays
+    undecided."""
     from server.code.domain.index import content_stores
     from server.code.domain.index.repos import store_settings_differ
 
@@ -289,7 +288,7 @@ async def _decide_operator_routes(ch: Any | None) -> None:
     ]
     if not todo:
         return
-    found, unread = await _read_routes(ch, todo)
+    found = await _read_routes(ch, todo)
     set_operator_routes(
         {
             (c.org, c.namespace): "" if own else content_stores.store_namespace(c.org, c.repo)
@@ -300,22 +299,20 @@ async def _decide_operator_routes(ch: Any | None) -> None:
     for c, (own, member) in found:
         if own or member:
             continue
-        store = content_stores.store_namespace(c.org, c.repo)
-        if why := store_settings_differ(c.org, store, c.embed_exclude, c.namespace):
+        if why := store_settings_differ(c.org, c.repo, c.embed_exclude, c.namespace):
             _refused(c, why)
-        elif not any(
-            u.org == c.org and u.repo == c.repo and set(u.embed_exclude) != set(c.embed_exclude)
-            for u in unread
-        ):
-            set_operator_routes({(c.org, c.namespace): store})
+        else:
+            set_operator_routes(
+                {(c.org, c.namespace): content_stores.store_namespace(c.org, c.repo)}
+            )
 
 
 async def _read_routes(
     ch: Any | None, todo: list[RepoConfig]
-) -> tuple[list[tuple[RepoConfig, tuple[bool, bool]]], list[RepoConfig]]:
+) -> list[tuple[RepoConfig, tuple[bool, bool]]]:
     """(entry, (rows of its own, member rows)) of each entry of `todo` whose read succeeded (a
-    restricted one, or one another instance indexes, keeps rows of its own unread), and the
-    entries whose read failed. A new entry is read only once every live server reads the
+    restricted one, or one another instance indexes, keeps rows of its own unread); one whose
+    read failed stays undecided. A new entry is read only once every live server reads the
     shared form, as an add from the page waits for it; until then it is left out, and its
     writes wait."""
     from server.auth import machines
@@ -325,7 +322,6 @@ async def _read_routes(
 
     ch = ch or get_client()
     found: list[tuple[RepoConfig, tuple[bool, bool]]] = []
-    unread: list[RepoConfig] = []
     with sequential_reads():
         for c in todo:
             if c.classification == "restricted" or c.indexer == "external":
@@ -340,10 +336,9 @@ async def _read_routes(
                     continue
             except Exception:  # this entry stays undecided; the rest are not
                 logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)
-                unread.append(c)
                 continue
             found.append((c, (own, member)))
-    return found, unread
+    return found
 
 
 # The (org, namespace) of each configuration entry refused its store whose warning was logged.

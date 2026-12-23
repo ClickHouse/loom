@@ -333,14 +333,22 @@ async def test_a_new_entry_shares_only_once_every_live_server_reads_the_shared_f
 async def test_an_entry_whose_embedding_exclusions_differ_from_the_store_is_refused(
     configured,
 ) -> None:
-    """A store holds one set of settings: an entry that leaves other chunks unembedded than
-    the store's branches do is not given rows of its own; it is refused and waits."""
+    """A repository's branches share one set of settings: two new entries that leave other
+    chunks unembedded are each held against the other, so neither is given rows of its own
+    or the store; both are refused and wait. With the same exclusions both share it."""
     await configured["configure"](
         _entry("code-api-main"), _entry("code-api-dev", embed_exclude=["test_*.py"])
     )
 
-    assert repos.content_store_of(ORG, "code-api-main") == STORE
+    assert repos.route_undecided(ORG, "code-api-main")
     assert repos.route_undecided(ORG, "code-api-dev")
+
+    await configured["configure"](
+        _entry("code-api-main", embed_exclude=["test_*.py"]),
+        _entry("code-api-dev", embed_exclude=["test_*.py"]),
+    )
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+    assert repos.content_store_of(ORG, "code-api-dev") == STORE
 
 
 async def test_the_stores_first_branch_keeps_it_whatever_the_order_of_the_entries(
@@ -348,7 +356,7 @@ async def test_the_stores_first_branch_keeps_it_whatever_the_order_of_the_entrie
 ) -> None:
     """`main` holds member rows; `dev`, listed before it, has other exclusions and nothing
     written yet. `main` reads the store and `dev` is refused, also when `main`'s read failed
-    first: `dev` waits for it, since it may be the store's first branch."""
+    first: `dev` is held against `main` whether `main` was read or not."""
     from server.code.app.index import grants
 
     dev, main = _entry("code-api-dev", embed_exclude=["test_*.py"]), _entry("code-api-main")
@@ -387,13 +395,18 @@ async def test_a_branch_added_with_other_embedding_exclusions_is_refused(
         content_store=STORE,
         embed_exclude=("test_*.py",),
     )
+    monkeypatch.setattr(settings, "code_repo", "")  # the sibling is the repository's one branch
     repos.set_registry_repos([sibling], frozenset())
     monkeypatch.setattr(repo_admin.machines, "require_fleet", _nothing)
 
     with pytest.raises(ValidationError) as refused:
         await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=[])
     assert refused.value.to_detail()["code"] == "STORE_SETTINGS_DIFFER"
-    assert "embed_exclude" in str(refused.value) and "separate repository" in str(refused.value)
+    # The refusal names the setting with the repository's values and the requested ones, and
+    # the way to add the branch with these settings anyway.
+    said = str(refused.value)
+    assert "embed_exclude: repository ['test_*.py'] / requested []" in said
+    assert "under a new repository name, which starts a separate repository" in said
     assert (
         await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=["test_*.py"])
         == STORE

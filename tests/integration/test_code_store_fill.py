@@ -400,6 +400,29 @@ async def test_the_reads_of_the_existing_index_stay_the_statement_it_was_given(e
     assert content_store.chunk_source(org, "own").bind(sql, params) == (sql, params)
 
 
+async def test_a_branch_with_other_exclusions_is_refused_after_the_last_shared_branch_left(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The existing index is copied into the store, then the repository's last shared branch
+    is removed: a branch added with other exclusions is still refused, since the existing
+    index is a branch of the repository and the store holds what was copied of it."""
+    from server.code.app import repo_admin
+    from server.core.errors import ValidationError
+
+    repo, org, store, own, entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "pkg/test_x.py", "f", "x")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await _store_rows(repo, org, store) == {"x": 3072}
+
+    del entries[1]
+    monkeypatch.setattr(repos, "_content_stores", {})
+
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin._content_store(org, REPO, shared=True, embed_exclude=["test_*.py"])
+    assert refused.value.to_detail()["code"] == "STORE_SETTINGS_DIFFER"
+    assert "embed_exclude: repository [] / requested ['test_*.py']" in str(refused.value)
+
+
 def _registry_of(monkeypatch: pytest.MonkeyPatch, org: str, own: dict[str, Any]) -> None:
     async def registry_rows(self: Any) -> list[dict[str, Any]]:
         return [

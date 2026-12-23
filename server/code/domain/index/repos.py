@@ -491,28 +491,24 @@ def shares_store(org: str, repo: str) -> bool:
 
 
 def store_settings_differ(
-    org: str, store: str, embed_exclude: Iterable[str], namespace: str = ""
+    org: str, repo: str, embed_exclude: Iterable[str], namespace: str = ""
 ) -> str:
-    """Why a branch indexed with `embed_exclude` may not join `store`, "" when it may: the
-    branches a store holds share one set of chunking and embedding settings, which its first
-    branch fixed (no I/O; `namespace`, a branch of it, is not held against itself). The others
-    (the chunk size, the chunker, the embedding model) are the deployment's, the same for
-    every branch; `embed_exclude` is an entry's own."""
+    """Why a branch of `repo` indexed with `embed_exclude` may not join the repository's
+    store, "" when it may: the branches of a repository share one set of chunking and
+    embedding settings, so every live entry of it counts, an existing index whose rows were
+    copied into the store as much as a shared branch (no I/O; `namespace`, a branch of it, is
+    not held against itself). The others (the chunk size, the chunker, the embedding model)
+    are the deployment's, the same for every branch; `embed_exclude` is an entry's own."""
     mine = sorted(set(embed_exclude))
-    held = [c for c in registry_repos() if c.org == org and c.content_store == store]
-    routed = {k for k, route in _operator_routes.items() if route == store}
-    held += [
-        c
-        for c in _configured_entries()
-        if (c.org, c.namespace) in routed and (c.org, c.namespace) not in _page_namespaces
-    ]
-    for c in held:
-        if c.namespace != namespace and sorted(set(c.embed_exclude)) != mine:
+    for c in _configured_entries():
+        if c.org != org or c.repo != repo or c.namespace == namespace:
+            continue
+        if sorted(set(c.embed_exclude)) != mine:
             return (
-                f"its embed_exclude {mine} differs from {sorted(set(c.embed_exclude))}, which"
-                " the branches of the repository's store index with;"
-                " a store holds one set of chunking and embedding settings: add the branch as"
-                " a separate repository to index it with other settings"
+                "its embedding settings differ from those of the repository's other branches,"
+                f" which share one set (embed_exclude: repository {sorted(set(c.embed_exclude))}"
+                f" / requested {mine}). It can still be added with these settings under a new"
+                " repository name, which starts a separate repository."
             )
     return ""
 
