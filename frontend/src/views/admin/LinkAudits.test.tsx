@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkAudit, LinkAuditSample } from "../../api/linkAudits";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
-import { intervalWords, LinkAuditsPanel, promoteWords } from "./LinkAudits";
+import { emptyWords, intervalWords, LinkAuditsPanel, promoteWords } from "./LinkAudits";
 
 // The Review queue's Link audits tab: which extractor it audits, what a sample's card shows,
 // the label a button sends and what the header says after it, Skip, the next draw, and what
@@ -168,9 +168,40 @@ describe("The Review queue's Link audits tab", () => {
     await waitFor(() => expect(within(card(2)).getByRole("button", { name: "Correct" })).toHaveFocus());
   });
 
-  // Fails if Skip sends a label, or if the tab draws again before every card has left.
-  it("skips a sample without a label and draws again when none is left", async () => {
-    const fetchMock = stubFetch([json(audit({ samples: [sample(1), sample(2)] })), json(audit())]);
+  // Fails if a label whose answer lands after another's puts the other's card back, or if
+  // one answer frees the buttons of a card whose own label is still being sent.
+  it("takes each card off when labels overlap", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    const fetchMock = stubFetch([json(audit({ samples: [sample(1), sample(2), sample(3)] }))]);
+    const drawn = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      String(init?.body ?? "").includes('"action":"label"')
+        ? new Promise<Response>((resolve) => answers.push(resolve))
+        : drawn(url, init),
+    );
+    seed();
+    render(<LinkAuditsPanel />);
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    await userEvent.click(within(card(1)).getByRole("button", { name: "Correct" }));
+    await userEvent.click(within(card(2)).getByRole("button", { name: "Incorrect" }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[0](json(audit({ labels: 1, correct: 1, unlabelled: 2 })));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Sample from Ticket 1" })).toBeNull());
+    expect(within(card(2)).getByRole("button", { name: "Skip" })).toBeDisabled();
+    answers[1](json(audit({ labels: 2, correct: 1, incorrect: 1, unlabelled: 1 })));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Sample from Ticket 2" })).toBeNull());
+    expect(screen.queryByRole("region", { name: "Sample from Ticket 1" })).toBeNull();
+    expect(within(card(3)).getByRole("button", { name: "Correct" })).toBeEnabled();
+  });
+
+  // Fails if Skip sends a label, the tab draws again before every card has left, or the
+  // next draw asks for no more than the skipped samples the server answers first.
+  it("skips a sample without a label and draws past the skipped ones when none is left", async () => {
+    const fetchMock = stubFetch([
+      json(audit({ samples: [sample(1), sample(2)] })),
+      json(audit({ samples: [sample(1), sample(2), sample(3)] })),
+      json(audit()),
+    ]);
     seed();
     render(<LinkAuditsPanel />);
     await screen.findByRole("region", { name: "Sample from Ticket 1" });
@@ -178,7 +209,13 @@ describe("The Review queue's Link audits tab", () => {
     expect(auditCalls(fetchMock)).toHaveLength(1);
     await userEvent.click(within(card(2)).getByRole("button", { name: "Skip" }));
     await waitFor(() => expect(auditCalls(fetchMock)).toHaveLength(2));
-    expect(auditCalls(fetchMock)[1]).toMatchObject({ action: "sample", count: 10 });
+    expect(auditCalls(fetchMock)[1]).toMatchObject({ action: "sample", count: 12 });
+    // The skipped samples come back first and stay hidden; the new one is shown.
+    expect(await screen.findByRole("region", { name: "Sample from Ticket 3" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Sample from Ticket 1" })).toBeNull();
+    await userEvent.click(within(card(3)).getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(auditCalls(fetchMock)).toHaveLength(3));
+    expect(auditCalls(fetchMock)[2]).toMatchObject({ action: "sample", count: 13 });
     expect(await screen.findByText("Every sample drawn is labelled or skipped.")).toBeInTheDocument();
   });
 
@@ -186,7 +223,9 @@ describe("The Review queue's Link audits tab", () => {
   it("audits the extractor the address names", async () => {
     window.history.replaceState(null, "", `${QUEUE}&audit_source=wiki&audit_extractor=page_refs`);
     const fetchMock = stubFetch([
-      json(audit({ source: "wiki", extractor: "page_refs", serving: "strong", unlabelled: 0 })),
+      json(
+        audit({ source: "wiki", extractor: "page_refs", serving: "strong", labels: 73, correct: 73, unlabelled: 0 }),
+      ),
     ]);
     seed();
     render(<LinkAuditsPanel />);
@@ -195,8 +234,9 @@ describe("The Review queue's Link audits tab", () => {
     expect(screen.getByText("Every sample of this version is labelled.")).toBeInTheDocument();
   });
 
-  // Fails if a card of an owner changed since the draw shows text the span no longer counts.
-  it("shows no text for an owner changed since the draw", async () => {
+  // Fails if a card of an owner changed since the draw shows text the span no longer counts,
+  // or offers a label with no evidence on screen.
+  it("shows no text for an owner changed since the draw, and only Skip", async () => {
     const changed = { ...sample(1), span: null, stale: true };
     stubFetch([json(audit({ samples: [changed] }))]);
     seed();
@@ -204,6 +244,11 @@ describe("The Review queue's Link audits tab", () => {
     const first = await screen.findByRole("region", { name: "Sample from Ticket 1" });
     expect(within(first).getByText(/changed since this sample was drawn/)).toBeInTheDocument();
     expect(first.querySelector("mark")).toBeNull();
+    expect(
+      within(first)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Skip"]);
   });
 
   // Fails if the tab adds a keyboard shortcut or shows a key hint: a letter typed on a
@@ -323,5 +368,13 @@ describe("the audit's words", () => {
     expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_pass: 73 })).toMatch(/73/);
     expect(promoteWords({ serving: "lead", verdict: "below_floor", labels_to_pass: null })).toMatch(/new version/);
     expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_pass: null })).toBeNull();
+  });
+
+  // Fails if a draw that answers no card calls a version with no label fully labelled.
+  it("says why a draw shows no card", () => {
+    expect(emptyWords({ labels: 3, unlabelled: 2 }, 2)).toBe("Every sample drawn is labelled or skipped.");
+    expect(emptyWords({ labels: 3, unlabelled: 0 }, 0)).toBe("Every sample of this version is labelled.");
+    expect(emptyWords({ labels: 0, unlabelled: 0 }, 0)).toBe("No link of this version can be sampled right now.");
+    expect(emptyWords({ labels: 0, unlabelled: 2 }, 0)).toBe("No link of this version can be sampled right now.");
   });
 });

@@ -6,7 +6,8 @@ A defect these fail on: an arm that reads another asserter, a retracted link or 
 drawn already, an arm that does not stop at its limit, arms answered out of the starts'
 order, a sample id that is not the
 16-digit hash of the link's key (or loses its leading zeros), a label that a sample drawn
-again replaces, and counts read across extractor versions or from unlabelled samples."""
+again replaces, counts read across extractor versions or from unlabelled samples, and an
+audit-table read that misses another replica's writes, or a draw that waits on them."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
 from server.knowledge.store import link_audits as store
 from server.knowledge.store.item_links import link_row
@@ -191,3 +193,26 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
         (2, 1, 0),
     ]
     assert await store.labelled_orgs(ch=ch) == [ORG]
+
+
+class Consistency:
+    """A client that records, for each statement, whether it reads every replica's writes."""
+
+    def __init__(self) -> None:
+        self.sequential: list[bool] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.sequential.append(sequential_reads_active())
+        return []
+
+
+async def test_the_audit_table_is_read_on_every_replica_s_writes() -> None:
+    """A call sees the samples and labels an earlier one wrote on another replica; the
+    draw's arms over the links wait on no replica."""
+    reads = Consistency()
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await store.samples(*audit, ch=reads)  # type: ignore[arg-type]
+    await store.sample(*audit, "0" * 16, ch=reads)  # type: ignore[arg-type]
+    await store.label_counts(*audit, ch=reads)  # type: ignore[arg-type]
+    await store.candidates(ORG, NS, X, [store.Position(OWNERS[0])], [], per=4, ch=reads)  # type: ignore[arg-type]
+    assert reads.sequential == [True, True, True, False]

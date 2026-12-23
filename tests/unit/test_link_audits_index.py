@@ -1,17 +1,21 @@
 """What a draw of audit samples reads, on clickhouse-local over the production tables: each
 arm of the candidates statement reads a key range of `item_links` from its position and
-stops at its limit, whatever the size of the namespace, and the keyed check of the links
-it found reads the owners' granules alone; and the one authority rule over the real links
-read, for an extractor version the serving index does not list.
+stops once it holds its links, so what it reads follows how densely the version asserts
+the namespace's links, not how many links the namespace holds; the keyed check of the
+links it found reads the owners' granules alone; the draw's starts read the source's
+namespace alone; and the one authority rule over the real links read, for an extractor
+version the serving index does not list.
 
 The draw's starts are one read of the source's live documents, kept an hour per source
-and replica. Timed over 1,000,000 documents of one source, in eleven parts, on
-clickhouse-local, it took about 70 ms; the first draw of the hour pays it
-(docs/architecture/links.md#extractor-audits).
+and replica. With `STARTS_DOCUMENTS` raised to 1,000,000 in its eleven parts, the
+`elapsed_ns` clickhouse-local reports beside the rows the read read
+(`KeptCH.rows_read` reads the same progress line) was 20 to 35 ms; the first draw of the
+hour pays it (docs/architecture/links.md#extractor-audits).
 
 A defect these fail on: an arm read under FINAL, which reads its whole key range, an arm
-without the key's owner condition, a check that reads past its owners, and an old version
-of an extractor, which the index no longer lists, served strong."""
+without the key's owner condition, an arm that reads past the links it needs, a check
+that reads past its owners, a starts read past the source's namespace, and an old
+version of an extractor, which the index no longer lists, served strong."""
 
 from __future__ import annotations
 
@@ -26,7 +30,7 @@ from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, aut
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import item_links
 from server.knowledge.store import link_audits as store
 from server.knowledge.store import sources as sources_store
@@ -51,19 +55,28 @@ def _owner(i: int) -> str:
     return f"https://tracker.example.com/OPS/{i:06d}"
 
 
-# 100,000 links over 10,000 owners, ten each, nine of them asserted by the extractor and
-# the tenth by a field, written as one part.
-LINKS = (
-    "INSERT INTO loom.item_links (org, namespace, owner_uri, asserter, relation, "
-    "from_address, to_address, from_key, to_key, basis, authority, asserted_revision, "
-    "asserted_at, actor, source_class) "
-    f"SELECT '{ORG}', '{NS}', concat('https://tracker.example.com/OPS/', "
-    "leftPad(toString(intDiv(number, 10)), 6, '0')), "
-    f"if(number % 10 = 9, 'field:parent', '{X}'), 'references', "
-    "concat('https://tracker.example.com/OPS/', leftPad(toString(intDiv(number, 10)), 6, '0')), "
-    "concat('https://tracker.example.com/REF/', toString(number)), cityHash64(number, 0), "
-    "cityHash64(number, 1), 'stated', 'strong', 1, now64(3), 'worker:sync', 'derived' "
-    f"FROM numbers({OWNERS * 10})"
+def _links(asserter: str) -> str:
+    """100,000 links over 10,000 owners, ten each, `asserter` the SQL of each one's
+    asserter by its `number`, written as one part."""
+    return (
+        "INSERT INTO loom.item_links (org, namespace, owner_uri, asserter, relation, "
+        "from_address, to_address, from_key, to_key, basis, authority, asserted_revision, "
+        "asserted_at, actor, source_class) "
+        f"SELECT '{ORG}', '{NS}', concat('https://tracker.example.com/OPS/', "
+        "leftPad(toString(intDiv(number, 10)), 6, '0')), "
+        f"{asserter}, 'references', concat('https://tracker.example.com/OPS/', "
+        "leftPad(toString(intDiv(number, 10)), 6, '0')), "
+        "concat('https://tracker.example.com/REF/', toString(number)), cityHash64(number, 0), "
+        "cityHash64(number, 1), 'stated', 'strong', 1, now64(3), 'worker:sync', 'derived' "
+        f"FROM numbers({OWNERS * 10})"
+    )
+
+
+# Nine links in ten asserted by the extractor, the tenth by a field.
+LINKS = _links(f"if(number % 10 = 9, 'field:parent', '{X}')")
+# One link in a hundred asserted by the extractor, the others by seven other extractors.
+SPARSE_LINKS = _links(
+    f"if(number % 100 = 0, '{X}', concat('extractor:wiki/page_refs', toString(number % 7), '@1'))"
 )
 
 
@@ -129,6 +142,58 @@ async def test_draw_reads_key_ranges(tmp_path: Path) -> None:
     await store.live_samples(ORG, NS, X, owners, ch=check)  # type: ignore[arg-type]
     [(sql, params)] = check.sent
     assert ch.rows_read(sql, params) <= 2 * GRANULE * len(owners)
+
+
+async def test_a_sparse_version_s_arms_read_on_to_its_links(tmp_path: Path) -> None:
+    """Where the version asserts one link in a hundred, an arm reads on in key order past
+    the other extractors' links until it holds its four: more granules than where it
+    asserts most of them, still a bounded few wherever it starts."""
+    ch = KeptCH(tmp_path, ddl("item_links"), SPARSE_LINKS)
+    arms = [store.Position(_owner(i)) for i in range(0, OWNERS, OWNERS // 20)]
+    for arm in arms:
+        sql, params = await _statement([arm])
+        assert ch.rows_read(sql, params) <= 16 * GRANULE, arm
+    found = await store.candidates(ORG, NS, X, arms, [], per=4, ch=ch)
+    assert len(found) == 4 * len(arms)
+
+
+# The live documents of the source a starts read covers, written in STARTS_PARTS parts;
+# raised to 1,000,000 to time the read.
+STARTS_DOCUMENTS = 110_000
+STARTS_PARTS = 11
+SOURCE_TAG = "source:tickets"
+
+
+def _documents(namespace: str, first: int, n: int) -> str:
+    """`n` documents of `namespace` from the `first`th, the sync's under SOURCE_TAG."""
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version, "
+        "actor, revision) "
+        f"SELECT '{ORG}', '{namespace}', concat('https://tracker.example.com/OPS/', "
+        f"leftPad(toString(number), 7, '0')), 'text', ['{SOURCE_TAG}'], 1, "
+        f"'{SYNC_WORKER_ACTOR}', 1 FROM numbers({first}, {n})"
+    )
+
+
+async def test_the_starts_read_reads_the_source_s_namespace_alone(tmp_path: Path) -> None:
+    """The starts read reads the live documents of the source's namespace under FINAL, by
+    the table key's (org, namespace) prefix, and answers the first of them by hash: its
+    cost follows the namespace's documents, never another namespace's."""
+    part = STARTS_DOCUMENTS // STARTS_PARTS
+    ch = KeptCH(
+        tmp_path,
+        ddl("documents"),
+        *(_documents(NS, i * part, part) for i in range(STARTS_PARTS)),
+        _documents("ops", 0, STARTS_DOCUMENTS),
+    )
+    sent = Sent()
+    await sources_store.sample_source_uris(ORG, NS, SOURCE_TAG, 100, ch=sent)  # type: ignore[arg-type]
+    [(sql, params)] = sent.sent
+    assert ch.rows_read(sql, params) <= STARTS_DOCUMENTS + 64
+    starts = await sources_store.sample_source_uris(ORG, NS, SOURCE_TAG, 100, ch=ch)
+    assert len(starts) == 100 and starts == await sources_store.sample_source_uris(
+        ORG, NS, SOURCE_TAG, 100, ch=ch
+    )
 
 
 # --- an extractor version the serving index does not list --------------------------------

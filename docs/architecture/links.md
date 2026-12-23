@@ -1056,6 +1056,110 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   extractors while `link_edges` is off; a key output keys a write either way, and a
   write's key step compiles its profile's rules the same way (`key_outputs.keyed`).
 
+### Extractor audits
+
+A namespace admin audits one extractor version of a source with `knowledge.links.audit`
+(`server/knowledge/app/link_audits.py`), on Review queue → Link audits in the dashboard.
+`sample` draws live links of the version and answers each with its owner, both ends and
+the match that asserted it; `label` marks one `correct` or `incorrect`. The labels'
+Wilson score interval at 95% (`server/knowledge/domain/link_audits.py`) is compared with
+`knowledge_extractor_precision_floor` (default 0.95):
+
+| Verdict       | When                                                                                                       |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `passing`     | at least `knowledge_extractor_audit_min_labels` labels (default 50), and the lower bound reaches the floor |
+| `below_floor` | as many labels, and both the lower bound and the share of correct labels are under the floor               |
+| `undecided`   | any other count, no label included                                                                         |
+
+At the defaults, 73 correct labels and none incorrect pass a version. The answer's
+`labels_to_pass` is the number of further correct labels that would pass it, null when it
+passes or when no number does (a floor of 1.0).
+
+**Serving.** The verdict decides the authority the version's links are read at, wherever
+links are read, and is never stored: a changed floor, an erased label or a new version
+takes effect at the next read. A rule Loom ships (`default`) serves strong links until it
+is `below_floor`; an inline rule of the profile (`deployment`) serves them only while
+`passing`. A new version starts with no labels, so an inline rule's links are leads until
+it is audited. A link stored strong by a version that serves leads reads as a lead: a read
+with `strong` leaves it out, and `all` answers it as `lead`. An earlier version of a rule
+the profile no longer runs serves leads until the backfill derives its owners again.
+
+**Serving index.** `serving_index` reads every current extractor version of an org's
+active sources with its labels in three statements, whatever the number of sources: the
+sources (their addresses, kinds and access, no secret, config or item), their profiles
+(`source_profile.read_org`) and the label counts, and a fourth for the namespaces' live
+mirrors when a source is mirrored, whose versions are listed under the mirror that holds
+their copies. It is kept 30 s per replica, the reads that miss an org's entry at once
+share one read, and a label drops the labelling replica's entry. A source whose links are
+off, a worker's source and a mirrored source in a namespace with no mirror list nothing.
+`item_links_read.scope_for` binds the pairs of owner namespace and asserter that serve
+strong, within the reader's namespaces, as `StrongOnly`; past 4,096 pairs, or when the
+index cannot be read, it binds `EVERY_EXTRACTOR`, so every extractor row reads as a lead,
+and the answer's `degraded` says so (`knowledge: extractor_links_lead`, with
+`serving_over_bound` or `serving_unread`).
+
+**Samples.** A sample is a row of `link_audit_labels` keyed by the source's registration
+namespace and name, the extractor id and version, and the link's key hashed (16 hex
+digits). A draw starts from 100 of the source's item addresses in hash order, read once an
+hour per source and replica: one read of the source's live documents, which took 20 to
+35 ms over 1,000,000 documents of one source in eleven parts on clickhouse-local, paid by
+the first draw of the hour. As many arms as samples are wanted, one from each start that has links left,
+each read up to four of the version's links past their position, in key order, past the
+samples already drawn, in one `UNION ALL` statement sorted by arm, then by key. An arm is
+read without FINAL, which would read its whole key range, so it stops once it holds its
+links: what it reads follows how densely the version asserts the namespace's links, not
+how many links the namespace holds. Where the version asserts most of them an arm reads
+about two granules of `item_links` in each part that holds its range; where it asserts one
+in a hundred, up to about thirteen; sparser links take more, read ahead on the statement's
+threads, and the asserter's bloom filter skips the granules that hold none
+(`tests/unit/test_link_audits_index.py`). A keyed read of the found links' owners then
+keeps those whose newest version is live, as the write path reads them.
+
+A link is kept only when the caller may read its owner and both ends, and when the
+extractor's match that asserts it is found in the owner's live text: the extractor runs
+on the title and body joined by a blank line, and a match's output is compared with the
+stored row as the write path stores it, its addresses in their stored form, its relation
+under its registered name and its ends swapped for an inverse spelling. Each link an arm
+examines moves it past that link, kept or left out (an owner or end the caller cannot
+read, an end Loom does not store, a match no longer in the text), so a draw reads on for
+up to three rounds until it has the samples wanted, and the next draw reads on from
+there; an arm that reads to the end of the version's links is not read again until the
+positions expire. The positions are kept per replica, by owner namespace and asserter, for
+the hour from the draw that first moved them, however often later draws move them, so a
+link one admin's draw left out waits at most that hour for another admin. They move once
+the draw's samples are stored, so a failed insert leaves them where they were. A mirrored
+source's links are drawn from its namespace's live mirror, and none while it has none.
+
+The sample records the match's characters and the owner's revision. Drawn rows carry
+version 1 and every label a later one, so a draw repeated by a concurrent call never
+undoes a label. Unlabelled samples are answered again before new ones are drawn. One whose
+owner changed since is cut again from the owner's text now when the match is still there,
+stored as a later version that a label still outranks; one whose match is gone answers
+`stale` and no text, after the fresh samples, so stale samples never fill an answer. An
+answer that serves a span records a read receipt for the owner, and only the samples
+answered are built, so no receipt names an owner whose text the answer leaves out. Only
+the reads of `link_audit_labels` read every replica's writes, so a call sees the samples
+and labels an earlier one wrote; the draw's reads of the links and items do not wait on
+them.
+
+**Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
+admin, each current version of the namespace's sources that serves leads, with the labels
+it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
+`knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
+`labels_to_pass` to a namespace admin. Each `knowledge_source_governance` pass counts the
+versions below the floor across the deployment, over the orgs that hold labels, into
+`loom.extractors.below_floor`; a count the pass's deadline cuts short is not published, and
+the last one ages out
+([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
+
+**Gate.** `sample` and `label` wait for the link writers' gate (`links_open`, 503
+`rollout_incomplete` before it) and take only the version the profile runs now (409
+`extractor_version_not_current` for an earlier one). `label` takes only a sample whose
+owner is still at the revision its span was cut at, the text the labeller was shown (409
+`audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
+there); `status` reads any version up to the current one. A version above it, or an id the
+profile does not run, answers 404.
+
 ## Reading links
 
 `knowledge.get` with `links` walks the served item's links, or those of the items it
@@ -1085,9 +1189,10 @@ Every link read takes its authority term from `authority_terms`, so an edge show
 same authority and asserters on every path. With `strong` (the default) a read keeps
 the rows stored strong and not downgraded; with `all` it keeps every row, a downgraded
 row served as `lead`. A row is downgraded when its asserter is an extractor version the
-scope does not let serve strong links: none yet, `EVERY_EXTRACTOR` for every
-`extractor:` asserter, or `StrongOnly` for every one but the pairs it names. The term is
-one of three fixed SQL texts with every value bound, and it filters in the statement,
+scope does not let serve strong links ([extractor audits](#extractor-audits)):
+`EVERY_EXTRACTOR` for every `extractor:` asserter, or `StrongOnly` for every one but the
+pairs it names; every scope binds one of them. The term is one of two fixed SQL texts
+with every value bound, and it filters in the statement,
 before the rows are joined, so a strong link read with `strong` lists no lead asserter.
 
 ### The end read
@@ -1403,92 +1508,6 @@ of documents is bound across several parameters (`ch_params.one_of`, `none_of`),
 the pure document-set filter cannot import that module. Every statement of a request
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
-
-### Extractor audits
-
-A namespace admin audits one extractor version of a source with `knowledge.links.audit`
-(`server/knowledge/app/link_audits.py`), on Review queue → Link audits in the dashboard.
-`sample` draws live links of the version and answers each with its owner, both ends and
-the match that asserted it; `label` marks one `correct` or `incorrect`. The labels'
-Wilson score interval at 95% (`server/knowledge/domain/link_audits.py`) is compared with
-`knowledge_extractor_precision_floor` (default 0.95):
-
-| Verdict       | When                                                                                                       |
-| ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `passing`     | at least `knowledge_extractor_audit_min_labels` labels (default 50), and the lower bound reaches the floor |
-| `below_floor` | as many labels, and both the lower bound and the share of correct labels are under the floor               |
-| `undecided`   | any other count, no label included                                                                         |
-
-At the defaults, 73 correct labels and none incorrect pass a version. The answer's
-`labels_to_pass` is the number of further correct labels that would pass it, null when it
-passes or when no number does (a floor of 1.0).
-
-**Serving.** The verdict decides the authority the version's links are read at, wherever
-links are read, and is never stored: a changed floor, an erased label or a new version
-takes effect at the next read. A rule Loom ships (`default`) serves strong links until it
-is `below_floor`; an inline rule of the profile (`deployment`) serves them only while
-`passing`. A new version starts with no labels, so an inline rule's links are leads until
-it is audited. A link stored strong by a version that serves leads reads as a lead: a read
-with `strong` leaves it out, and `all` answers it as `lead`. An earlier version of a rule
-the profile no longer runs serves leads until the backfill derives its owners again.
-
-**Serving index.** `serving_index` reads every current extractor version of an org's
-active sources with its labels in three statements, whatever the number of sources: the
-sources, their profiles (`source_profile.read_org`) and the label counts. It is kept 30 s
-per replica, the reads that miss an org's entry at once share one read, and a label drops
-the labelling replica's entry. A source whose links are
-off, a worker's source and a source with no home list nothing. `item_links_read.scope_for`
-binds the pairs of owner namespace and asserter that serve strong, within the reader's
-namespaces, as `StrongOnly`; past 4,096 pairs, or when the index cannot be read, it binds
-`EVERY_EXTRACTOR`, so an unread index serves every extractor row as a lead.
-
-**Samples.** A sample is a row of `link_audit_labels` keyed by the source's registration
-namespace and name, the extractor id and version, and the link's key hashed (16 hex
-digits). A draw starts from 100 of the source's item addresses in hash order, read once an
-hour per source and replica: one read of the source's live documents, which took about
-70 ms over 1,000,000 documents of one source on clickhouse-local, paid by the first draw
-of the hour. As many arms as samples are wanted, one from each start that has links left,
-each read up to four of the version's links past their position, in key order, past the
-samples already drawn, in one `UNION ALL` statement sorted by arm, then by key. An arm is
-read without FINAL, which would read its whole key range, so it stops at its limit: about
-two granules of `item_links` in each part that holds its range, whatever the size of the
-namespace (`tests/unit/test_link_audits_index.py`). A keyed read of the found links'
-owners then keeps those whose newest version is live, as the write path reads them.
-
-A link is kept only when the caller may read its owner and both ends, and when the
-extractor's match that asserts it is found in the owner's live text: the extractor runs
-on the title and body joined by a blank line, and a match's output is compared with the
-stored row as the write path stores it, its addresses in their stored form, its relation
-under its registered name and its ends swapped for an inverse spelling. Each link an arm
-examines moves it past that link, kept or left out (an owner or end the caller cannot
-read, an end Loom does not store, a match no longer in the text), so a draw reads on for
-up to three rounds until it has the samples wanted, and the next draw of the hour reads on
-from there; an arm that reads to the end of the version's links is not read again that
-hour. The positions are kept per replica, by owner namespace and asserter, so a link one
-admin's draw left out waits for the next hour for another admin.
-
-The sample records the match's characters and the owner's revision. Drawn rows carry
-version 1 and every label a later one, so a draw repeated by a concurrent call never
-undoes a label. Unlabelled samples are answered again before new ones are drawn. One whose
-owner changed since is cut again from the owner's text now when the match is still there,
-stored as a later version that a label still outranks; one whose match is gone answers
-`stale` and no text, after the fresh samples, so stale samples never fill an answer. An
-answer that serves a span records a read receipt for the owner.
-
-**Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
-admin, each current version of the namespace's sources that serves leads, with the labels
-it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
-`knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_pass` to a namespace admin. Each `knowledge_source_governance` pass counts the
-versions below the floor across the deployment, over the orgs that hold labels, into
-`loom.extractors.below_floor`; a count the pass's deadline cuts short is not published, and
-the last one ages out
-([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
-
-**Gate.** `sample` and `label` wait for the link writers' gate (`links_open`, 503
-`rollout_incomplete` before it) and take only the version the profile runs now (409
-`extractor_version_not_current` for an earlier one); `status` reads any version up to the
-current one. A version above it, or an id the profile does not run, answers 404.
 
 ### Re-deriving after a profile change
 
@@ -1891,6 +1910,20 @@ A build that predates the search filters names `linked_to` and `not_linked` in
 `ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
 crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
 
+The extractors' serving state is computed at each read and never stored, so builds that
+compute it differently answer differently while both serve. A build that predates
+[extractor audits](#extractor-audits) serves every extractor row at its stored authority,
+while a build that has them serves an inline rule's rows as leads until its audit passes
+and a shipped rule's as leads once its labels put it below the floor: during the roll the
+same links read answers those rows strong or as leads depending on the replica that takes
+it. The divergence ends when the last earlier replica stops, and errs only toward strong
+links an audit has not yet passed. Nothing is written for it, so a rollback leaves only
+the samples and labels in `link_audit_labels`, which the earlier build neither reads nor
+needs. `sample` and `label` write those rows, so they wait for the link writers' gate
+(`links_open`), as every link write does; `status` reads them at any time. The census and
+the erasure steps already cover the table, so a label a later build writes is erased by
+this one.
+
 ## Source entry points
 
 - `server/knowledge/domain/reference_rules.py`: `ReferenceRule` and its parts,
@@ -1953,6 +1986,13 @@ crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,
   `with_keys`, `resolve`, `visible`, `node_links`, `read_links`, `read_item_links`,
   `answer_graph`, `expand`.
+- `server/knowledge/domain/link_audits.py`: `wilson`, `Verdict`, `verdict`,
+  `labels_to_pass`, `Serving`, `serving_of`.
+- `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
+  `recut_row`, `insert_samples`, `samples`, `sample`, `label_row`, `insert_label`,
+  `label_counts`, `org_label_counts`, `labelled_orgs`.
+- `server/knowledge/app/link_audits.py`: `handle_knowledge_links_audit`, `serving_index`,
+  `downgrade_for`, `due_versions`, `applied_at`, `fill_serving`, `below_floor_count`.
 - `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
   `shed_linked`, a search's `expand.links`.
 - `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`

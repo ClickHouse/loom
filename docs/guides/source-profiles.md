@@ -420,8 +420,9 @@ Open Review queue → **Link audits**, pick the extractor and label each sample.
 shows the text that matched, with the item it was found in, the relation and both ends.
 **Skip** leaves a sample for later. The header shows the counts, the interval and how
 many more correct labels would pass the version. A sample whose item has changed since
-it was drawn shows no text; its ends and label still show. Only items you can read are
-sampled.
+it was drawn shows no text and offers only **Skip**, and the server refuses a label for
+it (409 `audit_sample_stale`); a later draw cuts it again from the item's text when the
+match is still there. Only items you can read are sampled.
 
 Fix an extractor below the floor by narrowing its pattern or adding a validator, check
 the change with a dry run and apply it with a new `version`. The admins' worklist lists
@@ -450,11 +451,11 @@ holds one rule, and removing it clears the key. **Content** also lists the extra
 the stored profile runs, with what each matched, linked and dropped since its version
 first ran and the items its scan read in part, and for an administrator how its links
 are read, its labels, its lower bound and the correct labels it still needs, with
-**Audit links** on each one whose links are leads. **Dry run** sends only the keys you
-changed, and its preview marks each match in its context with its outcome and lists each
-item's **Keys**, with "+N more" past the 20 listed, and says how many items the apply
-would re-derive; **Apply** is enabled once a dry run of exactly those changes succeeded,
-and any edit asks for a new one.
+**Audit links** on each one. **Dry run** sends only the keys you changed, and its
+preview marks each match in its context with its outcome and lists each item's **Keys**,
+with "+N more" past the 20 listed, and says how many items the apply would re-derive;
+**Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks
+for a new one.
 
 While a backfill runs, the source's row in the list reads `Re-deriving 1,200 / 5,000`
 when no sync progress is shown, and **Coverage** in its details shows the backfill's

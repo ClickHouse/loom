@@ -28,12 +28,15 @@ import { useUrlParam } from "../../lib/useUrlParam";
  * namespace's sources run, those whose links are leads first; the address keeps the one
  * picked (`audit_source`, `audit_extractor`), which an Extractor audits worklist entry and
  * a source's Audit links set. Each card shows the text that matched, its item, the relation
- * and both ends, with Correct, Incorrect and Skip in Tab order; a label moves the focus to
- * the next card's Correct.
+ * and both ends, with Correct, Incorrect and Skip in Tab order (Skip alone on a card whose
+ * item changed since, which shows no text); a label moves the focus to the next card's
+ * first button.
  */
 
 /** Samples asked for at a time. */
 const DRAW = 10;
+/** The most samples one call answers (`count`'s bound). */
+const SAMPLES_MAX = 100;
 
 /** One extractor the namespace's sources run, as the picker lists it. */
 export interface AuditTarget {
@@ -58,6 +61,15 @@ export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_
   const k = a.labels_to_pass;
   if (k != null) return toPromote(k);
   return a.verdict === "below_floor" ? "Change the rule and apply a new version to audit it again." : null;
+}
+
+/** Why a draw shows no card: every sample drawn is labelled or skipped, every sample of
+ *  the version is labelled, or no link of it can be drawn now (none live, none the admin
+ *  may read, or the draws went through every link this hour). */
+export function emptyWords(a: Pick<LinkAudit, "labels" | "unlabelled">, skipped: number): string {
+  if (a.unlabelled > 0 && skipped > 0) return "Every sample drawn is labelled or skipped.";
+  if (a.labels > 0 && a.unlabelled === 0) return "Every sample of this version is labelled.";
+  return "No link of this version can be sampled right now.";
 }
 
 /** An end's state in words; a state a later server answers shows as its own word. */
@@ -157,23 +169,32 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   const identity = useIdentity();
   const [audit, setAudit] = useState<LinkAudit | null>(null);
   const [samples, setSamples] = useState<LinkAuditSample[]>([]);
+  // The cards shown now, read when a label's answer lands: answers that overlap each take
+  // their own card off the list as it is then, not as it was at the click.
+  const shownNow = useRef<LinkAuditSample[]>([]);
+  const show = (list: LinkAuditSample[]) => {
+    shownNow.current = list;
+    setSamples(list);
+  };
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState(0);
   // The draws made: a new one when every card is labelled or skipped.
   const [draws, setDraws] = useState(0);
   // A draw is under way: its cards are still to come, whatever the last answer held.
   const [drawing, setDrawing] = useState(true);
-  // Samples skipped in this view: not drawn again until the page reloads.
+  // Samples skipped in this view: not shown again until the page reloads.
   const skipped = useRef(new Set<string>());
-  const [busy, setBusy] = useState<string | null>(null);
-  const correctButtons = useRef(new Map<string, HTMLButtonElement>());
+  // The samples whose label is being sent: a card's buttons wait for its own answer.
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  // Each card's first button: Correct, or Skip on a card that shows no text.
+  const firstButtons = useRef(new Map<string, HTMLButtonElement>());
   const heading = useRef<HTMLDivElement>(null);
-  /** Moves the focus to the Correct of the card now at `i`, else the one before, else the
-   *  header. */
+  /** Moves the focus to the first button of the card now at `i`, else the one before,
+   *  else the header. */
   const focusAt = (rest: LinkAuditSample[], i: number) => {
     const next = rest[Math.min(i, rest.length - 1)];
     requestAnimationFrame(() => {
-      const target = next ? correctButtons.current.get(next.sample_id) : null;
+      const target = next ? firstButtons.current.get(next.sample_id) : null;
       (target ?? heading.current)?.focus();
     });
   };
@@ -181,12 +202,15 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
     (signal, live) => {
       setError(null);
       setDrawing(true);
-      auditLinks(identity, source, extractor, { action: "sample", count: DRAW }, { signal })
+      // The server answers its unlabelled samples before it draws new ones, skipped ones
+      // among them: ask past those, so a draw after a skip still brings new cards.
+      const count = Math.min(SAMPLES_MAX, DRAW + skipped.current.size);
+      auditLinks(identity, source, extractor, { action: "sample", count }, { signal })
         .then((a) => {
           if (!live()) return;
           const shown = a.samples.filter((s) => !skipped.current.has(s.sample_id));
           setAudit(a);
-          setSamples(shown);
+          show(shown);
           setDrawing(false);
           // A draw after the last card left puts the focus on the first new card.
           if (draws > 0) focusAt(shown, 0);
@@ -219,17 +243,26 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
     );
 
   const leave = (sample: LinkAuditSample) => {
-    const i = samples.findIndex((s) => s.sample_id === sample.sample_id);
-    const rest = samples.filter((s) => s.sample_id !== sample.sample_id);
-    setSamples(rest);
+    const now = shownNow.current;
+    const i = now.findIndex((s) => s.sample_id === sample.sample_id);
+    if (i < 0) return;
+    const rest = now.filter((s) => s.sample_id !== sample.sample_id);
+    show(rest);
     if (rest.length === 0) {
       // Set with the draw, so no frame says every sample is labelled before it answers.
       setDrawing(true);
       setDraws((n) => n + 1);
     } else focusAt(rest, i);
   };
+  const setSending = (id: string, sending: boolean) =>
+    setBusy((now) => {
+      const next = new Set(now);
+      if (sending) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   const label = async (sample: LinkAuditSample, verdict: "correct" | "incorrect") => {
-    setBusy(sample.sample_id);
+    setSending(sample.sample_id, true);
     const request: AuditRequest = { action: "label", sample_id: sample.sample_id, label: verdict };
     try {
       setAudit(await auditLinks(identity, source, extractor, request));
@@ -237,7 +270,7 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
     } catch (e) {
       toastError("Couldn't save the label", e);
     } finally {
-      setBusy(null);
+      setSending(sample.sample_id, false);
     }
   };
   const skip = (sample: LinkAuditSample) => {
@@ -254,9 +287,7 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
         </LoadingSkeleton>
       ) : samples.length === 0 ? (
         <p className="m-0 text-sm text-text-muted" role="status">
-          {audit.unlabelled > 0 && skipped.current.size > 0
-            ? "Every sample drawn is labelled or skipped."
-            : "Every sample of this version is labelled."}
+          {emptyWords(audit, skipped.current.size)}
         </p>
       ) : (
         <ul className="m-0 list-none space-y-3 p-0" aria-label="Samples to label">
@@ -265,10 +296,10 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
               <SampleCard
                 sample={s}
                 primary={i === 0}
-                busy={busy === s.sample_id}
-                correctRef={(el) => {
-                  if (el) correctButtons.current.set(s.sample_id, el);
-                  else correctButtons.current.delete(s.sample_id);
+                busy={busy.has(s.sample_id)}
+                firstRef={(el) => {
+                  if (el) firstButtons.current.set(s.sample_id, el);
+                  else firstButtons.current.delete(s.sample_id);
                 }}
                 onLabel={(v) => void label(s, v)}
                 onSkip={() => skip(s)}
@@ -317,19 +348,20 @@ function EndLine({ end }: { end: LinkAuditEnd }) {
 }
 
 /** One sample's card. Only the first card's Correct is the primary button: one primary
- *  action per surface. */
+ *  action per surface. A card that shows no text offers Skip alone: it holds no evidence
+ *  to label. */
 function SampleCard({
   sample,
   primary,
   busy,
-  correctRef,
+  firstRef,
   onLabel,
   onSkip,
 }: {
   sample: LinkAuditSample;
   primary: boolean;
   busy: boolean;
-  correctRef: (el: HTMLButtonElement | null) => void;
+  firstRef: (el: HTMLButtonElement | null) => void;
   onLabel: (label: "correct" | "incorrect") => void;
   onSkip: () => void;
 }) {
@@ -363,19 +395,23 @@ function SampleCard({
           </dd>
         </dl>
         <div className="flex flex-wrap gap-2 pt-1">
-          <Button
-            ref={correctRef}
-            type={primary ? "primary" : "secondary"}
-            htmlType="button"
-            disabled={busy}
-            onClick={() => onLabel("correct")}
-          >
-            Correct
-          </Button>
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onLabel("incorrect")}>
-            Incorrect
-          </Button>
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={onSkip}>
+          {span && (
+            <>
+              <Button
+                ref={firstRef}
+                type={primary ? "primary" : "secondary"}
+                htmlType="button"
+                disabled={busy}
+                onClick={() => onLabel("correct")}
+              >
+                Correct
+              </Button>
+              <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onLabel("incorrect")}>
+                Incorrect
+              </Button>
+            </>
+          )}
+          <Button ref={span ? undefined : firstRef} type="secondary" htmlType="button" disabled={busy} onClick={onSkip}>
             Skip
           </Button>
         </div>

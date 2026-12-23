@@ -3,10 +3,13 @@ drawn and shown, a label, the serving index, the downgrade a links read binds, t
 worklist's versions and the source list's audit fields.
 
 A defect these fail on: a sample drawn twice or from an owner or end the caller may not
-read, a span cut from text of another revision or counted from the body alone, a label
-of a sample the caller may not read answered otherwise than a missing one, a sample or
-label of a version the profile no longer runs, a serving index read per source, an index
-that cannot be read serving extractor rows strong, a downgrade bound past what one
+read, a span cut from text of another revision or counted from the body alone, a read
+receipt for an owner the answer does not show, a label of a sample the caller may not
+read answered otherwise than a missing one, a label of a sample whose text changed, a
+sample or label of a version the profile no longer runs, a mirrored source left out of
+its audit, draw positions kept past the hour from the first draw or moved by a draw whose
+samples were not stored, a serving index read per source, an index that cannot be read
+serving extractor rows strong or saying nothing of it, a downgrade bound past what one
 parameter holds, and a source list or worklist that names a version's audit wrongly."""
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     LoomServerError,
     NotFoundError,
@@ -31,22 +35,40 @@ from server.core.errors import (
 from server.identity.domain import relations
 from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
-from server.knowledge.app import item_links_read, item_links_write, link_audits, source_profile
+from server.knowledge.app import (
+    item_links_read,
+    item_links_write,
+    link_audits,
+    mirrors,
+    source_profile,
+)
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, Resolved, StrongOnly
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    mirror_uri,
+    source_id_tag,
+)
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 
 ORG, NS = "acme", "eng"
 SRC = KnowledgeSource(ORG, NS, "tickets", "linear", "11111111-2222-4333-8444-000000000001")
 OTHER = KnowledgeSource(ORG, "ops", "board", "linear", "11111111-2222-4333-8444-000000000002")
+# A source of the same name whose copies live in its namespace's mirror, keyed by its id.
+MIRRORED = KnowledgeSource(
+    ORG, NS, "tickets", "linear", "11111111-2222-4333-8444-000000000003", access=MIRRORED_ACCESS
+)
+MIRROR = "acl-00112233445566778899aabb"
+MIRRORED_ASSERTER = f"extractor:{MIRRORED.source_id}/ticket_refs@2"
 TICKET: dict[str, Any] = {
     "id": "ticket_refs",
     "version": 2,
@@ -66,7 +88,9 @@ TARGET = "https://tracker.example.com/OPS/7"
 AT = datetime(2026, 12, 1, 9, 0)
 
 
-def _doc(uri: str, title: str, content: str, revision: int = 4) -> DocumentRow:
+def _doc(
+    uri: str, title: str, content: str, revision: int = 4, tags: Sequence[str] = ("source:tickets",)
+) -> DocumentRow:
     return DocumentRow(
         org=ORG,
         namespace=NS,
@@ -74,7 +98,7 @@ def _doc(uri: str, title: str, content: str, revision: int = 4) -> DocumentRow:
         doc_id=f"d:{uri}",
         title=title,
         content=content,
-        tags=["source:tickets"],
+        tags=list(tags),
         version=1,
         ingested_at=AT,
         revision=revision,
@@ -111,8 +135,13 @@ class World:
     """The stores the audit reads and writes, by what a test sets."""
 
     def __init__(self) -> None:
+        self.source = SRC
+        # where the source's items and links live, and its namespace's live mirror
+        self.owner_ns = NS
+        self.mirror = ""
         self.profile = PROFILE
         self.gate = True
+        self.fail_insert = False
         self.docs: dict[str, DocumentRow] = {}
         # owners the caller may not read
         self.hidden: set[str] = set()
@@ -127,12 +156,16 @@ class World:
         self.inserted: list[dict[str, Any]] = []
         self.noted: list[tuple[str, str, int]] = []
         self.starts = [A, B, C]
+        self.starts_reads: list[tuple[str, str]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         w = self
 
         async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
-            return SRC if (namespace, name) == (NS, "tickets") else None
+            return w.source if (namespace, name) == (NS, w.source.name) else None
+
+        async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+            return {NS: w.mirror} if w.mirror and NS in namespaces else {}
 
         async def links_open() -> bool:
             return w.gate
@@ -144,6 +177,7 @@ class World:
             return {}
 
         async def sample_source_uris(org: str, ns: str, tag: str, n: int) -> list[str]:
+            w.starts_reads.append((ns, tag))
             return list(w.starts)
 
         async def candidates(
@@ -155,6 +189,8 @@ class World:
             *,
             per: int,
         ) -> list[dict[str, Any]]:
+            # A draw's reads of the links wait on no other replica's writes.
+            assert not sequential_reads_active()
             w.candidate_calls.append(
                 {"asserter": asserter, "arms": list(arms), "drawn": list(drawn)}
             )
@@ -189,6 +225,8 @@ class World:
             return dict(w.rows[sample_id]) if sample_id in w.rows else None
 
         async def insert_samples(rows: list[dict[str, Any]]) -> None:
+            if w.fail_insert and rows:
+                raise RuntimeError("insert failed")
             w.inserted += rows
             for r in rows:
                 w.rows[r["sample_id"]] = r
@@ -221,7 +259,7 @@ class World:
         async def visible(
             org: str, scope: Any, owners: Any, ends: Any = ()
         ) -> set[tuple[str, str]]:
-            return {(NS, u) for u in w.docs if u not in w.hidden}
+            return {(w.owner_ns, u) for u in w.docs if u not in w.hidden}
 
         async def resolve(scope: Any, ends: Mapping[int, Any]) -> dict[int, Resolved]:
             return {
@@ -235,6 +273,7 @@ class World:
             return [w.docs[u] for u in uris if u in w.docs]
 
         monkeypatch.setattr(sources_store, "get_source", get_source)
+        monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
         monkeypatch.setattr(sources_store, "sample_source_uris", sample_source_uris)
         monkeypatch.setattr(item_links_write, "links_open", links_open)
         monkeypatch.setattr(source_profile, "read", read)
@@ -549,6 +588,91 @@ async def test_a_revised_owner_is_cut_again_or_shown_last_with_no_text(world: Wo
     )
 
 
+async def test_receipts_name_only_the_samples_answered(world: World) -> None:
+    """Three drawn samples wait unlabelled: an answer of one shows that owner's text and
+    records its receipt alone, and draws nothing."""
+    world.docs = {u: _doc(u, f"Ticket {u[-1]}", "Blocked by OPS-7.") for u in (A, B, C)}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
+    for n, u in (("a1", A), ("b1", B), ("c1", C)):
+        drawn = _link(u, sample_id=f"00000000000000{n}")
+        world.rows[drawn["sample_id"]] = _stored(drawn, 4, span)
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    [shown] = answer.samples
+    assert shown.sample_id == "00000000000000a1" and shown.span is not None
+    assert world.noted == [(NS, A, 4)]
+    assert world.candidate_calls == []
+
+
+async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
+    """A mirrored source's links live in its namespace's mirror, under its id: the draw
+    starts from the mirror's copies, reads its asserter there, and shows each owner by
+    its address, the copy's suffix left out."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    copy = mirror_uri(A, MIRRORED.source_id)
+    tags = (source_id_tag(MIRRORED.source_id),)
+    world.docs = {
+        copy: _doc(copy, "Login fails", "Blocked by OPS-7.", tags=tags),
+        TARGET: _doc(TARGET, "Root", "x"),
+    }
+    world.starts = [copy]
+    world.candidates = [{**_link(A, sample_id="00000000000000a1"), "owner_uri": copy}]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    assert world.starts_reads == [(MIRROR, source_id_tag(MIRRORED.source_id))]
+    assert [c["asserter"] for c in world.candidate_calls] == [MIRRORED_ASSERTER]
+    [shown] = answer.samples
+    assert (shown.owner.address, shown.from_.address) == (A, A)
+    assert shown.span is not None and shown.span.text == "OPS-7"
+    [row] = world.inserted
+    assert (row["namespace"], row["owner_namespace"], row["owner_uri"]) == (NS, MIRROR, copy)
+    assert world.noted == [(MIRROR, copy, 4)]
+    # In a namespace with no mirror the source holds no copy: nothing is drawn.
+    world.mirror, world.rows, world.starts_reads = "", {}, []
+    empty = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    assert empty.samples == [] and world.starts_reads == []
+
+
+async def test_the_arms_keep_the_hour_of_the_first_draw(world: World) -> None:
+    """A draw that moves the arms again keeps the time the first one stored them at, so
+    they expire an hour after it however often admins draw."""
+    owners = [f"https://tracker.example.com/OPS/{100 + i}" for i in range(12)]
+    world.docs = {u: _doc(u, "Ticket", "Blocked by OPS-7.") for u in owners}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    # Every owner unreadable: each draw moves the arm past the links it examined.
+    world.hidden = set(owners)
+    world.candidates = [_link(u, sample_id=f"{i:016x}") for i, u in enumerate(owners)]
+    world.starts = [owners[0]]
+    arms_key = (ORG, NS, ASSERTER)
+
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    first = link_audits._arms.get(arms_key)
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    again = link_audits._arms.get(arms_key)
+
+    assert first is not None and again is not None
+    assert again.at == {owners[0]: None} != first.at and again.started == first.started
+    expires = link_audits._arms._items[arms_key].expires
+    assert expires == pytest.approx(first.started + 3_600, abs=1e-3)
+
+
+async def test_a_failed_insert_leaves_the_arms_where_they_were(world: World) -> None:
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    world.fail_insert = True
+    with pytest.raises(RuntimeError):
+        await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    assert link_audits._arms.get((ORG, NS, ASSERTER)) is None
+
+    world.fail_insert = False
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    # The link the failed draw kept is drawn again, not skipped for the hour.
+    assert [s.sample_id for s in answer.samples] == ["00000000000000a1"]
+
+
 # --- labels -------------------------------------------------------------------------------
 
 
@@ -595,24 +719,57 @@ async def test_label_of_an_unreadable_sample_is_not_found(world: World) -> None:
     assert world.rows["00000000000000a1"]["label"] == "unlabelled"
 
 
+async def test_a_label_of_a_sample_whose_item_changed_is_refused(world: World) -> None:
+    """A label judges the text the labeller was shown: once the owner changed, the sample
+    is labelled only after a draw cuts it again."""
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    world.docs[A] = _doc(A, "Login fails", "Rewritten: still waits on OPS-7.", revision=5)
+    label = {"action": "label", "sample_id": "00000000000000a1", "label": "correct"}
+
+    with pytest.raises(PreconditionFailedError) as e:
+        await link_audits.handle_knowledge_links_audit(_input(**label))
+    assert (e.value.status_code, e.value.to_detail()["reason"]) == (409, "audit_sample_stale")
+    assert world.rows["00000000000000a1"]["label"] == "unlabelled"
+
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    labelled = await link_audits.handle_knowledge_links_audit(_input(**label))
+    assert labelled.correct == 1
+
+
 # --- the serving index --------------------------------------------------------------------
 
 
+PROFILES = {SRC.source_id: PROFILE, OTHER.source_id: DEFAULTS, MIRRORED.source_id: PROFILE}
+
+
 class IndexReads:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, labels: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        labels: list[dict[str, Any]],
+        *,
+        sources: Sequence[KnowledgeSource] = (SRC, OTHER),
+        mirror: str = "",
+    ) -> None:
         self.calls: list[str] = []
         self.fail = False
         reads = self
 
         async def active_sources_of(org: str) -> list[KnowledgeSource]:
             reads.calls.append("sources")
-            return [SRC, OTHER]
+            return list(sources)
+
+        async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+            reads.calls.append("mirrors")
+            return {ns: mirror for ns in namespaces} if mirror else {}
 
         async def read_org(
             org: str, sources: Sequence[KnowledgeSource]
         ) -> dict[str, StoredProfile]:
             reads.calls.append("profiles")
-            return {SRC.source_id: PROFILE, OTHER.source_id: DEFAULTS}
+            return {s.source_id: PROFILES[s.source_id] for s in sources}
 
         async def org_label_counts(org: str) -> list[dict[str, Any]]:
             reads.calls.append("labels")
@@ -621,6 +778,7 @@ class IndexReads:
             return labels
 
         monkeypatch.setattr(sources_store, "active_sources_of", active_sources_of)
+        monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
         monkeypatch.setattr(source_profile, "read_org", read_org)
         monkeypatch.setattr(store, "org_label_counts", org_label_counts)
 
@@ -665,6 +823,35 @@ async def test_serving_index_costs_three_statements(
     }
 
 
+async def test_a_mirrored_source_is_audited_under_its_mirror(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """A mirrored source's rows name no mirror: the index reads its namespace's live
+    mirror, in one more statement, and lists its versions under the mirror its links are
+    stored in; in a namespace with no mirror it holds no copy and lists nothing."""
+    passing = [_counts(NS, "tickets", "ticket_refs", 2, 73, 0)]
+    reads = IndexReads(monkeypatch, passing, sources=(MIRRORED, OTHER), mirror=MIRROR)
+
+    index = await link_audits.serving_index(ORG)
+
+    assert reads.calls == ["sources", "mirrors", "profiles", "labels"]
+    assert index is not None and (MIRROR, MIRRORED_ASSERTER) in index.strong
+    assert await link_audits.downgrade_for(ORG, [NS, MIRROR]) == StrongOnly(
+        frozenset({(MIRROR, MIRRORED_ASSERTER)})
+    )
+    link_audits._serving.clear()
+    IndexReads(monkeypatch, [], sources=(MIRRORED,), mirror=MIRROR)
+    [due] = await link_audits.due_versions(ORG, NS)
+    assert (due.audited.ref, due.audited.owner_namespace, due.state) == (
+        "tickets/ticket_refs@2",
+        MIRROR,
+        "too_few_labels",
+    )
+    link_audits._serving.clear()
+    IndexReads(monkeypatch, [], sources=(MIRRORED,))
+    assert await link_audits.due_versions(ORG, NS) == []
+
+
 async def test_callers_that_miss_the_index_at_once_share_one_read(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
@@ -680,13 +867,17 @@ async def test_serving_index_unreadable_fails_closed(
 ) -> None:
     reads = IndexReads(monkeypatch, [])
     reads.fail = True
+    degradations.begin()
     assert await link_audits.serving_index(ORG) is None
     assert await link_audits.downgrade_for(ORG, [NS]) is EVERY_EXTRACTOR
+    # The answer says why its extractor links are leads.
+    assert degradations.current() == ["knowledge: extractor_links_lead (serving_unread)"]
 
 
 async def test_downgrade_binds_the_strong_pairs_in_reach_up_to_the_bound(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
+    degradations.begin()
     IndexReads(monkeypatch, [_counts(NS, "tickets", "ticket_refs", 2, 73, 0)])
     assert await link_audits.downgrade_for(ORG, [NS]) == StrongOnly(frozenset({(NS, ASSERTER)}))
     # A fresh inline extractor serves leads: no pair of its namespace is bound.
@@ -697,7 +888,10 @@ async def test_downgrade_binds_the_strong_pairs_in_reach_up_to_the_bound(
         (NS, f"extractor:s{i}/x@1") for i in range(link_audits.DOWNGRADED_PAIRS_MAX + 1)
     )
     link_audits._serving.put(ORG, link_audits.ServingIndex((), many))
+    assert degradations.current() == []
     assert await link_audits.downgrade_for(ORG, [NS]) is EVERY_EXTRACTOR
+    # Past the bound every extractor link of the read is a lead, which its answer says.
+    assert degradations.current() == ["knowledge: extractor_links_lead (serving_over_bound)"]
     assert await link_audits.downgrade_for(ORG, ["ops"]) == StrongOnly(frozenset())
 
 
@@ -725,6 +919,20 @@ async def test_a_below_floor_default_is_due_and_counted(
     assert await link_audits.below_floor_count(stop_at=time.monotonic() + 60) == 1
     # A count the deadline cuts short is no count, not a part of one.
     assert await link_audits.below_floor_count(stop_at=time.monotonic()) is None
+
+
+async def test_a_version_no_label_can_promote_says_so(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """At a floor of 1.0 no number of correct labels passes a version: one with too few
+    labels is named so, not as below the floor."""
+    IndexReads(monkeypatch, [])
+    monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 1.0)
+    [due] = await link_audits.due_versions(ORG, NS)
+    assert (due.state, due.label) == (
+        "too_few_labels",
+        "tickets: ticket_refs v2: no number of correct labels promotes it at this floor",
+    )
 
 
 async def test_source_list_fills_each_extractor_audit(

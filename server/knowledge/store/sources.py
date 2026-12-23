@@ -176,6 +176,12 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
+# What the extractors' serving index lists a source by (`active_sources_of`): its address,
+# kind and access, whether it is a worker's, and when it was registered. No secret,
+# config, item or option is read.
+_INDEX_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, created_at"
+)
 
 
 async def crawl_approval_page(
@@ -634,12 +640,13 @@ async def active_sources_in(
 
 
 async def active_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
-    """Every active source of the org, by namespace and name: one statement over the
-    table key's `org` prefix."""
+    """Every active source of the org, by namespace and name, with only what the
+    extractors' serving index lists them by (`_INDEX_COLUMNS`): their secrets, config,
+    items and options are left empty. One statement over the table key's `org` prefix."""
     if pg.enabled():
-        return [_source(r) for r in await pg_sources.rows("org = $1 AND active", org)]
+        return [_source(r) for r in await pg_sources.index_rows(org)]
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+        f"SELECT {_INDEX_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
         "ORDER BY namespace, name",
         params={"org": org},
     )

@@ -159,15 +159,15 @@ class StrongOnly:
     pairs: frozenset[tuple[str, str]]
 
 
-# None: every row is served at its stored authority.
-Downgraded = StrongOnly | Literal[_Every.EVERY_EXTRACTOR] | None
+Downgraded = StrongOnly | Literal[_Every.EVERY_EXTRACTOR]
 
 
 @dataclass(frozen=True)
 class LinkScope:
     """What one reader's links read may read: the ordinary namespaces it reads, sorted
     (the fan-out past its cap left out and counted in `skipped`), the mirrored sources it
-    is admitted to and their mirrors, and its label scope."""
+    is admitted to and their mirrors, its label scope, and the extractor versions whose
+    rows it serves as leads."""
 
     org: str
     namespaces: tuple[str, ...]
@@ -175,15 +175,21 @@ class LinkScope:
     plan: ReadPlan
     mirrors: tuple[str, ...]
     labels: LabelScope
-    downgraded: Downgraded = None
+    downgraded: Downgraded
 
     def owner_namespaces(self) -> list[str]:
         """The namespaces a link row may be asserted in for this reader to read it."""
-        return sorted({*self.namespaces, *self.mirrors, *self.labels.shadows})
+        return _owner_namespaces(self.namespaces, self.mirrors, self.labels)
 
     def mirror_sources(self, mirror: str) -> list[str]:
         """The ids of the admitted sources whose copies `mirror` holds."""
         return sorted(sid for m, sid in self.plan.sources if m == mirror)
+
+
+def _owner_namespaces(
+    namespaces: Iterable[str], mirrors: Iterable[str], labels: LabelScope
+) -> list[str]:
+    return sorted({*namespaces, *mirrors, *labels.shadows})
 
 
 async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> LinkScope:
@@ -206,8 +212,8 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
     plan = await source_access.prepare(org, read)
     labels = await label_scope.scope(org, read)
     mirrors = tuple(sorted({mirror for mirror, _ in plan.sources}))
-    scope = LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels)
-    return replace(scope, downgraded=await link_audits.downgrade_for(org, scope.owner_namespaces()))
+    downgraded = await link_audits.downgrade_for(org, _owner_namespaces(read, mirrors, labels))
+    return LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels, downgraded)
 
 
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"
@@ -217,18 +223,16 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
     """The one authority rule of every link read: with `strong` only rows stored strong
     and not downgraded, with `all` every row, a downgraded one served as a lead. A row is
     downgraded when its asserter is an extractor version the scope does not let serve
-    strong links. One of three fixed texts, every value bound."""
+    strong links. One of two fixed texts, every value bound."""
     params: dict[str, Any] = {}
-    if scope.downgraded is EVERY_EXTRACTOR:
-        down = _EXTRACTOR
-    elif isinstance(scope.downgraded, StrongOnly):
+    if isinstance(scope.downgraded, StrongOnly):
         down = (
             f"({_EXTRACTOR} AND NOT ((namespace, asserter) IN "
             "{strong:Array(Tuple(String, String))}))"
         )
         params["strong"] = sorted(scope.downgraded.pairs)
     else:
-        down = "0"
+        down = _EXTRACTOR
     served = f"if({down}, 'lead', toString(authority))"
     where = "" if authority == "all" else f"authority = 'strong' AND NOT ({down})"
     return AuthorityTerms(where, served, params)

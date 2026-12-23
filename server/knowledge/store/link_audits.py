@@ -242,11 +242,14 @@ async def samples(
 ) -> list[dict[str, Any]]:
     """Every sample of one extractor version, labelled or not, by sample id: those its
     admins labelled, and those drawn and not labelled yet, which a call answers again
-    before it draws more."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SAMPLE_COLUMNS} FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} ORDER BY sample_id",
-        params=_version_params(org, namespace, source, extractor, version),
-    )
+    before it draws more. Read on every replica's writes, as are `sample` and
+    `label_counts`, so a call sees the samples and labels an earlier one wrote."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_SAMPLE_COLUMNS} FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} "
+            "ORDER BY sample_id",
+            params=_version_params(org, namespace, source, extractor, version),
+        )
     return [dict(r) for r in rows]
 
 
@@ -261,11 +264,12 @@ async def sample(
     ch: _CHClient | None = None,
 ) -> dict[str, Any] | None:
     """One sample of one extractor version, by its key; None when it is not stored."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SAMPLE_COLUMNS} FROM {AUDIT_TABLE} FINAL "
-        f"WHERE {_VERSION} AND sample_id = {{id:String}} LIMIT 1",
-        params={**_version_params(org, namespace, source, extractor, version), "id": sample_id},
-    )
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_SAMPLE_COLUMNS} FROM {AUDIT_TABLE} FINAL "
+            f"WHERE {_VERSION} AND sample_id = {{id:String}} LIMIT 1",
+            params={**_version_params(org, namespace, source, extractor, version), "id": sample_id},
+        )
     return dict(rows[0]) if rows else None
 
 
@@ -301,11 +305,13 @@ async def label_counts(
     ch: _CHClient | None = None,
 ) -> tuple[int, int, int]:
     """One extractor version's (correct, incorrect, unlabelled) samples."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT countIf(label = 'correct') AS correct, countIf(label = 'incorrect') AS incorrect, "
-        f"countIf(label = 'unlabelled') AS unlabelled FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
-        params=_version_params(org, namespace, source, extractor, version),
-    )
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT countIf(label = 'correct') AS correct, "
+            "countIf(label = 'incorrect') AS incorrect, countIf(label = 'unlabelled') AS "
+            f"unlabelled FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
+            params=_version_params(org, namespace, source, extractor, version),
+        )
     r = rows[0] if rows else {}
     return int(r.get("correct", 0)), int(r.get("incorrect", 0)), int(r.get("unlabelled", 0))
 

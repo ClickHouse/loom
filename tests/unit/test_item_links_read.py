@@ -229,10 +229,13 @@ def test_authority_terms_one_rule() -> None:
         t = authority_terms(scope, authority)  # type: ignore[arg-type]
         return t.where, t.served, dict(t.params)
 
-    assert terms(None, "all") == ("", "if(0, 'lead', toString(authority))", {})
-    assert terms(None, "strong")[0] == "authority = 'strong' AND NOT (0)"
     every = terms(EVERY_EXTRACTOR, "strong")
     assert every[0] == "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))"
+    assert terms(EVERY_EXTRACTOR, "all") == (
+        "",
+        "if(startsWith(asserter, 'extractor:'), 'lead', toString(authority))",
+        {},
+    )
     only = terms(StrongOnly(frozenset({("pub", "extractor:s/r@2")})), "all")
     assert only[0] == ""
     assert "{strong:Array(Tuple(String, String))}" in only[1]
@@ -1334,7 +1337,7 @@ def test_an_answer_without_links_carries_none_of_their_fields() -> None:
 async def test_end_rows_one_arm_per_key() -> None:
     ch = RecordingCH(strict=False)
     terms = authority_terms(
-        LinkScope(ORG, ("pub",), 0, None, (), None),  # type: ignore[arg-type]
+        LinkScope(ORG, ("pub",), 0, None, (), None, EVERY_EXTRACTOR),  # type: ignore[arg-type]
         "strong",
     )
     keys = list(range(1, 301))
@@ -1359,7 +1362,7 @@ async def test_end_rows_one_arm_per_key() -> None:
     assert "other_key > {p2_2:UInt64}" in link_arm and "{p2_3" not in link_arm
     assert first.params["p1_1"] == "in" and first.params["p2_1"] == "out"
     assert "(relation, toString(direction)) IN {pairs:Array(Tuple(String, String))}" in arms[0]
-    assert "authority = 'strong' AND NOT (0)" in arms[0]
+    assert "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))" in arms[0]
     assert first.params["per_end"] == 11 and first.params["pairs"] == [("fixes", "out")]
 
 
