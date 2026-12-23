@@ -13,6 +13,7 @@ BATCH = {
     "conversation.import",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
+    "knowledge.source.worker.put_batch",
     "memory.bulk_set",
     "memory.import",
     "memory.import_curated",
