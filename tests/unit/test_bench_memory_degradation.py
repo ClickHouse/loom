@@ -77,6 +77,16 @@ def test_no_prompt_repeats_the_phrase_its_fact_opens_with() -> None:
     assert [fact["id"] for fact in FACTS if repeats(fact)] == []
 
 
+def _coverage(**states: str) -> dict[str, Any]:
+    """A pack's coverage, each section searched whole unless `states` says otherwise."""
+    legs = {"memories": "searched", "procedures": "searched"} | states
+    return {
+        "complete": set(legs.values()) == {"searched"},
+        "legs": [{"leg": leg, "state": state} for leg, state in legs.items()],
+        "summary": f"Not searched: {', '.join(states)}.",
+    }
+
+
 class _Server:
     """The ops a run sends, over rows in memory. Every search and pack finds every row, and
     `answer` is added to each."""
@@ -85,7 +95,7 @@ class _Server:
         self, store: Callable[[noise.Row], dict[str, Any]] = _stored, **answer: Any
     ) -> None:
         self.store = store
-        self.answer = {"coverage": {"complete": True}} | answer
+        self.answer = {"coverage": _coverage()} | answer
         self.rows: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.prompts: dict[str, list[str]] = defaultdict(list)
 
@@ -170,11 +180,20 @@ def test_a_tier_with_refused_rows_is_not_scored() -> None:
 
 
 @pytest.mark.usefixtures("without_node")
-def test_a_pack_without_a_section_is_not_scored_and_a_fallback_is_counted() -> None:
-    late = {"complete": False, "summary": "Not searched: memories (cut off: ran out of time)."}
-    with pytest.raises(noise.NotValidError, match=r"clean-0: 12 packs are not complete: Not s"):
-        noise.measure(_Server(coverage=late), "o", small=True, plain=False)
+@pytest.mark.parametrize("state", ["cut_off", "unavailable"])
+def test_a_pack_without_its_memories_is_not_scored(state: str) -> None:
+    lost = _Server(coverage=_coverage(memories=state))
+    with pytest.raises(noise.NotValidError, match=r"clean-0: 12 packs .* Not searched: memories"):
+        noise.measure(lost, "o", small=True, plain=False)
 
+    # The hook asks for procedures too, and no row of the set is one.
+    whole = noise.measure(_Server(), "o", small=True, plain=False)
+    other = _Server(coverage=_coverage(procedures=state))
+    assert noise.measure(other, "o", small=True, plain=False) == whole
+
+
+@pytest.mark.usefixtures("without_node")
+def test_a_fallback_is_counted() -> None:
     words_only = _Server(degraded=["embedder: lexical_only (ReadTimeout)"])
     scores, _ = noise.measure(words_only, "o", small=True, plain=False)
     assert {s.degraded for s in scores.values()} == {12}

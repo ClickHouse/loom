@@ -129,6 +129,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
             "server.knowledge.store.archive_imports:import_copies",
+            "server.knowledge.store.chunks:_of_live_chunks",
             "server.knowledge.store.chunks:_record_supersessions",
             "server.knowledge.store.chunks:_vectors_sql",
             "server.knowledge.store.chunks:copy_revision",
@@ -142,7 +143,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:embedding_models",
             "server.knowledge.store.chunks:first_written_s",
             "server.knowledge.store.chunks:live_inputs",
-            "server.knowledge.store.chunks:live_versions_by_uri",
             "server.knowledge.store.chunks:revision_chunks",
             "server.knowledge.store.conversation_batches:_batch_where",
             "server.knowledge.store.conversation_batches:_left_titled_or_pending_sql",
@@ -446,6 +446,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:reconcile_page",
             "server.knowledge.store.documents:reconcile_rows",
             "server.knowledge.store.documents:written_since",
+            "server.knowledge.store.item_derive:next_namespace",
+            "server.knowledge.store.item_derive:page_all_keys",
             "server.knowledge.store.mirrors:any_live",
             "server.knowledge.store.retired_purge:delete_chunks",
             "server.knowledge.store.retired_purge:delete_copies",
@@ -574,6 +576,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.discussion_turns:source_document_count",
             "server.knowledge.store.discussion_turns:source_max_version",
             "server.knowledge.store.discussion_turns:unlinked_keys",
+            "server.knowledge.store.item_derive:behind_uris",
+            "server.knowledge.store.item_derive:keys_at",
+            "server.knowledge.store.item_derive:live_count",
+            "server.knowledge.store.item_derive:page_keys",
             "server.knowledge.store.rolling:stale_addresses",
             "server.knowledge.store.source_governance:counts",
             "server.knowledge.store.source_governance:plan_items",
@@ -824,8 +830,13 @@ PLAIN_SCOPE: dict[str, str] = {
         "out still guards its key, and the holder is returned marked `hidden`"
     ),
     "server.memory.store.private_notes:heads": (
-        "a private save and a move decide on the row that holds the key, whatever its labels; "
-        "it returns no value"
+        "a private save and a move decide on the row that holds the key, whatever its labels, "
+        "and a get of a note reads the row it names under the request's scope; it returns no "
+        "value"
+    ),
+    "server.memory.store.private_notes:tagged": (
+        "whether a person holds a note about a team, which only says whether the reads of "
+        "their notes are sent; it returns no row"
     ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,

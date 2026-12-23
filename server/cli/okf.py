@@ -129,7 +129,7 @@ _LIVE_FIELDS = [
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
-_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities", "source_resource_id"]
 # What memory.bulk_get is asked of a concept no listing returned, to find the row the target
 # rejected: the status that tells a rejected row, the hash `_holds_text` compares, and the
 # trace and time `_moved_on` reads. A rejected copy is compared by the hash alone.
@@ -1422,9 +1422,6 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
-    if payload.get("source_resource_id"):
-        # No read the import makes returns the row's source_resource_id to compare.
-        return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
     tags = _without_owned_and_marks(sent, home)
@@ -1447,6 +1444,8 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         and (
             "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
         )
+        # memory.set stores the source as sent, and none for a concept that names none.
+        and (row.get("source_resource_id") or "") == (payload.get("source_resource_id") or "")
     )
 
 

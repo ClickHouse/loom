@@ -2588,21 +2588,10 @@ async def _erase_released(
                 left.add(uri)
                 continue
             if m.turn_ids or m.participants or retitle_at is not None:
-                keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
-                r = await speaker_documents.rewrite_document(
-                    org,
-                    namespace,
-                    d,
-                    m,
-                    retitle_at,
-                    erasure_id=erasure_id,
-                    actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+                keys = await _release_rewrite(
+                    org, namespace, uri, se, d, m, retitle_at, erasure_id=erasure_id, mirror=mirror
                 )
-                if r.conflict:
-                    r, keys = await _release_again(
-                        org, namespace, uri, se, erasure_id, mirror=mirror
-                    )
-                if r.conflict or r.leaked:
+                if keys is None:
                     left.add(uri)
                     continue
                 # The turns the written head left out: one back after it is residue.
@@ -2722,6 +2711,39 @@ async def _release_headless(
     )
     residue = await speaker_documents.erased_residue(org, namespace, uris)
     return set(uris) if res.left or any(residue.values()) else set()
+
+
+async def _release_rewrite(
+    org: str,
+    namespace: str,
+    uri: str,
+    se: SuppressionEntry,
+    d: LoadedDoc,
+    m: DocMatch,
+    retitle_at: datetime | None,
+    *,
+    erasure_id: str,
+    mirror: bool,
+) -> frozenset[str] | None:
+    """The release's rewrite of the live head `d` as `_release_plan` judged it (`m`,
+    `retitle_at`), and once more over the head written since its load on a conflict
+    (`_release_again`): the keys of the turns the written head left out, or None when it
+    conflicted twice or leaked."""
+    keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
+    r = await speaker_documents.rewrite_document(
+        org,
+        namespace,
+        d,
+        m,
+        retitle_at,
+        erasure_id=erasure_id,
+        actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+    )
+    if r.conflict:
+        r, keys = await _release_again(org, namespace, uri, se, erasure_id, mirror=mirror)
+    if r.conflict or r.leaked:
+        return None
+    return keys
 
 
 async def _release_again(

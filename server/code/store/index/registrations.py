@@ -1,8 +1,9 @@
 """Registration facts (loom.code_registrations): each file's live rows, which the per-file
-key-diff compares a parse with and `tombstone_file` retires with a deleted file, the files
-whose facts are still to read, and the paths whose rows outlived their file.
+key-diff compares a parse with and `tombstone_file` retires with a deleted file, the rows
+that name a function and those at a key (`server/code/app/registrations.py`), the files whose
+facts are still to read, and the paths whose rows outlived their file.
 
-A read by path runs with exact mode off (`EXACT_OFF`): `path` is a sort-key column."""
+A read by path or by key runs with exact mode off (`EXACT_OFF`): both are sort-key columns."""
 
 from __future__ import annotations
 
@@ -15,6 +16,13 @@ from server.code.store.index.rows import CODE_REGISTRATIONS_COLS
 from server.code.store.index.sql import EXACT_OFF, _batched
 
 _COLUMNS = ", ".join(CODE_REGISTRATIONS_COLS)
+_FACT_COLUMNS = "key, role, path, line, container, receiver, symbol"
+# not a setting: the rows one read by function returns, ten times those an answer lists
+ROWS_PER_NAME = 201
+# not a setting: rows of one key and role a read returns; a key with fewer is whole, and an
+# event with as many counts as too common to link
+ROWS_PER_KEY = 200
+_ROWS_AT_KEYS = 5_000  # not a setting: a bound on one read
 
 
 class RegistrationsMixin(CodeRepoBase):
@@ -47,6 +55,42 @@ class RegistrationsMixin(CodeRepoBase):
             for r in rows:
                 out.setdefault(str(r["path"]), []).append(r)
         return out
+
+    async def registrations_of(
+        self, org: str, ns: str, symbols: list[str], roles: Collection[str], first: list[str]
+    ) -> list[dict[str, Any]]:
+        """The live rows of `roles` that name one of `symbols`, at most `ROWS_PER_NAME`: by
+        path and line, those of the paths `first` before the others. Found by the bloom index
+        on `symbol`, which is no sort-key column, so exact mode stays on."""
+        return await self._ch.query_all(
+            f"""
+            SELECT {_FACT_COLUMNS}
+            FROM loom.code_registrations FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND symbol IN {{symbols:Array(String)}} AND role IN {{roles:Array(String)}}
+              AND tombstoned_at IS NULL
+            ORDER BY path IN {{first:Array(String)}} DESC, path, line, key, role, ordinal
+            LIMIT {ROWS_PER_NAME}
+            """,
+            {"org": org, "ns": ns, "symbols": symbols, "roles": sorted(roles), "first": first},
+        )
+
+    async def registrations_at(self, org: str, ns: str, keys: list[str]) -> list[dict[str, Any]]:
+        """The live rows at `keys`, by key and role, at most `ROWS_PER_KEY` of each: one key
+        range per key."""
+        return await self._ch.query_all(
+            f"""
+            SELECT {_FACT_COLUMNS}
+            FROM loom.code_registrations FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
+            ORDER BY key, role, path, line, ordinal
+            LIMIT {ROWS_PER_KEY} BY key, role
+            LIMIT {_ROWS_AT_KEYS}
+            {EXACT_OFF}
+            """,
+            {"org": org, "ns": ns, "keys": keys},
+        )
 
     async def files_without_registrations(
         self,

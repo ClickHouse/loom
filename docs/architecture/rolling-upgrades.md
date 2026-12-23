@@ -9453,21 +9453,23 @@ in ClickHouse as before.
      (`decision_schema_across`).
 
 450. **The Review queue's badge and tab counts read `count_only` `namespace.worklist` calls**
-     (no migration): N's dashboard counts the rail's badge and each Review queue tab but
-     Suggestions from `count_only` `namespace.worklist` calls, each naming at most 20 kinds,
-     the bound on `kinds` that N-1 holds too, where N-1's read a count per tab. N takes a
-     new input, `fresh`, which reads the count with sequential consistency; the dashboard
+     (no migration): N's dashboard counts the rail's badge and each Review queue tab from
+     `count_only` `namespace.worklist` calls, each naming at most 20 kinds, the bound on
+     `kinds` that N-1 holds too, where N-1's read a count per tab. N takes a new input,
+     `fresh`, which reads the count with sequential consistency; the dashboard
      sends it on the first count it reads after a decision taken in the Review queue, a
-     draft review or a skill's page. Those calls leave the suggestions out: the page counts
-     them in another `count_only` `namespace.worklist` read, of the `link_suggestion` kind
-     alone, each time a worklist answer arrives, sending `fresh` on the first count after a
-     decision. While both builds serve:
+     draft review or a skill's page. Those calls leave out the kinds and links Loom
+     suggested: the page counts them in another `count_only` `namespace.worklist` read, of
+     the `link_suggestion` kind alone, each time a worklist answer arrives, sending `fresh`
+     on the first count after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
      - N-1 does not know the `link_suggestion` kind (rule 531) and names it in
-       `unknown_kinds`, which N's page reads as 0: the Suggestions tab shows only when its
-       address names it. Where N-1 does not serve `memory.suggestions` either (rule 358),
-       the tab then says the server does not serve suggestions.
+       `unknown_kinds`, which N's page reads as 0. It does not know the `change_request`
+       kind, which the Suggestions tab counts too (rule 737), so the tab shows with no
+       count, and holds no changes agents ask for. Where N-1 does not serve
+       `memory.suggestions` either (rule 358), the tab then says the server does not serve
+       suggestions.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
      - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
        Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
@@ -16614,26 +16616,34 @@ in ClickHouse as before.
      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the views,
      `tests/unit/test_analysis_event_views.py` checks the columns on N's views,
      `tests/unit/test_ledger_served_items.py` checks the count of a cut reply, of its
-     pages, of an MCP `code.search`'s places, of an HTTP `knowledge.search`'s live hits
-     and of an HTTP `memory.search`'s taken-up hits, and the mixed-version gate checks
-     that the stored entities are at N's version while both builds answer
-     `insights.query`.
+     pages, of an MCP `code.search`'s places, of an assistant connection's
+     `namespace.worklist` rows, of an MCP `search.query`'s section hits
+     (`test_an_mcp_search_query_counts_the_hits_its_reply_carries`), of an HTTP
+     `knowledge.search`'s live hits and of an HTTP `memory.search`'s taken-up hits, and
+     the mixed-version gate checks that the stored entities are at N's version while both
+     builds answer `insights.query`.
 
 718. **Registration facts** (`loom.code_registrations`, `369_code_registrations.sql`): N-1
      neither reads nor writes the table (rule 1). A file N-1 indexes keeps the facts of
      its earlier content, and one it deletes or renames keeps them at a path that is gone.
-     The `file` row of a path names the blob its facts were read from, so a reader takes a
-     path's rows only when that blob is the one in `code_files`. N's ingest pass looks
-     once in 24 hours for files whose `file` row names another blob and reads them again,
-     and tombstones the rows of paths without a live `code_files` row that are older than
-     an hour. So a rollback needs no step, and after the next upgrade the rows are right
-     within a day. `facts_version` states the rules a file was read under, 0 when its
-     facts could not be read: a build takes its own version or a higher one as read, and
-     reads a lower one again. When N and N-1 both write the table and N raised the
-     version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's version, and
-     N's next look reads it again. An erasure or a repository retire that N-1 runs purges
-     the table too: `code_index.purge` reads the code tables from `system.columns` at run
-     time. `tests/unit/test_registrations_ingest.py` checks the version rule,
+     An answer lists the rows as they are, so for such a file it can name a registration
+     that moved or is gone. The `file` row of a path names the blob its facts were read
+     from. N's ingest pass looks once in 24 hours for files whose `file` row names another
+     blob and reads them again, and tombstones the rows of paths without a live
+     `code_files` row that are older than an hour. So a rollback needs no step, and after
+     the next upgrade the rows are right within a day. `facts_version` states the rules a
+     file was read under, 0 when its facts could not be read: a build takes its own version
+     or a higher one as read, and reads a lower one again. When N and N-1 both write the
+     table and N raised the version, N-1 leaves N's rows alone, a file N-1 indexes gets
+     N-1's version, and N's next look reads it again. Below version 3 a C or C++ row names
+     its file's own function without the path. Until the fill step reads the file again, an
+     answer leaves out such a registration of a function in a namespace or a class. That
+     of any other function reads as a bare name, which can be a function of another file:
+     `static` functions of several files with one name and the same parameters are one row
+     of the index, which then gets the registrations of all of them as certain. An erasure
+     or a repository retire that N-1 runs purges the table too: `code_index.purge` reads
+     the code tables from `system.columns` at run time.
+     `tests/unit/test_registrations_ingest.py` checks the version rule,
      `tests/unit/test_code_tombstone_file.py` the delete step and
      `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
      gate does not check this rule.
@@ -16651,9 +16661,9 @@ in ClickHouse as before.
      another digest or none, which covers every record written before the upgrade and
      every one N-1 writes in the mixed window. So, once N serves, the turns that compare
      a source's stored copies derive each of them once again from its stored text, at
-     most 2,000 a turn, as a profile change does; a copy of a source whose turns compare
-     no stored copies takes its profile at its next write. N-1 compares no digest, so it
-     never marks N's records behind. N-1 names `profile` and `dry_run` in
+     most 2,000 a turn, as a profile change does, and the re-derivation's first lap
+     derives the copies of a source whose turns compare none (rule 738). N-1 compares no
+     digest, so it never marks N's records behind. N-1 names `profile` and `dry_run` in
      `ignored_args`: its transport refuses a dry run (422 `UNKNOWN_ARGUMENT`), its update
      handler reads an apply as an update that names no change and refuses it, and its
      add stores the source without the profile, which
@@ -17167,6 +17177,41 @@ in ClickHouse as before.
      `tests/unit/test_restore_reconcile.py` and
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
      gate does not check this rule.
+
+737. **An agent asks a person to change a memory it was refused on** (migration
+     `375_memory_change_requests.sql`; `server.memory.domain.change_requests`): N-1's
+     erasure has no step for `loom.memory_change_requests`. So until every live process
+     runs the migration (`CHANGE_REQUESTS_MIGRATION`), a refusal of N carries no `next`,
+     and `memory.suggest_change` and `memory.change_request_decide` answer 503
+     `rollout_incomplete`; `memory.change_requests` lists nothing. A `next` is therefore
+     never sent to a build that does not know the operation. N-1 answers the three
+     operations as unknown, 404, and names the `change_request` worklist kind in
+     `unknown_kinds`, which a client reads as nothing counted. After a rollback N-1 lists
+     and erases no stored request (rule 14), so run again on N an erasure N-1 completed.
+     `tests/unit/test_change_requests.py` checks N's gate and
+     `tests/unit/test_schema_baseline.py` the constant against the migration's file name;
+     the mixed-version gate does not check this rule.
+
+738. **A profile change re-derives a source's stored items** (no migration; state and
+     control rows in `loom.code_index_state`; wire change): N's `knowledge_item_derive`
+     worker writes nothing until the link writers' gate reads open (rule 602), and it
+     derives through the sync's `catch_up` under the source's turn lease, which N-1's sync
+     turns hold too, so the two never write one source at once. N-1 reads neither row. A
+     derivation record N-1 writes holds the digests of the classes N-1 applies; N's laps
+     compare only the classes N applies, so N derives such an item again, and N-1
+     compares no class it does not apply, so it never marks N's records behind. A
+     build takes no page of a lap whose target holds a class it does not apply, so N,
+     once a later release adds a class, neither walks that
+     release's lap past the items behind on the class alone nor ends it: the build that
+     started the lap walks and ends it, and after a rollback the lap waits for that
+     build or for an apply, which starts a lap of the build that reads it first. A
+     `knowledge.source.update` that sends `derivation` changes nothing on N-1: it is
+     refused as an unknown argument or as an update that names no change, and
+     `loom knowledge source update --derivation` exits 1 when the answer names
+     `derivation` in `ignored_args`. N-1's `knowledge.source.list` answers no
+     `derivation`, which the dashboard reads as no lap. A rollback leaves the rows, which
+     the earlier build skips, and a lap under way resumes at its cursor once N serves
+     again ([links](links.md#re-deriving-after-a-profile-change)).
 
 ## What checks them
 

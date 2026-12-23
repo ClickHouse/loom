@@ -15,7 +15,8 @@ listed keys were served to are read next, from the read receipts, where the depl
 records them; that read failing leaves the run numbers unread and the list whole. A kind
 that is not a memory row is read by its lister, after the statements and one lister
 after another; a lister that fails makes its own kind unavailable and the others answer.
-A kind above the caller's role is not read at all. Nothing is written.
+A kind above the caller's role is not read at all. Nothing is written, except that listing
+change requests closes the ones their memories settled, after the response.
 
 A count-only call, as a badge makes, answers for the kinds it names alone and lists none:
 it reads the citing rule and the ranking statement only when it counts their kinds, each
@@ -67,7 +68,13 @@ from server.knowledge.app.worklist import (
 from server.memory.api.models_decision import DecisionReviewQueueInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_stewardship import StewardshipItem
-from server.memory.app import capture_review, definition_disputes, link_suggestions, stewardship
+from server.memory.app import (
+    capture_review,
+    change_requests,
+    definition_disputes,
+    link_suggestions,
+    stewardship,
+)
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.provenance import acting_actor
@@ -80,6 +87,7 @@ from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
     DISCUSSION_DECISION,
@@ -354,6 +362,7 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
     CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
@@ -378,8 +387,9 @@ LISTERS: dict[str, Lister] = {
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out:
 # `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
-# shows an admin more seeders than a caller below, and `LINK_SUGGESTION` shows a held
-# row's suggestions only to who sees the held row.
+# shows an admin more seeders than a caller below, `LINK_SUGGESTION` shows a held row's
+# suggestions only to who sees the held row, and `CHANGE_REQUEST` counts the memories the
+# caller may read.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,
