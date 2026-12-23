@@ -90,15 +90,20 @@ async def find_decisions(
     person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
     needles: Needles,
     include_naming: bool,
+    edges: Sequence[LineageEdge] | None = None,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
     runs of words in it) that quote the person, and with `include_naming` those that name
     them without quoting. `person_turn_ids`: (address, revision) -> the person's turns in
-    the map of that revision. One edge read, one row read, then per namespace of the
-    decisions one record read and one author read."""
+    the map of that revision. `edges`: what `served_edges` answered for documents that
+    include those of `runs`, when the caller read them already. One edge read unless given,
+    one row read, then per namespace of the decisions one record read and one author
+    read."""
+    if edges is None:
+        edges = await served_edges(org, doc_namespace, list(runs))
     by_key: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
-    for e in await store.edges_of_documents(org, doc_namespace, sorted(runs)):
-        if e.state in _SERVED_EDGES:
+    for e in edges:
+        if e.source_uri in runs:
             by_key[e.key].append(e)
     if not by_key:
         return []
@@ -181,15 +186,20 @@ async def citing_counts(
     return dict(counts)
 
 
-async def cited_revisions(org: str, doc_namespace: str, uris: Sequence[str]) -> dict[str, set[int]]:
-    """address -> the revisions of it the served edges citing `uris` of `doc_namespace`
-    name, a revision not known (0) left out: the maps a speaker erasure judges the
-    decisions mined from a version below a head by. One edge read."""
+async def served_edges(org: str, doc_namespace: str, uris: Sequence[str]) -> list[LineageEdge]:
+    """The served edges citing `uris` of `doc_namespace`. One edge read."""
     if not uris:
-        return {}
+        return []
+    edges = await store.edges_of_documents(org, doc_namespace, sorted(set(uris)))
+    return [e for e in edges if e.state in _SERVED_EDGES]
+
+
+def cited_revisions(edges: Sequence[LineageEdge]) -> dict[str, set[int]]:
+    """address -> the revisions of it `edges` name, a revision not known (0) left out: the
+    maps a speaker erasure judges the decisions mined from a version below a head by."""
     out: dict[str, set[int]] = defaultdict(set)
-    for e in await store.edges_of_documents(org, doc_namespace, sorted(set(uris))):
-        if e.state in _SERVED_EDGES and e.doc_revision > 0:
+    for e in edges:
+        if e.doc_revision > 0:
             out[e.source_uri].add(e.doc_revision)
     return dict(out)
 
@@ -221,6 +231,7 @@ __all__ = [
     "cited_revisions",
     "citing_counts",
     "find_decisions",
+    "served_edges",
 ]
 
 

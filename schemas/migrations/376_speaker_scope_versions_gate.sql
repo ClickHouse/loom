@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person erasure reads the versions below the heads of the scope's namespaces and judges a
+-- decision by the person's turns in the map of the revision its edge cites, not by the
+-- head alone. Every confirmation waits until every live replica runs this version
+-- (`SCOPE_VERSIONS_MIGRATION` in server/erasure/domain/scopes.py), and every stored scope
+-- holds `scope_versions`, which an older build's parser refuses: such a build would leave
+-- a decision quoting the person in a version below a head, and once its versions were
+-- purged no later erasure would find it.

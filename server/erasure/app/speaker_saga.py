@@ -63,8 +63,7 @@ from server.erasure.domain.person_hash import (
 )
 from server.erasure.domain.scope_sentences import requester_view
 from server.erasure.domain.scopes import (
-    MIRROR_VERSIONS_MIGRATION,
-    PERSON_SOURCES_MIGRATION,
+    SCOPE_VERSIONS_MIGRATION,
     DecisionReach,
     SpeakerScope,
     hash_speaker_scope,
@@ -114,7 +113,7 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
 from server.memory.app import speaker_decisions
-from server.memory.domain.lineage import MemoryKey, pr_citation
+from server.memory.domain.lineage import LineageEdge, MemoryKey, pr_citation
 from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import KEEP_OUT_MAX_SETTING, settings
@@ -501,12 +500,12 @@ async def prepare(
     live mirror of a scope namespace (else `preview_mismatch`), and no passage of the
     person the preview showed in a selected document may have changed (`_narrowed`). Each
     namespace's record is read once, and its selected documents loaded, before those
-    checks answer in that order. Last, a request naming an upstream id or a mirror, or
-    accepting a passage its source removed since the preview, waits for every replica to
-    run PERSON_SOURCES_MIGRATION: a build before it reads neither key in a stored scope,
-    and neither refuses such a passage nor purges its copies. One that includes a mirror
-    waits for MIRROR_VERSIONS_MIGRATION, which implies it: a build before it reads the
-    mirror by its heads alone, and parses no scope stored with `mirror_versions`.
+    checks answer in that order. Last, every request waits for every replica to run
+    SCOPE_VERSIONS_MIGRATION: a build before it judges a decision against the head alone,
+    not the version below it the decision was mined from, and parses no scope stored with
+    `scope_versions`. It implies MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION,
+    whose builds read a mirror by every version, the upstream ids and the mirror lines,
+    and accept a passage its source removed since the preview.
     `report`: the (namespace, report id) of the removal request the erasure answers, kept
     in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
@@ -528,7 +527,6 @@ async def prepare(
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
     stale: list[dict[str, str]] = []
-    removed = False
     for ns in scope.namespaces:
         record = await speaker_items.read_preview(org, scope.preview_id, ns)
         if record is None:
@@ -538,11 +536,8 @@ async def prepare(
             {uri: names for uri, (names, _turns) in choices.items()},
             {uri: turns for uri, (names, turns) in choices.items() if names},
         )
-        narrowed[ns], changed, gone = await _narrowed(
-            org, scope.preview_id, ns, person, record, choices
-        )
+        narrowed[ns], changed = await _narrowed(org, scope.preview_id, ns, person, record, choices)
         stale += [{"namespace": ns, "source_uri": u} for u in changed]
-        removed = removed or bool(gone)
     if not parts:
         raise _stale_without_record(_RECORD_GONE, scope)
     if len(parts) < len(scope.namespaces) or sm.preview_sha256(parts) != input.preview_sha256:
@@ -559,10 +554,7 @@ async def prepare(
             reason="preview_stale",
             documents=stale,
         )
-    if scope.included_mirrors:
-        await machines.require_fleet(get_client(), MIRROR_VERSIONS_MIGRATION)
-    elif scope.needs_person_sources or removed:
-        await machines.require_fleet(get_client(), PERSON_SOURCES_MIGRATION)
+    await machines.require_fleet(get_client(), SCOPE_VERSIONS_MIGRATION)
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
@@ -638,19 +630,17 @@ async def _narrowed(
     person: HashedPerson,
     record: Mapping[str, Mapping[str, Any]],
     choices: Mapping[str, tuple[list[str], list[str]]],
-) -> tuple[dict[str, tuple[str, ...]], list[str], list[str]]:
+) -> tuple[dict[str, tuple[str, ...]], list[str]]:
     """(the documents of `ns` the erasure narrows: left out, or with a name of the
     person's left; the selected ones a passage of the person the preview showed is stale
-    in; the selected ones a passage of the person is gone from and none is stale in), from
-    the namespace's preview `record` and the `choices` made of it. A passage still in its
-    document is kept; one gone from it is judged by `speaker_match.on_head` against the
-    document's head (live, else deleted): stale when the person's turn there holds other
-    words or its words moved into another author's turn. A passage the source removed
-    refuses nothing, whether a copy still holds it (the saga purges the copies) or none
-    does, so the confirmation reads no copy."""
+    in), from the namespace's preview `record` and the `choices` made of it. A passage
+    still in its document is kept; one gone from it is judged by `speaker_match.on_head`
+    against the document's head (live, else deleted): stale when the person's turn there
+    holds other words or its words moved into another author's turn. A passage the source
+    removed refuses nothing, whether a copy still holds it (the saga purges the copies) or
+    none does, so the confirmation reads no copy."""
     out: dict[str, tuple[str, ...]] = {uri: () for uri, (names, _t) in choices.items() if not names}
     stale: list[str] = []
-    removed: list[str] = []
     for page in _pages(sorted(uri for uri, (names, _t) in choices.items() if names)):
         loaded = await speaker_documents.load_current(org, ns, page)
         missing = [u for u in page if u not in loaded]
@@ -670,10 +660,8 @@ async def _narrowed(
             if (m_sel.turn_ids, m_sel.participants) != (m_all.turn_ids, m_all.participants):
                 out[uri] = tuple(names)
         if absent:
-            changed = await _stale_passages(org, preview_id, ns, absent, record)
-            stale += changed
-            removed += sorted(set(absent) - set(changed))
-    return out, stale, removed
+            stale += await _stale_passages(org, preview_id, ns, absent, record)
+    return out, stale
 
 
 async def _stale_passages(
@@ -904,13 +892,12 @@ async def _owed(run: SpeakerRun, ns: str) -> list[speaker_documents.OwedHead]:
 async def candidate_pages(
     run: SpeakerRun, ns: str, *, deleted: bool = False
 ) -> AsyncIterator[list[str]]:
-    """The documents of `ns` a step loads, PAGE at a time: those the preview listed with a
-    name selected, then those whose map names the person by email, upstream id or Slack id
-    past them (the heads ClickHouse is still owed, then S6 by address, MATCH_PAGE a read).
-    In an included mirror, which a preview lists nothing of, only the latter; its rewrite
-    and census read `mirror_pages`. A listed document the admin left out is never loaded.
-    However many documents match, a step holds one page, and each is recorded before its
-    write."""
+    """The documents of the scope namespace `ns` a step loads, live heads or deleted ones,
+    PAGE at a time: those the preview listed with a name selected, then those whose map
+    names the person by email, upstream id or Slack id past them (the heads ClickHouse is
+    still owed, then S6 by address, MATCH_PAGE a read). A listed document the admin left
+    out is never loaded. However many documents match, a step holds one page, and each is
+    recorded before its write."""
     sel = await run.selection(ns)
     for page in _pages(sorted(u for u, labels in sel.items() if labels)):
         yield page
@@ -1136,7 +1123,7 @@ async def _found_for_page(
     person's turns, labels and words at each loaded head, and by their turns in the map of
     each version below it (or of every version of a document in `headless`, which has
     none) that a decision cites (`_turns_below`), whether or not the head still holds
-    them."""
+    them. One edge read for the page."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
@@ -1149,7 +1136,8 @@ async def _found_for_page(
         _matched(runs, labels, turn_ids, d, p.m)
     heads: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
     heads.update(dict.fromkeys(headless))
-    for at, mine in (await _turns_below(run, ns, sel, heads)).items():
+    edges = await speaker_decisions.served_edges(run.org, ns, list(heads))
+    for at, mine in (await _turns_below(run, ns, sel, heads, edges)).items():
         turn_ids[at] = mine
         runs.setdefault(at[0], set())
     if not runs:
@@ -1162,6 +1150,7 @@ async def _found_for_page(
         person_turn_ids=turn_ids,
         needles=run.person.needles,
         include_naming=run.scope.include_naming_decisions,
+        edges=edges,
     )
 
 
@@ -1180,20 +1169,24 @@ def _matched(
 
 
 async def _turns_below(
-    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], heads: Mapping[str, int | None]
+    run: SpeakerRun,
+    ns: str,
+    sel: Mapping[str, tuple[str, ...]],
+    heads: Mapping[str, int | None],
+    edges: Sequence[LineageEdge],
 ) -> dict[tuple[str, int], frozenset[int]]:
     """(address, revision) -> the person's turns in the stored map of each revision below
     the head of `heads` (address -> its head's revision; None for an address with no head,
-    every revision of which is below) that a served decision edge cites. Matched as
-    `plan_document` matches a head, but by every name matched unless the request narrows
-    the document, since a revision below may spell the person otherwise than the head the
-    preview read; and a document found past the preview whose map there names them by a
-    name alone has none, since another person may share it. The text is not read: a quote
-    names the turn it was said in. Read before `speaker.purge_versions` takes those
+    every revision of which is below) that one of `edges` (the served edges of `heads`)
+    cites. A revision below may label the person otherwise than the head the preview read,
+    and another person by a name the request gives, so a turn there is theirs under a label
+    the selection keeps or, unless the request narrows the document, tied to their email,
+    upstream id or Slack id: never by a name alone the preview did not show, and in a
+    document found past the preview never by a name alone at all. The text is not read: a
+    quote names the turn it was said in. Read before `speaker.purge_versions` takes those
     versions, PAGE maps at a time."""
     pairs: list[tuple[str, int]] = []
-    cited = await speaker_decisions.cited_revisions(run.org, ns, sorted(heads))
-    for uri, revs in sorted(cited.items()):
+    for uri, revs in sorted(speaker_decisions.cited_revisions(edges).items()):
         head = heads[uri]
         pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
     edits = run.scope.selection.get(ns, {})
@@ -1201,10 +1194,15 @@ async def _turns_below(
     for start in range(0, len(pairs), PAGE):
         maps = await speaker_documents.turn_maps(run.org, ns, pairs[start : start + PAGE])
         for (uri, rev), turn_map in maps.items():
-            selected = frozenset(edits[uri]) if uri in edits else None
-            m = match_turn_map(run.person, turn_map, "", selected=selected)
-            if m.turn_ids and not (uri not in sel and m.basis == "name_only"):
-                out[(uri, rev)] = frozenset(m.turn_ids)
+            kept, keyed = frozenset(sel.get(uri, ())), uri not in edits
+            mine = frozenset(
+                t.turn_id
+                for t, basis in sm.turn_bases(run.person, turn_map)
+                if run.person.selection_key(t.speaker) in kept
+                or (keyed and basis in sm.STRONG_BASES)
+            )
+            if mine:
+                out[(uri, rev)] = mine
     return out
 
 

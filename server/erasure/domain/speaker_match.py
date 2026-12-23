@@ -368,27 +368,30 @@ def _turn_basis(
     return "name" if person.has_name(turn.speaker) and not tied_elsewhere else ""
 
 
+def turn_bases(person: PersonKeys, turn_map: TurnMap) -> list[tuple[Turn, str]]:
+    """Each turn of `turn_map` that is the person's, with what it names them by: 'email',
+    'uid', 'slack_id' or 'name'."""
+    ties = _ties(turn_map)
+    return [(t, b) for t in turn_map.turns if (b := _turn_basis(person, turn_map, t, ties))]
+
+
 def match_turn_map(
     person: PersonKeys, turn_map: TurnMap, text: str, *, selected: frozenset[str] | None
 ) -> DocMatch:
     """The person's turns and participants in one document. `selected`: the selection
     keys of the labels to erase, None when the selection does not name the document (every
     matched turn and participant); an empty set removes nothing."""
-    ties = _ties(turn_map)
     found: set[str] = set()
     labels: dict[str, str] = {}
     kept: list[Turn] = []
-    for turn in turn_map.turns:
-        basis = _turn_basis(person, turn_map, turn, ties)
-        if not basis:
-            continue
+    for turn, basis in turn_bases(person, turn_map):
         found.add(basis)
         labels.setdefault(normalize_name(turn.speaker), turn.speaker)
         if selected is None or person.selection_key(turn.speaker) in selected:
             kept.append(turn)
     kept_refs = {t.speaker_ref for t in kept}
     removed: list[int] = []
-    for i, basis in enumerate(_participant_basis(person, turn_map, ties)):
+    for i, basis in enumerate(_participant_basis(person, turn_map, _ties(turn_map))):
         if not basis:
             continue
         q = turn_map.participants[i]
@@ -976,6 +979,7 @@ __all__ = [
     "resolve",
     "role_of",
     "runs_record",
+    "turn_bases",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",
