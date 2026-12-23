@@ -135,6 +135,7 @@ from server.erasure.store.predicates import (
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
+from server.knowledge.domain.owed_originals import OWED_SHAS
 from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
@@ -1011,8 +1012,9 @@ async def held_unpublished_heads(
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
-    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, mine). A held
-    document committed here whose loom.documents row is not published yet is among them.
+    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, theirs,
+    users_delivery, mine). A held document committed here whose loom.documents row is
+    not published yet is among them.
     `mine` is true of every head with no `spellings`; with them, of the heads those users
     wrote or that name one of them in `PERSON_COLUMNS`, as a user's document steps
     reach them. With `before` (UTC), a replay's bound, of those only the heads its
@@ -1027,17 +1029,35 @@ async def held_unpublished_heads(
     namespace's, published from a draft from the bound on is not among them. The
     other heads are answered too, the other writers' and those the erasure did not
     cover: a hold keeps the originals they name whoever uploaded the same bytes,
-    whenever."""
+    whenever.
+
+    Each row also carries `theirs`: false with no `spellings`; with them, true of every
+    head those users did not write and that names none of them, whatever its times,
+    since `before` is no part of it. Such a head is a held document of a user's scope
+    where ClickHouse stores a row of the user's at its address, or where
+    `users_delivery` is true: a delivery not yet settled at the head's address is one
+    those users wrote or that names one of them in `PERSON_COLUMNS`, a version Postgres
+    may hold alone, which the user's Postgres steps delete by its writer and rewrite by
+    its names (`steps_held._unpublished`). `users_delivery` is false with no
+    `spellings`, and `before` is no part of it."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine, wrote = "true", "lower(h.user_id) = ANY($6::text[])"
+    mine, theirs, wrote = "true", "false", "lower(h.user_id) = ANY($6::text[])"
+    users_delivery = "false"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
         mine = f"COALESCE({wrote} OR {pg_document_person('$6')}, false)"
+        theirs = f"NOT {mine}"  # before the bound joins `mine`: the bound is in no part of it
+        named = " OR ".join(_pg_names_user(key, "$6", "u.row") for key in PERSON_COLUMNS)
+        users_delivery = (
+            "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
+            "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
+            f"AND (lower(u.user_id) = ANY($6::text[]) OR {named}))"
+        )
         args.append([s for s in spellings if not pg.unstorable(s)])
     if before is not None:
         # In the column, not a condition on the rows: a head the erasure did not cover is
@@ -1063,13 +1083,34 @@ async def held_unpublished_heads(
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
         "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
-        f"{mine} AS mine "
+        f"{theirs} AS theirs, {users_delivery} AS users_delivery, {mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
         "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p))) "
         "AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
         "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
         *args,
+    )
+    return [dict(r) for r in rows]
+
+
+async def unsettled_originals_at(
+    org: str, addresses: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """(namespace, sha) of the originals and artifacts that the deliveries not yet
+    settled at `addresses` (namespace, source_uri) name, any writer's: versions Postgres
+    holds that ClickHouse does not store yet. Beside a legal hold an erasure keeps them
+    at the address of a held head not yet published (`steps_held._stored_at`)."""
+    # No delivery holds an org, a namespace or an address Postgres cannot store.
+    pairs = _storable_pairs(addresses)
+    if not pg.enabled() or pg.unstorable(org) or not pairs[0]:
+        return []
+    rows = await pg.fetch(
+        f"SELECT DISTINCT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
+        "(SELECT * FROM unnest($2::text[], $3::text[]))",
+        org,
+        *pairs,
     )
     return [dict(r) for r in rows]
 
