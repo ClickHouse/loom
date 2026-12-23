@@ -216,15 +216,15 @@ replaced as the move's state changes: `copying`, then `moved`, and for the sourc
 A row names a Postgres by `host:port/database` alone, read from the URL as asyncpg reads
 it (`deployment_shapes.postgres_parts`), with the environment's `PGPORT` as the port of a
 host the URL gives none: a target Postgres URL that names no host or no database, or names
-a service, is refused, and so is a `PGPORT` the driver would refuse. A move that copies the ClickHouse prepares the
-target, then writes the source's row `copying` before its first copy, then the target's;
-one that keeps the ClickHouse writes the target's row there. So the source's ClickHouse
-records every move of it that has not finished, and every row `copying` there but an
-absorb's is one (`_begun`): no move or absorb copies the table, so a row is not matched by
-how the source was spelled when it was written. When the move ends, the target's row is
-set `moved`, then the source's; a run that finds the target's row `moved` and the
-source's `copying` under its id, or missing, writes the source's alone.
-Two fences keep two copies of one deployment from serving at once:
+a service, is refused, and so is a `PGPORT` the driver would refuse. A move that copies
+the ClickHouse prepares the target, then writes the source's row `copying` before its
+first copy, then the target's; one that keeps the ClickHouse writes the target's row
+there. So the source's ClickHouse records every move of it that has not finished, and
+every row `copying` there but an absorb's is one (`_begun`): no move or absorb copies the
+table, so a row is not matched by how the source was spelled when it was written. When the
+move ends, the target's row is set `moved`, then the source's; a run that finds the
+target's row `moved` and the source's `copying` under its id, or missing, writes the
+source's alone. Two fences keep two copies of one deployment from serving at once:
 
 - **The source's ClickHouse.** At boot, before Postgres or the migrations, a server whose
   ClickHouse records itself the source of a completed move refuses to start, naming the

@@ -43,6 +43,8 @@ ALLOWED: dict[str, str] = {
     "server/code/workers/scip_py_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_jvm_delta.py": "the PATH the build's tools are found on",
     "server/code/workers/scip_ts_delta.py": "the environment handed to the indexer",
+    "server/identity/app/deployment_status.py": "libpq's PGPORT, the port asyncpg connects to "
+    "for a Postgres URL that names none",
 }
 # The CLI runs on operators' and users' machines: client config, flag defaults and the
 # environment of the processes it starts.

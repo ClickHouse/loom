@@ -215,7 +215,9 @@ def target_side(args: argparse.Namespace, source: Side) -> Side:
         if all(postgres_parts(pg_dsn, "")):
             raise MoveRefused(
                 f"PGPORT ({pgport}) is not a port, nor one port for each host of the target "
-                "Postgres, which the driver refuses: unset it, or give the ports in the URL"
+                "Postgres, which the driver refuses even where the URL gives each host its "
+                "port: unset PGPORT or set it to one port, or name the port in the query "
+                "(postgresql:///database?host=host&port=5432)"
             )
         # The move's records name it by its address alone, which tells a resume from a run
         # into another database: a database the driver picks from the user or the

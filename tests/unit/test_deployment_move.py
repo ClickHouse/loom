@@ -1283,7 +1283,7 @@ def _held_rows(held: dict[str, int]) -> Callable[[str, tuple[str, ...]], Awaitab
     ids=["holds-memory", "empty"],
 )
 def test_a_move_refuses_a_target_clickhouse_that_holds_another_deployment(
-    rows: list[tuple[str, int]], refusal: str, monkeypatch: pytest.MonkeyPatch
+    rows: list[tuple[str, int]], refusal: str
 ) -> None:
     """The copy replaces partitions and empties tables on the target ClickHouse, so one
     whose content tables hold rows is another deployment's, refused before anything is
@@ -2176,11 +2176,17 @@ def test_a_pgport_the_driver_refuses_is_named_in_the_refusal(
     pgport: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """asyncpg reads `PGPORT` for the hosts of a URL, and refuses a value that is not a
-    port or a list of another length than the hosts: the refusal names it, not the URL."""
+    port or a list of another length than the hosts, even where each host gives its port:
+    the refusal names it, not the URL, and the query port it offers takes its place."""
     monkeypatch.setenv("PGPORT", pgport)
     named = argparse.Namespace(to_clickhouse=None, to_postgres="postgresql://u@pg:5432/loom")
     with pytest.raises(MoveRefused, match=re.escape(f"PGPORT ({pgport}) is not a port")):
         dm.target_side(named, _side(dm.CLICKHOUSE))
+    in_query = argparse.Namespace(
+        to_clickhouse=None, to_postgres="postgresql:///loom?host=pg&port=5432"
+    )
+    side = dm.target_side(in_query, _side(dm.CLICKHOUSE))
+    assert side.describe().endswith("+ Postgres pg:5432/loom")
 
 
 def test_an_abandon_forgets_the_unfinished_moves_until_one_wrote_its_record_here(
