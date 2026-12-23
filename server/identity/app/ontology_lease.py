@@ -19,9 +19,10 @@ from server.core.errors import OverloadedError
 from server.observability import metrics
 
 LEASE_PREFIX: Final = "namespace-ontology:"
-# A register is two reads, the code-ref resolution and one insert: the TTL is margin for a
-# slow statement, the wait long enough for another register of the scope to end.
+# not a setting: a register is two reads, the code-ref resolution and one insert, and the
+# TTL is margin for a slow statement of them
 REGISTER_TTL_S: Final = 30.0
+# not a setting: long enough for another register of the scope to end
 REGISTER_WAIT_S: Final = 5.0
 
 
