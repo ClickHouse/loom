@@ -132,7 +132,17 @@ class PlatformError(Exception):
 class Adapter(Protocol):
     name: str
 
-    def scopes_used(self) -> frozenset[str]: ...
+    def scopes_used(self) -> frozenset[str]:
+        """The platform permissions the adapter's calls and events need."""
+
+    async def granted_scopes(self) -> frozenset[str]:
+        """The permissions the platform granted the app's credential;
+        `PlatformError` when the platform does not say."""
+
+    def down_for(self) -> float:
+        """Seconds the event connection has been down: since `events()` started, or
+        since the last open connection closed. 0 while one is open, and before `events()`
+        starts, so a replica that has not opened it yet is not down."""
 
     def events(self) -> AsyncIterator[PlatformEvent]:
         """The platform's events, for as long as the replica runs: the iterator never

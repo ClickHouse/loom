@@ -17,7 +17,7 @@ from typing import Final
 
 from loom_chat_app.adapters.base import Person
 from loom_chat_app.admission import Refused
-from loom_chat_app.config import IdentityConfig
+from loom_chat_app.config import IdentityConfig, in_domains
 from loom_chat_app.loom_client import LoomClient, LoomFailure, Retry, bounded
 from loom_chat_app.ttl_cache import TtlCache
 
@@ -55,17 +55,6 @@ class Skip:
 Decision = Mapped | Automation | Unmapped | Refused | Skip
 
 
-def _in_domains(domain: str, domains: list[str]) -> bool:
-    """Whether `domain` is one of `domains`: equal to an entry, or for an entry that
-    starts with a dot, equal to the rest or a subdomain of it."""
-    for entry in domains:
-        if domain == entry or (
-            entry.startswith(".") and (domain == entry[1:] or domain.endswith(entry))
-        ):
-            return True
-    return False
-
-
 def decide(person: Person, cfg: IdentityConfig) -> Decision:
     """Who to ask for `person`, by the first rule that holds:
 
@@ -91,7 +80,7 @@ def decide(person: Person, cfg: IdentityConfig) -> Decision:
     email = person.email.strip()
     usable = person.email_verified and email.isascii() and email.isprintable()
     local, at, domain = email.casefold().rpartition("@")
-    if usable and local and at and _in_domains(domain, cfg.email_domains):
+    if usable and local and at and in_domains(domain, cfg.email_domains):
         return Mapped(email.casefold())
     if cfg.unmapped == "refuse":
         return Refused("unmapped", "refused", "outside_domain" if usable and at else "no_email")

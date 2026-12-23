@@ -1,7 +1,7 @@
 {
  "prog": "loom",
  "usage": null,
- "description": "Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
+ "description": "Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` and the SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
  "epilog": null,
  "formatter_class": "argparse:HelpFormatter",
  "add_help": true,
@@ -71,6 +71,185 @@
    "help": null,
    "metavar": "COMMAND",
    "subcommands": {
+    "compliance": {
+     "prog": "loom compliance",
+     "usage": null,
+     "description": "Check the audit checkpoint chain with database access (verify-chain).",
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "SUBCOMMAND",
+       "subcommands": {
+        "verify-chain": {
+         "prog": "loom compliance verify-chain",
+         "usage": null,
+         "description": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.compliance_chain:_cmd_verify_chain"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "start",
+            "end",
+            "all",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "start",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "First window, a date (its 00:00Z) or an ISO time (default: --to less 7 days)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "end",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "End of the range, a date (through its whole day) or an ISO time (default: now)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--all"
+           ],
+           "dest": "all",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print every window, verified ones included",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print one JSON object",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "verify-chain": "loom compliance verify-chain"
+       },
+       "choices_help": [
+        {
+         "dest": "verify-chain",
+         "help": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
+         "metavar": "verify-chain"
+        }
+       ]
+      }
+     ]
+    },
     "login": {
      "prog": "loom login",
      "usage": null,
@@ -75328,6 +75507,7 @@
     }
    },
    "aliases_of": {
+    "compliance": "loom compliance",
     "login": "loom login",
     "logout": "loom logout",
     "whoami": "loom whoami",
@@ -75448,6 +75628,11 @@
     "set-host": "loom set-host"
    },
    "choices_help": [
+    {
+     "dest": "compliance",
+     "help": "Check the audit checkpoint chain with database access (verify-chain).",
+     "metavar": "compliance"
+    },
     {
      "dest": "login",
      "help": "Sign in to a Loom server on any browser with a one-time code.",

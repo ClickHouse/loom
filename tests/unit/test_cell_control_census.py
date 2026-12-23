@@ -379,6 +379,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
     },
+    # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
+    # loom.audit_removal_markers), written before each receipt delete.
+    "server/erasure/store/removal_markers.py": {("_insert_sql", "INSERT INTO", "{MARKERS}"): 1},
     # A revocation purge's deletes of read receipts, over the two receipt tables (`TABLE`,
     # loom.read_receipts; `PRIVATE_TABLE`, loom.read_receipts_private).
     "server/memory/store/read_receipts.py": {

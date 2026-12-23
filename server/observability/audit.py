@@ -525,7 +525,7 @@ def _current_token_id() -> str:
 def row_matches_hash(row: dict[str, Any]) -> bool:
     """True if `row`'s stored `row_hash` matches a recompute over its
     canonical content. Single source of truth for tamper detection —
-    `verify_audit_hashes()`, the audit_verifier worker, and the dev CLI all
+    `verify_audit_hashes()`, the audit_verifier worker, and `loom compliance verify-chain` all
     call this. `ts` may be a datetime or an already-canonical string.
     """
     ts_str = _ts_canonical_form(row["ts"]) if isinstance(row["ts"], datetime) else str(row["ts"])

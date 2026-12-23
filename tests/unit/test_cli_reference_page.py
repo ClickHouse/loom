@@ -77,16 +77,18 @@ def test_every_row_has_three_cells() -> None:
     assert _rows()
 
 
-def test_the_sdk_commands_are_the_first_rows() -> None:
-    """The page says the SDK's commands are the first rows, from `loom login`, as
-    `loom --help` lists them first."""
+def test_the_sdk_commands_follow_compliance_at_the_top() -> None:
+    """The page says the SDK's commands follow `loom compliance` at the top, from
+    `loom login`, as `loom --help` lists them: the server's `compliance` parser is
+    registered first so an SDK command of that name never replaces it."""
     top_level = next(
         list(argument["subcommands"])
         for argument in TREE["arguments"]
         if argument.get("subcommands")
     )
-    assert top_level[: len(SDK_COMMANDS)] == list(SDK_COMMANDS)
-    assert top_level[0] == "login"
+    assert top_level[0] == "compliance"
+    assert top_level[1 : 1 + len(SDK_COMMANDS)] == list(SDK_COMMANDS)
+    assert top_level[1] == "login"
 
 
 def test_every_fields_link_names_a_registered_op_and_a_heading() -> None:

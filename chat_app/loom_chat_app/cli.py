@@ -8,7 +8,8 @@ platform's event stream ended rather than on a stop signal; any other error that
 runs the checks only Loom can answer (`app.live_checks`), refusing as a static error
 does, then runs one replica until a stop signal; its log lines are JSON either way, so
 `--json` changes only how a refusal at start prints. `preview` prints a platform payload,
-which is JSON either way; `--json` prints it on one line.
+which is JSON either way; `--json` prints it on one line. `check-config` loads the config
+file as every command does and reaches nothing else: `ok`, or the refusal.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ def _parser() -> argparse.ArgumentParser:
         type=_var,
         help="a var as k=v, in place of its example",
     )
+    commands.add_parser("check-config", help="load the config file, and say ok or why not")
     return parser
 
 
@@ -164,6 +166,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _preview(args.adapter, args, out)
     try:
         cfg = config.load(config.path_from(args.config))
+        if args.command == "check-config":
+            out.say("ok", {"ok": True})
+            return 0
         if args.command == "preview":
             return _preview(cfg.platform.adapter, args, out)
         if args.command == "serve":

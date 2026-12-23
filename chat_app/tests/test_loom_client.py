@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
 from loom.errors import AuthInvalid, LoomError, Overloaded, from_response
 from loom.transport import check_header_value, unreachable_error
-from loom_chat_app.config import LoomConfig
+from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import (
     OVERLOADED_WAIT_S,
     Asker,
@@ -44,9 +44,14 @@ async def answer(client: LoomClient, key: str) -> Final:
     return final
 
 
-def loom_config(fake_loom: FakeLoom, **credential: Any) -> LoomConfig:
-    return LoomConfig.model_validate(
-        {"url": fake_loom.url, "org": "acme", "namespace": "handbook", **credential}
+def app_config(fake_loom: FakeLoom, **credential: Any) -> ChatAppConfig:
+    """A config on the fake Loom with `credential` as the app's own."""
+    return ChatAppConfig.model_validate(
+        {
+            "loom": {"url": fake_loom.url, "org": "acme", "namespace": "handbook", **credential},
+            "platform": {"adapter": "testing"},
+            "identity": {"email_domains": ["example.com"]},
+        }
     )
 
 
@@ -76,7 +81,7 @@ async def test_a_bot_key_signs_in_and_its_token_is_the_bearer(
             serialization.NoEncryption(),
         )
     )
-    client = LoomClient(loom_config(fake_loom, client_id="chat-bot", key_file=str(key_file)))
+    client = LoomClient(app_config(fake_loom, client_id="chat-bot", key_file=str(key_file)))
     try:
         await answer(client, "turn-1")
     finally:
@@ -98,7 +103,7 @@ async def test_a_rewritten_token_file_is_the_next_question_s_bearer(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1\n")
-    client = LoomClient(loom_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, token_file=str(token)))
     try:
         await answer(client, "turn-1")
         rotate(token, "token-2")
@@ -121,7 +126,7 @@ async def test_an_agent_a_new_token_replaced_closes_after_its_last_stream(
     monkeypatch.setattr(loom.Agent, "close", recorded)
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(loom_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, token_file=str(token)))
     fake_loom.gate.clear()
     fake_loom.key_gate("turn-2").set()
     first = asyncio.create_task(answer(client, "turn-1"))
@@ -151,7 +156,7 @@ async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
 ) -> None:
     token = tmp_path / "token"
     token.write_bytes(unusable)
-    client = LoomClient(loom_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, token_file=str(token)))
     try:
         for key in ("turn-1", "turn-2"):  # every question until a usable token comes
             with pytest.raises(LoomFailure) as refused:
@@ -174,7 +179,7 @@ async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
 async def test_a_stream_cut_before_its_end_is_retried(fake_loom: FakeLoom, tmp_path: Path) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(loom_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, token_file=str(token)))
     fake_loom.cut.add(QUESTION)
     try:
         with pytest.raises(LoomFailure) as cut:

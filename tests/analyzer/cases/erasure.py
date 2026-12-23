@@ -44,6 +44,12 @@ _ROWS = rows_by_substring(
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so
         # the drive carries on to the reads after the census.
         "FROM loom.authority_copy": [{"m": []}],
+        # The receipt stream has a start and one hour of receipts in scope, and the check
+        # after the marker insert finds none unmarked, so a receipt step's delete renders.
+        # Before "count()", which the hours and the check also hold.
+        "AS applied_at FROM loom._migrations": [{"applied_at": datetime(2026, 1, 1)}],
+        "SELECT toStartOfHour(ts) AS h": [{"h": datetime(2026, 1, 1), "n": 1}],
+        "count() AS unmarked": [{"unmarked": 0}],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
