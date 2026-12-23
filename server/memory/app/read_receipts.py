@@ -1171,6 +1171,25 @@ def stack_items(input: Any, out: Any) -> list[Item]:
     return rows + [e._document for e in out.entries if e._document is not None]
 
 
+def history_items(input: Any, out: Any) -> list[Item]:
+    """memory.history: each version of the key its page lists, at that version, a
+    tombstone or a withheld text included: the read held that revision. No note adds a
+    hash: the history read holds no stored hash of a version."""
+    return [Item(MEMORY, input.namespace, input.memory_key, row.version) for row in out.rows]
+
+
+def grep_items(input: Any, out: Any) -> list[Item]:
+    """knowledge.grep: each document a listed line was read from, under the namespace that
+    holds it, at the revision the scan noted when it read the document's text."""
+    return [Item(DOCUMENT, line.namespace, line.source_uri) for line in out.lines]
+
+
+def live_query_items(input: Any, out: Any) -> list[Item]:
+    """live.query: no stored item. Each live leg its calls ran has its rows (`_live_legs`
+    on the answer), which the wrapper adds; a page read of a stored result ran none."""
+    return []
+
+
 async def delete_for_source(org: str, namespace: str, source_id: str, *, mark: MarkRemoved) -> None:
     """Delete the receipts of both stores that name one source's items in `namespace`,
     inside the caller's delete path: the items are copies the source derived. `mark`

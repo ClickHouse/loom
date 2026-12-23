@@ -39167,6 +39167,7 @@ class OpCapability(TypedDict, total=False):
     request_fields: NotRequired[list[str]]
     response_fields: NotRequired[list[str]]
     toolsets: NotRequired[list[str]]
+    returns_content: NotRequired[Optional[bool]]
 
 
 class ExtractorRoute(TypedDict, total=False):

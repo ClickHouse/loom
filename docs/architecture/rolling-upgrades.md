@@ -15921,6 +15921,26 @@ in ClickHouse as before.
      `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
      check this rule.
 
+697. **Receipts of `memory.history`, `knowledge.grep`, `live.query` and the code reads**
+     (rows of `loom.read_receipts` and `loom.read_receipts_private`, no migration, no
+     column): N writes a `memory` receipt for each version `memory.history` lists, a
+     `document` receipt for each document a `knowledge.grep` line was served from,
+     `live_op` and `live_item` receipts for the legs `live.query` ran, and a `code_unit`
+     receipt for each unit of code `code.search`, `code.symbol`, `code.edit_context`,
+     `code.trace` and `code.ask` serve or cite, with a `memory` receipt for each lesson
+     printed beside one ([read receipts](read-receipts.md#kinds)); over MCP it labels
+     each of those ops with the session's run. N-1 writes none of those rows and labels
+     none of those ops. While both serve, such a read has receipts or none by the replica
+     that answered, and a missing receipt means "not recorded". The `kind` column is a
+     string with no check on its value, so N-1 stores and reads a `code_unit` row as any
+     receipt: both builds erase it by namespace and by reader, and neither build's
+     `run.reliance` lists it (`RECALLED_KINDS`). N's `ops.capabilities` names each op's
+     `returns_content`; N-1 answers without it, which the SDKs read as not stated. No gate
+     holds the rollout and a rollback has nothing to undo.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_content_op_receipts.py` and
+     `tests/unit/test_mcp_session_runs.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

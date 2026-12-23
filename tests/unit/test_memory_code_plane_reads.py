@@ -315,6 +315,24 @@ async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monke
 
 
 @pytest.mark.asyncio
+async def test_a_symbol_lessons_rows_are_noted_at_their_version_with_no_hash(monkeypatch) -> None:
+    """A code answer's lesson is receipted at the version this read noted. The statement
+    selects no redaction time, so no hash is noted: a redacted row's stored hash is the
+    removed text's."""
+    noted: list[tuple[str, str, int, dict[str, Any]]] = []
+
+    def note(namespace: str, key: str, *, version: int, **rest: Any) -> None:
+        noted.append((namespace, key, version, rest))
+
+    monkeypatch.setattr(code_plane_reads, "note_memory", note)
+    excerpts = [_excerpt("m1", "first") | {"version": 4}, _excerpt("m2", "second")]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    served = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+    assert {row["memory_key"] for row in served} == {"first", "second"}
+    assert sorted(noted) == [("agent-a", "first", 4, {}), ("agent-a", "second", 0, {})]
+
+
+@pytest.mark.asyncio
 async def test_code_guidance_reads_only_authorized_repository_bindings(monkeypatch) -> None:
     from server.memory.app import code_link_reads
 

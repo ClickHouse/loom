@@ -858,9 +858,19 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         )
         calls = await _render_not_found(input.org, calls, reach)
         out = LiveQueryOutput(request_id=request_id, calls=calls, applied=applied)
-        return await _plan(
+        fitted = await _plan(
             out, done, budget, store=lambda cut: _store_handles(input.org, cut, owner, ttl_s)
         )
+        fitted._live_legs = _served_legs(fitted, leg_results)
+        return fitted
+
+
+def _served_legs(out: LiveQueryOutput, legs: Sequence[LegResult]) -> tuple[LegResult, ...]:
+    """The legs the answer served from, for its read receipts: every leg but that of a call
+    the reply budget refused (`reply_budget_too_small`), whose reply holds none of what it
+    read. A leg that answered nothing writes no receipt either (`live_receipt_items`)."""
+    refused = {c.id for c in out.calls if c.reason == "reply_budget_too_small"}
+    return tuple(leg for leg in legs if leg.id not in refused)
 
 
 # ---- answers

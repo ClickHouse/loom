@@ -20659,6 +20659,7 @@ type OpCapability struct {
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
+	ReturnsContent     Optional[bool]    `json:"returns_content,omitempty"`
 }
 
 // OpCount is a model used by Loom operations.

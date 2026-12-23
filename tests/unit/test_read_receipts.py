@@ -26,8 +26,10 @@ from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
+    CODE_UNIT,
     DOCUMENT,
     LIST_ENTRY,
+    LIVE_OP,
     MEMORY,
     NOT_RECORDED,
     SKILL,
@@ -73,6 +75,14 @@ RECEIPTED = {
     "knowledge.list",
     "memory.list",
     "skill.get",
+    "memory.history",
+    "knowledge.grep",
+    "live.query",
+    "code.search",
+    "code.symbol",
+    "code.edit_context",
+    "code.trace",
+    "code.ask",
 }
 
 
@@ -988,9 +998,14 @@ def test_the_served_fragment_names_every_inspecting_consumer() -> None:
     assert receipt_reads.SERVED == "consumer NOT IN {inspectors:Array(String)}"
 
 
-def test_the_receipted_ops_without_a_user_or_session_field_are_the_seven_the_page_names() -> None:
+# The receipted code reads.
+_CODE_READS = ("code.search", "code.symbol", "code.edit_context", "code.trace", "code.ask")
+
+
+def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page_names() -> None:
     """Their receipts name the user and session the request named to the transport: the
-    design page lists these ops, and that all but `search.query` have no agent field."""
+    design page lists these ops, and that all but `search.query` and the code reads have
+    no agent field."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     def lacks(name: str, field: str) -> bool:
@@ -1001,12 +1016,17 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_seven_the_pag
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "search.query",
         "memory.get_by_id",
         "memory.for_file",
         "skill.get",
+        "live.query",
+        *_CODE_READS,
     }
-    assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query"}
+    assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
+    # A code read has a user field and no session field.
+    assert {name for name in unnamed if not lacks(name, "user_id")} == set(_CODE_READS)
 
 
 def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
@@ -2486,6 +2506,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
     from server.memory.api.models_procedure import ProcedureMatchInput, ProcedureMatchOutput
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.api.models_temporal import MemoryHistoryInput, MemoryHistoryOutput
 
     def note_row() -> None:
         rr.note_memory("n", "k", version=7, sha256=SHA)
@@ -2630,6 +2651,132 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             [_receipt(LIST_ENTRY, "n", "k", 7)],
         ),
         "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
+        # Each version the page lists, at its version: the history read notes no hash.
+        "memory.history": (
+            MemoryHistoryInput(**ident, memory_key="k"),
+            MemoryHistoryOutput.model_validate(
+                {
+                    "rows": [
+                        {
+                            "memory_id": _MID,
+                            "version": 7,
+                            "confidence": 1.0,
+                            "created_at": _REDACTED_AT,
+                        }
+                    ]
+                }
+            ),
+            _no_note,
+            [_receipt(MEMORY, "n", "k", 7)],
+        ),
+        **_content_answers(note_row, note_document, row, document),
+    }
+
+
+_MID = "00000000-0000-0000-0000-000000000001"
+
+
+def _no_note() -> None:
+    """A read that notes nothing: the answer carries every revision it records."""
+
+
+def _live_leg(locators: tuple[str, ...] = ()) -> Any:
+    from server.live.domain import digests
+    from server.live.domain.model import LegResult
+
+    return LegResult(
+        id="c0",
+        namespace="n",
+        registration_id="src-live",
+        source_name="warehouse",
+        engine="clickhouse",
+        operation_id="orders_by_region",
+        credential_mode="service",
+        state="searched",
+        reason=None,
+        rows=2,
+        bytes=90,
+        locators=locators,
+        digest=digests.op_digest("orders_by_region", {"region": "eu"}),
+    )
+
+
+def _code_unit(**fields: Any) -> Any:
+    """A served unit of code `u1` of `a.py`, its body hashed, with lesson `k`."""
+    from server.code.domain.units import CodeUnit
+
+    lesson = {"memory_key": "k", "namespace": "n", "excerpt": "e", "path": "a.py"}
+    return CodeUnit(
+        **{"unit_id": "u1", "path": "a.py", "body_hash": OTHER_SHA, "lessons": [lesson], **fields}
+    )
+
+
+def _content_answers(
+    note_row: Callable[[], None],
+    note_document: Callable[[], None],
+    row: list[tuple[Any, ...]],
+    document: list[tuple[Any, ...]],
+) -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, ...]]]]:
+    """`_answers` for the code reads, `knowledge.grep` and `live.query`: a unit of code is
+    receipted at its id with the body hash the answer carries and version 0, a lesson it
+    prints as the memory row its read noted, a grep's line as the document it came from at
+    the revision the scan noted, and a live call as its leg's operation."""
+    from server.code.api.models_navigation import CodeTraceInput, CodeTraceOutput
+    from server.code.api.models_search import (
+        CodeAskInput,
+        CodeAskOutput,
+        CodeSearchInput,
+        CodeSearchOutput,
+    )
+    from server.code.api.models_symbol import (
+        CodeEditContextInput,
+        CodeSymbolInput,
+        CodeSymbolOutput,
+    )
+    from server.knowledge.api.models_grep import GrepLine, KnowledgeGrepInput, KnowledgeGrepOutput
+    from server.live.api.models import LiveCallIn, LiveQueryInput, LiveQueryOutput
+
+    code = {"org": "o", "namespace": "n"}
+    unit = [_receipt(CODE_UNIT, "n", "u1", 0, OTHER_SHA)]
+    symbol = CodeSymbolOutput(definitions=[_code_unit()])
+    lines = [GrepLine(namespace="n", source_uri="doc://a", line=n, text="x") for n in (1, 9)]
+    live = LiveQueryOutput(request_id="r", calls=[])
+    live._live_legs = (_live_leg(),)
+    return {
+        "code.search": (
+            CodeSearchInput(**code, query="q"),
+            CodeSearchOutput(results=[_code_unit()], route="hybrid"),
+            note_row,
+            unit + row,
+        ),
+        "code.symbol": (CodeSymbolInput(**code, name="f"), symbol, note_row, unit + row),
+        "code.edit_context": (CodeEditContextInput(**code, name="f"), symbol, note_row, unit + row),
+        "code.trace": (
+            CodeTraceInput(**code, trace="Error at f (a.py:1)"),
+            CodeTraceOutput(frames=[], definitions=[_code_unit()]),
+            note_row,
+            unit + row,
+        ),
+        # A citation carries the unit's id alone.
+        "code.ask": (
+            CodeAskInput(**code, question="q"),
+            CodeAskOutput(citations=[{"unit_id": "u1", "path": "a.py"}], source="synthesized"),
+            note_row,
+            [_receipt(CODE_UNIT, "n", "u1", 0)],
+        ),
+        # Two lines of one document: one receipt, at the revision the scan noted.
+        "knowledge.grep": (
+            KnowledgeGrepInput(**code, pattern="x"),
+            KnowledgeGrepOutput(lines=lines, truncated=False, scanned_documents=1),
+            note_document,
+            document,
+        ),
+        "live.query": (
+            LiveQueryInput(org="o", calls=[LiveCallIn(op="n/warehouse/orders_by_region")]),
+            live,
+            _no_note,
+            [_receipt(LIVE_OP, "n", "orders_by_region", 0)],
+        ),
     }
 
 
@@ -2655,6 +2802,40 @@ def test_exactly_the_recall_and_list_ops_are_receipted() -> None:
     assert receipted == RECEIPTED == set(_answers())
 
 
+def test_every_content_op_writes_receipts_or_names_why_not() -> None:
+    """An op whose answer carries content writes a receipt for each item it serves, or is
+    named in NO_RECEIPT with one of the census's reasons: a content op with neither fails
+    here, and so does an entry for an op that writes receipts, answers no content or is
+    gone."""
+    from server.operations.receipt_census import NO_RECEIPT, REASONS
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    content = {name for name, op in OPERATIONS_BY_NAME.items() if op.returns_content}
+    exempt = set(NO_RECEIPT)
+    assert sorted(content - RECEIPTED - exempt) == []
+    assert sorted(exempt & RECEIPTED) == []
+    assert sorted(exempt - content) == []
+    assert sorted(RECEIPTED - content) == []
+    assert set(NO_RECEIPT.values()) <= REASONS
+
+
+def test_the_catalogue_names_the_ops_that_answer_content() -> None:
+    """`ops.capabilities` serves each op's `returns_content` from the op itself, so a
+    client lists the content ops off the wire: those, less NO_RECEIPT, are the ops that
+    write receipts."""
+    from server.insights.api.models_ops import OpCapability
+    from server.operations.capabilities import capability_snapshot
+    from server.operations.receipt_census import NO_RECEIPT
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    served = {
+        name: OpCapability(name=name, **spec).returns_content
+        for name, spec in capability_snapshot()["ops"].items()
+    }
+    assert served == {name: op.returns_content for name, op in OPERATIONS_BY_NAME.items()}
+    assert {name for name, content in served.items() if content} - set(NO_RECEIPT) == RECEIPTED
+
+
 def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     """Over MCP the session's run is bound for an op whose input has `run_id`, and by
     name for a receipted op whose input has none. A receipt is filed under the label of
@@ -2676,10 +2857,13 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "knowledge.search",
             "knowledge.get",
             "knowledge.list",
+            "knowledge.grep",
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",
             "skill.get",
+            "live.query",
+            *_CODE_READS,
         }
     )
     # An op labelled by name has no `run_id` for the transport to add, so it is a read:

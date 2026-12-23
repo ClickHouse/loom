@@ -33,8 +33,9 @@ CHECK_INTERVAL_S = 60.0
 # Ops that never take the session run: the ledger's own verbs (an explicit
 # `run.begin` must mint its own id; a `run.complete` without an id must not
 # close the session's run by accident), the code plane (its identity is
-# the deployment's, resolved in the handler) and questions (a question is asked
-# on the run the call names or claims, never on the session's own).
+# the deployment's, resolved in the handler; its receipted reads are labelled by
+# name, `_LABELLED_READS`) and questions (a question is asked on the run the call
+# names or claims, never on the session's own).
 _NEVER_STAMPED_PREFIXES = ("run.", "code.", "question.")
 # Ops whose `run_id` is part of the row's SCOPE, not its
 # provenance. A working-memory block written with the session's run lands at
@@ -61,10 +62,17 @@ _LABELLED_READS = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",
         "skill.get",
+        "live.query",
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
     }
 )
 

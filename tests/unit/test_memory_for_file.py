@@ -1645,6 +1645,23 @@ async def test_listing_rows_carry_what_each_row_supersedes(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
+async def test_listing_rows_note_the_rows_a_code_answers_lessons_print(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A code answer prints its lessons from the listing: the rows it lists are noted, so a
+    lesson's receipt takes the revision read here."""
+    noted: list[tuple[str, list[str]]] = []
+    row = _row("rules/x", json.dumps("Keep 32."), version=5, content_sha256="a" * 64)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([row]))
+    monkeypatch.setattr(
+        mff, "note_selected", lambda ns, rows: noted.append((ns, [r["memory_key"] for r in rows]))
+    )
+    rows, _ = await mff.listing_rows(MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp"))
+    assert [r["memory_key"] for r in rows] == ["rules/x"]
+    assert noted == [("ns", ["rules/x"])]
+
+
+@pytest.mark.asyncio
 async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

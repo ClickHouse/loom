@@ -34,6 +34,7 @@ from server.memory.app.ops import (
     handle_memory_outcome,
     handle_memory_outcome_run,
 )
+from server.memory.app.read_receipts import history_items, records_receipts
 from server.memory.app.recall import handle_memory_recall
 from server.operations.base import Operation, Role
 
@@ -78,7 +79,7 @@ memory_history = Operation(
     maturity="experimental",
     input_model=MemoryHistoryInput,
     output_model=MemoryHistoryOutput,
-    handler=handle_memory_history,
+    handler=records_receipts(history_items)(handle_memory_history),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

@@ -34,6 +34,9 @@ LIST_ENTRY = "list_entry"
 LIVE_OP = "live_op"
 # An item-shaped hit a live leg served: the key is its locator.
 LIVE_ITEM = "live_item"
+# A unit of code a code read served or cited: the key is its id (a chunk's id or a
+# symbol's), the version 0, the hash the unit's body hash when the answer carries one.
+CODE_UNIT = "code_unit"
 # The migration of the release that commits a read's receipts before its reply when
 # `audit_reads_required` covers it: a value other than "off" waits until every live
 # process runs it, since an older one serves those reads with no receipt committed.
@@ -59,7 +62,9 @@ class Item(NamedTuple):
     the read that produced it held none (a passage of the row, not the row), None when
     the answer names the row without a version. `source_id` names the source the item
     came from; a live operation's leg carries the digest of its operation and parameters
-    (`op_digest`) and the size of its result, never a value."""
+    (`op_digest`) and the size of its result, never a value. `sha256` is a content hash
+    the answer itself carries (a code unit's body hash), recorded where no note of the
+    item's version holds one."""
 
     kind: str
     namespace: str
@@ -72,6 +77,7 @@ class Item(NamedTuple):
     op_digest: str = ""
     rows: int = 0
     bytes: int = 0
+    sha256: str = ""
 
 
 class ReceiptedDocument(NamedTuple):
@@ -142,14 +148,15 @@ def revision_of(item: Item, notes: Notes) -> Noted | None:
     """The revision of `item`, or None when the answer names a row nobody noted.
 
     An answer that carries the item's version records that version, with what a note of
-    it adds: the hash, or a document's stored version. An answer that names the row alone
+    it adds: the hash, or a document's stored version; with no note of it, the hash the
+    answer carries for the item (`Item.sha256`), if any. An answer that names the row alone
     takes what the notes of its key agree on. One table's version of a row is not
     another's (a search document is rewritten at its own version), so the notes agree
     when they all carry one hash; the version is recorded when only one was noted. Notes
     that do not agree leave the revision not recorded."""
     held = notes.get((item.kind, item.namespace, item.key), {})
     if item.version is not None:
-        return _stored(held.get(item.version) or Noted(item.version))
+        return _stored(held.get(item.version) or Noted(item.version, item.sha256))
     rows = [noted for version, noted in held.items() if version]
     if not rows:
         return NOT_RECORDED if held else None
