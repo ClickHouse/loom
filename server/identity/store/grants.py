@@ -335,16 +335,19 @@ FROM (
 ORDER BY granted_at DESC, subject DESC
 """
 # The person each spelling `{spellings}` admits folds into: the lower-cased login handle of
-# the org's active account whose handle or verified email it is, or of the person who holds
-# it as a verified alias that ties them (`{held}`, a table of `address` and `holder` that
-# `held_table` binds), the least such handle when several are. A spelling it leaves out is
-# its own person. `stranded` is 1 when a verified alias alone ties the spelling: the gate's
-# grant map ties accounts alone (`server.core.grant_cache`), so it admits nobody by a row
-# stored under that spelling (`gate`). `shared` is 1 when two persons hold the spelling.
+# the org's active account whose handle or verified email it is, else of the person who
+# holds it as a verified alias that ties them (`{held}`, a table of `address` and `holder`
+# that `held_table` binds), the least such handle when several are. An account comes first,
+# as in `aliases.verified_ties`. A spelling it leaves out is its own person. `stranded` is 1
+# when a verified alias alone ties the spelling: the gate's grant map ties accounts alone
+# (`server.core.grant_cache`), so it admits nobody by a row stored under that spelling
+# (`gate`). `shared` is 1 when two persons hold the spelling, of the accounts when one does.
 # `grants.list`, its member count and `grants.resolve` fold by this one map.
 _PERSON_OF = """
-            SELECT spelling, min(handle) AS person, min(via_alias) AS stranded,
-                   uniqExact(handle) > 1 AS shared
+            SELECT spelling, min(via_alias) AS stranded,
+                   if(stranded = 0, minIf(handle, via_alias = 0), min(handle)) AS person,
+                   if(stranded = 0, uniqExactIf(handle, via_alias = 0), uniqExact(handle)) > 1
+                       AS shared
             FROM (
                 SELECT lowerUTF8(owner_email) AS handle,
                        arrayJoin([handle, lowerUTF8(contact_email)]) AS spelling,
@@ -619,23 +622,27 @@ async def _person_of(
 ) -> dict[str, _Tie]:
     """Whom each of `spellings` an account ties, or `held` names, folds onto, by the
     spelling lowered, as `_PERSON_OF` folds it: the least lower-cased handle of the accounts
-    `_PG_PERSON_ROWS` reads for it and of the alias holder `held` maps it to, whether only
+    `_PG_PERSON_ROWS` reads for it, else of the alias holder `held` maps it to, whether only
     `held` ties it, and whether two persons do."""
     lowered = {s.lower() for s in spellings if has_aliases(s)}
-    handles: dict[str, set[str]] = {}
-    by_account: set[str] = set()
+    accounts: dict[str, set[str]] = {}
+    holders: dict[str, set[str]] = {}
     if lowered:
         # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
         # lowered here: the SQL fold matches ASCII letters alone (`folded_or_wide`).
         for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered)):
             handle = str(r["owner_email"]).lower()
             for spelling in {handle, str(r["contact_email"]).lower()} & lowered:
-                handles.setdefault(spelling, set()).add(handle)
-                by_account.add(spelling)
+                accounts.setdefault(spelling, set()).add(handle)
     for address, holder in held.items():
         if (spelling := address.lower()) in lowered:
-            handles.setdefault(spelling, set()).add(holder.lower())
-    return {s: _Tie(min(h), s not in by_account, len(h) > 1) for s, h in handles.items()}
+            holders.setdefault(spelling, set()).add(holder.lower())
+    ties: dict[str, _Tie] = {}
+    for spelling in accounts.keys() | holders.keys():
+        # An account comes first: an alias holder names the person only where none does.
+        handles = accounts.get(spelling) or holders[spelling]
+        ties[spelling] = _Tie(min(handles), spelling not in accounts, len(handles) > 1)
+    return ties
 
 
 def _tie(spelling: str, ties: dict[str, _Tie]) -> _Tie:

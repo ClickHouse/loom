@@ -26,7 +26,7 @@ from server.auth import aliases, bot_flags
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.code.app import member_writes
-from server.core import grant_cache, mode_steps, pg
+from server.core import ch_params, grant_cache, mode_steps, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BackendTimeoutError,
@@ -271,6 +271,57 @@ async def test_the_postgres_fold_reads_the_gates_rows_alone(
         [True, False, True, False],
         ["kim", "pia"],
     )
+
+
+async def test_thousands_of_alias_addresses_on_a_namespace_bind_a_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read binds a namespace's alias addresses, or their persons, whole in one
+    parameter: ClickHouse refuses a form field past its limit, which would fail every
+    listing and answer every resolve 503."""
+    n = 3000
+    addresses = [f"person-{i:05d}@old-mail.example.com" for i in range(n)]
+    found = [
+        {"tie_key": a, "owner_email": f"person-{i:05d}", "contact_email": a, "alias": 1}
+        for i, a in enumerate(addresses)
+    ]
+    accounts = [
+        {
+            "owner_email": f"person-{i:05d}",
+            "contact_email": f"person-{i:05d}@example.com",
+            "active": True,
+            "verified": True,
+        }
+        for i in range(n)
+    ]
+    ch = (
+        RecordingCH()
+        .on("FROM loom.person_aliases FINAL", found)
+        .on("SELECT DISTINCT owner_email, contact_email", accounts)
+        .on("loom.namespace_grants", [])
+        .install(monkeypatch)
+    )
+
+    await handle_grants_list(GrantsListInput(org=ORG, namespace=NS))
+    await namespace_inventory._member_count(ORG, [NS])
+    await handle_grants_resolve(_resolve(addresses[0], "nobody@example.com"))
+
+    assert not ch_params.fits(addresses)
+    for statement in ch.statements():
+        for value in statement.params.values():
+            if isinstance(value, list):
+                assert ch_params.fits(value), statement.sql[:80]
+    admissions = ch.statements("SELECT DISTINCT owner_email, contact_email")
+    assert len(admissions) == 3
+    for admission in admissions:
+        bound = [v for k, v in admission.params.items() if k.startswith("addresses")]
+        assert len(bound) > 1 and sorted(a for part in bound for a in part) == addresses
+    # Every alias admitted reaches each fold, bound a field at a time too.
+    folds = ch.statements("FROM loom.namespace_grants FINAL")
+    assert len(folds) == 3
+    for fold in folds:
+        held = [r for k, v in fold.params.items() if k.startswith("held") for r in v]
+        assert sorted(a for a, _ in held) == addresses
 
 
 async def test_a_list_and_its_count_read_without_waiting_for_other_replicas(
@@ -811,7 +862,11 @@ async def test_a_row_only_an_alias_ties_answers_no_one_and_lists_as_it_is_stored
 async def test_an_email_two_accounts_verify_names_neither(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """As `aliases.verified_ties` leaves such a spelling out: the person may be either."""
+    """As `aliases.verified_ties` leaves such a spelling out: the person may be either.
+
+    The row stored under it folds onto the least handle, as `grants.list` lists it, so
+    `sam` is answered writer and `sue` null, though the gate admits both by that row: the
+    gap the guide names, where a reconciler sends such a person's login handle."""
     ch = _LocalCH(
         [_Grant("desk@example.com", "writer", 1)],
         [_Account("sam", "desk@example.com"), _Account("sue", "desk@example.com")],
@@ -819,13 +874,69 @@ async def test_an_email_two_accounts_verify_names_neither(
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-    out = await handle_grants_resolve(_resolve("desk@example.com", "DESK@example.com"))
+    out = await handle_grants_resolve(
+        _resolve("desk@example.com", "DESK@example.com", "sam", "sue")
+    )
 
-    assert [(r.asked, r.subject) for r in out.rows] == [
-        ("desk@example.com", None),
-        ("DESK@example.com", None),
+    assert [(r.asked, r.subject, r.role) for r in out.rows] == [
+        ("desk@example.com", None, None),
+        ("DESK@example.com", None, None),
+        ("sam", "desk@example.com", "writer"),
+        ("sue", None, None),
     ]
     assert await aliases.verified_ties(ORG, ["desk@example.com"]) == {}
+    # grants.create of the email writes under one of the handles, and the email is still
+    # answered null after it.
+    stored = await aliases.canonical_subject(ORG, "desk@example.com")
+    assert stored in {"sam", "sue"}
+    ch.grants.append(_Grant(stored, "viewer", 2))
+    (again,) = (await handle_grants_resolve(_resolve("desk@example.com"))).rows
+    assert again.subject is None
+
+
+@_needs_ch
+async def test_a_spelling_an_account_verifies_folds_onto_it_before_an_alias_holder() -> None:
+    """Fails when an address that is one account's verified email and, in a stale map,
+    another person's alias folds onto the alias holder: the gate admits the account by it."""
+    ch = _LocalCH(
+        [_Grant("both@example.com", "writer", 1), _Grant("abe", "viewer", 2)],
+        [_Account("zoe", "both@example.com"), _Account("abe", "abe@example.com")],
+        [],
+    )
+    held = {"both@example.com": "abe"}
+
+    covers = await grants_repo.covering(
+        ORG, NS, ["both@example.com", "zoe", "abe"], held=held, ch=ch
+    )
+    listed = await grants_repo.people_page(ORG, NS, after=None, limit=10, held=held, ch=ch)
+
+    assert {s: (c.subject, c.role) for s, c in covers.items()} == {
+        "both@example.com": ("both@example.com", "writer"),
+        "zoe": ("both@example.com", "writer"),
+        "abe": ("abe", "viewer"),
+    }
+    assert sorted((p.subject, p.role, list(p.also)) for p in listed) == [
+        ("abe", "viewer", []),
+        ("both@example.com", "writer", []),
+    ]
+
+
+async def test_the_postgres_map_takes_the_account_before_an_alias_holder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [{"owner_email": "zoe", "contact_email": "both@example.com"}]
+
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    ties = await grants_repo._person_of(
+        ORG,
+        ["both@example.com", "old@example.com"],
+        {"both@example.com": "abe", "old@example.com": "abe"},
+    )
+    assert ties == {
+        "both@example.com": grants_repo._Tie("zoe", stranded=False, shared=False),
+        "old@example.com": grants_repo._Tie("abe", stranded=True, shared=False),
+    }
 
 
 @_needs_ch
@@ -834,7 +945,9 @@ async def test_each_persons_answer_ranks_as_the_gate_ranks_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when resolve answers a person active at a role the gate's grant map does not
-    give them on the namespace, or answers no grant where it admits them."""
+    give them on the namespace, or answers no grant where it admits them, for every account
+    of a namespace where no two accounts verify one email (that gap:
+    `test_an_email_two_accounts_verify_names_neither`)."""
     ch = _world()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     people = [a.handle for a in ch.accounts] + ["sa:bot"]

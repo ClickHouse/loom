@@ -71,9 +71,10 @@ class GrantPerson:
 
 @dataclass(frozen=True, slots=True)
 class GrantCover:
-    """The live grant one person holds on one namespace, as `GrantPerson` folds it, read for
-    a spelling of theirs: the newest row's subject, time and granter, and the highest active
-    role, or the newest request's when none is active."""
+    """The live grant one person holds on one namespace, read for a spelling of theirs from
+    the rows the gate reads (a row stored under an address only a verified alias ties is
+    none of them): the newest such row's subject, time and granter, and the highest active
+    role among them, or the newest such row's role and status when none is active."""
 
     subject: str
     role: GrantRole

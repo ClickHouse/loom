@@ -393,7 +393,7 @@ token's claim goes no further than it.
 | `grants.cancel_invite`  | admin              | Withdraw an open invitation.                                                                                                                                                                                                                                                                                                                                                                   |
 | `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
-| `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that covers the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
+| `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that admits the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
 | `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
 
@@ -472,10 +472,11 @@ stored under an alias's address before the person proved it, since it ties accou
 such a row sets no role and stays in `also`, and a person with no other row is listed by
 it, under the address. A page holds up to `limit` rows (default 100, at most 500). When
 more people follow, the answer carries `truncated: true` and a `next_cursor`; send it back
-as `cursor`, with the same `org` and `namespace`, until `next_cursor` is null. A person is folded before the page is cut, so no page splits one.
-The cursor names the namespace it was issued for under a MAC keyed by `LOOM_JWT_SECRET`: on
-another namespace, edited, or after the secret is rotated, it is refused with 422.
-`agent.grants.list` in the Python SDK walks every page, up to `max_pages`.
+as `cursor`, with the same `org` and `namespace`, until `next_cursor` is null. A person is
+folded before the page is cut, so no page splits one. The cursor names the namespace it
+was issued for under a MAC keyed by `LOOM_JWT_SECRET`: on another namespace, edited, or
+after the secret is rotated, it is refused with 422. `agent.grants.list` in the Python SDK
+walks every page, up to `max_pages`.
 
 - **A cursor is a place in the list, not a snapshot.** A grant written during a walk (a new
   grant, a role change, an approval) moves to the front of the list, which the walk has
@@ -542,20 +543,27 @@ curl -s "$LOOM_BASE_URL/v1/grants.resolve" -H "Authorization: Bearer $ADMIN_TOKE
 
 The program grants a person whose entry has `subject: null`, `status: "pending"`, or a
 `role` ranked below the one it wants (`viewer` ranks below `writer`, `writer` below
-`admin`), and leaves the rest. Here it grants `bob@example.com` with `grants.create` and leaves `alice` alone, so it
-neither writes her grant again nor meets 409 `GRANT_WOULD_DOWNGRADE` for an admin it meant
-to add as a viewer. `agent.grants.resolve([...])` in the Python SDK sends the same call.
+`admin`), and leaves the rest. Here it grants `bob@example.com` with `grants.create` and
+leaves `alice` alone, so it neither writes her grant again nor meets 409
+`GRANT_WOULD_DOWNGRADE` for an admin it meant to add as a viewer. `agent.grants.resolve([...])`
+in the Python SDK sends the same call.
 
 - **A spelling folds as `grants.list` folds a person's rows, and is answered as the gate
   reads them.** A login handle, a verified email of an active account and a person's
   verified alias fold onto that person, the one `grants.create` writes a grant to the
   spelling for and `grants.revoke` of the spelling reaches; anything else folds onto itself
   in any case. An unverified email or an alias not yet proved ties nothing: it is covered
-  only by a row stored under it. An email two active accounts verify names neither, so it
-  is answered `null`. Only the rows the gate reads answer for a person: a row stored under
-  an address before the person proved it as an alias admits nobody, so it covers no
-  spelling of theirs, the address included, and the grant the program then makes to the
-  address is written under the login handle.
+  only by a row stored under it. Only the rows the gate reads answer for a person: a row
+  stored under an address before the person proved it as an alias admits nobody, so it
+  covers no spelling of theirs, the address included, and the grant the program then makes
+  to the address is written under the login handle.
+- **An email two active accounts verify names neither**, so it is answered `null`. A row
+  stored under such an email folds onto the account whose handle sorts first, as
+  `grants.list` lists it, though the gate admits both accounts by it, so the other
+  account's handle is answered `null` too. `grants.create` of the email writes the grant
+  under one of the two handles and the next call answers the email `null` again, so a
+  program that sends the email grants it again on every run. For such a person, send the
+  login handle.
 - **One entry per spelling sent**, in the order sent, a repeat answered each time.
   `subject` names the person's row as `grants.list` lists them; `role` is their highest
   active role there, or, with `status: "pending"`, the role a request not yet approved
