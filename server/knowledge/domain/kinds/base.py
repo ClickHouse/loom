@@ -6,7 +6,6 @@ and `server.knowledge.domain.kinds` gathers them.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -118,9 +117,11 @@ class KindSpec:
     author_id_form: str = ""
     # Such an id after `<kind>:` as the kind's maps store it, the one form that can match
     # an author: what it starts with (GitHub's `id:`, which no login holds; '' when every
-    # id of the kind is one), and the rest. Read only for a kind with an `author_id_form`.
+    # id of the kind is one), and what writes the rest, as a request gives it, in that
+    # form (a UUID lower-cased and dashed), '' for a value that is no such id. Read only
+    # for a kind with an `author_id_form`.
     author_id_prefix: str = ""
-    author_id_re: re.Pattern[str] | None = None
+    author_id_of: Callable[[str], str] | None = None
     # Whether its items' turns carry their authors' names, so a name given finds them by
     # label; False for a kind whose turns name their authors by id alone (a wiki's blocks,
     # its meeting transcripts' labelled paragraphs aside).

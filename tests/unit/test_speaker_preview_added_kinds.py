@@ -249,6 +249,25 @@ async def test_an_id_given_finds_the_items_its_kind_keys_and_is_listed_as_suppli
     assert [(m.kind, m.id, m.step) for m in block.matched_ids] == [(kind, ident, "supplied")]
 
 
+@pytest.mark.parametrize(
+    ("kind", "given"),
+    [("linear", ANA_UID.upper()), ("notion", ANA_UID.upper().replace("-", ""))],
+)
+async def test_a_user_id_copied_in_another_form_is_matched_and_answered_as_stored(
+    world: World, kind: str, given: str
+) -> None:
+    """Fails when an id copied upper-cased, or a wiki's without its dashes, is refused or
+    keyed as given: the map stores the API's lower-case dashed form, so it would find
+    nothing, and a request built from the answer would carry an id that keys no one."""
+    _keyed_world(world, kind)
+    ana = Participant("Ana Ruiz", "", ANA_UID, store_kind=kind)
+    world.docs = [_issue("item://1", (ana,), [("Ana Ruiz", 0, "export drops rows")])]
+    out = await _preview(world, identifiers=_ids(upstream_ids=[f"{kind}:{given}"]))
+    [block] = out.namespaces
+    assert [d.source_uri for d in block.documents] == ["item://1"]
+    assert [(m.kind, m.id, m.step) for m in block.matched_ids] == [(kind, ANA_UID, "supplied")]
+
+
 async def test_an_id_keys_a_namespace_that_holds_no_source_of_its_kind(world: World) -> None:
     """A copy keyed by the id in a namespace with no source of its kind is found too, and
     the block that lists it answers the id; a namespace with neither lists no id."""

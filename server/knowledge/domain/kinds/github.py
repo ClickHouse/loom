@@ -803,6 +803,12 @@ DEFAULT_PROFILE = SourceProfile.model_validate(
     }
 )
 
+
+def _user_number(value: str) -> str:
+    """A user's number as the API answers it, written plainly; '' for any other value."""
+    return value if _USER_NUMBER_RE.fullmatch(value) else ""
+
+
 SPEC = KindSpec(
     kind="github",
     item_types=tuple(ITEM_FIELDS["github"]),
@@ -834,7 +840,7 @@ SPEC = KindSpec(
     # change-history rows, and their issues and comments are found by that id.
     author_id_form=f"github:{USER_ID_PREFIX}<number>",
     author_id_prefix=USER_ID_PREFIX,
-    author_id_re=_USER_NUMBER_RE,
+    author_id_of=_user_number,
     default_profile=DEFAULT_PROFILE,
     derive_extra=derive_extra,
     links_gate=GITHUB_LINKS_MIGRATION,

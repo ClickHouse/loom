@@ -354,7 +354,8 @@ def _given(values: Iterable[str]) -> tuple[str, ...]:
 
 
 def _upstream(input: ErasureSpeakerPreviewInput) -> list[tuple[str, str]]:
-    """The upstream ids given as (kind, id), each once."""
+    """The upstream ids given as (kind, id), each once, a user id as its kind's maps store
+    it (the input model writes it so)."""
     given = (v.partition(":") for v in input.identifiers.upstream_ids)
     return list(dict.fromkeys((kind, ident.strip()) for kind, _, ident in given))
 
@@ -1266,8 +1267,8 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
         label = _source_label(ctx, ns, s.name)
         if keyed != "none" and s.kind not in given and not spec.names_authors:
             why = (
-                "its items name their authors by account id alone, so only that id finds "
-                f"the person's items there. Give the id as {spec.author_id_form} to search "
+                "its blocks name their authors by account id alone, so only that id finds "
+                f"the person's blocks there. Give the id as {spec.author_id_form} to search "
                 "them."
             )
         elif keyed != "none" and s.kind not in given:

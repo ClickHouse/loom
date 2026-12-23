@@ -2,10 +2,9 @@
 changes that test_native_keep_out checks: a code-host issue read again after a wait and
 listed again by a full re-sync, a tracker issue its comment stream reads again by id or a
 full re-sync fetches, and a page store's page read again within its revision's minute or
-by a full re-sync. Each
-leaves out the turns of the person an entry holds by user id, and holds a version that
-writes one of the person's forms at an address the entry erased whole, retiring any
-earlier copy. Over the same worlds as test_native_keep_out."""
+by a full re-sync. Each leaves out the turns of the person an entry holds by user id, and
+holds a version that writes one of the person's forms at an address the entry erased
+whole, retiring any earlier copy. Over the same worlds as test_native_keep_out."""
 
 from __future__ import annotations
 

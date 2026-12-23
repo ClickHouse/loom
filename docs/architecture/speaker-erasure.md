@@ -117,9 +117,12 @@ kind is refused 422 with the kinds named. A code-host login (`github:octo`) find
 person's change-history rows; a user id (`github:id:<n>`, `linear:<id>`, `notion:<id>`)
 keys the person's turns in that kind's items (`speaker_match.keys_items`), and the request
 built from the answer carries it, so the erasure and its keep-out entries key by it too. A
-user id is written as the kind's maps store it, else it is refused 422, since it would
-match no one (`speaker_match.item_id_stored`): a GitHub id as a plain positive number, a
-Linear or Notion id as the lower-case UUID their APIs answer.
+user id is taken as the kind's maps store it (`speaker_match.item_id`, which reads
+`KindSpec.author_id_of`): a GitHub id as a plain positive number, a Linear id lower-cased,
+and a Notion id lower-cased and dashed, so a UUID copied in either case, or a Notion id
+without its dashes, finds the person, and `matched_ids` answers it as stored. An id that
+is not one, such as `github:id:octo` or a Linear id that is no UUID, is refused 422,
+since it would match no one.
 
 Before any block, the preview resolves the person's ids (`speaker_match.resolve`), each
 with its `step`:
@@ -1068,8 +1071,13 @@ selects nothing by that label in its saga and does not count those turns or entr
 its census. So a confirmation that selects `(unnamed)` in a document answers 503
 `OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 367, erasing
 nothing. A confirmation N-1 answers, and a saga N-1 finishes after a rollback below 367,
-leave those turns and entries: preview and erase the person again once every replica runs
-N.
+leave those turns and entries. After such a rollback an N-1 write does not apply a
+narrowed document's `(unnamed)` selection either: the keep-out entry holds the labels an
+admin kept selected as name hashes, and N-1 selects a turn with no label, or an entry
+with no name, by none of them, so the next sync of a document whose selection kept
+`(unnamed)` beside narrowing its names writes the person's unlabelled turns and nameless
+entry back. A document that was not narrowed is kept out in full on both builds. In each
+case, preview and erase the person again once every replica runs N.
 
 Migration 327 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose
 confirmation takes `identifiers.upstream_ids` and `mirrors` and accepts a passage its

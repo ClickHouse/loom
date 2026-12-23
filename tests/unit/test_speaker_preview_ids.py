@@ -344,15 +344,25 @@ def test_an_upstream_id_of_no_searched_kind_is_refused_naming_the_kinds(
         "github:id:0",
         "github:id:04242",
         "linear:u-ana-1",
-        f"notion:{ANA_UID.upper()}",
-        f"notion:{ANA_UID.replace('-', '')}",
+        f"linear:{ANA_UID.replace('-', '')}",
+        f"notion:{ANA_UID[:-1]}",
+        "notion:u-ana-1",
     ],
 )
 def test_a_user_id_its_kind_s_maps_never_store_is_refused(value: str) -> None:
     """Such an id matches no one: answered as supplied, it would clear the source's
     unchecked line while nothing of the person was found."""
-    with pytest.raises(PydanticValidationError, match="a user id is github:id:<number>"):
+    forms = "github:id:<number>, linear:<user id>, notion:<user id>"
+    with pytest.raises(PydanticValidationError, match=f"a user id is one of {forms},"):
         _input(identifiers=_ids(upstream_ids=[value]))
+
+
+def test_a_user_id_is_taken_as_its_kind_s_maps_store_it() -> None:
+    """A tracker or wiki UUID copied upper-cased, and a wiki's without its dashes, is
+    written in the API's lower-case dashed form; a login stays as given."""
+    given = [f"linear:{ANA_UID.upper()}", f"notion:{ANA_UID.replace('-', '').upper()}"]
+    ids = _input(identifiers=_ids(upstream_ids=[*given, "github:Octo"])).identifiers
+    assert ids.upstream_ids == [f"linear:{ANA_UID}", f"notion:{ANA_UID}", "github:Octo"]
 
 
 def test_an_upstream_id_alone_names_the_person_and_twenty_is_the_most() -> None:

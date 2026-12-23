@@ -111,7 +111,7 @@ def test_every_native_kind_is_an_upstream_kind_whose_id_keys_items() -> None:
     for kind in BUILDERS:
         # Each says how a request gives its author ids and how its maps store them.
         spec = source_kinds.spec(kind)
-        assert spec is not None and spec.author_id_re is not None
+        assert spec is not None and spec.author_id_of is not None
         assert spec.author_id_form.startswith(f"{kind}:{spec.author_id_prefix}<")
     # A code-host login keys change-history rows; its issues key their authors by user id.
     assert sm.keys_items("github", "id:501") and not sm.keys_items("github", "ana")
@@ -129,7 +129,7 @@ def test_every_participant_is_keyed_by_the_id_a_request_gives(kind: str) -> None
     keys = set(turn_map.speaker_keys())
     for ident in (author, other):
         # A preview takes the id as the map stores it, and keys the person by it.
-        assert sm.item_id_stored(kind, ident)
+        assert sm.item_id(kind, ident) == ident
         assert set(_given(kind, ident).speaker_keys()) <= keys
 
 

@@ -17,10 +17,11 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 from server.erasure.domain.speaker_match import (
+    ITEM_ID_FORMS,
     UPSTREAM_KINDS,
     DocRole,
     Step,
-    item_id_stored,
+    item_id,
     keys_items,
 )
 from server.operations.arguments import PerItemInput
@@ -93,9 +94,8 @@ class SpeakerIdentifiersInput(ClosedModel):
             max_length=MAX_IDENTIFIERS,
             description="The person's accounts in sources that name authors by an account, each "
             "KIND:ID as the source writes it, at most 20: a code-host login (github:octo) "
-            "finds their change-history rows, and a user id (github:id:<number>, "
-            "linear:<user id>, notion:<user id>) their issues, comments and pages. "
-            "Default [].",
+            f"finds their change-history rows, and a user id ({', '.join(ITEM_ID_FORMS)}) "
+            "their issues, comments and pages. Default [].",
         )
     )
     left_out_slack_user_ids: list[_SlackId] = Field(
@@ -106,6 +106,11 @@ class SpeakerIdentifiersInput(ClosedModel):
         "document, though one that stores the email beside them still matches by the email, "
         "and an erasure built from the answer leaves them out. Default [].",
     )
+
+    @field_validator("upstream_ids")
+    @classmethod
+    def _upstream_ids_stored(cls, values: list[str]) -> list[str]:
+        return _stored_upstream_ids(values)
 
     @model_validator(mode="after")
     def _checked(self) -> SpeakerIdentifiersInput:
@@ -123,7 +128,6 @@ class SpeakerIdentifiersInput(ClosedModel):
                     "identifiers.speaker_names: each name has at least 3 letters, as "
                     "transcripts show it"
                 )
-        _check_upstream_ids(self.upstream_ids)
         if set(self.slack_user_ids) & set(self.left_out_slack_user_ids):
             raise ValueError(
                 "identifiers: a Slack member id is given in slack_user_ids or left out in "
@@ -132,22 +136,30 @@ class SpeakerIdentifiersInput(ClosedModel):
         return self
 
 
-def _check_upstream_ids(values: list[str]) -> None:
-    """Each value is `<kind>:<id>` of a kind a preview searches, a user id written as its
-    kind's maps store it (`speaker_match.item_id_stored`): one written otherwise matches
-    no one."""
+def _stored_upstream_ids(values: list[str]) -> list[str]:
+    """The values, each `<kind>:<id>` of a kind a preview searches, a user id written as its
+    kind's maps store it (`speaker_match.item_id`): the preview keys the person by that
+    form and answers it in `matched_ids`. A user id no map can store would match no one,
+    and is refused."""
+    out: list[str] = []
     for value in values:
         kind, sep, ident = value.partition(":")
-        if not sep or kind not in UPSTREAM_KINDS or not ident.strip() or not valid_unicode(value):
+        ident = ident.strip()
+        if not sep or kind not in UPSTREAM_KINDS or not ident or not valid_unicode(value):
             raise ValueError(
                 "identifiers.upstream_ids: each is KIND:ID, KIND one of "
                 f"{', '.join(UPSTREAM_KINDS)}; give a chat member id as slack_user_ids"
             )
-        if keys_items(kind, ident.strip()) and not item_id_stored(kind, ident.strip()):
+        if not keys_items(kind, ident):
+            out.append(value)
+        elif stored := item_id(kind, ident):
+            out.append(f"{kind}:{stored}")
+        else:
             raise ValueError(
-                "identifiers.upstream_ids: a user id is github:id:<number>, or linear: or "
-                "notion: and the lower-case UUID the source's API answers"
+                f"identifiers.upstream_ids: a user id is one of {', '.join(ITEM_ID_FORMS)}, "
+                "the id as the source's API answers it"
             )
+    return out
 
 
 class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):

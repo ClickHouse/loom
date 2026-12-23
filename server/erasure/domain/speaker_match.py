@@ -82,11 +82,16 @@ class MatchedId:
     step: Step
 
 
-def _author_ids(kind: str) -> KindSpec | None:
+def _id_spec(kind: str) -> KindSpec | None:
     """The spec of an upstream kind whose items key their authors by an id, which says how
     that id is written; None for any other kind."""
     spec = source_kinds.spec(kind) if kind in UPSTREAM_KINDS else None
     return spec if spec is not None and spec.author_id_form else None
+
+
+# How a request gives a user id of each upstream kind whose items key their authors by one
+# (`KindSpec.author_id_form`), in the kinds' order.
+ITEM_ID_FORMS = tuple(s.author_id_form for k in UPSTREAM_KINDS if (s := _id_spec(k)))
 
 
 def keys_items(kind: str, ident: str) -> bool:
@@ -94,17 +99,19 @@ def keys_items(kind: str, ident: str) -> bool:
     items (`uid:<kind>:<ident>`): one of an upstream kind that starts as its author ids do
     (`KindSpec.author_id_prefix`), so never a code-host login, which keys change-history
     rows alone."""
-    spec = _author_ids(kind)
+    spec = _id_spec(kind)
     return spec is not None and ident.startswith(spec.author_id_prefix)
 
 
-def item_id_stored(kind: str, ident: str) -> bool:
-    """Whether an id that keys items (`keys_items`) is written as its kind's maps store an
-    author's id (`KindSpec.author_id_re`), the one form that can match any."""
-    spec = _author_ids(kind)
-    if spec is None or spec.author_id_re is None or not ident.startswith(spec.author_id_prefix):
-        return False
-    return spec.author_id_re.fullmatch(ident.removeprefix(spec.author_id_prefix)) is not None
+def item_id(kind: str, ident: str) -> str:
+    """An id that keys items (`keys_items`) as its kind's maps store an author's id
+    (`KindSpec.author_id_of`), the one form that can match any; '' for a value that is no
+    such id."""
+    spec = _id_spec(kind)
+    if spec is None or spec.author_id_of is None or not ident.startswith(spec.author_id_prefix):
+        return ""
+    rest = spec.author_id_of(ident.removeprefix(spec.author_id_prefix))
+    return f"{spec.author_id_prefix}{rest}" if rest else ""
 
 
 def resolve(
@@ -983,6 +990,7 @@ __all__ = [
     "CHAT_KIND",
     "CODE_HOST_KIND",
     "IDENTITY_CHARS",
+    "ITEM_ID_FORMS",
     "MAX_SUGGESTIONS",
     "QUOTE_RUN",
     "SAMPLE_CHARS",
@@ -1009,7 +1017,7 @@ __all__ = [
     "edits_unattributed",
     "given_tokens",
     "gone",
-    "item_id_stored",
+    "item_id",
     "item_now",
     "key_basis",
     "keys_items",

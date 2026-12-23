@@ -1526,8 +1526,9 @@ a transcript, a Slack thread or an issue's comments other people also wrote in.
 the person by email (the most precise), Slack member id, an account in another source
 (`upstream_ids`, `KIND:ID`: a code-host login such as `github:octo`, or the user id of a
 GitHub, Linear or Notion account as `github:id:<number>`, `linear:<user id>` or
-`notion:<user id>`, a Linear or Notion id being the lower-case UUID their APIs answer) or
-the name transcripts show, and Loom answers, per namespace:
+`notion:<user id>`, a Linear or Notion id being the UUID their APIs answer, in either
+case and, for Notion, with or without dashes) or the name transcripts show, and Loom
+answers, per namespace:
 
 - each account it matched, with the step that found it: a Slack member id stored beside
   the person's email (`email`) or found by the Slack lookup by email in each workspace
@@ -1557,9 +1558,9 @@ the name transcripts show, and Loom answers, per namespace:
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
   not read emails or did not answer, a Slack workspace whose member names could not be
   read, a GitHub, Linear or Notion source the request gives no user id of its kind for
-  (an email does not find its items, nor does a name a Notion source's; the hint names
-  the id to give), a Linear source's
-  projects and their documents, which name their authors by display name alone, and the
+  (an email does not find its items, and a name does not find a Notion source's items
+  either; the hint names the id to give), a Linear source's projects and their documents,
+  which name their authors by display name alone, and the
   documents that hold only the person's edits of passages others created, such as a
   Notion block another person created and the person last edited;
 - in a repository namespace, the change-history rows the person's code-host login wrote

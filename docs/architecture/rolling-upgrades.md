@@ -18282,10 +18282,11 @@ in ClickHouse as before.
      from its answer carries them in `upstream_ids`. N-1 refuses a `linear` or `notion`
      upstream id with 422 and takes `github:id:<n>` for a login, which no change-history
      row writes, so it finds none of those items: a preview by user id is run again once
-     every replica runs N. N refuses with 422 a user id its kind's maps never store
-     (`speaker_match.item_id_stored`: a `github:id:` value that is not a plain positive
-     number, a `linear` or `notion` id that is not a lower-case UUID), which N-1 refuses or
-     takes for a login. Both builds' requests accept any `KIND:ID` upstream id, and both
+     every replica runs N. N takes a user id as its kind's maps store it
+     (`speaker_match.item_id`: a `linear` or `notion` UUID lower-cased, a `notion` one
+     dashed) and refuses with 422 one they never store (a `github:id:` value that is not a
+     plain positive number, a `linear` or `notion` id that is no UUID), which N-1 refuses
+     or takes for a login. Both builds' requests accept any `KIND:ID` upstream id, and both
      builds' sagas and keep-out entries key by it (`uid:<kind>:<id>`). N lists and selects,
      under `(unnamed)` (`speaker_match.UNNAMED`), the person's turns that carry no label (a
      Notion page's blocks) and, in a document of any kind, a participant entry of theirs
@@ -18296,15 +18297,21 @@ in ClickHouse as before.
      503 `OVERLOADED`, `reason: "rollout_incomplete"`, until `machines.require_fleet` says
      every live replica runs migration 367, erasing nothing; a request that leaves such a
      document out, or narrows it to other names, is stored as before. Once the gate opens
-     no N-1 replica runs the saga, and no N-1 write reads its keep-out entries. A
-     confirmation that reaches an N-1 replica, which predates the gate, runs as N-1's own
-     erasure and leaves those turns and entries, and so does a saga N-1 finishes after a
-     rollback below 367: an erasure confirmed while the upgrade ran, or finished after
-     such a rollback, is previewed and requested again once every replica runs N. The
-     answer adds no field N-1's clients do not read, and an `unchecked` line's hint, which
-     names the id to give, is text either build's clients show as sent. A `notion` source
-     answers `no_author_ids` under a name alone too (`KindSpec.names_authors`): its blocks
-     name no speaker. `tests/unit/test_speaker_preview_added_kinds.py` and
+     no N-1 replica runs the saga, and no N-1 write reads its keep-out entries until a
+     rollback below 367. A confirmation that reaches an N-1 replica, which predates the
+     gate, runs as N-1's own erasure and leaves those turns and entries, and so does a saga
+     N-1 finishes after such a rollback. After it, an N-1 write does not apply a narrowed
+     document's `(unnamed)` selection either: the entry holds a narrowed document's kept
+     labels as name hashes (`SuppressionEntry.selected_for`), and N-1 selects a turn with
+     no label or an entry with no name by none of them, so the next sync of a document
+     narrowed with `(unnamed)` kept writes the person's unlabelled turns and nameless entry
+     back; an entry that did not narrow the document selects every matched turn and entry
+     on both builds. An erasure confirmed while the upgrade ran, and one whose turns or
+     entries N-1 left or wrote back after such a rollback, is previewed and requested again
+     once every replica runs N. The answer adds no field N-1's clients do not read, and an `unchecked` line's
+     hint, which names the id to give, is text either build's clients show as sent. A
+     `notion` source answers `no_author_ids` under a name alone too
+     (`KindSpec.names_authors`): its blocks name no speaker. `tests/unit/test_speaker_preview_added_kinds.py` and
      `tests/unit/test_speaker_preview_ids.py` check the preview,
      `tests/unit/test_native_speaker_keys.py` and `tests/unit/test_speaker_saga_steps.py`
      the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the

@@ -643,6 +643,12 @@ def authors_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
     return "none" if not keyed else "all" if keyed == len(sets) else "some"
 
 
+def _user_id(value: str) -> str:
+    """A user's id lower-cased, as the API answers it; '' for a value that is no UUID."""
+    lowered = value.lower()
+    return lowered if TRACKER_ID_RE.fullmatch(lowered) else ""
+
+
 SPEC = KindSpec(
     kind="linear",
     item_types=tuple(ITEM_FIELDS["linear"]),
@@ -674,7 +680,7 @@ SPEC = KindSpec(
     # An issue's turns are keyed `uid:linear:<user id>`; a project item's documents name
     # their authors by display name alone (`authors_keyed`).
     author_id_form="linear:<user id>",
-    author_id_re=TRACKER_ID_RE,
+    author_id_of=_user_id,
     authors_keyed=authors_keyed,
 )
 
