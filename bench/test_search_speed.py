@@ -168,7 +168,7 @@ def test_report_names_the_build_the_paired_difference_and_the_tail() -> None:
     ]
 
 
-@pytest.mark.parametrize(("n", "tail"), [(200, "max"), (563, "p99")])
+@pytest.mark.parametrize(("n", "tail"), [(200, "max"), (562, "max"), (563, "p99")])
 def test_report_shows_the_slowest_request_until_a_p99_is_bounded(n: int, tail: str) -> None:
     walls = [float(i) for i in range(1, n + 1)]
     t = Timings(build="aaa", walls=walls)
@@ -221,6 +221,16 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+async def _connect(port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """A connection to `port` once something listens there, within 5 s."""
+    async with asyncio.timeout(5):
+        while True:
+            try:
+                return await asyncio.open_connection("127.0.0.1", port)
+            except OSError:
+                await asyncio.sleep(0.02)
+
+
 async def test_the_proxy_delays_a_new_connection_and_each_round_trip() -> None:
     """A first exchange waits the connection time and one round trip; a later exchange on
     the same connection waits the round trip alone."""
@@ -239,21 +249,17 @@ async def test_the_proxy_delays_a_new_connection_and_each_round_trip() -> None:
     )
     took = []
     try:
-        async with asyncio.timeout(5):
-            while True:
-                try:
-                    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
-                    break
-                except OSError:
-                    await asyncio.sleep(0.02)
-            for message in (b"one", b"two"):
-                t0 = time.perf_counter()
-                writer.write(message)
-                await writer.drain()
-                assert await reader.readexactly(len(message)) == message
-                took.append(time.perf_counter() - t0)
+        reader, writer = await _connect(listen)
+        try:
+            async with asyncio.timeout(5):
+                for message in (b"one", b"two"):
+                    t0 = time.perf_counter()
+                    writer.write(message)
+                    await writer.drain()
+                    assert await reader.readexactly(len(message)) == message
+                    took.append(time.perf_counter() - t0)
+        finally:
             writer.close()
-            await writer.wait_closed()
     finally:
         proxy.cancel()
         await asyncio.gather(proxy, return_exceptions=True)
@@ -264,10 +270,40 @@ async def test_the_proxy_delays_a_new_connection_and_each_round_trip() -> None:
     assert 0.06 <= took[1] < 0.3
 
 
-def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The warm requests are dropped, every server answers every measured request, and each
-    server keeps its own build, request ids and stage clocks in request order."""
-    seen: list[tuple[str, str]] = []
+async def test_stopping_the_proxy_closes_a_connection_it_holds_open() -> None:
+    """A server's keep-alive connection does not keep a stopped proxy running."""
+
+    async def hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read()
+        writer.close()
+
+    target = await asyncio.start_server(hold, "127.0.0.1", 0)
+    target_port = target.sockets[0].getsockname()[1]
+    listen = _free_port()
+    proxy = asyncio.create_task(
+        search_speed._serve_proxy(listen, f"127.0.0.1:{target_port}", 0.0, 0.0)
+    )
+    try:
+        reader, writer = await _connect(listen)
+        try:
+            await asyncio.sleep(0.05)
+            proxy.cancel()
+            # `wait`, not `timeout`: a cancelled wait for the task would wait for it.
+            done, _ = await asyncio.wait({proxy}, timeout=5)
+            assert done, "the stopped proxy still holds the connection open"
+            assert await asyncio.wait_for(reader.read(), 5) == b""
+        finally:
+            writer.close()
+    finally:
+        proxy.cancel()
+        await asyncio.gather(proxy, return_exceptions=True)
+        target.close()
+        await target.wait_closed()
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str, str]]) -> None:
+    """Answer each server's requests with its build, a request id `<host>-<n>` and an
+    `embed` stage of `n` ms, the `n`th request to that host; record each body sent."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         host = request.url.host
@@ -288,7 +324,10 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         "Client",
         lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
     )
-    args = argparse.Namespace(
+
+
+def _measure_args(env: str) -> argparse.Namespace:
+    return argparse.Namespace(
         op="memory.search",
         org="o",
         namespace="n",
@@ -299,11 +338,18 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         n=3,
         warm=2,
         seed=7,
-        env="",
+        env=env,
         base_url=["http://a", "http://b"],
     )
 
-    out = search_speed._measure(args)
+
+def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The warm requests are dropped, every server answers every measured request, and each
+    server keeps its own build, request ids and stage clocks in request order."""
+    seen: list[tuple[str, str]] = []
+    _serve(monkeypatch, seen)
+
+    out = search_speed._measure(_measure_args(env=""))
 
     assert [t.build for t in out.values()] == ["build-a", "build-b"]
     # Five requests each, the first two warm: the same five bodies reached both servers.
@@ -313,3 +359,47 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         assert t.request_ids == [f"{host}-3", f"{host}-4", f"{host}-5"]
         assert t.stages == {"embed": [3.0, 4.0, 5.0]}
         assert len(t.walls) == 3 and not t.statements
+
+
+def test_measure_counts_each_request_s_statements_from_the_query_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request with no statement in the log counts 0; a server none of whose requests is
+    in the log is named as unlogged, with the host and port the env names."""
+    _serve(monkeypatch, [])
+    logged = {
+        "a-3": [(0.0, 1.0), (0.5, 1.5), (2.0, 3.0)],
+        "a-5": [(0.0, 1.0)],
+    }
+
+    def query(sql: str, parameters: dict[str, Any]) -> SimpleNamespace:
+        rows = [(r, s, e) for r in parameters["ids"] for s, e in logged.get(r, [])]
+        return SimpleNamespace(result_rows=rows)
+
+    ch = SimpleNamespace(command=lambda sql: None, query=query)
+    monkeypatch.setattr(
+        search_speed, "harness_env", lambda path: {"LOOM_CH_HOST": "h", "LOOM_CH_PORT": "9"}
+    )
+    monkeypatch.setattr(search_speed, "ch_client", lambda env: ch)
+
+    a, b = search_speed._measure(_measure_args(env="x")).values()
+
+    assert (a.statements, a.depths, a.unlogged) == ([3, 0, 1], [2, 0, 1], "")
+    assert (b.statements, b.depths, b.unlogged) == ([], [], "h:9")
+
+
+def test_measure_reads_the_query_log_s_clickhouse_before_the_first_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, str]] = []
+    _serve(monkeypatch, seen)
+
+    def unreachable(env: dict[str, str]) -> None:
+        raise ConnectionError(env["LOOM_CH_HOST"])
+
+    monkeypatch.setattr(search_speed, "harness_env", lambda path: {"LOOM_CH_HOST": "h"})
+    monkeypatch.setattr(search_speed, "ch_client", unreachable)
+
+    with pytest.raises(ConnectionError):
+        search_speed._measure(_measure_args(env="x"))
+    assert seen == []

@@ -1,4 +1,4 @@
-"""Read-op latency in Loom time, per stage, with each request's statements counted.
+"""The time Loom spends on a read op, per stage, with each request's statements counted.
 
 Offline and free: the fake embedder, a ClickHouse and servers of your own. Three steps:
 
@@ -115,8 +115,9 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
     return f"SELECT * REPLACE ({_ID_OF_KEY} AS memory_id) FROM ({named})"
 
 
-# A key vector of its own for every row, as a memory written with a key carries: the
-# expression text differs from `RANDOM_VECTOR`'s, so ClickHouse draws it apart.
+# Each row's key vector is drawn apart from its value vector, as a written memory's key
+# embedding differs from its value's: the expression differs from `RANDOM_VECTOR`'s, so
+# ClickHouse does not reuse the value vector for it.
 KEY_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j, 'key'))), range({EMBED_DIM}))"
 
 
@@ -170,21 +171,33 @@ async def _pipe(
 
 async def _serve_proxy(listen: int, target: str, rtt_ms: float, connect_ms: float) -> None:
     """The whole round trip is spent before the request goes on: an answer starts as late
-    as with half of it each way, and a whole number of milliseconds stays whole."""
+    as with half of it each way, and a whole number of milliseconds stays whole. Stopping
+    it closes the open connections, which a server's keep-alive pool would hold open."""
     host, port = target.rsplit(":", 1)
+    clients: set[asyncio.StreamWriter] = set()
 
     async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
-        await asyncio.sleep(connect_ms / 1000)
-        server_r, server_w = await asyncio.open_connection(host, int(port))
-        link = _Link()
-        await asyncio.gather(
-            _pipe(client_r, server_w, link, "request", rtt_ms / 1000),
-            _pipe(server_r, client_w, link, "answer", 0.0),
-        )
+        clients.add(client_w)
+        try:
+            await asyncio.sleep(connect_ms / 1000)
+            server_r, server_w = await asyncio.open_connection(host, int(port))
+            link = _Link()
+            await asyncio.gather(
+                _pipe(client_r, server_w, link, "request", rtt_ms / 1000),
+                _pipe(server_r, client_w, link, "answer", 0.0),
+            )
+        finally:
+            clients.discard(client_w)
+            client_w.close()
 
     server = await asyncio.start_server(handle, "127.0.0.1", listen)
-    async with server:
-        await server.serve_forever()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        server.close()
+        for client_w in list(clients):
+            client_w.close()
+        await server.wait_closed()
 
 
 def proxy(args: argparse.Namespace) -> None:
@@ -203,7 +216,7 @@ class Timings:
     depths: list[int] = field(default_factory=list)
     request_ids: list[str] = field(default_factory=list)
     # The ClickHouse whose query log holds none of these requests' statements: `--env` names
-    # another one than the servers read, or the op sent none there.
+    # a ClickHouse other than the one the servers read, or the op sent none there.
     unlogged: str = ""
 
 
@@ -239,7 +252,8 @@ def statements(
         "SELECT splitByChar(' ', log_comment)[2] AS rid, "
         "toUnixTimestamp64Micro(query_start_time_microseconds) / 1e6 AS s, "
         f"toUnixTimestamp64Micro(event_time_microseconds) / 1e6 AS e FROM {log} "
-        "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        "WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "
+        "AND event_date >= yesterday() "
         "AND startsWith(log_comment, {prefix:String}) AND rid IN {ids:Array(String)}",
         parameters={"prefix": f"{op} ", "ids": request_ids},
     ).result_rows
@@ -250,6 +264,9 @@ def statements(
 
 
 def _measure(args: argparse.Namespace) -> dict[str, Timings]:
+    # A query log that cannot be read fails before the first request, not after the last.
+    env = harness_env(args.env) if args.env else {}
+    ch = ch_client(env) if args.env else None
     rnd = random.Random(args.seed)
     queries = [" ".join(rnd.sample(WORDS, 5)) for _ in range(args.n + args.warm)]
     out = {url: Timings() for url in args.base_url}
@@ -270,9 +287,7 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
                 t.request_ids.append(answer.headers.get("x-request-id", ""))
                 for stage, ms in stage_ms(answer.json()).items():
                     t.stages.setdefault(stage, []).append(ms)
-    if args.env:
-        env = harness_env(args.env)
-        ch = ch_client(env)
+    if ch is not None:
         for t in out.values():
             spans = statements(ch, args.op, t.request_ids)
             if not spans:
@@ -298,7 +313,7 @@ def report(op: str, results: dict[str, Timings]) -> str:
         ]
         rows = [("wall ms", t.walls)]
         paired: list[float] = []
-        if first is not None and t is not first:
+        if t is not first:
             paired = [b - a for a, b in zip(first.walls, t.walls, strict=True)]
             rows += [("wall minus the first server's ms", paired)]
         if t.statements:

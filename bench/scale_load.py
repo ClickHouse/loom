@@ -220,7 +220,6 @@ RANDOM_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j))), range({EMB
 # Rows per block of the vectors' insert: each block's vectors are drawn whole in memory, and
 # 8,192 rows keep a load with two random vectors a key under 1 GiB.
 _VECTOR_BLOCK_ROWS = 8192
-# The same constant key vector for every key.
 CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
 
 

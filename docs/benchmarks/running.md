@@ -1361,19 +1361,27 @@ requests to each server as the measurement reader `latency-bench`. It prints the
 answered, each stage at p50 and at p99 (the maximum below 563 requests), the wall's paired
 difference from the first server with the 95% interval of its median, and the statements a
 request sent with how many of them ran one after another. With the harness ClickHouse on
-port 18471, start each server from its own checkout on a port of its own, with its
-`LOOM_CH_PORT` on the proxy:
+port 18471, start the base build's server on 7872 and the change's on 7871, each from its
+own checkout with its `LOOM_CH_PORT` on the proxy:
 
 ```bash
-export LOOM_CH_PORT=18471   # load and measure read the harness ClickHouse
+export LOOM_CH_PORT=18471   # migrate, load and measure read the harness ClickHouse
+make migrate
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
-# in each checkout, on 7871 and on 7872:
-LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
-    LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
-    LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 \
-    .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7871 --loop asyncio &
+serve() {   # serve <checkout> <port>
+    (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
+        LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
+        LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 \
+        .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
+        --loop asyncio &)
+}
+serve ../loom-base 7872   # a checkout of the base commit
+serve . 7871
+for port in 7871 7872; do
+    until curl -sf -o /dev/null "http://127.0.0.1:$port/v1/health"; do sleep 1; done
+done
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
     --namespace speed-80000 --base-url http://127.0.0.1:7872 \
     --base-url http://127.0.0.1:7871
