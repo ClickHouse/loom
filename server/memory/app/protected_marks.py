@@ -45,6 +45,11 @@ async def mark_protected(
         model.protected = namespace in guarded
 
 
+def forget_rule(org: str, namespace: str) -> None:
+    """Drop this replica's cached rule of the namespace, once a change of it is stored."""
+    protected_reads.forget(org, namespace)
+
+
 async def protected_counts(org: str, namespace: str) -> tuple[int, int] | None:
     """The memories the protection covers in the namespace, whether or not it is on: those
     a person pinned, and the others a person verified (`protected_reads.counts`). None when

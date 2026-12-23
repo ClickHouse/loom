@@ -950,10 +950,10 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     except Exception:  # noqa: BLE001 — the cache expires on its own
         pass
     from server.memory.app.proposals import invalidate_policy
-    from server.memory.store import protected_reads
+    from server.memory.app.protected_marks import forget_rule
 
     invalidate_policy(org, namespace)
-    protected_reads.forget(org, namespace)
+    forget_rule(org, namespace)
     for switch in capture_switches.SWITCHES:
         switch.forget(org, namespace)
     budget.forget(org, namespace)
