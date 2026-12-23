@@ -1816,15 +1816,16 @@ and in every scope.
   (`protection_gate.skipper`) and leaves each protected row, counted in
   `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
   commit stays behind it: a row that turns protected in between refuses its batch there.
-  The batch is then read and judged again (`protection_gate.rejudged`), and the row is one
-  more row left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
+  The batch is then read and judged again (`protection_gate.rejudged`; every supersession
+  goes through `RetirementTracker.retire`, which calls it), and the row is one more row
+  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
   `ADMISSION_CONTENDED`, with the batches before it written.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads
-  (`sensitivity`), an erasure, a redaction, a memory's own expiry (`retention`), the
-  import of an exported instance (`restore`) and the removal of a source
-  (`source_purge`).
+  (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
+  expiry (`retention`), the import of an exported instance (`restore`) and the removal of
+  a source (`source_purge`).
 - **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
   that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
   that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op

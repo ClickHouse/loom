@@ -31918,6 +31918,7 @@ class MemoryConsolidateOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     consolidated: NotRequired[list["MemoryConsolidateResult"]]
     examined: NotRequired[int]
+    skipped_protected: NotRequired[int]
     clusters_found: NotRequired[int]
     clusters_failed: NotRequired[int]
     clusters_refused_lossy: NotRequired[int]
@@ -31989,6 +31990,7 @@ class MemoryConsolidateApplyBody(TypedDict, total=False):
 
 class MemoryConsolidateApplyOutput(TypedDict, total=False):
     clusters: NotRequired[list["ConsolidateApplyResult"]]
+    skipped_protected: NotRequired[int]
 
 
 class ConsolidateApplyResult(TypedDict, total=False):
@@ -37867,7 +37869,7 @@ class NamespaceGetOutput(TypedDict, total=False):
 
 
 class ProtectedCounts(TypedDict, total=False):
-    "The memories the namespace's `memory_protection` keeps from agents under `people`,"
+    "How many memories `memory_protection` keeps from agents, each counted once."
 
     pinned: Required[int]
     verified: Required[int]

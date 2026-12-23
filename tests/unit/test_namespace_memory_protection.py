@@ -1,6 +1,7 @@
 """Turning a namespace's `memory_protection` on and off: a person does it on their own
 call, on waits until every replica keeps the rule, and a register that leaves it out keeps
-the stored value."""
+the stored value. A start without sign-in names the namespaces whose rule keeps nothing, and
+only an administrator is answered how many memories it covers."""
 
 from __future__ import annotations
 
@@ -9,15 +10,19 @@ from typing import Any
 
 import pytest
 
+from server import boot
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
-from server.identity.api.models import NamespaceRegisterInput
+from server.identity.api.models import NamespaceGetInput, NamespaceRegisterInput
 from server.identity.api.ops_namespace import namespace_register
 from server.identity.app import namespace as h
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
+from server.memory.store import protected_reads
 from server.observability import audit, invocation
 from tests.unit.test_memory_verify import _token
+from tests.unit.test_namespace_get_classification import _row as namespace_row
 from tests.unit.test_namespace_register_preserve import _CH, _existing, _row
 from tests.unit.test_review_policy import ALICE, _caller
 
@@ -116,3 +121,63 @@ async def test_a_change_is_answered_and_audited_with_both_values(
         c for c in changes if c[0] in ("namespace.memory_protection", "namespace.review_policy")
     ]
     assert ours == [("namespace.memory_protection", ALICE, {"from": "off", "to": "people"})]
+
+
+async def test_a_start_without_sign_in_names_ten_namespaces_whose_rule_rests(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    found = [f"o/n{i:02}" for i in range(12)]
+
+    async def with_rule(limit: int) -> list[str]:
+        return found[:limit]
+
+    monkeypatch.setattr(protected_reads, "namespaces_with_rule", with_rule)
+    await boot._warn_of_resting_protection()
+    [said] = caplog.messages
+    assert f"keeps nothing in {', '.join(found[:10])} and more: " in said
+
+
+async def test_a_start_goes_on_when_the_rules_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def down(_limit: int) -> list[str]:
+        raise ConnectionError("no store")
+
+    monkeypatch.setattr(protected_reads, "namespaces_with_rule", down)
+    await boot._warn_of_resting_protection()
+    assert caplog.messages == ["memory protection not read at start: ConnectionError"]
+
+
+@pytest.mark.parametrize("admin", [True, False], ids=["admin", "viewer"])
+async def test_only_an_administrator_is_answered_the_counts(
+    monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    asked: list[str] = []
+
+    async def counts(_ch: Any, _org: str, namespace: str) -> tuple[int, int]:
+        asked.append(namespace)
+        return 2, 1
+
+    async def administers(*_: Any) -> bool:
+        return admin
+
+    async def no_types(*_: Any) -> list[Any]:
+        return []
+
+    async def no_guides(*_: Any) -> dict[str, Any]:
+        return {}
+
+    async def no_rules(_org: str, namespace: str) -> DocumentRulesOut:
+        return DocumentRulesOut(namespace=namespace)
+
+    _caller(monkeypatch, PERSON)
+    monkeypatch.setattr(protected_reads, "counts", counts)
+    monkeypatch.setattr(h, "_caller_administers", administers)
+    monkeypatch.setattr(h, "get_client", lambda: _CH(namespace_row("standard")))
+    monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", no_types)
+    monkeypatch.setattr(h.namespace_guides, "summaries", no_guides)
+    monkeypatch.setattr(h.document_rules, "served_of", no_rules)
+    get = NamespaceGetInput(org="o", namespace=f"counted-{admin}", protected_counts=True)
+    out = await h.handle_namespace_get(get)
+    answered = out.protected_counts and (out.protected_counts.pinned, out.protected_counts.verified)
+    assert (answered, asked) == (((2, 1), [get.namespace]) if admin else (None, []))

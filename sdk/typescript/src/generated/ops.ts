@@ -17122,6 +17122,7 @@ export interface MemoryConsolidateOutput {
   audience?: string | null;
   consolidated?: MemoryConsolidateResult[];
   examined?: number;
+  skipped_protected?: number;
   clusters_found?: number;
   clusters_failed?: number;
   clusters_refused_lossy?: number;
@@ -17169,6 +17170,7 @@ export interface ConsolidateApplyResult {
 
 export interface MemoryConsolidateApplyOutput {
   clusters?: ConsolidateApplyResult[];
+  skipped_protected?: number;
 }
 
 export interface MemoryCopyRuleDeleteInput {

@@ -4021,6 +4021,11 @@ fn memory_consolidate() {
         "memory.consolidate:examined"
     );
     assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.consolidate:skipped_protected"
+    );
+    assert_eq!(
         encoded["clusters_found"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.consolidate:clusters_found"
@@ -4071,6 +4076,11 @@ fn memory_consolidate_apply() {
         encoded["clusters"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.consolidate_apply:clusters"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.consolidate_apply:skipped_protected"
     );
 }
 #[test]

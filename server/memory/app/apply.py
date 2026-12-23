@@ -565,7 +565,7 @@ async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> A
         # An exact write found another head under the key's fence. A 503 would invite a
         # retry of the same row; the caller resolves again instead.
         return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
-    except protection.MemoryProtectedError:  # the rule was turned on since `leaves` read it
+    except protection.MemoryProtectedError:  # protected since `leaves` judged it
         return ApplyRow(**base, status="refused", detail=protection.REASON)
     except LoomServerError as e:  # a typed error's message is written for the caller
         if e.status_code in _REFUSED_STATUS:

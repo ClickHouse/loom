@@ -461,8 +461,7 @@ class NamespaceGetInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class ProtectedCounts(BaseModel):
-    """The memories the namespace's `memory_protection` keeps from agents under `people`,
-    each counted once."""
+    """How many memories `memory_protection` keeps from agents, each counted once."""
 
     # Pinned by a person.
     pinned: int

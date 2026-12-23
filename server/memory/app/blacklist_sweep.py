@@ -46,6 +46,7 @@ from server.core.logging_config import log_value
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+from server.memory.domain.protection import protected_sql
 from server.memory.store import protection_gate
 from server.memory.store.rows import MemoryRow, stored_value_text
 from server.settings import settings
@@ -196,6 +197,9 @@ async def sweep_pattern(
                 f"""
                 SELECT memory_id, namespace FROM loom.memory FINAL
                 WHERE {where}
+                -- the rows the sweep may leave come last, so they never fill the page
+                -- before one it can tombstone
+                ORDER BY {protected_sql()}
                 LIMIT {{lim:UInt32}}
                 """,
                 params=params,

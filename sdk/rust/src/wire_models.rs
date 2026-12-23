@@ -89756,6 +89756,8 @@ pub struct MemoryConsolidateOutput {
     pub consolidated: Vec<MemoryConsolidateResult>,
     #[serde(default = "default_memory_consolidate_output_examined")]
     pub examined: Integer,
+    #[serde(default = "default_memory_consolidate_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_found")]
     pub clusters_found: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_failed")]
@@ -89953,6 +89955,8 @@ pub struct ConsolidateApplyResult {
 pub struct MemoryConsolidateApplyOutput {
     #[serde(default = "default_memory_consolidate_apply_output_clusters")]
     pub clusters: Vec<ConsolidateApplyResult>,
+    #[serde(default = "default_memory_consolidate_apply_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158225,6 +158229,9 @@ fn default_memory_consolidate_output_consolidated() -> Vec<MemoryConsolidateResu
 fn default_memory_consolidate_output_examined() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_consolidate_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_consolidate_output_clusters_found() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -158257,6 +158264,9 @@ fn default_consolidate_apply_result_retired_keys() -> Vec<String> {
 }
 fn default_memory_consolidate_apply_output_clusters() -> Vec<ConsolidateApplyResult> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_consolidate_apply_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")

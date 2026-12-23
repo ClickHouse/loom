@@ -425,7 +425,6 @@ ROUTES: tuple[Route, ...] = (
             "memory.clear",
             "memory.consolidate",
             "memory.consolidate_apply",
-            "memory.extraction_retry_mine",
             "memory.import",
             "memory.import_curated",
             "memory.set_from_messages",
@@ -436,22 +435,24 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         SKIPS_AND_COUNTS,
+        "queues the batch again and answers before it is extracted: the worker leaves the "
+        "protected memory and counts it in `loom.memory.protected`",
+        ops=("memory.extraction_retry_mine",),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
         "retires, merges or deletes memories as it goes: a protected one is left, and counted "
         "in `loom.memory.protected`",
         modules=(
             "server.memory.app.apply_ops",
+            "server.memory.app.auto_resolution",  # each path that supersedes rows
             "server.memory.app.blacklist_sweep",
             "server.memory.app.conflict_resolver",
-            "server.memory.app.conflicts",
             "server.memory.app.conflicts_ops",
             "server.memory.app.consolidate",
-            "server.memory.app.decision_supersede",
             "server.memory.app.handlers",
-            "server.memory.app.key_supersession",
             "server.memory.app.namespace_rollback",
             "server.memory.app.ops",
-            "server.memory.app.projections",
-            "server.memory.app.value_updates",
             "server.memory.store.lifecycle",
         ),
     ),
@@ -472,7 +473,7 @@ ROUTES: tuple[Route, ...] = (
     Route(
         EXEMPT,
         "erases what a request to erase covers",
-        modules=("server.erasure.app.saga",),
+        modules=("server.erasure.app.replay", "server.erasure.app.saga"),
         cause="erasure",
     ),
     Route(

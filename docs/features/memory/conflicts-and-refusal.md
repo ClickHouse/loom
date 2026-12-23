@@ -252,12 +252,13 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 - **A call over many memories goes on.** It leaves each protected memory as it is and
   counts it in `skipped_protected`: `memory.apply` (the row answers `refused` with the
   detail `memory_protected`), `memory.clear`, `blacklist.add` with `sweep`,
-  `blacklist.sweep`, `conflicts.bulk_accept`, `namespace.rollback` and, in its `counts`,
-  a restore into an existing namespace. `memory.bulk_set`, `memory.import`,
+  `blacklist.sweep`, `conflicts.bulk_accept`, `memory.consolidate`,
+  `memory.consolidate_apply`, `namespace.rollback` and, in its `counts`, a restore into an
+  existing namespace. `memory.bulk_set`, `memory.import`,
   `memory.import_curated`, `memory.set_from_messages` and a `memory.touch` of
   `memory_keys` list the keys there; a touch of one `memory_key` is refused.
-- **Workers leave it too**: consolidation, the conflict resolver, the retirement of an
-  older row of a key and a request to forget said in a conversation.
+- **Workers leave it too**: the conflict resolver, the retirement of an older row of a key
+  and a request to forget said in a conversation.
 - **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
   does the removal of a source its owner or its provider's terms took away. The sensitivity
   sweep still labels one that holds a secret `high`.
@@ -870,15 +871,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                 |
-| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
-| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
-| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).  |
-| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
-| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
+| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
+| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
+| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
+| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
+| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -982,7 +983,8 @@ still unchecked at the front of a request as a `memory.set` alone.
 | `blacklist.remove` | admin  | Remove a pattern.                                                                 |
 
 **Sweeping existing rows.** `sweep=true` tombstones matching live rows, up to 5,000 per
-call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. Each sweep
+call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. The rows a
+person stands behind come last, so a page of them hides no other match. Each sweep
 leaves one `loom.memory_drops` row, so `loom drops` shows what it removed. The sweep runs
 in ClickHouse with RE2, the engine the write path uses.
 

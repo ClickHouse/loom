@@ -35,6 +35,7 @@ from server.memory.app import (
     bulk_set,
     decision_review,
     handlers,
+    key_supersession,
     memory_import,
     pipeline,
     snapshot_rows,
@@ -490,6 +491,26 @@ def test_blacklist_sweep_skips(team: _Team, pair: tuple[str, str]) -> None:
 
 
 @pytest.mark.usefixtures("as_agent")
+def test_a_sweep_reaches_the_rows_past_a_page_of_protected_ones(
+    team: _Team, pair: tuple[str, str]
+) -> None:
+    """The pinned memory comes first in the table's order, and the page holds one row."""
+    pinned, _ = pair
+    plain = team.set("bot", SLOW, memory_key="slow-refunds")["memory_id"]
+
+    async def matches() -> list[Any]:
+        found = "SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String}"
+        return await _in_process.get_client().query_all(found, params={"org": team.org})
+
+    wait_until(
+        lambda: _in_process.run(matches)[0]["n"] == 3, max_wait=60, description="the three rows"
+    )
+    swept = _in_process.run(lambda: _swept(team, limit=1))
+    assert (swept.tombstoned, swept.truncated) == (1, True)
+    assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+
+
+@pytest.mark.usefixtures("as_agent")
 def test_forget_request_over_a_protected_row_keeps_the_capture(
     team: _Team, pair: tuple[str, str]
 ) -> None:
@@ -507,12 +528,13 @@ def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
     row = team.call("ann", "memory.get", agent=AGENT, memory_key="k0")
     team.call("ann", "memory.verify", memory_id=row["memory_id"])
 
-    def examined(who: str) -> int:
+    def read(who: str) -> tuple[int, int]:
         body = {"agent": AGENT, "dry_run": True, "min_age_seconds": 0}
-        return int(team.call(who, "memory.consolidate", **body)["examined"])
+        out = team.call(who, "memory.consolidate", **body)
+        return out["examined"], out["skipped_protected"]
 
-    wait_until(lambda: examined("ann") == 3, max_wait=60, description="three rows to merge")
-    assert examined("bot") == 2
+    wait_until(lambda: read("ann") == (3, 0), max_wait=60, description="three rows to merge")
+    assert read("bot") == (2, 1)
 
 
 def test_move_refused_before_the_new_key_exists(team: _Team, pair: tuple[str, str]) -> None:
@@ -680,15 +702,20 @@ def turned_on_late(as_agent: None, monkeypatch: pytest.MonkeyPatch) -> list[str]
     return refused
 
 
-async def _sweep(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
-    swept = await blacklist_sweep.sweep_pattern(
+async def _swept(team: _Team, *, limit: int | None = None) -> blacklist_sweep.SweepResult:
+    return await blacklist_sweep.sweep_pattern(
         org=team.org,
         namespace=NS,
         pattern_id="late",
         pattern="refunds",
         pattern_type="substring",
         scope="namespace",
+        limit=limit,
     )
+
+
+async def _sweep(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
+    swept = await _swept(team)
     assert (swept.error, swept.tombstoned) == ("", 1)
     return swept.protected
 
@@ -755,6 +782,33 @@ def test_rule_turned_on_before_a_bulk_commit(
     assert _gone(team, plain) or team.head(plain).version > before[1].version
 
 
+def test_a_row_verified_before_a_supersession_commits_is_left_and_the_rest_retire(
+    team: _Team, turned_on_late: list[str]
+) -> None:
+    """Two older rows of one key hold what an outside source said, so the newer row outranks
+    both, the one ann verified too."""
+    outside = {"source_class": "external"}
+    verified, plain = (
+        team.set("bot", session_id=s, **outside)["memory_id"] for s in ("first", "second")
+    )
+    team.call("ann", "memory.verify", memory_id=verified)
+    new = team.set("bot", OTHER, session_id="third")["memory_id"]
+    row = {"memory_id": new, "memory_key": KEY, "user_id": "-", "source_class": "asserted"}
+
+    async def supersede() -> int:
+        return await key_supersession.supersede_same_key_rows(
+            org=team.org,
+            namespace=NS,
+            new_rows=[row],
+            ch=_in_process.get_client(),
+            follows=[],
+            policy="newest_wins",
+        )
+
+    assert (_in_process.run(supersede), turned_on_late) == (1, ["retire"])
+    assert [team.head(m).status for m in (verified, plain)] == ["active", "superseded"]
+
+
 def test_a_pinned_summary_whose_sources_are_gone_is_flagged(
     team: _Team, turned_on_late: list[str]
 ) -> None:
@@ -778,7 +832,7 @@ def test_rows_say_protected(team: _Team, pair: tuple[str, str]) -> None:
             "score": team.call(who, "memory.list", agent=AGENT, sort_by="score")["entries"],
         }
         for read, rows in reads_.items():
-            marks = {r["tags"] is not None and r["value"]: r.get("protected") for r in rows}
+            marks = {r["value"]: r.get("protected") for r in rows}
             assert marks == {TEXT: True, "The office dog is Mog.": None}, (read, rows)
 
     def hits() -> dict[str, Any]:

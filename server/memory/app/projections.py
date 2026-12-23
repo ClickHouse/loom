@@ -14,6 +14,7 @@ that write's votes only and an entity keeps its type while another live row give
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
 from collections.abc import Collection, Sequence
@@ -43,7 +44,7 @@ from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.past_time import start_before_end
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
-from server.memory.store import entity_type_rows, protection_gate
+from server.memory.store import entity_type_rows
 from server.memory.store.sql import final_sql, heads_sql
 
 log = logging.getLogger(__name__)
@@ -1849,11 +1850,7 @@ async def _retire_memories_behind_repairs(
     # one whose standing is above the row that carries the new value: that pair goes to
     # review.
     behind = await row_standing.behind(input.org, input.namespace, victims, ch=ch)
-    tracker = RetirementTracker(
-        refuses_cross_key_retirement,
-        behind=behind,
-        protected=await protection_gate.skipper(input.org, input.namespace, "retire", ch=ch),
-    )
+    tracker = RetirementTracker(refuses_cross_key_retirement, behind=behind)
     agent = str(getattr(input, "agent", "") or "")
     intent = await owe_retirements(
         org=input.org,
@@ -1863,17 +1860,8 @@ async def _retire_memories_behind_repairs(
         agent=agent,
     )
     try:
-        # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-        n = await supersede_duplicates(
-            input.org,
-            victims,
-            namespace=input.namespace,
-            ch=ch,
-            skip=tracker.skip,
-            strong=True,
-            on_written=tracker.written,
-            on_unconfirmed=tracker.unconfirmed,
-        )
+        supersede = functools.partial(supersede_duplicates, input.org, victims)
+        n = await tracker.retire(supersede, org=input.org, namespace=input.namespace, ch=ch)
     finally:
         # What reached loom.memory, even when the embeddings mirror then failed.
         await record_or_owe(

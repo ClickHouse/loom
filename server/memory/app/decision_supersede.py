@@ -12,7 +12,8 @@ their records when it is sent again."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import functools
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,7 +42,7 @@ from server.memory.app.auto_resolution import (
 from server.memory.domain import lock, standing
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key, may_retire
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS
-from server.memory.store import MemoryRow, next_version, protection_gate, tombstone_kind_records
+from server.memory.store import MemoryRow, next_version, tombstone_kind_records
 
 _PINNED_OR_LOCKED = (
     "pinned or locked; an admin unpins it with memory.unpin or unlocks it with memory.unlock"
@@ -82,18 +83,12 @@ class SupersedeResult:
 
 class _Tracker(RetirementTracker):
     """A retirement tracker over rows of other keys that also keeps the live rows a pin or a
-    lock held, and those only a person may retire (`outranked` keeps those of higher
-    standing)."""
+    lock held (`outranked` keeps those of higher standing, `protected` those only a person
+    may retire)."""
 
-    def __init__(self, behind: Mapping[str, float], protected: Callable[[MemoryRow], bool]) -> None:
-        def leaves(row: MemoryRow) -> bool:
-            if left := protected(row):
-                self.protected.add(str(row.memory_id))
-            return left
-
-        super().__init__(lock.refuses_cross_key_retirement, behind=behind, protected=leaves)
+    def __init__(self, behind: Mapping[str, float]) -> None:
+        super().__init__(lock.refuses_cross_key_retirement, behind=behind)
         self.held: set[str] = set()
-        self.protected: set[str] = set()
 
     def skip(self, row: MemoryRow) -> bool:
         refused = super().skip(row)
@@ -264,22 +259,13 @@ async def _retire(
         if person_decided
         else await row_standing.behind(org, ns, planned, ch=ch, known=[new_row])
     )
-    tracker = _Tracker(behind, await protection_gate.skipper(org, ns, "retire", ch=ch))
+    tracker = _Tracker(behind)
     intent = await owe_retirements(
         org=org, namespace=ns, victims=planned, reason=DECISION_SUPERSEDES, agent=input.agent
     )
     try:
-        # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-        await memory_repo.supersede_duplicates(
-            org,
-            planned,
-            namespace=ns,
-            ch=ch,
-            skip=tracker.skip,
-            strong=True,
-            on_written=tracker.written,
-            on_unconfirmed=tracker.unconfirmed,
-        )
+        supersede = functools.partial(memory_repo.supersede_duplicates, org, planned)
+        await tracker.retire(supersede, org=org, namespace=ns, ch=ch)
     finally:
         # What reached loom.memory is recorded even when the embeddings mirror failed.
         await settle_retirements(
