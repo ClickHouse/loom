@@ -179,6 +179,8 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", elsewhere)
     begun: dict[str, list[str]] = {}
     monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: begun)
+    landed: list[str] = []
+    monkeypatch.setattr(ia, "_landed", lambda client, db, key: key in landed)
     with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
         ia.absorb(request)
     # An absorb of them begun here keeps what it copied: the refusal says how to let it go.
@@ -186,12 +188,17 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
     with pytest.raises(
         ia.AbsorbRefused,
         match=re.escape(
-            "taken elsewhere; its claim here is let go by `loom instance absorb --abandon "
-            "'absorb:d:acme' --apply`, which deletes what its passes copied"
+            "taken elsewhere; the claim of the absorb absorb:d:acme begun here is let go by "
+            "`loom instance absorb --abandon 'absorb:d:acme' --apply`, which deletes what its "
+            "passes copied"
         ),
     ):
         ia.absorb(request)
-    assert asked == [["acme"], ["acme"]]
+    # One that landed here serves its orgs: no abandon lets it go, and none is named.
+    landed.append("absorb:d:acme")
+    with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
+        ia.absorb(request)
+    assert asked == [["acme"], ["acme"], ["acme"]]
 
 
 def _departed(
@@ -301,8 +308,9 @@ def test_a_named_absorb_whose_source_let_one_of_its_orgs_go_deletes_its_copies(
     with pytest.raises(ia.AbsorbRefused) as refused:
         absorb("acme", "globex", "acme")
     assert str(refused.value) == (
-        "x holds none of acme, globex now; its claim here is let go by `loom instance absorb "
-        f"--abandon '{named}' --apply`, which deletes what its passes copied"
+        f"x holds none of acme, globex now; the claim of the absorb {named} begun here is let "
+        f"go by `loom instance absorb --abandon '{named}' --apply`, which deletes what its "
+        "passes copied"
     )
     states[named] = "moved"
     records[named][cc.ORGS_RECORD] = cc.Done(json.dumps(["acme", "globex"]), 2, 0)

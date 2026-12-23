@@ -472,6 +472,7 @@ class _Source:
         moved: str | None = None,
         released_at: datetime | None = None,
         target: str | None = None,
+        recorded_at: datetime | None = None,
     ) -> None:
         from server.auth.local_orgs import COLUMNS
 
@@ -479,6 +480,7 @@ class _Source:
         self.moved = moved  # the state of the absorb's source row, if it has one
         # The deployment the source row names, when an absorb into another wrote it.
         self.target = target
+        self.recorded_at = recorded_at or _RECORDED  # when the source row was written
         self.released_at = released_at  # when a source row of it was released, if one was
         self.rows = {
             o: {c: None for c in COLUMNS}
@@ -496,7 +498,7 @@ class _Source:
             since = (parameters or {})["since"]
             found = [(int(self.released_at is not None and self.released_at >= since),)]
         elif "deployment_moves" in sql:
-            row = {**_LANDED, "state": self.moved, "updated_at": _RECORDED}
+            row = {**_LANDED, "state": self.moved, "updated_at": self.recorded_at}
             if self.target is not None:
                 row |= {"target": self.target, "started_at": _RECORDED - timedelta(days=2)}
             found = [tuple(row[c] for c in MOVE_COLUMNS)] if self.moved else []
@@ -525,8 +527,8 @@ _LANDED = {
     "target": "t",
     "from_shape": "clickhouse",
     "to_shape": "clickhouse",
-    "started_at": None,
-    "updated_at": None,
+    "started_at": _RECORDED - timedelta(days=1),
+    "updated_at": _RECORDED + timedelta(hours=1),  # it landed after the source's row
     "actor": instance_absorb.ACTOR,
 }
 
@@ -590,15 +592,16 @@ def test_a_source_fenced_or_released_once_is_not_fenced_again(state: str) -> Non
     assert src.inserts == {}
 
 
-@pytest.mark.parametrize("state", ["released", "copied"])
+@pytest.mark.parametrize("state", ["released", "copied", "moved"])
 def test_a_source_another_deployment_absorbed_under_the_key_is_fenced_by_this_absorb(
     state: str,
 ) -> None:
     """An absorb into another deployment, under the key every deployment gives an absorb
-    of this source, recorded the source's row: released since, or `copied` with orgs that
-    deployment took deleted there since. This absorb took every org the source holds, so
-    it fences the source whole, under its own target and start. Fails when the other
-    deployment's row stops this fence: the source then serves these orgs too."""
+    of this source, recorded the source's row before this absorb landed: released since,
+    or `copied` with orgs that deployment took deleted there since. This absorb took every
+    org the source holds, so it fences the source whole, under its own target and start.
+    Fails when the other deployment's row stops this fence: the source then serves these
+    orgs too."""
     src = _Source(["initech"], {}, moved=state, target="b")
     _fence(src, ["initech"])
     (moved,) = src.inserts["deployment_moves"]
@@ -608,6 +611,21 @@ def test_a_source_another_deployment_absorbed_under_the_key_is_fenced_by_this_ab
         _LANDED["target"],
         _LANDED["started_at"],
     )
+
+
+@pytest.mark.parametrize("state", ["released", "copied", "moved"])
+def test_a_rerun_leaves_the_fence_another_deployment_wrote_after_this_absorb_landed(
+    state: str,
+) -> None:
+    """This absorb landed, the source was released, and another deployment absorbed it and
+    wrote its row under the same key. A rerun of this absorb leaves that row and the
+    source's directory as they are. Fails when the rerun fences over the other
+    deployment's row: a source released since would refuse to start, naming this
+    deployment, which holds a copy from before that release."""
+    later = _LANDED["updated_at"] + timedelta(days=1)
+    src = _Source(["initech"], {}, moved=state, target="b", recorded_at=later)
+    _fence(src, ["initech"])
+    assert src.inserts == {}
 
 
 def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> None:
@@ -1190,6 +1208,7 @@ def test_an_org_named_that_the_source_does_not_hold_is_refused(
     claim a first pass of the same orgs stopped while it checked left here."""
     claims: dict[str, list[str]] = {}
     monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: dict(claims))
+    monkeypatch.setattr(instance_absorb, "_landed", lambda client, db, key: False)
     source = move_ch.Endpoint("the ClickHouse at team-a", "loom", lambda: None, "server")
     here = move_ch.Endpoint("here", "loom", lambda: None, "server")
     checked = instance_absorb._Checked(
@@ -1207,8 +1226,8 @@ def test_an_org_named_that_the_source_does_not_hold_is_refused(
     with pytest.raises(instance_absorb.AbsorbRefused) as left:
         instance_absorb._refuse_unheld(["acmee"], checked, "absorb:d:acmee")
     assert str(left.value).endswith(
-        "; its claim here is let go by `loom instance absorb --abandon 'absorb:d:acmee' "
-        "--apply`, which deletes what its passes copied"
+        "; the claim of the absorb absorb:d:acmee begun here is let go by `loom instance "
+        "absorb --abandon 'absorb:d:acmee' --apply`, which deletes what its passes copied"
     )
     instance_absorb._refuse_unheld(["acme"], checked, "absorb:d:acme")
 
@@ -1862,7 +1881,7 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
     the move's time, so an absorb from them is refused, naming where the deployment went;
     a move whose source was released since refuses nothing. So is a source whose every org
     an absorb into another deployment took, unless that absorb landed here, where
-    `_refuse_taken_on` judges it."""
+    `_refuse_taken_on` judges it; another deployment's absorb under that key is refused."""
     source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves")))
     here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves")))
     instance_absorb._refuse_moved_away(source, "loom", here, "loom")
@@ -1876,6 +1895,11 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
         instance_absorb._refuse_moved_away(source, "loom", here, "loom")
     here.command(_MOVE_ROW.format(key="absorb:d:*", role="target", to="b", state="moved", day=1))
     instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    # Another deployment's absorb under the key that landed here: its row names it.
+    source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="c", state="moved", day=4))
+    with pytest.raises(instance_absorb.AbsorbRefused, match=r"^an absorb into http://team-c"):
+        instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="moved", day=5))
     source.command(_MOVE_ROW.format(key="move-1", role="source", to="c", state="moved", day=2))
     with pytest.raises(
         instance_absorb.AbsorbRefused,
@@ -1893,7 +1917,7 @@ def test_an_absorb_refuses_orgs_an_absorb_into_another_deployment_took(tmp_path:
     its other orgs (its row there reads `copied`), so team-b serves acme: a pass naming it
     is refused, one of the source's other orgs is not. An absorb of every org that left
     some behind took those the source suspended in its directory. An absorb that landed
-    here refuses nothing."""
+    here refuses nothing; another deployment's absorb under its key does."""
     source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves"), ddl("org_directory")))
     here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves")))
     held = ["acme", "globex", "initech"]
@@ -1935,6 +1959,12 @@ def test_an_absorb_refuses_orgs_an_absorb_into_another_deployment_took(tmp_path:
     for key in ("absorb:d:acme", "absorb:d:*"):
         here.command(_MOVE_ROW.format(key=key, role="target", to="b", state="moved", day=3))
     instance_absorb._refuse_absorbed_elsewhere(checked, held)
+    # Another deployment's absorb of acme under the key that landed here: its row names it.
+    source.command(
+        _MOVE_ROW.format(key="absorb:d:acme", role="source", to="c", state="copied", day=4)
+    )
+    with pytest.raises(instance_absorb.AbsorbRefused, match=r"^an absorb into http://team-c"):
+        instance_absorb._refuse_absorbed_elsewhere(checked, ["acme", "globex"])
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

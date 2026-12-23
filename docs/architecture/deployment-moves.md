@@ -455,8 +455,12 @@ merge`.
   fence on its rerun. A rerun of an absorb that recorded the source `copied` judges the
   absorbed orgs too, so one reactivated there keeps it serving, and fences it whole once
   no org is left, unless the source was released since
-  (`instance_absorb._released_since`); a source fenced whole or released is left as it
-  stands.
+  (`instance_absorb._released_since`); a source this absorb fenced whole, or released
+  since, is left as it stands. The source's row is keyed by the absorb's key, which
+  every deployment gives an absorb of that source alike, so the row's target and start
+  tell whose it is (`instance_absorb._same_absorb`): another deployment's row written
+  before this absorb landed is fenced over, and one written after it, that deployment's
+  fence, stays.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after
@@ -605,7 +609,9 @@ merge`.
   `loom deployment move` moved away or whose every org an absorb into another deployment
   took (its `deployment_moves` row as source reads `moved`), the orgs an absorb into
   another deployment took while the source kept others (`copied`), which that deployment
-  serves, a source Postgres whose `loom.authority` names another deployment or epoch than
+  serves (a row is this deployment's own only when its target and start are those of
+  the absorb that landed here, `instance_absorb._own_absorb`: the key alone does not
+  tell), a source Postgres whose `loom.authority` names another deployment or epoch than
   the source's ClickHouse, as a boot refuses that pair, a pass of an absorb whose abandon
   began and did not end, an org name that names no tenant, or one the source holds no
   namespace of and no earlier pass of the absorb copied (a typo would key a record no

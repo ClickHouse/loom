@@ -28,8 +28,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import anyio
-
 from server.cli.instance_bundle import (
     Bundle,
     BundleError,
@@ -45,7 +43,7 @@ from server.core.errors import (
     PreconditionFailedError,
     caller_text,
 )
-from server.core.shielded import in_thread
+from server.core.shielded import in_thread, stopped_at_exit
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
     BUNDLES,
@@ -603,20 +601,13 @@ async def _saving[T](
     for, so no claim is let go while it still copies."""
     stop = threading.Event()
     step = asyncio.ensure_future(in_thread(work, stop.is_set))
-    try:
+    async with stopped_at_exit(step, stop):
         while not step.done():
             await asyncio.wait({step}, timeout=_PROGRESS_S)
             if not step.done():
                 report = {"lines": lines[-_PROGRESS_LINES:]}
                 await run.progress(row, {"result": json.dumps(report)})
         return step.result()
-    finally:
-        if not step.done():
-            stop.set()
-            with anyio.CancelScope(shield=True):
-                await asyncio.wait({step})
-        if not step.cancelled():
-            step.exception()  # retrieved here: the step's error, if any, is raised above
 
 
 def _pack(src: Path, tar: Path) -> None:

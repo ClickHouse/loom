@@ -159,25 +159,17 @@ def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
     the thread is waited for, so the lease is not let go while it still copies. A lease
     store that does not answer refuses the run, and a lease lost ends it, each to be run
     again, as a worker runs the transfer again."""
-    import anyio
-
     from server.cli._ch import run_control_connected, writes
     from server.core import leases
+    from server.core.shielded import stopped_at_exit
 
     async def go(ch: Any) -> T:
         async with alone(ch):
             stop = threading.Event()
             step = asyncio.ensure_future(asyncio.to_thread(work, stop.is_set))
-            try:
+            async with stopped_at_exit(step, stop):
                 await asyncio.wait({step})
                 return step.result()
-            finally:
-                if not step.done():
-                    stop.set()
-                    with anyio.CancelScope(shield=True):
-                        await asyncio.wait({step})
-                if not step.cancelled():
-                    step.exception()  # retrieved here: the step's error, if any, is raised above
 
     try:
         return run_control_connected(go, org_free=writes(why))
@@ -849,6 +841,18 @@ def _landed(dst: Any, database: str, key: str) -> bool:
     return landed is not None and landed["state"] == "moved"
 
 
+def _own_absorb(dst: Any, database: str, key: str, target: str, started_at: Any) -> bool:
+    """Whether the source's row of the absorb `key`, naming `target` and `started_at`, is
+    that of the absorb that landed here. Every deployment keys an absorb of a source alike,
+    so the key alone does not tell (`_same_absorb`)."""
+    landed = _move_row(dst, database, key, "target")
+    return (
+        landed is not None
+        and landed["state"] == "moved"
+        and _same_absorb({"target": target, "started_at": started_at}, landed)
+    )
+
+
 def _check_pass(request: Request, copied: bool) -> None:
     """Refuse a pass while the source serves once a last pass copied its Postgres: the orgs
     are served here since, and what the source wrote after would not match that copy."""
@@ -929,9 +933,12 @@ def _abandon_hint(checked: _Checked, absorb_id: str) -> str:
     dst, target = checked.here
     if absorb_id not in cc.begun_absorbs(dst, target.database, absorb_id):
         return ""
+    if _landed(dst, target.database, absorb_id):
+        return ""  # its orgs are served here: no abandon lets it go
     return (
-        f"; its claim here is let go by `loom instance absorb --abandon '{absorb_id}' --apply`, "
-        "which deletes what its passes copied"
+        f"; the claim of the absorb {absorb_id} begun here is let go by "
+        f"`loom instance absorb --abandon '{absorb_id}' --apply`, which deletes what its "
+        "passes copied"
     )
 
 
@@ -1543,18 +1550,19 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
     absorb into another deployment took: they hold its copy of that time, and the orgs are
     served from that deployment, where an absorb would not see what they took since. No
     process of it beats in these stores, so the check that the source stopped would pass.
-    An absorb that landed here is judged by `_refuse_taken_on`, and a source released
-    since (`--release-source`) serves again: its rows read `released`."""
-    for move_id, target, moved_at in src.query(
-        f"SELECT move_id, target, updated_at FROM `{database}`.deployment_moves FINAL "
-        "WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC"
+    The row of the absorb that landed here (`_own_absorb`) is judged by `_refuse_taken_on`,
+    and a source released since (`--release-source`) serves again: its rows read
+    `released`."""
+    for move_id, target, started_at, moved_at in src.query(
+        f"SELECT move_id, target, started_at, updated_at FROM `{database}`.deployment_moves "
+        "FINAL WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC"
     ).result_rows:
         if not str(move_id).startswith(absorbs_here.ABSORB_PREFIX):
             raise AbsorbRefused(
                 f"the source moved to {target} at {moved_at}: its stores hold its copy of "
                 "that time. Absorb from the stores it moved to"
             )
-        if not _landed(dst, here, str(move_id)):
+        if not _own_absorb(dst, here, str(move_id), target, started_at):
             raise AbsorbRefused(
                 f"an absorb into {target} took every org of the source at {moved_at}: its "
                 "stores hold their copy of that time, and that deployment serves them. "
@@ -1566,17 +1574,18 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
     """Refuse orgs an absorb into another deployment took from the source while the source
     kept others (its row there reads `copied`): that deployment serves them. A partial
     absorb's key names the orgs it took; one of every org that left some behind took orgs
-    the source then suspended in its directory, which are refused, whatever suspended them."""
+    the source then suspended in its directory, which are refused, whatever suspended them.
+    The row of the absorb that landed here (`_own_absorb`) refuses nothing."""
     (src, source), (dst, target) = checked.there, checked.here
     suspended: list[str] | None = None
-    for move_id, where, at in src.query(
-        f"SELECT move_id, target, updated_at FROM `{source.database}`.deployment_moves FINAL "
-        "WHERE role = 'source' AND state = 'copied' AND startsWith(move_id, {p:String}) "
-        "ORDER BY updated_at",
+    for move_id, where, started_at, at in src.query(
+        f"SELECT move_id, target, started_at, updated_at FROM `{source.database}`."
+        "deployment_moves FINAL WHERE role = 'source' AND state = 'copied' "
+        "AND startsWith(move_id, {p:String}) ORDER BY updated_at",
         parameters={"p": absorbs_here.ABSORB_PREFIX},
     ).result_rows:
         key = str(move_id)
-        if _landed(dst, target.database, key):
+        if _own_absorb(dst, target.database, key, where, started_at):
             continue
         brought = key.removeprefix(_key_prefix(absorbs_here.deployment_of(key)))
         if brought != "*":
@@ -1888,15 +1897,22 @@ class _Fence:
         after a crash between the target's record and this finishes it. A rerun after the
         source was recorded `copied` judges the absorbed orgs as well, so one reactivated
         there keeps it serving, and fences it whole once no org is left, unless it was
-        released since; a source fenced whole or released stays as it is."""
+        released since; a source this absorb fenced whole, or released since, stays as it
+        is. Every deployment keys an absorb of a source alike: another deployment's row
+        under the key, written before this absorb landed, is fenced over, and one written
+        after it, that deployment's fence, stays."""
         from server.cli import consolidate_ch as cc
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
         written = _move_row(src, database, landed["move_id"], "source")
         if written is not None and not _same_absorb(written, landed):
-            # Another deployment's absorb under this key: released since, or one that left
-            # the orgs this absorb took (`_refuse_moved_away`, `_refuse_absorbed_elsewhere`).
-            # This absorb fences the source for itself.
+            if written["updated_at"] >= landed["updated_at"]:
+                # Another deployment fenced the source after this absorb landed: its row
+                # stays, and this rerun leaves the source as that fence left it.
+                return
+            # Another deployment's absorb under this key, recorded before this one landed:
+            # released since, or `copied` with orgs that deployment no longer holds. This
+            # absorb fences the source for itself.
             written = None
         if written is not None and (
             written["state"] != "copied" or _released_since(src, database, written["updated_at"])
