@@ -2057,14 +2057,21 @@ async def test_a_head_written_during_the_rewrite_with_nothing_to_change_is_count
 # Fails when a rerun of `speaker.rewrite` after a stop between the conflict and the second
 # try's record leaves the first record: it names the turn the head written since holds
 # byte for byte, which the census counts as a removed turn back, so every resume reruns
-# the rewrite, which records nothing, and the saga never completes.
-@pytest.mark.parametrize("ns", [NS, MIRROR], ids=["scope", "mirror"])
+# the rewrite, which records nothing, and the saga never completes. A document found
+# after the preview whose head written since names the person by no strong match is on
+# no candidate page of the rerun. Or when the record replaced loses whether the document
+# was found after the preview.
+@pytest.mark.parametrize("where", ["listed", "found", "mirror"])
 async def test_a_rerun_after_a_stop_between_the_conflict_and_the_second_record_keeps_the_head(
-    world: World, monkeypatch: pytest.MonkeyPatch, ns: str
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
+    ns = MIRROR if where == "mirror" else NS
     read, written = _written_during_the_rewrite(world, monkeypatch, ns)
-    if ns == NS:
+    if where == "listed":
         world.preview(read)
+        run = _from_preview(world)
+    elif where == "found":
+        world.preview()
         run = _from_preview(world)
     else:
         world.preview()
@@ -2096,9 +2103,12 @@ async def test_a_rerun_after_a_stop_between_the_conflict_and_the_second_record_k
     assert world.head(PLANNING, ns=ns).text == written.text
     value = world.recorded("document", ns)[PLANNING]
     assert (value["rev"], value["removed"], value["turns"]) == (read.row.revision, [], 0)
+    assert (value["participants"], value["retitled"], value["new"]) == (0, False, where != "listed")
     assert (ns, PLANNING) not in world.versions
     if ns == NS:
-        assert (run.counts["documents_rewritten"], run.counts["turns_removed"]) == (1, 0)
+        counts = [run.counts[k] for k in ("documents_rewritten", "turns_removed")]
+        assert counts == [1, 0]
+        assert run.counts["found_after_preview"] == int(where == "found")
     else:
         assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await _resume_until_clean(run) == [{}]
