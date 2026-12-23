@@ -1775,6 +1775,15 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
     ("delegation.revoke", true, false, &["org"], &[]),
+    ("delegation.admin_consent.set", true, false, &["org"], &[]),
+    (
+        "delegation.admin_consent.revoke",
+        true,
+        false,
+        &["org"],
+        &[],
+    ),
+    ("delegation.admin_consent.list", true, false, &["org"], &[]),
     ("identity.members_in", true, true, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
@@ -3220,6 +3229,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("lifecycle", ""),
             ("machine_authored", ""),
             ("page", ""),
+            ("recheck_permissions", ""),
             ("reply_chars", ""),
             ("sources", ""),
             ("audience", "audience"),
@@ -3364,6 +3374,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("match", ""),
             ("namespaces", ""),
             ("order", ""),
+            ("recheck_permissions", ""),
             ("reply_chars", ""),
             ("session_ids", ""),
             ("since", ""),
@@ -3669,6 +3680,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("help.get", &[("reply_offset", "")]),
     ("help.search", &[("reply_offset", "")]),
     ("hypothesis.record", &[("audience", "audience")]),
+    ("identity.members_in", &[("reply_offset", "")]),
     (
         "inbox.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -9452,6 +9464,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_permissions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
@@ -9536,6 +9554,7 @@ impl KnowledgeSearchInput {
             live_sources: None,
             coverage: None,
             snippet_chars: None,
+            recheck_permissions: None,
             fields: None,
             format: None,
             lifecycle: None,
@@ -9775,6 +9794,10 @@ impl KnowledgeSearchInput {
     }
     pub fn snippet_chars_null(mut self) -> Self {
         self.snippet_chars = Some(None);
+        self
+    }
+    pub fn recheck_permissions(mut self, recheck_permissions: impl Into<Integer>) -> Self {
+        self.recheck_permissions = Some(recheck_permissions.into());
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -44414,6 +44437,189 @@ impl DecisionReviewQueueInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AdminConsent {
+    pub consent_id: String,
+    pub bot: String,
+    pub group: String,
+    pub namespaces: Vec<String>,
+    pub granted_by: String,
+    pub granted_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentListOutput {
+    pub org: String,
+    pub consents: Vec<AdminConsent>,
+    #[serde(default = "default_admin_consent_list_output_next_cursor")]
+    pub next_cursor: String,
+    pub max_days: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bot: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for AdminConsentListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AdminConsentListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            bot: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(bot.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AdminConsentListOutput>, crate::CallFailure> {
+        client
+            .call("delegation.admin_consent.list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentRevokeOutput {
+    pub bot: String,
+    pub group: String,
+    pub revoked: bool,
+    pub effective_within_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub bot: String,
+    pub group: String,
+}
+impl AdminConsentRevokeInput {
+    pub fn new(bot: impl Into<String>, group: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            bot: bot.into(),
+            group: group.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AdminConsentRevokeOutput>, crate::CallFailure> {
+        client
+            .call("delegation.admin_consent.revoke", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentSetOutput {
+    pub consent: AdminConsent,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminConsentSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub bot: String,
+    pub group: String,
+    pub expires_at: String,
+}
+impl AdminConsentSetInput {
+    pub fn new(
+        bot: impl Into<String>,
+        group: impl Into<String>,
+        expires_at: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            bot: bot.into(),
+            group: group.into(),
+            expires_at: expires_at.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AdminConsentSetOutput>, crate::CallFailure> {
+        client
+            .call("delegation.admin_consent.set", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DelegationConsentLinkOutput {
     pub url: String,
     pub expires_at: String,
@@ -44511,12 +44717,27 @@ pub enum DelegationListOutputScope {
     Org,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DelegationRowKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "admin_group")]
+    AdminGroup,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DelegationRow {
     pub consent_id: String,
     pub bot: String,
     pub person: String,
+    #[serde(default = "default_delegation_row_kind")]
+    pub kind: DelegationRowKind,
+    #[serde(default = "default_delegation_row_group")]
+    pub group: String,
+    #[serde(default = "default_delegation_row_opted_out")]
+    pub opted_out: bool,
     pub namespaces: Vec<String>,
     pub granted_at: String,
     pub expires_at: String,
@@ -44701,6 +44922,8 @@ pub struct DelegationRevokeOutput {
     pub consent_id: String,
     pub revoked: bool,
     pub effective_within_s: Integer,
+    #[serde(default = "default_delegation_revoke_output_opted_out")]
+    pub opted_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50394,6 +50617,30 @@ pub struct IdentityMembersInInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -50406,10 +50653,46 @@ impl IdentityMembersInInput {
         persons: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             org: None,
             group: group.into(),
             persons: persons.into_iter().map(Into::into).collect(),
         }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -126939,6 +127222,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_permissions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
@@ -127094,6 +127383,7 @@ impl SearchInput {
             sections: None,
             coverage: None,
             snippet_chars: None,
+            recheck_permissions: None,
             fields: None,
             format: None,
             lifecycle: None,
@@ -127336,6 +127626,10 @@ impl SearchInput {
     }
     pub fn snippet_chars_null(mut self) -> Self {
         self.snippet_chars = Some(None);
+        self
+    }
+    pub fn recheck_permissions(mut self, recheck_permissions: impl Into<Integer>) -> Self {
+        self.recheck_permissions = Some(recheck_permissions.into());
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -147118,10 +147412,25 @@ fn default_decision_review_queue_output_next_cursor() -> String {
 fn default_decision_review_queue_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_admin_consent_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_delegation_row_kind() -> DelegationRowKind {
+    serde_json::from_str("\"person\"").expect("schema default")
+}
+fn default_delegation_row_group() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_delegation_row_opted_out() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_delegation_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_delegation_list_output_last_use_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_delegation_revoke_output_opted_out() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_entity_decide_output_audience() -> Option<String> {

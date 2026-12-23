@@ -3187,6 +3187,9 @@ RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
 # field and knowledge_fetch_max_items's ceiling.
 FETCH_ITEMS_CEILING: Final = 200
+# The most top hits a search may ever ask to recheck live: the wire bound of
+# `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
+RECHECK_CEILING: Final = 50
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
@@ -3276,6 +3279,13 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+    # `recheck_permissions`; a larger request is served at this many and `applied` names
+    # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+    # so a page asks its sources about at most twice this many items. 0 turns rechecks off.
+    knowledge_search_recheck_max_items: Annotated[int, LIVE] = Field(
+        default=10, ge=0, le=RECHECK_CEILING
+    )
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -9312,6 +9322,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
     # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
+    # The bot's row, the org's groups, the bot's namespaces and the caller's view, then
+    # under the consent's lease its live rows, the org's count, the row, its journal
+    # record and the audit row.
+    "delegation.admin_consent.set": 1000,
+    # Under the consent's lease its live rows, then per row the revocation, the
+    # restrictive record, the tombstone and the audit row.
+    "delegation.admin_consent.revoke": 1000,
+    # The caller's view, then one page of the org's group consents.
+    "delegation.admin_consent.list": 200,
     # The bot's row and the fleet's state, then a signed link: no write but the audit row.
     "delegation.consent_link": 100,
     # The bot's row, the person's directory rows and view, the link's nonce, then, under

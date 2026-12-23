@@ -185,6 +185,9 @@ OpName = Literal[
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.admin_consent.list",
+    "delegation.admin_consent.revoke",
+    "delegation.admin_consent.set",
     "delegation.consent_link",
     "delegation.grant",
     "delegation.list",
@@ -770,6 +773,9 @@ OP_NAMES: tuple[str, ...] = (
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.admin_consent.list",
+    "delegation.admin_consent.revoke",
+    "delegation.admin_consent.set",
     "delegation.consent_link",
     "delegation.grant",
     "delegation.list",
@@ -2824,6 +2830,42 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         True,
+    ),
+    "delegation.admin_consent.list": OpSpec(
+        "delegation.admin_consent.list",
+        "DelegationAdminConsentListInput",
+        "DelegationAdminConsentListBody",
+        "DelegationAdminConsentListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
+    "delegation.admin_consent.revoke": OpSpec(
+        "delegation.admin_consent.revoke",
+        "DelegationAdminConsentRevokeInput",
+        "DelegationAdminConsentRevokeBody",
+        "DelegationAdminConsentRevokeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
+    "delegation.admin_consent.set": OpSpec(
+        "delegation.admin_consent.set",
+        "DelegationAdminConsentSetInput",
+        "DelegationAdminConsentSetBody",
+        "DelegationAdminConsentSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        False,
+        False,
     ),
     "delegation.consent_link": OpSpec(
         "delegation.consent_link",
@@ -8541,6 +8583,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "machine_authored": "",
         "page": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "sources": "",
         "audience": "audience",
@@ -8622,6 +8665,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "match": "",
         "namespaces": "",
         "order": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "session_ids": "",
         "since": "",
@@ -8739,6 +8783,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "help.get": {"reply_offset": ""},
     "help.search": {"reply_offset": ""},
     "hypothesis.record": {"audience": "audience"},
+    "identity.members_in": {"reply_offset": ""},
     "inbox.list": {"reply_offset": "", "audience": "audience"},
     "inbox.policy_list": {"reply_offset": ""},
     "inbox.register": {"audience": "audience"},
@@ -17865,6 +17910,87 @@ class QueueQuote(TypedDict, total=False):
     turn_after: NotRequired[str]
 
 
+class DelegationAdminConsentListInput(TypedDict, total=False):
+    "List the org's live group consents, each cut to your view of the org."
+
+    org: Required[str]
+    bot: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationAdminConsentListBody(TypedDict, total=False):
+    "List the org's live group consents, each cut to your view of the org."
+
+    org: NotRequired[str]
+    bot: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationAdminConsentListOutput(TypedDict, total=False):
+    org: Required[str]
+    consents: Required[list["AdminConsent"]]
+    next_cursor: NotRequired[str]
+    max_days: Required[int]
+
+
+class AdminConsent(TypedDict, total=False):
+    consent_id: Required[str]
+    bot: Required[str]
+    group: Required[str]
+    namespaces: Required[list[str]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationAdminConsentRevokeInput(TypedDict, total=False):
+    "End a bot's group consent for every member of the group."
+
+    org: Required[str]
+    bot: Required[str]
+    group: Required[str]
+
+
+class DelegationAdminConsentRevokeBody(TypedDict, total=False):
+    "End a bot's group consent for every member of the group."
+
+    org: NotRequired[str]
+    bot: Required[str]
+    group: Required[str]
+
+
+class DelegationAdminConsentRevokeOutput(TypedDict, total=False):
+    bot: Required[str]
+    group: Required[str]
+    revoked: Required[bool]
+    effective_within_s: Required[int]
+
+
+class DelegationAdminConsentSetInput(TypedDict, total=False):
+    "Let a consented bot read as any member of one group, with no approval of theirs,"
+
+    org: Required[str]
+    bot: Required[str]
+    group: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationAdminConsentSetBody(TypedDict, total=False):
+    "Let a consented bot read as any member of one group, with no approval of theirs,"
+
+    org: NotRequired[str]
+    bot: Required[str]
+    group: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationAdminConsentSetOutput(TypedDict, total=False):
+    consent: Required["AdminConsent"]
+    created: Required[bool]
+
+
 class DelegationConsentLinkInput(TypedDict, total=False):
     "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
 
@@ -17951,6 +18077,9 @@ class DelegationRow(TypedDict, total=False):
     consent_id: Required[str]
     bot: Required[str]
     person: Required[str]
+    kind: NotRequired[Literal["person", "admin_group"]]
+    group: NotRequired[str]
+    opted_out: NotRequired[bool]
     namespaces: Required[list[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
@@ -17959,14 +18088,14 @@ class DelegationRow(TypedDict, total=False):
 
 
 class DelegationRevokeInput(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it."
+    "End a consent: the bot no longer reads as the person under it. On a group consent"
 
     org: Required[str]
     consent_id: Required[str]
 
 
 class DelegationRevokeBody(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it."
+    "End a consent: the bot no longer reads as the person under it. On a group consent"
 
     org: NotRequired[str]
     consent_id: Required[str]
@@ -17976,6 +18105,7 @@ class DelegationRevokeOutput(TypedDict, total=False):
     consent_id: Required[str]
     revoked: Required[bool]
     effective_within_s: Required[int]
+    opted_out: NotRequired[bool]
 
 
 class EntityDecideInput(TypedDict, total=False):
@@ -19613,6 +19743,10 @@ class HypothesisRecordOutput(TypedDict, total=False):
 class IdentityMembersInInput(TypedDict, total=False):
     "Whether every person in a list is a member of `group`, one of this bot's audience groups."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     group: Required[str]
     persons: Required[list[str]]
@@ -19621,6 +19755,10 @@ class IdentityMembersInInput(TypedDict, total=False):
 class IdentityMembersInBody(TypedDict, total=False):
     "Whether every person in a list is a member of `group`, one of this bot's audience groups."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     group: Required[str]
     persons: Required[list[str]]
@@ -24707,6 +24845,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -24770,6 +24909,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -41128,6 +41268,7 @@ class SearchQueryInput(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -41198,6 +41339,7 @@ class SearchQueryBody(TypedDict, total=False):
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     snippet_chars: NotRequired[Optional[int]]
+    recheck_permissions: NotRequired[int]
     fields: NotRequired[Optional[list[str]]]
     format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]

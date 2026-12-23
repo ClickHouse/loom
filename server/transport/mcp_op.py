@@ -484,6 +484,16 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the link's state, from the person's own "
         "sign-in",
     ),
+    # Only an org admin lets a bot read as a group's members, or ends it, on the page that
+    # names the bot and the group: an agent holding an admin's token must not do it.
+    "delegation.admin_consent.set": person_decision(
+        "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
+        "the CLI's `loom call` with this operation, the bot, the group and the expiry",
+    ),
+    "delegation.admin_consent.revoke": person_decision(
+        "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
+        "the CLI's `loom call` with this operation, the bot and the group",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),

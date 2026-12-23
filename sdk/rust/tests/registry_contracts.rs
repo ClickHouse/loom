@@ -13922,6 +13922,53 @@ fn delegation_revoke() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["opted_out"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "delegation.revoke:opted_out"
+    );
+}
+#[test]
+fn delegation_admin_consent_set() {
+    let value: clickhouse_loom::AdminConsentSetInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"bot\":\"sample\",\"group\":\"sample\",\"expires_at\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AdminConsentSetOutput = serde_json::from_str("{\"consent\":{\"consent_id\":\"sample\",\"bot\":\"sample\",\"group\":\"sample\",\"namespaces\":[],\"granted_by\":\"sample\",\"granted_at\":\"sample\",\"expires_at\":\"sample\"},\"created\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn delegation_admin_consent_revoke() {
+    let value: clickhouse_loom::AdminConsentRevokeInput =
+        serde_json::from_str("{\"org\":\"sample\",\"bot\":\"sample\",\"group\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AdminConsentRevokeOutput = serde_json::from_str(
+        "{\"bot\":\"sample\",\"group\":\"sample\",\"revoked\":false,\"effective_within_s\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn delegation_admin_consent_list() {
+    let value: clickhouse_loom::AdminConsentListInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AdminConsentListOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"consents\":[],\"max_days\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "delegation.admin_consent.list:next_cursor"
+    );
 }
 #[test]
 fn identity_members_in() {

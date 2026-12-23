@@ -2570,6 +2570,11 @@ the public fallback. No reranking provider receives the provisional pools.
   Meet exports inside its private scope and files its state under the mirror; its pass
   counts (`turn`, `marker`, `section`, `pending`) and logs carry no mirror's figure, and
   source details and `knowledge.source.inspect` answer no counts for a mirrored source.
+  A search's live permission recheck (`recheck_permissions`) makes no metric call; its
+  `live.leg` audit rows are filed under the copy's mirror, and the gauge behind
+  `LoomPermissionRecheckFailing`, read on the supervisor lease holder, takes from them
+  only the share of failed rechecks by source kind, for a kind with at least 20 rechecks
+  in its 15 minutes, never a volume or an id.
 - **No scope reaches a mirror.** Every statement a request runs that reads a table
   holding mirror rows other than by a namespace the caller names leaves out the
   `acl-[0-9a-f]{24}` form; the workers named here are the exception, since they must

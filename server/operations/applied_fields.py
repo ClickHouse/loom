@@ -243,7 +243,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
     # bots and agents wrote as `include` does. Neither ranking hint is checked: a server a
     # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
-    # no rewrite, the answer a deployment with the rewrite leg off gives.
+    # no rewrite, the answer a deployment with the rewrite leg off gives. One a release
+    # behind serves its hits as last synced, unrechecked, and names `recheck_permissions`.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -256,6 +257,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "machine_authored": "",
         "page": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "sources": "",
     },
@@ -344,7 +346,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind searches its default scope for `namespaces`, and serves the
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked.
+    # read, so they are not checked. `recheck_permissions` as for knowledge.search.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -361,6 +363,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "match": "",
         "namespaces": "",
         "order": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "session_ids": "",
         "since": "",

@@ -6325,6 +6325,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::DelegationRevokeOutput>, crate::CallFailure> {
         self.call("delegation.revoke", &request, options)
     }
+    /// Call `delegation.admin_consent.set`.
+    pub fn delegation_admin_consent_set(
+        &self,
+        request: crate::AdminConsentSetInput,
+    ) -> Result<crate::AdminConsentSetOutput, crate::Error> {
+        self.delegation_admin_consent_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.admin_consent.set` with per-request options and metadata.
+    pub fn delegation_admin_consent_set_with_options(
+        &self,
+        request: crate::AdminConsentSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AdminConsentSetOutput>, crate::CallFailure> {
+        self.call("delegation.admin_consent.set", &request, options)
+    }
+    /// Call `delegation.admin_consent.revoke`.
+    pub fn delegation_admin_consent_revoke(
+        &self,
+        request: crate::AdminConsentRevokeInput,
+    ) -> Result<crate::AdminConsentRevokeOutput, crate::Error> {
+        self.delegation_admin_consent_revoke_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.admin_consent.revoke` with per-request options and metadata.
+    pub fn delegation_admin_consent_revoke_with_options(
+        &self,
+        request: crate::AdminConsentRevokeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AdminConsentRevokeOutput>, crate::CallFailure> {
+        self.call("delegation.admin_consent.revoke", &request, options)
+    }
+    /// Call `delegation.admin_consent.list`.
+    pub fn delegation_admin_consent_list(
+        &self,
+        request: crate::AdminConsentListInput,
+    ) -> Result<crate::AdminConsentListOutput, crate::Error> {
+        self.delegation_admin_consent_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.admin_consent.list` with per-request options and metadata.
+    pub fn delegation_admin_consent_list_with_options(
+        &self,
+        request: crate::AdminConsentListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AdminConsentListOutput>, crate::CallFailure> {
+        self.call("delegation.admin_consent.list", &request, options)
+    }
     /// Call `identity.members_in`.
     pub fn identity_members_in(
         &self,
