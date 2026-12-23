@@ -26,12 +26,14 @@ each, on the lexemes each one's lexical leg would search for the question alone 
 `code_search_query_max_tokens` is above 0, the rarest there of a question past it), one
 statement for the namespaces that search the same lexemes, inside the fan-out's deadline
 and under the request's query tag with a step of their own. Each statement of the count
-is best effort (`ch.best_effort`): it is sent only when a pool slot is free at once, and
-is otherwise refused, which leaves the namespaces uncounted. The reply's coverage marks
-the code leg partly read and carries the count as `withheld.audience`, left out when it
-is zero or was not counted. docs/architecture/sharing.md ("Audiences and code") says
-when the count is a lower bound. A count not made (`legs="vector"` runs no lexical leg),
-refused a slot, failed or not finished in time is named in `degraded`
+is best effort (`ch.best_effort`): it is sent only when one of the slots the counts of a
+process share (an eighth of the pool) and a pool slot are free at once, and is otherwise
+refused, which leaves the namespaces uncounted; a count sends at most half those slots'
+statements at once, so two counts fit in them. The reply's coverage marks the code leg
+partly read and carries the count as `withheld.audience`, left out when it is zero or
+was not counted. docs/architecture/sharing.md ("Audiences and code") says when the count
+is a lower bound. A count not made (`legs="vector"` runs no lexical leg), refused a
+slot, failed or not finished in time is named in `degraded`
 (`code_index: audience_uncounted`), so a reply with no count says whether the count
 found none or went uncounted. A count names no namespace, row or score.
 
@@ -68,6 +70,7 @@ from server.core.ch import (
     query_step_tag,
     stops_when_cut,
 )
+from server.core.errors import BackendTimeoutError
 from server.core.listed_names import quoted_name, quoted_names
 from server.core.read_envelope import LegCoverage, present_coverage
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -89,6 +92,10 @@ Answered = dict[str, tuple["CodeSearchOutput", int]]
 
 log = logging.getLogger(__name__)
 
+# Why a count went uncounted, in `degraded`.
+_LATE = "the count did not finish in time"
+_BUSY = "the ClickHouse slots for best-effort work are busy"
+
 # The abstain reason when the audience reads none of the namespaces named.
 _NONE_FOR_AUDIENCE = "the audience reads none of the namespaces named"
 
@@ -105,10 +112,10 @@ class _Skipped(Exception):
 
 
 async def _capped[T](makes: list[Callable[[], Awaitable[T]]]) -> list[T]:
-    """`make()` of each, in order, `fanout_cap()` at once and each made only once its slot
-    is free. The first to fail cancels those running (`gather_or_cancel`), and a call
+    """`make()` of each, in order, `_count_width()` at once and each made only once its
+    slot is free. The first to fail cancels those running (`gather_or_cancel`), and a call
     whose slot that failure freed is not made."""
-    slots = asyncio.Semaphore(fanout_cap())
+    slots = asyncio.Semaphore(_count_width())
     failed = False
 
     async def one(make: Callable[[], Awaitable[T]]) -> T:
@@ -260,12 +267,13 @@ async def _count_withheld(
 ) -> int | None:
     """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, counted
     on the lexemes each one's lexical leg would search for the question alone
-    (`_leg_tokens`), each statement best effort (`_count_slots`). None when the search runs
-    no lexical leg (`legs="vector"`), a statement finds no pool slot free, or the count,
-    its corpus-statistics reads included, fails or does not finish inside `timeout_ms`:
-    the reply is then served with no count and names `code_index: audience_uncounted` in
-    `degraded`. When the count is a lower bound: docs/architecture/sharing.md, "Audiences
-    and code"."""
+    (`_leg_tokens`), each statement best effort (`_count_slots`), `_count_width()` at
+    once and bounded by the claim's deadline. None when the search runs no lexical leg
+    (`legs="vector"`), a statement finds the slots for best-effort work busy, or the
+    count, its corpus-statistics reads included, fails or does not finish inside
+    `timeout_ms`: the reply is then served with no count and names
+    `code_index: audience_uncounted` in `degraded`. When the count is a lower bound:
+    docs/architecture/sharing.md, "Audiences and code"."""
     from server.observability import degradations
 
     if inp.legs == "vector":
@@ -274,20 +282,21 @@ async def _count_withheld(
         degradations.partial("code_index", "audience_uncounted", "the search runs no lexical leg")
         return None
     seconds = max(0.001, timeout_ms / 1000.0)
-    width = asyncio.Semaphore(fanout_cap())
+    width = asyncio.Semaphore(_count_width())
+    # The claim's deadline bounds each statement (`ch.class_timeout_s`).
     claim = BestEffortClaim(_count_slots(), width, deadline=time.monotonic() + seconds)
     try:
         with query_step_tag("audience_count"), best_effort(claim), stops_when_cut():
-            return await asyncio.wait_for(
-                _lexical_candidates(org, inp, withheld, seconds), timeout=seconds
-            )
-    except TimeoutError as e:
-        degradations.partial("code_index", "audience_uncounted", e)
+            return await asyncio.wait_for(_lexical_candidates(org, inp, withheld), seconds)
+    except (TimeoutError, BackendTimeoutError):
+        # A statement's own bound ends with the claim's deadline, a moment before this
+        # wait's: either one may stop the count first.
+        degradations.partial("code_index", "audience_uncounted", _LATE)
         return None
     except BusyError:
-        # At debug level: a full pool skips the count on every narrowed search.
-        log.debug("code.search: no free pool slot for the audience's withheld count")
-        degradations.partial("code_index", "audience_uncounted", "no free ClickHouse pool slots")
+        # At debug level: busy slots skip the count on every narrowed search.
+        log.debug("code.search: no ClickHouse slot free for the audience's withheld count")
+        degradations.partial("code_index", "audience_uncounted", _BUSY)
         return None
     except Exception as e:  # noqa: BLE001 — a count that fails leaves the read served
         log.warning("code.search: the audience's withheld count failed: %s", type(e).__name__)
@@ -305,12 +314,19 @@ def _count_slots() -> BestEffortSlots:
     return BestEffortSlots(limit=lead_slots())
 
 
-async def _lexical_candidates(
-    org: str, inp: CodeSearchInput, withheld: list[str], seconds: float
-) -> int:
+def _count_width() -> int:
+    """The statements one count sends at once: half the counts' slots, as one lead call
+    holds half the lead's (`lead.call_slots`), and at most `fanout_cap()`. Its claim counts
+    its own statements against those slots, so a count as wide as them would refuse any
+    other count; at half, two counts fit, and a count's statements past its width wait for
+    its own."""
+    return min(fanout_cap(), max(1, _count_slots().limit // 2))
+
+
+async def _lexical_candidates(org: str, inp: CodeSearchInput, withheld: list[str]) -> int:
     """`_count_withheld`'s count: one statement for each list of lexemes the `withheld`
-    namespaces' legs search, naming the namespaces that search it, `fanout_cap()` at once.
-    A question within the cap is one list, so one statement."""
+    namespaces' legs search, naming the namespaces that search it, `_count_width()` at
+    once. A question within the cap is one list, so one statement."""
     from server.code.app.search.handler import _embedding_model_name
     from server.code.app.search.shared import _scope_of
     from server.code.app.search.state import _POOL
@@ -324,11 +340,7 @@ async def _lexical_candidates(
     if not searched_by:
         return 0
     model, scope = inp.embedding_model or _embedding_model_name(), _scope_of(inp)
-    limits = {
-        "max_execution_time": seconds,
-        "timeout_before_checking_execution_speed": 0,
-        "timeout_overflow_mode": "throw",
-    }
+    limits = {"timeout_before_checking_execution_speed": 0, "timeout_overflow_mode": "throw"}
     counts = await _capped(
         [
             partial(
@@ -356,7 +368,7 @@ async def _leg_tokens(
     reads (`_search_text`). While `code_search_query_max_tokens` is above 0, a question
     past it is searched by its rarest lexemes in each namespace, picked from that
     namespace's corpus statistics (`_lexical_terms`): one `code_corpus_stats` call per
-    namespace, `fanout_cap()` at once, for the lexemes the process does not hold. That
+    namespace, `_count_width()` at once, for the lexemes the process does not hold. That
     call is one statement, or three for a namespace the hourly snapshot lacks, one of them
     a `uniqExactMerge` over each lexeme asked: about 512, as the tokenizer stops after the
     identifier that reaches 512. Any other question takes no read."""

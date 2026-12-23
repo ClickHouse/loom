@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from functools import partial
 from typing import Any
 from unittest.mock import patch
 
@@ -30,10 +31,19 @@ from server.code.app.search import handler as h
 from server.code.domain import search_scope
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
 from server.core.caller_regex import compile_caller_regex
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, BackendTimeoutError, ValidationError
 from server.operations.base import Role
 
 # ---- fixtures ------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_count_slots() -> Any:
+    """The counts' slots sized from this test's pool, whatever another test sized them
+    from: a count's width is half of them."""
+    fo._count_slots.cache_clear()
+    yield
+    fo._count_slots.cache_clear()
 
 
 def _inp(**kw: Any) -> CodeSearchInput:
@@ -404,10 +414,13 @@ _GROUP_G = reach.Audience("group", "g", "group:g")
 
 
 class _Counts:
-    """Stands in for the withheld count: records each statement's arguments and answers
-    `found`, raises `fails`, or sleeps `delay` first."""
+    """Stands in for the withheld count: records each statement's arguments and the
+    deadline the client would give it, and answers `found`, raises `fails` (a
+    RuntimeError when True), or sleeps `delay` first."""
 
-    def __init__(self, found: dict[str, int], *, fails: bool = False, delay: float = 0.0) -> None:
+    def __init__(
+        self, found: dict[str, int], *, fails: bool | Exception = False, delay: float = 0.0
+    ) -> None:
         self.found = found
         self.fails = fails
         self.delay = delay
@@ -416,10 +429,15 @@ class _Counts:
     async def __call__(
         self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
     ) -> dict[str, int]:
+        from server.core import ch
+
         self.calls.append(
             {"org": org, "namespaces": namespaces, "model": model, "tokens": tokens, **kw}
+            | {"bound": ch.class_timeout_s("read")}
         )
         await asyncio.sleep(self.delay)
+        if isinstance(self.fails, Exception):
+            raise self.fails
         if self.fails:
             raise RuntimeError("count failed")
         return {ns: n for ns, n in self.found.items() if ns in namespaces}
@@ -544,8 +562,12 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     assert call["namespaces"] == ["s", "b"] and call["org"] == "acme"
     assert call["model"] == "model-m" and call["tokens"] == list(plan.tokens)
     assert call["cap"] == 200 and call["path_prefix"] == "src/"
-    assert call["settings"]["timeout_overflow_mode"] == "throw"
-    assert 0 < call["settings"]["max_execution_time"] <= settings.code_search_fanout_timeout_ms
+    # the count's claim bounds the statement, and the statement sends no bound of its own
+    assert call["settings"] == {
+        "timeout_before_checking_execution_speed": 0,
+        "timeout_overflow_mode": "throw",
+    }
+    assert 0 < call["bound"] <= settings.code_search_fanout_timeout_ms / 1000
     # the reply counts what the audience lost and names none of it
     assert out.coverage is not None and not out.coverage.complete
     assert out.coverage.withheld == {"audience": 203}
@@ -670,7 +692,7 @@ def test_a_corpus_statistics_read_that_fails_or_runs_out_of_time_leaves_the_coun
     monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
     single = _Single({"a": _out("a", 2)})
     out, notes = asyncio.run(run())
-    noted = {"fails": "RuntimeError", "late": "TimeoutError"}[failure]
+    noted = {"fails": "RuntimeError", "late": "the count did not finish in time"}[failure]
     assert notes == [f"code_index: audience_uncounted ({noted})"]
     assert corpus.statements == [] and len(out.results) == 2
     assert out.coverage is not None and out.coverage.withheld == {}
@@ -735,10 +757,117 @@ def test_a_statement_that_finds_no_pool_slot_free_leaves_the_count_out(
     corpus.refused = {refused}
     monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", cap)
     n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
-    assert (n, notes) == (None, ["code_index: audience_uncounted (no free ClickHouse pool slots)"])
+    busy = "the ClickHouse slots for best-effort work are busy"
+    assert (n, notes) == (None, [f"code_index: audience_uncounted ({busy})"])
     assert corpus.statements == sent
     # every call, the refused one included, ran under one claim
     assert len({id(c) for c in corpus.claims}) == 1 and corpus.claims[0] is not None
+
+
+class _Driver:
+    """The driver under a real `CHClient`, answering from `corpus` as ClickHouse would:
+    the corpus-statistics snapshot of `loom.code_term_df` and the withheld count over
+    `loom.code_chunks`. Each statement takes a few ms; it records the most of the counts'
+    slots held while one ran, and the most statements of each best-effort claim at once."""
+
+    def __init__(self, corpus: _Corpus) -> None:
+        from server.core.schema import status
+
+        self.corpus = corpus
+        self.ledger = [{"filename": f} for f in status.repo_migrations()]
+        self.peak = 0
+        self.running: dict[int, int] = {}
+        self.claim_peak: dict[int, int] = {}
+
+    def rows(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "loom._migrations" in sql:
+            return self.ledger
+        if "SELECT 1 AS one" in sql:
+            return [{"one": 1}]
+        if "FROM loom.code_term_df" in sql:
+            chunks = self.corpus.chunks[params["ns"]]
+            df = {t: sum(t in c for c in chunks) for t in params["terms"] if t}
+            totals = {"term": "", "df": len(chunks), "avgdl": 1.0}
+            return [totals] + [{"term": t, "df": n, "avgdl": 0.0} for t, n in df.items() if n]
+        if "FROM loom.code_chunks FINAL" in sql:
+            tokens, cap = set(params["wh_tokens"]), params["wh_cap"]
+            return [
+                {
+                    "namespace": ns,
+                    "n": min(cap, sum(1 for c in self.corpus.chunks[ns] if c & tokens)),
+                }
+                for ns in params["wh_ns"]
+            ]
+        raise AssertionError(f"unexpected statement: {sql}")
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any):
+        from server.core import ch
+
+        claim = ch._best_effort_var.get()
+        key = id(claim) if claim is not None else 0  # 0: a read outside the lane
+        self.running[key] = self.running.get(key, 0) + 1
+        self.claim_peak[key] = max(self.claim_peak.get(key, 0), self.running[key])
+        self.peak = max(self.peak, fo._count_slots().in_use)
+        try:
+            await asyncio.sleep(0.005)
+            rows = self.rows(sql, parameters or {})
+        finally:
+            self.running[key] -= 1
+        result = type("Result", (), {})()
+        result.column_names = tuple(rows[0]) if rows else ()
+        result.result_rows = [tuple(r.values()) for r in rows]
+        return result
+
+    async def close(self) -> None:
+        return None
+
+
+def test_two_counts_on_a_pool_below_64_send_more_statements_than_its_lane_and_both_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count sends more statements at once than half the counts' slots: on a
+    pool of 32 the counts hold 4, and a claim counts its own statements against them, so a
+    count as wide as `fanout_cap()` (8) refuses its own fifth statement, and one as wide as
+    the slots leaves none for a second count. Each count here sends eight statements (six
+    statistics reads and two counts) through the real client's best-effort hold."""
+    from server.code.store.index import CodeRepo
+    from server.core import ch, ch_schema_guard
+    from server.core.schema import status
+    from server.observability import degradations
+    from server.settings import settings
+
+    plain = (CodeRepo.lexical_candidate_counts, CodeRepo.code_corpus_stats)
+    corpus = _long_question(monkeypatch)
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", plain[0])
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", plain[1])
+    corpus.chunks.update({f"{ns}2": corpus.chunks[ns] for ns in ("s", "c", "b")})
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 32)
+    monkeypatch.setattr(
+        ch_schema_guard, "_schema_guard", {"at": None, "tables": {}, "refreshing": False}
+    )
+    status.reset_cache()
+    driver = _Driver(corpus)
+    client = ch.CHClient()
+    client._client = driver
+    monkeypatch.setattr(ch, "_ch", client)
+    withheld = ["s", "c", "b", "s2", "c2", "b2"]
+
+    async def run() -> tuple[list[int | None], list[str]]:
+        degradations.begin()
+        one = partial(fo._count_withheld, "acme", _long_inp(), withheld, 5_000)
+        return list(await asyncio.gather(one(), one())), degradations.current()
+
+    try:
+        counts, notes = asyncio.run(run())
+    finally:
+        status.reset_cache()
+    # 1 + 2 + 3 chunks in each of the four like `s`, 1 + 2 + 4 in each like `b`
+    assert (counts, notes) == ([38, 38], [])
+    assert fo._count_slots().limit == 4 and fo._count_width() == 2
+    # each count's own statements, the schema guard's ledger read aside
+    in_lane = {k: n for k, n in driver.claim_peak.items() if k}
+    assert len(in_lane) == 2 and max(in_lane.values()) == 2
+    assert driver.peak <= 4 and fo._count_slots().in_use == 0
 
 
 def test_the_count_runs_at_most_fanout_cap_reads_and_statements_at_once(
@@ -794,7 +923,9 @@ def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_
 ) -> None:
     """Fails when a withheld count that fails or does not finish inside the fan-out's
     deadline is left out of `degraded`: the reply then reads as if the audience lost no
-    lexical candidate, since `withheld.audience` is left out for a count of zero too."""
+    lexical candidate, since `withheld.audience` is left out for a count of zero too. A
+    count stopped by its statement's bound reads as one stopped by the wait: the two end
+    together."""
     from server.observability import degradations
     from server.settings import settings
 
@@ -806,9 +937,12 @@ def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_
 
     single = _Single({"a": _out("a", 2), "s": _out("s", 2)})
     monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    late = ["code_index: audience_uncounted (the count did not finish in time)"]
     cases = {
         "fails": (_Counts({}, fails=True), ["code_index: audience_uncounted (RuntimeError)"]),
-        "late": (_Counts({"s": 4}, delay=2.0), ["code_index: audience_uncounted (TimeoutError)"]),
+        "late": (_Counts({"s": 4}, delay=2.0), late),
+        # the statement's own bound, the claim's deadline, ran out before the wait's
+        "statement late": (_Counts({}, fails=BackendTimeoutError("read exceeded 0.1 s")), late),
         "answers": (_Counts({}), []),
     }
     for case, (counts, noted) in cases.items():

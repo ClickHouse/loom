@@ -355,13 +355,14 @@ lexemes the lexical leg of each would search for the question alone: the identif
 `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is above 0, a question of more than that many
 lexemes, counting those identifiers, is searched without the issue template's headings
 and by its rarest lexemes in each namespace, which the leg picks from that namespace's
-corpus statistics (`query_trim.select_rarest`). The count reads those statistics too, and
-counts the namespaces that search the same lexemes in one statement. Each statement of
-the count is best effort: it is sent only when a ClickHouse pool slot is free at once,
-within an eighth of the pool for all such counts of a process, and is otherwise refused,
-which leaves the namespaces uncounted. A search with `legs="vector"` runs no lexical
-leg, and nothing is counted for it. The answer's `coverage.withheld.audience` carries
-the count.
+corpus statistics (`query_trim.select_rarest`). The count reads those statistics too,
+and counts the namespaces that search the same lexemes in one statement. Each statement
+of the count is best effort: it is sent only when a ClickHouse pool slot is free at
+once, within an eighth of the pool for all such counts of a process, and is otherwise
+refused, which leaves the namespaces uncounted. A count sends at most half that eighth
+of statements at once, so two counts fit in it, and its statements end with the
+fan-out's deadline. A search with `legs="vector"` runs no lexical leg, and nothing is
+counted for it. The answer's `coverage.withheld.audience` carries the count.
 
 The count is a lower bound on what the search would have read in those namespaces in
 two cases. When the vector leg would fill its pool there, as the default hybrid search
@@ -379,9 +380,10 @@ the legs to the identifier's chunks, and a `pattern` that matches more files tha
 
 The code leg is `partial` with reason `audience` whether or not the count finds any, and
 `withheld.audience` is left out when it finds none. A count that is not made
-(`legs="vector"`), has a statement refused a pool slot, fails, or does not finish inside
-the fan-out's deadline leaves the read served with no `withheld.audience` and names
-`code_index: audience_uncounted` in `degraded`.
+(`legs="vector"`), has a statement refused because the ClickHouse slots for best-effort
+work are busy, fails, or does not finish inside the fan-out's deadline leaves the read
+served with no `withheld.audience` and names `code_index: audience_uncounted` in
+`degraded`.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
