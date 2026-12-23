@@ -354,12 +354,12 @@ def _only_postings(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_copies(*_: Any, **__: Any) -> dict[str, int]:
         return {}
 
-    async def no_verifiers(*_: Any, **__: Any) -> dict[str, int]:
-        return dict.fromkeys(census.VERIFIER_RESIDUE.values(), 0)
+    async def no_principals(*_: Any, **__: Any) -> dict[str, int]:
+        return dict.fromkeys(census.PRINCIPAL_RESIDUE, 0)
 
     monkeypatch.setattr(census, "copy_residue", no_copies)
-    # A user census also counts the memory versions that name the user as verifier.
-    monkeypatch.setattr(census, "count_verifier", no_verifiers)
+    # A user census also counts the memory versions that name the user as a principal.
+    monkeypatch.setattr(census, "count_principals", no_principals)
 
 
 @needs_clickhouse

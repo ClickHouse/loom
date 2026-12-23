@@ -1388,8 +1388,9 @@ async def _erase_retired(out: CodeRepoRemoveAllOutput, *, requester: str) -> Non
 # A branch whose registry row is already retired: no longer listed, so a retry cannot
 # reach it, and its rows wait for an erasure.
 _RETIRED_NOT_ERASED = (
-    "retired, and not erased: the server log names the step; erase the namespace with "
-    "erasure.request"
+    "retired, and not erased: the server log names the step; a person erases the namespace "
+    "with erasure.request and scope_type namespace over HTTP, with `loom erasure request "
+    "--namespace <namespace>`, or with Erase data on the dashboard"
 )
 
 

@@ -114,6 +114,7 @@ async def test_the_counting_statements_bind_every_value(monkeypatch: pytest.Monk
     for s in (pushed, repos):
         assert HOSTILE not in s.sql and "repo-doc:" not in s.sql
         assert "access_json = ''" in s.sql and "user_id = '-'" in s.sql
+        assert "AND empty(reach_removed)" in s.sql  # the same counts for every reader
         assert "superseded_at IS NULL" in s.sql
         assert (s.params["org"], s.params["ns"]) == (HOSTILE, HOSTILE)
     assert "NOT match(x, {reserved:String})" in pushed.sql

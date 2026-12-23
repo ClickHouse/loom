@@ -76,10 +76,11 @@ DETAIL: Final[dict[str, str]] = {
         "ready index."
     ),
     vi.SKIP_FILTERED: (
-        "A source of this namespace has not been verified within the withhold bound, or "
-        "its state could not be read, or a source set to withhold is past its deletion "
-        "bound. Searches use brute force until its worker verifies it, or until a full "
-        "listing brings the deletion clock within its bound."
+        "A search of this namespace leaves out rows its index cannot filter: a source not "
+        "verified within the withhold bound, a source whose state could not be read, a "
+        "source set to withhold that is past its deletion bound, or rows the caller does "
+        "not read. Searches use brute force until its worker verifies the source, a full "
+        "listing brings the deletion clock within its bound, or no row is left out."
     ),
     vi.SKIP_UNVERIFIED: (
         "The index has not been verified in the last ten minutes. Searches use brute "
@@ -255,7 +256,8 @@ def not_serving(
         return vi.SKIP_PAGE_SIZE
     if skip == vi.SKIP_FILTERED:
         # The plan's word for a ready, verified index of a namespace that holds a
-        # withheld source: the search that sets only its query sets no filter.
+        # withheld source or rows the caller's label condition leaves out: the search
+        # that sets only its query sets no filter.
         return vi.SKIP_FILTERED
     if skip == vi.SKIP_MERGING:
         return vi.SKIP_MERGING

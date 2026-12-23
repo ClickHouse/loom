@@ -74,9 +74,9 @@
     "compliance": {
      "prog": "loom compliance",
      "usage": null,
-     "description": "Check the audit checkpoint chain with database access (verify-chain).",
+     "description": "`loom compliance export | verify`: an org's evidence pack, exported and checked offline.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or\na file that could not be written, 2 when the stream was cut short (the partial file is\ndeleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
      "epilog": null,
-     "formatter_class": "argparse:HelpFormatter",
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {},
@@ -85,7 +85,7 @@
        "title": "positional arguments",
        "description": null,
        "dests": [
-        "subcommand"
+        "action"
        ]
       },
       {
@@ -116,7 +116,7 @@
       },
       {
        "option_strings": [],
-       "dest": "subcommand",
+       "dest": "action",
        "action": "_SubParsersAction",
        "default": null,
        "const": null,
@@ -125,8 +125,285 @@
        "type": null,
        "required": true,
        "help": null,
-       "metavar": "SUBCOMMAND",
+       "metavar": "ACTION",
        "subcommands": {
+        "export": {
+         "prog": "loom compliance export",
+         "usage": null,
+         "description": "Ask compliance.export for the pack's plan, print the window and each file's size estimate, then stream the pack from /v1/compliance/pack into the file.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "from_",
+            "to",
+            "sections",
+            "read_rows",
+            "out",
+            "check",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "from_",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_datetime_arg",
+           "required": true,
+           "help": "window start: a date (its 00:00 UTC) or an ISO 8601 time",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "to",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_datetime_arg",
+           "required": true,
+           "help": "window end: a date (the whole day is covered) or an ISO 8601 time (excluded)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--sections"
+           ],
+           "dest": "sections",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_compliance:_sections",
+           "required": false,
+           "help": "the sections, of audit, reads_summary, erasures (default: every section)",
+           "metavar": "A,B"
+          },
+          {
+           "option_strings": [
+            "--read-rows"
+           ],
+           "dest": "read_rows",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "add the read-audit rows file after the summary (default: the summary only)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the pack's file (default: the server's name)",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--check"
+           ],
+           "dest": "check",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the plan only; write no file",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the plan, with path and bytes once written",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
+        "verify": {
+         "prog": "loom compliance verify",
+         "usage": null,
+         "description": "Check an evidence pack with no login, configuration or network. Exit 0 verified, 1 altered or signed by another key, 2 incomplete or unreadable.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "pack"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "trusted_key"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "pack",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the pack's zip file",
+           "metavar": "PACK"
+          },
+          {
+           "option_strings": [
+            "--trusted-key"
+           ],
+           "dest": "trusted_key",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a verifier key the signature must be by (repeatable; default: the pack's key history)",
+           "metavar": "VKEY"
+          }
+         ]
+        },
         "verify-chain": {
          "prog": "loom compliance verify-chain",
          "usage": null,
@@ -238,13 +515,20 @@
         }
        },
        "aliases_of": {
+        "export": "loom compliance export",
+        "verify": "loom compliance verify",
         "verify-chain": "loom compliance verify-chain"
        },
        "choices_help": [
         {
-         "dest": "verify-chain",
-         "help": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
-         "metavar": "verify-chain"
+         "dest": "export",
+         "help": "write the org's evidence pack for a window to a file",
+         "metavar": "export"
+        },
+        {
+         "dest": "verify",
+         "help": "check a pack offline: its signature, manifest and every file",
+         "metavar": "verify"
         }
        ]
       }
@@ -542,7 +826,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |\ngit-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom sources catalog` prints each source's catalogue card in a namespace, and with\n`--lint` the findings on its texts (`loom sources --help`).\n\n`loom live source add` connects a live source, reading its credential from a file,\nstandard input or an environment variable, never an argument; `set-spec` and `approve`\nstore and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and\nchange it, and `loom live query` runs one of its named operations (`loom live --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines or characters, and `loom docs grep` prints the lines that\nmatch a pattern as `path:line:text`. `loom docs stale` lists the sections whose code\nchanged since they were written, `loom docs confirm` records that one still holds,\n`loom docs enable` turns a repository's Markdown files into documents, and\n`loom docs check` checks stored documents, or a branch's Markdown files before they merge\n(`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\ncompliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |\nagent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |\ntasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words and items are across a\nnamespace's sources and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom sources catalog` prints each source's catalogue card in a namespace, and with\n`--lint` the findings on its texts (`loom sources --help`).\n\n`loom live source add` connects a live source, reading its credential from a file,\nstandard input or an environment variable, never an argument; `set-spec` and `approve`\nstore and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and\nchange it, and `loom live query` runs one of its named operations (`loom live --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines or characters, and `loom docs grep` prints the lines that\nmatch a pattern as `path:line:text`. `loom docs stale` lists the sections whose code\nchanged since they were written, `loom docs confirm` records that one still holds,\n`loom docs enable` turns a repository's Markdown files into documents, and\n`loom docs check` checks stored documents, or a branch's Markdown files before they merge\n(`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -49729,7 +50013,7 @@
        "choices_help": [
         {
          "dest": "extract",
-         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, a copy of a rolling source, whose copies are derived again within a window, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
+         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, a copy of a rolling source, whose copies are derived again within a window, a copy of a Slack channel whose members were not told that a model reads it, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
          "metavar": "extract"
         },
         {
@@ -68647,7 +68931,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Nine things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census); the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier in an attestation made before the census, and the document versions of any writer, with the Postgres authority's heads and owed rows, that name them as publisher, protector or hidden-passage reviewer before it. A build without those steps left them; --resume deletes them, and rewrites to <erased> a user named as verifier or in a document",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Nine things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census); the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier, the holder of their lock or who settled a conflict over them, or as the writer of a version of a memory not their own, from before the census, and the document versions of any writer, with the Postgres authority's heads and owed rows, that name them as publisher, protector or hidden-passage reviewer before it. A build without those steps left them; --resume deletes them, and rewrites to <erased> a user named on a memory or in a document",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -75646,7 +75930,7 @@
    "choices_help": [
     {
      "dest": "compliance",
-     "help": "Check the audit checkpoint chain with database access (verify-chain).",
+     "help": "Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
      "metavar": "compliance"
     },
     {

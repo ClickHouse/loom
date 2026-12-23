@@ -913,6 +913,11 @@ def stops_when_cut() -> Iterator[None]:
         _stops_when_cut_var.reset(token)
 
 
+# `stops_when_cut()` as one statement's own settings, for a streamed read whose generator
+# no block can span: other tasks than the one that opened it take its rows and close it.
+STOPS_WHEN_CUT: Final[dict[str, Any]] = {"readonly": _READ_ONLY_WITH_SETTINGS}
+
+
 _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 

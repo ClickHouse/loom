@@ -150,6 +150,7 @@ OpName = Literal[
     "collection.list",
     "collection.move",
     "collection.settings_set",
+    "compliance.export",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -738,6 +739,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.list",
     "collection.move",
     "collection.settings_set",
+    "compliance.export",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -2331,6 +2333,20 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+    ),
+    "compliance.export": OpSpec(
+        "compliance.export",
+        "ComplianceExportInput",
+        "ComplianceExportBody",
+        "ComplianceExportOutput",
+        True,
+        "org_admin",
+        "experimental",
+        2000,
+        False,
+        False,
+        client_timeout_s=120,
+        replays=False,
     ),
     "conflicts.allowlist_list": OpSpec(
         "conflicts.allowlist_list",
@@ -8415,6 +8431,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
     "code.bisect_candidates": {"page": "", "audience": "audience"},
+    "code.context_pack": {"page": "", "reply_offset": "", "audience": "audience"},
     "code.review_brief": {"order": "", "reply_offset": "", "audience": "audience"},
     "code.repo.set_documents": {
         "auto_anchor_exclude": "",
@@ -8711,7 +8728,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.callers": {"reply_offset": "", "audience": "audience"},
     "code.catch_up": {"reply_offset": "", "audience": "audience"},
     "code.changed_paths": {"reply_offset": "", "audience": "audience"},
-    "code.context_pack": {"audience": "audience"},
     "code.context_packs": {"reply_offset": "", "audience": "audience"},
     "code.conventions": {"reply_offset": "", "audience": "audience"},
     "code.coverage": {"reply_offset": ""},
@@ -8755,6 +8771,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.verify_citations": {"reply_offset": "", "audience": "audience"},
     "code.why": {"reply_offset": "", "audience": "audience"},
     "collection.list": {"reply_offset": "", "audience": "audience"},
+    "compliance.export": {"audience": "audience"},
     "conflicts.allowlist_list": {"reply_offset": "", "audience": "audience"},
     "conflicts.list": {"reply_offset": "", "audience": "audience"},
     "conflicts.propose_revision": {"reply_offset": "", "audience": "audience"},
@@ -9036,7 +9053,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_code_recent_commits": "code.recent_commits",
     "loom_code_rename_plan": "code.rename_plan",
     "loom_code_repo_group_list": "code.repo_group.list",
-    "loom_code_repo_remove": "code.repo.remove",
     "loom_code_repo_set_documents": "code.repo.set_documents",
     "loom_code_repo_set_pr_decisions": "code.repo.set_pr_decisions",
     "loom_code_repo_set_source": "code.repo.set_source",
@@ -9057,7 +9073,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_code_why": "code.why",
     "loom_collection_budget_set": "collection.budget_set",
     "loom_collection_create": "collection.create",
-    "loom_collection_delete": "collection.delete",
     "loom_collection_list": "collection.list",
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
@@ -10003,6 +10018,7 @@ class AuditListInput(TypedDict, total=False):
     event_type: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
@@ -10021,6 +10037,7 @@ class AuditListBody(TypedDict, total=False):
     event_type: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
@@ -11582,6 +11599,9 @@ class CodeChangedPathsOutput(TypedDict, total=False):
 class CodeContextPackInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11595,12 +11615,16 @@ class CodeContextPackInput(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPackBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11614,6 +11638,7 @@ class CodeContextPackBody(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -15707,6 +15732,50 @@ class AttributionPreview(TypedDict, total=False):
     preview_sha256: NotRequired[str]
 
 
+class ComplianceExportInput(TypedDict, total=False):
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
+
+    org: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    read_rows: NotRequired[bool]
+
+
+class ComplianceExportBody(TypedDict, total=False):
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
+
+    org: NotRequired[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    read_rows: NotRequired[bool]
+
+
+class ComplianceExportOutput(TypedDict, total=False):
+    org: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    role: Required[str]
+    scope: NotRequired[str]
+    scope_statement: Required[str]
+    sections: Required[list["SectionEstimate"]]
+    estimated_bytes: Required[int]
+    max_bytes: Required[int]
+    key_id: Required[str]
+    stream: Required["StreamPlan"]
+
+
+class SectionEstimate(TypedDict, total=False):
+    section: Required[str]
+    bytes: Required[int]
+
+
+class StreamPlan(TypedDict, total=False):
+    path: NotRequired[str]
+    body: Required[dict[str, Any]]
+
+
 class ConflictsAllowlistListInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -19071,6 +19140,8 @@ class WaitingOnHold(TypedDict, total=False):
 
 
 class ErasureRequestInput(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: Required[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
@@ -19084,6 +19155,8 @@ class ErasureRequestInput(TypedDict, total=False):
 
 
 class ErasureRequestBody(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: NotRequired[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
@@ -27348,6 +27421,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    hint: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
@@ -39156,6 +39230,7 @@ class OrgAdminChangeOutput(TypedDict, total=False):
     org: Required[str]
     subject: Required[str]
     is_org_admin: Required[bool]
+    changed: NotRequired[Optional[bool]]
 
 
 class OrgCreateInput(TypedDict, total=False):
@@ -39438,6 +39513,7 @@ class OrgRetentionOutput(TypedDict, total=False):
     updated_by: NotRequired[str]
     retention_changed_at: NotRequired[Optional[str]]
     retention_applies_by: NotRequired[Optional[str]]
+    changed: NotRequired[Optional[bool]]
 
 
 class OrgScimIssueInput(TypedDict, total=False):

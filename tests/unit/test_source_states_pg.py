@@ -245,14 +245,22 @@ async def test_a_read_without_maps_reads_no_member(cursors: Cursors) -> None:
     assert list(copies) == ["digest-1"] and "mined" not in json.loads(named["drive"]["detail"])
 
 
-async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors: Cursors) -> None:
+async def test_the_waiting_channel_read_takes_the_follow_members_of_the_head(
+    cursors: Cursors,
+) -> None:
     """The badge's read of the channels waiting for their notice: each source's channel
-    entries, confirmations and config copy, {} for one its state lacks, and no map by
-    document."""
+    entries, confirmations, config copy, mining confirmations and when its mining was
+    turned on, {} (or '') for one its state lacks, and no map by document."""
     channels = {"C0API": {"name": "eng-api", "follow": "pending_notice", "pending_since": "t"}}
     confirmed = {"C0API": {"at": "t", "notice_sha256": "a" * 64}}
     config = {"backfill_days": 30}
-    follow = {"slack_channels": channels, "follow_confirmed": confirmed, "slack_config": config}
+    follow = {
+        "slack_channels": channels,
+        "follow_confirmed": confirmed,
+        "slack_config": config,
+        "mining_confirmed": {"C0WEB": {"at": "t", "notice_sha256": "b" * 64}},
+        "mining_on_at": "2026-12-20T00:00:00+00:00",
+    }
     await _write("chat", _detail(3) | follow)
     await _write("drive", _detail(3), source_id=OTHER)
 
@@ -260,7 +268,13 @@ async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors:
 
     assert read == {
         "chat": follow,
-        "drive": {"slack_channels": {}, "follow_confirmed": {}, "slack_config": {}},
+        "drive": {
+            "slack_channels": {},
+            "follow_confirmed": {},
+            "slack_config": {},
+            "mining_confirmed": {},
+            "mining_on_at": "",
+        },
     }
     assert "members" not in cursors.statements and "entries" not in cursors.statements
 

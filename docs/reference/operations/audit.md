@@ -25,6 +25,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `event_type` | `str \| None` | `None` | exact match |
 | `actor` | `list[str] \| None` | `None` | Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. |
 | `since` | `datetime \| None` | `None` | only rows ts >= since |
+| `until` | `datetime \| None` | `None` | only rows ts < until |
 | `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
 | `cursor` | `str \| None` | `None` | opaque token from prior page |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |

@@ -154,7 +154,7 @@ class Selection:
         )
         return both(withheld, opened, self.rests_on, self._mine_term(), self.drafts, self.protected)
 
-    def documents_term(
+    async def documents_term(
         self, input: KnowledgeListInput, namespaces: Sequence[str], withheld: Withheld
     ) -> Term | None:
         """The stale list's document filter: only when a filter of the documents is set
@@ -175,7 +175,7 @@ class Selection:
             or self.protected is not None
         ):
             return None
-        return documents_repo.documents_term(
+        return await documents_repo.documents_term(
             input.org,
             namespaces,
             include_superseded=input.include_superseded,
@@ -306,7 +306,7 @@ async def stale_since_page(
         after=after or document_marks.STALE_START,
         limit=input.limit + 1,
         uri_prefixes=input.uri_prefix,
-        documents_term=selection.documents_term(input, namespaces, withheld),
+        documents_term=await selection.documents_term(input, namespaces, withheld),
     )
     page = keys[: input.limit]
     last = page[-1] if page and len(keys) > input.limit else None
