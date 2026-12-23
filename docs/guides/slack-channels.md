@@ -444,11 +444,11 @@ so; one confirmed while mining was off was not. Turning a source's mining on
 keeps being read, and none of its documents is mined, until an admin posts the new
 notice, which says a language model reads the channel, and confirms it.
 
-On the dashboard, the mining switch in **Edit items** saves at once, then shows the new
-notice with "Post this notice in each listed channel, then confirm them; until then they
-sync without being mined." and a link, "N channels wait for the mining notice", that opens
-the source's **Channels waiting for their notice** at its **Waiting for the mining
-notice** group. Choose the channels there and confirm them with the notice, as for a
+On the dashboard, the mining switch in **Edit items** saves at once, or with the channels
+the same save adds, then shows the new notice with "Post this notice in each listed
+channel, then confirm them; until then they sync without being mined." and a link,
+"N channels wait for the mining notice", that opens the source's **Channels waiting for
+their notice** at its **Waiting for the mining notice** group. Choose the channels there and confirm them with the notice, as for a
 followed channel. With the server CLI:
 
 ```bash

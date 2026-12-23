@@ -495,6 +495,62 @@ describe("editing a slack source's channels", () => {
     expect(screen.queryByRole("button", { name: /wait for the mining notice/ })).toBeNull();
   });
 
+  // Fails when a save that turns mining on and adds channels closes without saying which
+  // read channels now wait for the mining notice: the statement covered the added ones only.
+  it("says how many read channels wait for the mining notice when mining is turned on with added channels", async () => {
+    const hint = "Post this notice in each listed channel, then confirm them.";
+    const mined = `${NOTICE} A language model reads the messages to record decisions.`;
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
+      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
+    });
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: true is required",
+          detail: { reason: "members_not_notified", notice: mined, channels: [channel("C0789IJKL", "ops")] },
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...UPDATED,
+        notice: mined,
+        hint,
+        channels: [
+          { ...channel(DESIGN, "design", "mining_pending_notice"), pending_since: "2026-12-02T00:00:00+00:00" },
+          channel("C0789IJKL", "ops"),
+        ],
+      } as never);
+    const onShowWaiting = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <EditSourceItemsDialog
+        {...NS}
+        source={{ ...SOURCE, mine_decisions: false }}
+        canManage
+        onClose={onClose}
+        onUpdated={vi.fn()}
+        onShowWaiting={onShowWaiting}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    await user.click(await screen.findByRole("checkbox", { name: /^I've told the members of #ops/ }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(hint);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
+      add_links: [NEW_LINK],
+      mine_decisions: true,
+      members_notified: true,
+    });
+    expect(screen.getByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "1 channel waits for the mining notice" }));
+    expect(onShowWaiting).toHaveBeenCalledOnce();
+  });
+
   // Fails when the last channel of a source that keeps its follow item cannot be removed,
   // or when removing every channel of a source without one is offered.
   it("removes the last channel of a source that keeps its follow item", async () => {

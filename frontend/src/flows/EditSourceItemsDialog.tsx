@@ -379,11 +379,14 @@ function EditSourceItems({
         }
         onUpdated();
         // The notice says whether a language model reads the channels: a switch alone
-        // rewrote it after the members were told (added channels showed it before).
+        // rewrote it after the members were told (added channels showed it before). Mining
+        // turned on, links added or not, also answers the read channels left waiting for it.
         const notice = out.notice ?? "";
-        if (slack && !links.length && miningChanged && notice && notice !== (source.notice ?? "")) {
-          const waiting = (out.channels ?? []).filter(miningPending).length;
-          setMiningWait(out.hint && waiting ? { hint: out.hint, n: waiting } : null);
+        const hint = slack ? (out.hint ?? "") : "";
+        const waiting = hint ? (out.channels ?? []).filter(miningPending).length : 0;
+        const rewrote = slack && !links.length && miningChanged && notice !== (source.notice ?? "");
+        if (notice && (rewrote || waiting)) {
+          setMiningWait(waiting ? { hint, n: waiting } : null);
           setChangedNotice(notice);
           return;
         }

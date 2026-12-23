@@ -476,39 +476,39 @@ def channel_of(uri: str) -> str:
     return found.channel_id if found is not None else ""
 
 
-def mining_hold(entries: Mapping[str, Any], channel: str) -> MiningHold:
-    """Why a mining leg must not mine a document of `channel` now, from the source's
-    stored channel entries: `no_entry` when the source records no entry for it (no notice
-    was confirmed for it, so none named mining), `notice` when its members were not told
-    that a model reads it (`not_named` or `pending`) or nothing of it is read now (its
-    entry holds no walk, and keeps no mark: `stored_entry`), '' when it may be mined. A
-    leg runs only for a source that mines, so an entry an older build wrote reads `named`
-    (`normalize_mining_notice`)."""
+def mining_hold(entries: Mapping[str, Any], channel: str, *, source_mines: bool) -> MiningHold:
+    """Why a document of `channel` must not be mined now, from the source's stored channel
+    entries: `no_entry` when the source records no entry for it (no notice was confirmed
+    for it, so none named mining), `notice` when its members were not told that a model
+    reads it (`not_named` or `pending`) or nothing of it is read now (its entry holds no
+    walk, and keeps no mark: `stored_entry`), '' when it may be mined. An entry an older
+    build wrote reads as the source mines (`source_mines`, `normalize_mining_notice`)."""
     entry = entries.get(channel)
     if not isinstance(entry, Mapping):
         return "no_entry"
-    if _walkless(entry) or normalize_mining_notice(entry, source_mines=True) != "named":
+    if _walkless(entry) or normalize_mining_notice(entry, source_mines=source_mines) != "named":
         return "notice"
     return ""
 
 
-def mining_hold_of(detail: Mapping[str, Any]) -> Callable[[str], MiningHold]:
+def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable[[str], MiningHold]:
     """`mining_hold` of each channel of a Slack source, from its sync state's `detail`:
     its stored channel entries, a mining confirmation no sync turn has taken yet
-    (MINING_CONFIRMED) counting at once (`settled_mining_notice`)."""
+    (MINING_CONFIRMED) counting at once (`settled_mining_notice`), an entry an older build
+    wrote read as the source mines (`source_mines`)."""
     from server.knowledge.domain.slack_follow import confirmations  # it imports this module
 
     raw = detail.get("slack_channels")
     entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
     taken = {
         cid: settled_mining_notice(
-            channel_entry(entries[cid]), source_mines=True, confirmed_at=c.at
+            channel_entry(entries[cid]), source_mines=source_mines, confirmed_at=c.at
         )
         for cid, c in confirmations(detail.get(MINING_CONFIRMED)).items()
         if isinstance(entries.get(cid), dict)
     }
     entries = {**entries, **taken}
-    return lambda channel: mining_hold(entries, channel)
+    return lambda channel: mining_hold(entries, channel, source_mines=source_mines)
 
 
 def parse_link(url: str) -> SlackLink | str:

@@ -422,35 +422,46 @@ SLACK_COPY = "slack://T0ACME01/C0DESIGN1/1765700000.000100"
 
 @pytest.mark.parametrize("extra", [(), ("--apply",)], ids=str)
 @pytest.mark.parametrize(
-    ("entry", "held"),
-    [(None, True), ({"mining_notice": "pending"}, True), ({"mining_notice": "named"}, False)],
-    ids=["no_entry", "pending", "named"],
+    ("entry", "mines", "held"),
+    [
+        (None, True, True),
+        ({"mining_notice": "pending"}, True, True),
+        ({"mining_notice": "named"}, True, False),
+        # An older build's entry reads as the source mines.
+        ({}, True, False),
+        ({}, False, True),
+    ],
+    ids=["no_entry", "pending", "named", "older_build_mining", "older_build_not_mining"],
 )
 def test_extract_refuses_a_copy_of_a_channel_whose_members_were_not_told(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     entry: dict[str, str] | None,
+    mines: bool,
     held: bool,
     extra: tuple[str, ...],
 ) -> None:
     """Fails when `loom decisions extract` mines, in a dry run or with --apply, a copy of a
     Slack channel whose members were not told that a model reads it, which the sync's
-    mining leg holds back; or refuses one whose members were told. Nothing is read past the
-    document's head."""
-    import json
+    mining leg holds back, an older build's entry on a source that does not mine among
+    them; or refuses one whose members were told. Nothing is read past the document's
+    head."""
+    from collections.abc import Sequence
 
     from server.knowledge.app import slack_sources
     from server.knowledge.domain.sources import KnowledgeSource
 
-    chat = KnowledgeSource(ORG, "docs", "chat", "slack", "id-chat")
+    chat = KnowledgeSource(ORG, "docs", "chat", "slack", "id-chat", mine_decisions=mines)
     read = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok"}
     channels = {} if entry is None else {"C0DESIGN1": read | entry}
 
-    async def state_of(src: KnowledgeSource) -> dict[str, str]:
-        assert src == chat
-        return {"detail": json.dumps({"slack_channels": channels})}
+    async def follow_states(
+        org: str, namespace: str, sources: Sequence[KnowledgeSource]
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace, list(sources)) == (ORG, "docs", [chat])
+        return {chat.source_id: {"slack_channels": channels, "mining_confirmed": {}}}
 
-    monkeypatch.setattr(slack_sources, "state_of", state_of)
+    monkeypatch.setattr(slack_sources, "follow_states", follow_states)
     metadata = {"source_kind": "slack", "source_name": "chat"}
     code, err, chunk_reads = _extract_copy(
         monkeypatch, capsys, metadata, *extra, source=chat, uri=SLACK_COPY

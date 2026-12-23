@@ -3593,12 +3593,12 @@ notice its members were told named mining, and once mining is on, a channel told
 without it is read and not mined (status `mining_pending_notice`) until an admin confirms
 the new notice in it ([turning mining on](../guides/slack-channels.md#turning-mining-on)).
 Turning mining on for one waits for every process to run a build that holds such channels
-back (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
-every source. It is `false`
-for a mirrored source and for one assigned to a worker subject, which are never mined,
-and `knowledge.source.update` refuses `true` for those (`BAD_CONFIG`). On a source of
-the `crawl` credential mode it also refuses `false` named alone (`BAD_CONFIG`): the
-switch changes nothing there, and an update of such a source registers it again.
+back (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions`
+for every source. It is `false` for a mirrored source and for one assigned to a worker
+subject, which are never mined, and `knowledge.source.update` refuses `true` for those
+(`BAD_CONFIG`). On a source of the `crawl` credential mode it also refuses `false` named
+alone (`BAD_CONFIG`): the switch changes nothing there, and an update of such a source
+registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,

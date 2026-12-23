@@ -4448,7 +4448,8 @@ def _held_of(
     channel's members were not told that a model reads it. {} for every other kind."""
     if src.kind != "slack":
         return {}
-    hold, mined = slack_domain.mining_hold_of(detail), _mined_of(detail)
+    hold = slack_domain.mining_hold_of(detail, source_mines=mines(src))
+    mined = _mined_of(detail)
     return {
         d["source_uri"]: why
         for d in docs

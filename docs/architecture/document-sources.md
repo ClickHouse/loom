@@ -3487,10 +3487,11 @@ that mines that is read now (a channel item's own entry with status `ok`, or a f
 offered channel being read) and whose entry is not `named` shows status
 `mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
 `not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
-in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes; the
-next turn marks the entry `named` when the confirmation is not older than the entry's
-`read_from`, keeping its walk. Answers, the work list and the mining leg count an untaken
-confirmation at once. A channel whose copies stay and that is not read now (past the
+in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes. It
+builds the notice before the sources lease, so a source whose mining changed by the time
+it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
+`named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
+Answers, the work list and the mining leg count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
 follow limit, archived, or the app removed from it) keeps them unmined, and is neither
 listed nor confirmed: once read again it is listed, or `named` at once by a read again
 that attested the notice that names mining.
@@ -3501,7 +3502,9 @@ The extraction leg skips a Slack document whose channel the source records no en
 Each pass counts the documents it holds (`mining_held_notice`, `mining_held_no_entry` in
 the pass outcome) and sets the gauge `loom.knowledge.source.mining_held` from them. Its
 `pending_extract` counts only what it may mine. `loom decisions extract` refuses such a
-copy, a dry run too (`slack_sources.copy_mining_hold`).
+copy, a dry run too (`slack_sources.copy_mining_hold`). It reads the source's follow
+members alone, and an entry an older build wrote by the source's own mining, so on a
+source that does not mine such an entry holds its copies.
 
 ### The follow item
 

@@ -103,9 +103,7 @@ export function WaitingChannels({
     ...(unmined.length ? [MINING_WAIT_NOTE, SETTLE_UNMINED] : []),
   ];
   // The mining group follows every channel not read yet, so it may start past page one.
-  const [page, setPage] = useState(() =>
-    atMining && unmined.length ? Math.floor(unread.length / CHANNEL_PAGE) : 0,
-  );
+  const [page, setPage] = useState(() => (atMining && unmined.length ? Math.floor(unread.length / CHANNEL_PAGE) : 0));
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const pages = Math.max(1, Math.ceil(waiting.length / CHANNEL_PAGE));
@@ -252,9 +250,10 @@ function rowNote(c: KnowledgeSourceChannel): string {
 }
 
 /** What a reader below the place's administrator is shown of the waiting channels: their
- *  count alone, never a channel's name. */
+ *  count alone, never a channel's name. It counts the channels not read yet, as the
+ *  follow item's count does: one waiting for the mining notice is read. */
 export function WaitingCount({ detail }: { detail: KnowledgeSourceDetail }) {
-  const n = detail.follow?.pending ?? waitingChannels(detail).length;
+  const n = detail.follow?.pending ?? waitingChannels(detail).filter((c) => !miningPending(c)).length;
   if (detail.kind !== "slack" || n === 0) return null;
   return <p className="text-xs text-text-muted">{waitingCountLine(n)}</p>;
 }

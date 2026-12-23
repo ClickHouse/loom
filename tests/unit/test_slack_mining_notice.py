@@ -222,6 +222,32 @@ def test_an_update_turning_mining_on_is_retried_when_mining_was_turned_off_meanw
     assert _notices(world) == {DESIGN: "named"}
 
 
+def test_a_confirmation_is_retried_when_mining_was_turned_on_meanwhile(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmation read while the source did not mine, whose notice therefore
+    did not name mining, is stored as a confirmation of the mining notice after another
+    admin turned mining on meanwhile: the next turn would name the channel, and the mining
+    leg would mine it."""
+    _unmined(world)
+    lease = app.sources_lease
+
+    @contextlib.asynccontextmanager
+    async def turned_on(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        # Another admin's update turned mining on once this confirmation was read.
+        world.store.rows[(ORG, NS, "eng-slack")] = dataclasses.replace(
+            _stored(world), mine_decisions=True
+        )
+        async with lease(org, namespace, **kw):
+            yield
+
+    monkeypatch.setattr(app, "sources_lease", turned_on)
+    body = _update(confirm_channels=[DESIGN], members_notified=True)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert detail["code"] == "OVERLOADED"
+    assert slack_domain.MINING_CONFIRMED not in _detail(world)
+
+
 def test_a_turn_running_while_mining_is_turned_on_leaves_its_channels_waiting(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
