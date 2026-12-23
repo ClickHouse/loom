@@ -1366,16 +1366,19 @@ own checkout with its `LOOM_CH_PORT` on the proxy:
 
 ```bash
 export LOOM_CH_PORT=18471   # migrate, load and measure read the harness ClickHouse
+# the schema and both servers take the loaded vectors' width
+export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 make migrate
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
+pids=$(mktemp)
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
+echo $! >> "$pids"
 serve() {   # serve <checkout> <port>
     (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
         LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
-        LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 \
         .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
-        --loop asyncio &)
+        --loop asyncio & echo $! >> "$pids")
 }
 serve ../loom-base 7872   # a checkout of the base commit
 serve . 7871
@@ -1385,6 +1388,7 @@ done
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
     --namespace speed-80000 --base-url http://127.0.0.1:7872 \
     --base-url http://127.0.0.1:7871
+kill $(cat "$pids")
 ```
 
 ### Documents load mix

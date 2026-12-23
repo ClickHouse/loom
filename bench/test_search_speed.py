@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import search_speed
+from bench._local_ch import LocalCH
 from bench.search_speed import (
     CONSUMER,
     Timings,
@@ -27,7 +28,6 @@ from bench.search_speed import (
     stage_ms,
     statements,
 )
-from bench.test_scale_load import _LocalCH
 from tests.unit import clickhouse_local
 
 needs_local = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse-local")
@@ -49,13 +49,13 @@ def test_stage_ms_reads_the_retrieval_work_clock() -> None:
     assert stage_ms({}) == {}
 
 
-def _rows(ch: _LocalCH, sql: str) -> list[dict[str, Any]]:
+def _rows(ch: LocalCH, sql: str) -> list[dict[str, Any]]:
     return clickhouse_local.run([], sql, path=ch.path)
 
 
 @needs_local
 def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: Path) -> None:
-    ch = _LocalCH(tmp_path / "ch")
+    ch = LocalCH(tmp_path / "ch")
 
     load(argparse.Namespace(sizes="4,6", batch=4), ch=ch)
 
@@ -100,8 +100,9 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
 @needs_local
 def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path) -> None:
     """Two statements of one request that overlap by a fraction of a millisecond are one
-    round of the chain; a start row and another op's statement are not counted."""
-    ch = _LocalCH(tmp_path / "ch")
+    round of the chain; a start row and another op's statement are not counted, a failed
+    statement is."""
+    ch = LocalCH(tmp_path / "ch")
     ch.command(
         "CREATE TABLE qlog (type String, event_date Date, log_comment String, "
         "query_start_time_microseconds DateTime64(6), event_time_microseconds DateTime64(6)) "
@@ -118,12 +119,18 @@ def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path)
         "('QueryFinish', today(), 'memory.get r1', '2030-01-01 00:00:00.002000', "
         "'2030-01-01 00:00:00.002500'), "
         "('QueryFinish', today(), 'memory.search r2', '2030-01-01 00:00:01.000000', "
-        "'2030-01-01 00:00:01.000400')"
+        "'2030-01-01 00:00:01.000400'), "
+        "('ExceptionWhileProcessing', today(), 'memory.search r3', "
+        "'2030-01-01 00:00:02.000000', '2030-01-01 00:00:02.000100'), "
+        "('ExceptionBeforeStart', today(), 'memory.search r3', "
+        "'2030-01-01 00:00:02.000200', '2030-01-01 00:00:02.000200')"
     )
 
-    spans = statements(ch, "memory.search", ["r1", "r2"], log="qlog")
+    spans = statements(ch, "memory.search", ["r1", "r2", "r3"], log="qlog")
 
-    assert sorted(spans) == ["r1", "r2"]
+    assert sorted(spans) == ["r1", "r2", "r3"]
+    # A statement that failed, while running or before it started, was sent all the same.
+    assert len(spans["r3"]) == 2
     assert len(spans["r1"]) == 2 and serial_depth(spans["r1"]) == 1
     (only,) = spans["r2"]
     assert only[1] - only[0] == pytest.approx(0.0004, abs=1e-6)
@@ -388,18 +395,44 @@ def test_measure_counts_each_request_s_statements_from_the_query_log(
     assert (b.statements, b.depths, b.unlogged) == ([], [], "h:9")
 
 
-def test_measure_reads_the_query_log_s_clickhouse_before_the_first_request(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("fails", ["connect", "flush", "read"])
+def test_measure_checks_the_query_log_before_the_first_request(
+    monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
+    """A query log's ClickHouse that cannot be reached, or a log that cannot be flushed or
+    read, stops the run before any request is sent."""
     seen: list[tuple[str, str]] = []
     _serve(monkeypatch, seen)
 
-    def unreachable(env: dict[str, str]) -> None:
-        raise ConnectionError(env["LOOM_CH_HOST"])
+    def refuse(*_args: Any, **_kw: Any) -> Any:
+        raise PermissionError(fails)
 
+    def no_rows(sql: str, parameters: dict[str, Any]) -> SimpleNamespace:
+        return SimpleNamespace(result_rows=[])
+
+    ch = SimpleNamespace(
+        command=refuse if fails == "flush" else lambda sql: None,
+        query=refuse if fails == "read" else no_rows,
+    )
     monkeypatch.setattr(search_speed, "harness_env", lambda path: {"LOOM_CH_HOST": "h"})
-    monkeypatch.setattr(search_speed, "ch_client", unreachable)
+    monkeypatch.setattr(search_speed, "ch_client", refuse if fails == "connect" else lambda env: ch)
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(PermissionError):
         search_speed._measure(_measure_args(env="x"))
     assert seen == []
+
+
+def test_measure_shuffles_which_server_answers_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each request goes to the servers in an order of its own, so neither server always
+    answers first, on a warm cache or after the other's statements."""
+    seen: list[tuple[str, str]] = []
+    _serve(monkeypatch, seen)
+    args = _measure_args(env="")
+    args.n, args.warm = 20, 0
+
+    search_speed._measure(args)
+
+    firsts = [host for host, _ in seen[::2]]
+    assert len(firsts) == 20 and set(firsts) == {"a", "b"}
+    # The two servers of each request got the same body.
+    assert all(a[1] == b[1] for a, b in zip(seen[::2], seen[1::2], strict=True))

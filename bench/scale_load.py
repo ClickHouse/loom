@@ -152,9 +152,11 @@ def _key_cte(
     versions: int = 0,
     org_name: str = "",
     created_at: str = "",
+    namespace: str = "",
 ) -> str:
     """The keys' columns as a CTE. `created_at` is SQL for every key's creation time, in
-    place of the spread over `months` months."""
+    place of the spread over `months` months. `namespace` names the keys' namespace in
+    place of the shape's, and their memory ids then differ by namespace too."""
     org, ns = tenant_sql(shape, tenants, orgs)
     created = created_at or f"toDateTime({BASE_TS} - (n * 7919) % ({months} * {MONTH_S}))"
     id_of = "toString(n)"
@@ -162,6 +164,9 @@ def _key_cte(
         org = f"'{org_name}'"
         # no org holds a '/', so ids differ by org
         id_of = f"concat({org}, '/', toString(n))"
+    if namespace:
+        ns = f"'{namespace}'"
+        id_of = f"concat({org}, '/', {ns}, '/', toString(n))"
     user = f"concat('u', toString(cityHash64(n, 'user') % {users}))" if users else "'-'"
     words = _words_literal()
     nw = len(WORDS)
@@ -229,8 +234,9 @@ def _insert_keys(
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
     keeps each key's head alone), and, with `vectors`, the head's vectors into
-    `loom.memory_embeddings`: a random content vector and `key_vector`, SQL of its own
-    expression text (a copy of `RANDOM_VECTOR` would be computed once for both)."""
+    `loom.memory_embeddings`: a random content vector and `key_vector`, the SQL of the key
+    vector. A random key vector is written differently from `RANDOM_VECTOR`, which
+    ClickHouse would otherwise compute once for both columns."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,

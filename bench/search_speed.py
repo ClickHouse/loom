@@ -11,10 +11,11 @@ versions and two random vectors each, as `bench/scale_load.py` shapes them, unde
 `proxy` puts a network round trip in front of that ClickHouse: each request waits `--rtt-ms`
 before its first byte goes on, and a new connection waits `--connect-ms` (TCP and TLS)
 before its first byte. The event loop sleeps whole milliseconds, so a fraction rounds up.
-The defaults, 3 ms and 25 ms, model a ClickHouse Cloud service as measured from a host in
-its region: a `SELECT 1` on an open connection took 3.9 ms there against 1.2 ms on a local
-server, and a new connection 25 ms before its first byte. Point a server's `LOOM_CH_PORT` at
-`--listen`:
+The defaults, 3 ms and 25 ms, model a ClickHouse Cloud service as measured with curl from a
+host in its region: a `SELECT 1` on an open connection answered in 3 to 4 ms against 1.2 ms
+on a local server, and a new connection finished its TCP and TLS handshakes in 25 ms
+(`time_appconnect`), its first answer starting about 5 ms later. Point a server's
+`LOOM_CH_PORT` at `--listen`:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \\
         --target 127.0.0.1:18471
@@ -32,12 +33,13 @@ carries) with the longest chain of them that ran one after another:
         --namespace speed-80000 --n 60 \\
         --base-url http://127.0.0.1:7872 --base-url http://127.0.0.1:7871
 
-Run each server from its own checkout with its `LOOM_CH_PORT` on the proxy,
-`LOOM_BUILD_COMMIT` set to its commit and `LOOM_AUTH_REQUIRED=false
-LOOM_BACKGROUND_WORKERS=off LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072`, so
-the clocks measure Loom's own time on the loaded vectors. Each value is shown at p50 and at
-p99, or at its maximum when fewer than 563 requests leave the p99's 95% interval unbounded
-above (`scale_load.bounded_samples`).
+Export `LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072` before migrating the
+harness ClickHouse, so the schema and the servers take the loaded vectors' width. Run each
+server from its own checkout with its `LOOM_CH_PORT` on the proxy, `LOOM_BUILD_COMMIT` set
+to its commit and `LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off`, so the clocks
+measure Loom's own time. Each value is shown at p50 and at p99, or at its maximum when fewer
+than 563 requests leave the p99's 95% interval unbounded above
+(`scale_load.bounded_samples`).
 """
 
 from __future__ import annotations
@@ -89,18 +91,10 @@ def serial_depth(spans: list[tuple[float, float]]) -> int:
 # --- load ---------------------------------------------------------------------------
 
 
-# The memory id of a key, drawn from its namespace and its key.
-_ID_OF_KEY = (
-    "reinterpretAsUUID(reverse(unhex(substring("
-    "hex(MD5(concat(namespace, '/', memory_key))), 1, 32))))"
-)
-
-
 def keys_sql(namespace: str, start: int, count: int) -> str:
     """`scale_load`'s keys of one namespace of the harness's org: 1 to 4 versions a key over
-    12 months, one agent. The memory id is drawn from the namespace and the key: the one
-    `_key_cte` draws from the org and the key number would repeat in every namespace."""
-    keys = _key_cte(
+    12 months, one agent, memory ids that differ by namespace."""
+    return _key_cte(
         "single",
         tenants=1,
         orgs=1,
@@ -110,9 +104,8 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
         agents=1,
         users=0,
         org_name=ORG,
+        namespace=namespace,
     )
-    named = f"SELECT * REPLACE ('{namespace}' AS namespace) FROM ({keys})"
-    return f"SELECT * REPLACE ({_ID_OF_KEY} AS memory_id) FROM ({named})"
 
 
 # Each row's key vector is drawn apart from its value vector, as a written memory's key
@@ -245,15 +238,15 @@ def statements(
     ch: Any, op: str, request_ids: list[str], *, log: str = "system.query_log"
 ) -> dict[str, list[tuple[float, float]]]:
     """Each request's statements as (start, end) seconds, from the harness's query log, both
-    ends on the log's microsecond clocks."""
+    ends on the log's microsecond clocks: every statement that ended, failed ones included
+    (a leg a search cuts ends with an exception)."""
     if log == "system.query_log":
         flush_logs(ch, log="query_log")
     rows = ch.query(
         "SELECT splitByChar(' ', log_comment)[2] AS rid, "
         "toUnixTimestamp64Micro(query_start_time_microseconds) / 1e6 AS s, "
         f"toUnixTimestamp64Micro(event_time_microseconds) / 1e6 AS e FROM {log} "
-        "WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "
-        "AND event_date >= yesterday() "
+        "WHERE type != 'QueryStart' AND event_date >= yesterday() "
         "AND startsWith(log_comment, {prefix:String}) AND rid IN {ids:Array(String)}",
         parameters={"prefix": f"{op} ", "ids": request_ids},
     ).result_rows
@@ -264,9 +257,12 @@ def statements(
 
 
 def _measure(args: argparse.Namespace) -> dict[str, Timings]:
-    # A query log that cannot be read fails before the first request, not after the last.
+    # A query log that cannot be flushed or read fails before the first request, not after
+    # the last.
     env = harness_env(args.env) if args.env else {}
     ch = ch_client(env) if args.env else None
+    if ch is not None:
+        statements(ch, args.op, [])
     rnd = random.Random(args.seed)
     queries = [" ".join(rnd.sample(WORDS, 5)) for _ in range(args.n + args.warm)]
     out = {url: Timings() for url in args.base_url}
