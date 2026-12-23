@@ -1402,14 +1402,15 @@ async def _late_quoting(run: SpeakerRun, ns: str, plans: Sequence[tuple[LoadedDo
 
 
 async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> None:
-    """Fail the step while a document of `uris`, listed and read as neither live nor
-    deleted, has a head the full read leaves out (`speaker_documents.unpublished_heads`):
-    the person's turns are in that head, so the address is not recorded as gone."""
+    """Fail the step while a document of `uris`, listed and not read live, has a head the
+    full read leaves out (`speaker_documents.unpublished_heads`): the person's turns are
+    in that head, so the address is not recorded as gone, and an older deleted row
+    ClickHouse holds under it is not recorded for removal."""
     waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
     if waiting:
         raise SpeakerHeadsUnpublished(
             f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
-            "hold; `loom reconcile --restored clickhouse` publishes them"
+            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them"
         )
 
 
@@ -1426,11 +1427,12 @@ async def _remove_deleted(
     rewritten: a new live revision would undelete it. A listed document whose deleted
     head holds none of the person's turns, or that has no head at all, is judged gone
     (`_record_gone`); one whose head ClickHouse does not hold at its version fails the
-    step (`_refuse_unpublished`)."""
+    step (`_refuse_unpublished`), whether the read answers no row of it or an older
+    deleted one."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
     unread = [u for u in page if u in not_live and u not in loaded]
-    await _refuse_unpublished(run, ns, unread)
+    await _refuse_unpublished(run, ns, [*unread, *loaded])
     left: dict[str, LoadedDoc | None] = dict.fromkeys(unread)
     for u, d in loaded.items():
         if (p := plan_document(run, ns, d, sel)) is None:
