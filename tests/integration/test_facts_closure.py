@@ -214,12 +214,14 @@ async def test_a_relation_not_marked_transitive_is_refused(org: str) -> None:
 async def test_an_alias_walks_as_its_name_and_the_inverse_the_other_way(org: str) -> None:
     # Fails when a closure over an alias or the inverse is refused, a hop reads only the
     # spelling sent, or the inverse walks the direction it was sent. Each edge is served
-    # under the name of the spelling asked, read in its orientation.
-    await _relation(org, "depends_on", transitive=True, aliases=["requires"], inverse="needed_by")
+    # under the name of the spelling asked, read in its orientation. The facts are written
+    # before the verb is registered, so the alias's keep its form (`requir`): a write
+    # after the registration stores it under the verb's.
     await _states(org, "deps/checkout", ("checkout", "depends_on", "cart"))
     await _states(org, "deps/cart", ("cart", "requires", "pricing"))
     await _states(org, "deps/payment", ("payment", "depends_on", "checkout"))
     await _states(org, "deps/billing", ("billing", "requires", "checkout"))
+    await _relation(org, "depends_on", transitive=True, aliases=["requires"], inverse="needed_by")
 
     out = await _closure(org, "out", relation="requires")
     assert _reached(out) == {

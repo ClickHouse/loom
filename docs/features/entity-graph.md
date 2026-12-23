@@ -82,23 +82,32 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected. A
-   verb is compared in the form triples store it with the stored form of each accepted name and alias.
+   cardinality. A verb or entity type the set does not hold as written draws a note on the write's answer
+   (`ontology_notes`, [team vocabulary](team-vocabulary.md#notes-on-a-write)); nothing is rejected. A verb is compared
+   in the form triples store it with the stored form of each accepted name and alias.
    A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
-   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). Triples are stored as
-   stated; a verb's declared cardinality covers its aliases, and a read serves the facts stored under its aliases and
-   its inverse under its name ([relation names](#relation-names)).
+   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). A triple stated under an
+   accepted verb's alias is stored under the verb's own form (with `client_of` an alias of `customer_of`,
+   `[acme, client_of, bob]` is stored as `custom_of`, as `customer_of` is); any other verb, an inverse included, is
+   stored as stated. A fact written before the alias was registered keeps the alias's form. A verb's declared
+   cardinality covers its aliases, a closure over it walks its aliases' facts too, and a closure over its inverse
+   walks its facts the other way ([below](#following-one-transitive-relation)), and a read serves the
+   facts stored under its aliases and its inverse under its name ([relation names](#relation-names)).
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
-   not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
+   not attest get `invalid_at`. A clause the new row keeps word for word still states its fact, in the words of any of
+   the verb's forms: "client of Bob" keeps `[acme, custom_of, bob]` when `client_of` is an alias of `customer_of`.
+   For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
    A verb declared `one` or `many` applies to the triples stored under its name and under each alias, in the form
-   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Each of those forms
-   holds one value on its own: a value stated under the alias does not close one stated under the name. Its inverse is
-   not covered, since one value holds per stored subject. An entry of a seed relation's name that sets no relation
-   field takes the seed's aliases and inverse, so `references` declared `one` covers `related_to` as well. A form two
+   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. The forms hold one
+   value together: a new value closes the current one under whichever form it is stored, so a value stored under the
+   alias's form before the alias was registered is closed by the verb's next one, and is stated again when that
+   value's row is deleted (below). Its inverse is not covered, since one value holds per stored subject. An entry of
+   a seed relation's name that sets no relation field takes the seed's aliases and inverse, so `references` declared
+   `one` covers `related_to` as well. A form two
    verbs claim, or one verb claims both as stated and from the other end (`owns` with the inverse `owned_by` and the
    alias `own_by`), declares nothing until the claim is removed: a retire, the removal of an alias or another inverse
    ([closure refusals](#following-one-transitive-relation)). The server logs a `relation_lemma_collision` warning
@@ -191,9 +200,11 @@ description, in its extraction prompt (not in a session capture's), beside the f
 verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
 says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
 the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
-entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type. A type
-outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
-stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type, by its
+name or an alias in any case or number (`Services` and an alias `svc` both give `service`). A type the accepted set
+does not hold that way is not stored and draws a note ([team vocabulary](team-vocabulary.md#notes-on-a-write)). Each
+typed entity of a row the write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
+stores it.
 
 - An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
   a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on

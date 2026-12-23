@@ -1433,34 +1433,33 @@ read-only scope, lists any tenancy row the directory does not place.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
   repository. The text of a worker's pass on `workers.status`, a namespace's rate
-  limit, a subject's own revocation and cutoff on `revoke_subject`, and the cutoff of
-  each owner an `sso.adopt` links when it applies without `keep_tokens`, name no org and
-  hold for every org, and the tokens of a bot `bots.create` registers with
-  `platform_admin` act in every org, whichever org its body names: the text is served,
-  the limit set, the revocation or cutoff written and the bot registered only where
-  every org of the namespace directory and every org the cell holds (the rows of
-  `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the subject
-  (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
-  and is decided there and revoked alone. The cell asks an org for as long as it holds
-  the org's name: an org with no namespace yet and a deleted org, whose `loom.tenancy`
-  row is kept, are asked too. An org that holds no account with the verified email of a
-  person refuses a subject that
-  is a handle, so on a cell that requires provisioning the caller every org admits is a
-  registered bot or a person whose subject is a provisioned address, and for the two
-  routes that refuse a service account's token (`sso.adopt` with `apply`, `bots.create`
-  with `platform_admin`) such a person alone. With no org to ask, the caller is
-  admitted: the gate has decided in the token's own org. Orgs that cannot be read
-  answer 503, as a decision that cannot be read does, and `workers.status` then
-  answers without the text. A platform-admin read that names no org is a call
-  in no one org, so it keeps the rows of a suspended org that admits the subject, and
-  the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
-  principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
-  cell alone, and the census lists them. An op whose org field is named otherwise
-  (`from_org`) reaches the same check through `check_authorized`, and a census test
-  lists every such field. A refusal written before the check (malformed JSON, an unknown
-  argument, a validation failure) names no org the cell does not hold in its telemetry
-  or code trace. A unit test lists every route of the app and fails unless it is marked
-  tenancy-checked or org-free.
+  limit and the cutoff of each owner an `sso.adopt` links when it applies without
+  `keep_tokens` name no org and hold for every org, a subject's own revocation and cutoff
+  on `revoke_subject` also refuse its tokens of no one org, and the tokens of a bot
+  `bots.create` registers with `platform_admin` act in every org, whichever org its body
+  names: the text is served, the limit set, the revocation or cutoff written and the bot
+  registered only where every org of the namespace directory and every org the cell holds
+  (the rows of `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the
+  subject (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names
+  its org and is decided there and revoked alone. The cell asks an org for as long as it
+  holds the org's name: an org with no namespace yet and a deleted org, whose
+  `loom.tenancy` row is kept, are asked too. An org that holds no account with the
+  verified email of a person refuses a subject that is a handle, so on a cell that
+  requires provisioning the caller every org admits is a registered bot or a person whose
+  subject is a provisioned address, and for the two routes that refuse a service
+  account's token (`sso.adopt` with `apply`, `bots.create` with `platform_admin`) such a
+  person alone. With no org to ask, the caller is admitted: the gate has decided in the
+  token's own org. Orgs that cannot be read answer 503, as a decision that cannot be read
+  does, and `workers.status` then answers without the text. A platform-admin read that
+  names no org is a call in no one org, so it keeps the rows of a suspended org that
+  admits the subject, and the same read naming that org answers 403 `ORG_SUSPENDED`. Only
+  those with no verified principal (a sign-up, an agent claim, a signed push, a
+  provider's redirect) check the cell alone, and the census lists them. An op whose org
+  field is named otherwise (`from_org`) reaches the same check through
+  `check_authorized`, and a census test lists every such field. A refusal written before
+  the check (malformed JSON, an unknown argument, a validation failure) names no org the
+  cell does not hold in its telemetry or code trace. A unit test lists every route of the
+  app and fails unless it is marked tenancy-checked or org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org

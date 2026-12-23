@@ -530,8 +530,9 @@ def _emit_minted_token(args: argparse.Namespace, token: str, summary: dict[str, 
         if args.ttl_days is None:
             print(
                 "  i no --ttl-days: this token never expires; retire it with "
-                f"`loom revoke-token --subject {args.subject}` (every token of this "
-                f"subject) or `--jti {summary.get('jti', '')}` (this token only).",
+                f"`loom revoke-token --subject {args.subject} --org {args.org}` (every token "
+                f"of this subject in that org) or `--jti {summary.get('jti', '')}` (this "
+                "token only).",
                 file=sys.stderr,
             )
         return 0
@@ -565,13 +566,15 @@ def _revocation_floor(current: dict[str, Any]) -> Any:
 
 
 async def _revise_revocation(
-    subject: str, *, expires_at: Any, issued_before: Any, reason: str, by: str
+    subject: str, *, org: str, expires_at: Any, issued_before: Any, reason: str, by: str
 ) -> dict[str, Any] | None:
-    """Keep previously retired tokens dead when changing a revocation."""
+    """Keep previously retired tokens dead when changing a revocation, of `subject` in
+    `org` ('' for a jti, and for a subject whose key holds in every org)."""
     from server.auth import revocation
 
-    async with revocation.subject_change(subject):
-        current = await revocation.stored(subject)
+    key = revocation.subject_key(org, subject)
+    async with revocation.subject_change(key):
+        current = await revocation.stored(key)
         if current is not None and revocation.never_lapses(current):
             if expires_at is not None or (
                 issued_before is not None and issued_before < _revocation_floor(current)
@@ -595,6 +598,7 @@ async def _revise_revocation(
             issued_before=issued_before,
             reason=reason,
             revoked_by=by,
+            org=org,
         )
 
 
@@ -649,14 +653,17 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
     worker use — never a hand INSERT. `verify_token` checks a bearer's `jti`
     and its `sub` against the one revoked column, so `--jti` retires an
     IdP-minted JWT or a `loom mint-token` token (each carries one; mint-token
-    prints it) and `--subject` retires every token minted for that
-    principal, or, as `<org>/user:<id>`, every token of that end user in that
+    prints it) and `--subject` with `--org` retires every token of that org minted for
+    that principal (a subject name is an org's: the same name in another org is
+    another account), or, as `<org>/user:<id>`, every token of that end user in that
     org. Other replicas see the row on their next refresh tick.
     `--subject S --issued-before T` retires only the tokens
     minted for S before T, so a token re-minted after the leak keeps working;
     with `--scim` it narrows SCIM's revocation of S instead (a subject a
     deactivation caught that is someone else's), waiting up to 10 s while SCIM
-    changes S. `--list` prints the unexpired revocations. A `--subject`
+    changes S. `--jti S --issued-before T` narrows the row keyed S itself, such as a
+    subject's row from before revocations named their org, which holds in every org.
+    `--list` prints the unexpired revocations. A `--subject`
     revocation with neither `--issued-before` nor `--expires-at` is for good,
     as `POST /v1/admin/revoke_subject` writes it (`server.auth.subject_revocation`):
     the tokens the subject made are also listed revoked. Run again, it writes
@@ -673,6 +680,7 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         return 2
     subject = (args.subject or "").strip()
     end_user_org = org_of_end_user_revocation(subject)
+    org = args.org or ""  # where a subject is revoked; '' for a jti
     for_good = bool(args.subject) and not args.scim and expires_at is None and issued_before is None
 
     async def _run(ch: Any) -> int:
@@ -683,9 +691,12 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         by = f"cli:{getpass.getuser()}"
         kind = "jti" if args.jti else "subject"
         # A CLI revoke has no request ledger row; its audit row is its only
-        # durable record. A revocation spans every org ('-'), but an end
-        # user's belongs to their org alone.
-        org = end_user_org or "-"
+        # durable record: in the org a subject is revoked in, an end user's in their
+        # org, and one that names no org (a jti, SCIM's) the deployment's ('-').
+        audit_org = end_user_org or org or "-"
+        if org and (problem := await subject_revocation.unknown_org_refusal(org, token_id)):
+            print(f"  ✗ {problem}", file=sys.stderr)
+            return 2
         counts: dict[str, int] = {}
         kept = False
         if args.scim:
@@ -693,7 +704,9 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
             if row is None:
                 return failed
         elif for_good:
-            done = await _revoke_for_good(token_id, by=by, org=org, reason=args.reason or "")
+            done = await _revoke_for_good(
+                token_id, org=org, by=by, audit_org=audit_org, reason=args.reason or ""
+            )
             if isinstance(done, int):
                 return done
             row, kept = done.row, done.kept
@@ -701,6 +714,7 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         else:
             row = await _revise_revocation(
                 token_id,
+                org=org,
                 expires_at=expires_at,
                 reason=args.reason or "",
                 by=by,
@@ -710,7 +724,7 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
                 return 2
         if not for_good:
             await subject_revocation.audit_revocation(
-                row, token_id=token_id, kind=kind, by=by, org=org, scim=args.scim
+                row, token_id=token_id, kind=kind, by=by, org=audit_org, scim=args.scim
             )
         _print_revoked(args, row, kind, token_id, end_user_org, issued_before, counts, kept)
         return 0
@@ -750,11 +764,15 @@ def _revoke_token_times(args: argparse.Namespace) -> tuple[Any, Any]:
         raise ValueError(
             f"--expires-at / --issued-before must be ISO-8601 (e.g. 2027-01-31T00:00:00Z): {e}"
         ) from e
-    if issued_before is not None and not args.subject:
-        raise ValueError("--issued-before narrows a --subject revocation; pass --subject")
+    if issued_before is not None and not (args.subject or args.jti):
+        raise ValueError("--issued-before narrows a --subject or --jti revocation; pass one")
+    if args.scim and not args.subject:
+        raise ValueError("--scim narrows SCIM's revocation of a subject; pass --subject")
     subject = (args.subject or "").strip()
     problem = principals.revocation_refusal(subject) if args.subject is not None else None
     if problem:
+        raise ValueError(problem)
+    if problem := _org_refusal(args, subject):
         raise ValueError(problem)
     if args.scim and (issued_before is None or expires_at is not None):
         raise ValueError(
@@ -764,19 +782,45 @@ def _revoke_token_times(args: argparse.Namespace) -> tuple[Any, Any]:
     return expires_at, issued_before
 
 
-async def _revoke_for_good(subject: str, *, by: str, org: str, reason: str) -> Any:
-    """`revoke-token --subject` for good through the shared steps: the
+def _org_refusal(args: argparse.Namespace, subject: str) -> str:
+    """Why `revoke-token`'s `--org` does not fit its other flags ('' when it does): a
+    subject is revoked in one org, named by `--org` or, for an end user, by its key; a jti,
+    SCIM's revocation and the listing name none."""
+    from server.core.listed_names import quoted_name
+
+    org = args.org
+    end_user_org = principals.org_of_end_user_revocation(subject)
+    if org is None:
+        if args.subject is None or args.scim or end_user_org:
+            return ""
+        if subject.startswith(principals.SERVICE_ACCOUNT):
+            return ""  # unique in the deployment: revoked by its name alone
+        return (
+            "--subject names a subject of one org: pass --org <org> (the same name in another "
+            "org is another account; revoking a person in every org is one run per org)"
+        )
+    if args.subject is None or args.scim:
+        return "--org names the org of a --subject revocation; SCIM's and a jti's name none"
+    if not org.strip() or "*" in org or org != org.strip():
+        return f"--org must name one org, got {quoted_name(org)}"
+    if end_user_org and end_user_org != org:
+        return f"an end user's revocation is their org's: pass --org {end_user_org}"
+    return ""
+
+
+async def _revoke_for_good(subject: str, *, org: str, by: str, audit_org: str, reason: str) -> Any:
+    """`revoke-token --subject` for good through the shared steps, in `org`: the
     `Revoked`, or the exit code once a failure is said as what it left."""
     from server.auth import subject_revocation
 
     try:
-        row, kept = await subject_revocation.record(subject, by=by, reason=reason)
+        row, kept = await subject_revocation.record(subject, org=org, by=by, reason=reason)
     except Exception as e:  # noqa: BLE001 — it must say whether anything was written
         left = _left_by(e, "not recorded, nothing was written")
         print(f"  ✗ revocation {left}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     try:
-        return await subject_revocation.finish(subject, row, kept, by=by, org=org)
+        return await subject_revocation.finish(subject, row, kept, by=by, org=audit_org)
     except Exception as e:  # noqa: BLE001 — the revocation holds; the marking must be finished
         print(
             f"  ✗ revoked {subject!r}, but marking the tokens it made revoked did not finish "
@@ -798,10 +842,14 @@ def _print_revoked(
 ) -> None:
     """What `revoke-token` wrote, as JSON or one line; `counts` are a revocation
     for good's sessions and tokens, and `kept` says it found one already."""
+    from server.auth.revocation import in_org_of
     from server.settings import settings
 
+    held_in = in_org_of(str(row["jti"]))
     if args.json:
-        extra = {**counts, "already_revoked": kept} if counts else {}
+        extra: dict[str, Any] = {**counts, "already_revoked": kept} if counts else {}
+        if held_in:
+            extra["org"] = held_in
         print(json.dumps({**row, "jti": token_id, "matched_claim": kind, **extra}, default=str))
         return
     if kept:  # written before, by whoever and for whatever reason it was
@@ -816,8 +864,10 @@ def _print_revoked(
     what = "narrowed SCIM's revocation of" if args.scim else "revoked"
     print(f"{what} {kind} {token_id!r}", end="")
     end_user = bool(end_user_org)
-    where = "that org's end user" if end_user else "in every org"
-    if kind == "subject" and issued_before is not None:
+    where = (
+        f"in org {held_in}" if held_in else "that org's end user" if end_user else "in every org"
+    )
+    if issued_before is not None:
         print(
             f" for tokens issued before {issued_before.isoformat()}Z "
             f"({where}; a token minted after that stays valid)",
@@ -826,7 +876,7 @@ def _print_revoked(
     elif kind == "subject" and end_user:
         print(" (that org's end user: every token its issuer signs for them)", end="")
     elif kind == "subject":
-        print(" (every token whose sub is this principal, in every org", end="")
+        print(f" (every token whose sub is this principal, {where}", end="")
         if counts:
             print(
                 f"; {counts['sessions']} sign-in session(s) and {counts['tokens']} token(s) "
@@ -886,18 +936,29 @@ def _add_revoke_token_parser(sub: Any) -> None:
     which.add_argument(
         "--subject",
         default=None,
-        help="The `sub` claim: retires EVERY token minted for this principal, in "
-        "every org (verification checks sub against the revoked set); narrow it "
-        "with --issued-before. An end user is <org>/user:<id>: their tokens in that "
-        "org alone.",
+        help="The `sub` claim: retires EVERY token minted for this principal in the org "
+        "--org names (verification checks sub against the revoked set); narrow it with "
+        "--issued-before. An end user is <org>/user:<id>: their tokens in that org alone. "
+        "An `sa:` subject (a bot, its agents, a token's own) is the deployment's: every "
+        "token of it.",
     )
     which.add_argument("--list", action="store_true", help="Print the unexpired revocations.")
+    p_revoke.add_argument(
+        "--org",
+        default=None,
+        help="With --subject: the org whose subject it is, where the revocation holds: a "
+        "subject name is unique only within an org, so the same name's account in another "
+        "org keeps working. Run once per org to revoke a person in each. Required, except "
+        "for an end user's <org>/user:<id>, an `sa:` subject and --scim. An org this "
+        "deployment does not know is refused.",
+    )
     p_revoke.add_argument(
         "--issued-before",
         default=None,
         metavar="ISO-8601",
         help="With --subject: revoke only the tokens issued (`iat`) before this "
-        "instant, so a token re-minted after a leak keeps working.",
+        "instant, so a token re-minted after a leak keeps working. With --jti: narrow the "
+        "row of that exact key the same way, such as a subject's row that names no org.",
     )
     p_revoke.add_argument(
         "--scim",
