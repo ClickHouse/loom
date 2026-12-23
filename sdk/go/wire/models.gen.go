@@ -9555,6 +9555,7 @@ type GraphNode struct {
 	Title         *string           `json:"title,omitempty"`
 	Kind          string            `json:"kind"`
 	Namespace     *string           `json:"namespace,omitempty"`
+	SourceClass   Optional[string]  `json:"source_class,omitempty"`
 	State         string            `json:"state"`
 	Hop           int64             `json:"hop"`
 	MovedFrom     Optional[string]  `json:"moved_from,omitempty"`

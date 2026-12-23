@@ -140,6 +140,24 @@ async def test_each_node_names_its_kind_read_once_for_the_answer(world: LinkWorl
     assert world.kind_reads == [([("pub", "calls"), ("pub", "notes")], [])]
 
 
+async def test_each_node_names_its_items_source_class(world: LinkWorld) -> None:
+    """Fails when the node of an item copied from outside Loom names no class: over MCP
+    its title would take a trusted seed's class and reach the model unfenced. An entity
+    names none, and takes the answer's."""
+    world.heads[("pub", SEED)].source_class = "asserted"
+    world.doc("docs/copied.md", source_class="external")
+    world.link(SEED, SEED, "docs/copied.md")
+    world.link(SEED, SEED, "entity:error_code/62")
+
+    graph = await world.get(SEED)
+
+    assert {n["address"]: n.get("source_class") for n in graph["nodes"]} == {
+        SEED: "asserted",
+        "docs/copied.md": "external",
+        "entity:error_code/62": None,
+    }
+
+
 async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:
     for t in ("docs/a.md", "docs/b.md", "docs/c.md"):
         world.doc(t)
@@ -1062,6 +1080,31 @@ async def test_get_names_the_link_options_it_does_not_serve(
     assert out.namespaces_unread_count == 1
 
 
+def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
+    """Fails when a graph is measured unfenced over MCP: a copied item's fenced title and
+    the line that says what the markers mean would push the reply past its budget. A
+    graph with nothing to fence measures alike."""
+    from server.knowledge.api.models_links import Graph, GraphNode
+    from server.memory.domain import prompt_fence
+
+    def node(address: str, source_class: str, hop: int) -> GraphNode:
+        return GraphNode(
+            address=address, title=address.upper(), kind="document",
+            source_class=source_class, state="live", hop=hop,
+        )  # fmt: skip
+
+    trusted = Graph(nodes=[node("a", "asserted", 0)], edges=[])
+    copied = Graph(nodes=[*trusted.nodes, node("b", "external", 1)], edges=[])
+    plain = units.reply_chars(copied.model_dump(mode="json"))
+
+    assert document_reads._graph_chars(copied, "asserted", fenced=False) == plain
+    fenced = document_reads._graph_chars(copied, "asserted", fenced=True)
+    assert fenced > plain + len(prompt_fence.UNTRUSTED_NOTE)
+    assert document_reads._graph_chars(trusted, "asserted", fenced=True) == units.reply_chars(
+        trusted.model_dump(mode="json")
+    )
+
+
 async def test_a_graph_past_its_room_is_cut_at_the_last_link_that_fits(world: LinkWorld) -> None:
     hub = world.hub(SEED, 40)
     room = Room(lambda graph: len(graph.edges) <= 15, "reply_budget")
@@ -1198,6 +1241,31 @@ async def test_a_read_of_the_past_names_links_ignored(monkeypatch: pytest.Monkey
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, revision=1, links={})
 
     out = await document_reads.handle_knowledge_get(inp)
+
+    assert out.ignored_args == ["links"] and out.graph is None
+
+
+async def test_fields_keep_the_graph_and_what_says_how_it_was_read(fetched: LinkWorld) -> None:
+    """Fails when `fields` drops the graph of a request that sent `links`, or a field that
+    says how it was read: an answer that reads links keeps them whatever `fields` names."""
+    fetched.doc("docs/issue.md")
+    fetched.link(SEED, SEED, "docs/issue.md")
+
+    dumped = (await handled(fields=["title"], links={"depth": 2})).model_dump(mode="json")
+
+    assert targets(dumped["graph"]) == ["docs/issue.md"]
+    assert [a["field"] for a in dumped["applied"]] == ["links.depth"]
+    assert "content" not in dumped
+
+
+def test_a_catalogue_card_names_links_ignored() -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+
+    address = "catalog://pub/docs"
+    card = KnowledgeGetOutput(found=True, source_uri=address)
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=address, links={})
+
+    out = document_reads._card_answer(card, inp, None)
 
     assert out.ignored_args == ["links"] and out.graph is None
 

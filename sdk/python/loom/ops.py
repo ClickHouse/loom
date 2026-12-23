@@ -23300,6 +23300,7 @@ class GraphNode(TypedDict, total=False):
     title: NotRequired[str]
     kind: Required[str]
     namespace: NotRequired[str]
+    source_class: NotRequired[Optional[str]]
     state: Required[Literal["live", "revised", "gone", "unresolved"]]
     hop: Required[int]
     moved_from: NotRequired[Optional[str]]

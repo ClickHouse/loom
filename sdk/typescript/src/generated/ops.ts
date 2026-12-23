@@ -10047,6 +10047,7 @@ export interface GraphNode {
   title?: string;
   kind: string;
   namespace?: string;
+  source_class?: string | null;
   state: "live" | "revised" | "gone" | "unresolved";
   hop: number;
   moved_from?: string | null;

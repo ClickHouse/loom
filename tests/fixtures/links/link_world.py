@@ -54,6 +54,7 @@ class Head:
     revision: int = 1
     deleted: bool = False
     reach_removed: tuple[str, ...] = ()
+    source_class: str = ""
 
     def row(self) -> dict[str, Any]:
         return {
@@ -65,6 +66,7 @@ class Head:
             "title": self.title,
             "tags": list(self.tags),
             "revision": self.revision,
+            "source_class": self.source_class,
             "access_json": "",
             "label_set_id": 0,
             "reach_removed": list(self.reach_removed),
@@ -315,6 +317,7 @@ class LinkWorld:
             version=1,
             ingested_at=AT,
             revision=head.revision,
+            source_class=head.source_class,
             superseded_at=AT if head.deleted else None,
         )
 

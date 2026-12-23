@@ -5957,7 +5957,8 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
-(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`). An
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
 answer whose `fields` leave out `content` covers the whole span in one page, and a
 `cut.next` carries the call's `fields`.
 
@@ -6123,7 +6124,8 @@ Each edge names `from` and `to` by node address, the `relation` as the document 
 (`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
 authority, the link's `attributes` and its `validity`. Each node names its `address`
 (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
-that wrote it, `document`, or an entity's kind), `namespace` and `state`: `live`;
+that wrote it, `document`, or an entity's kind), `namespace`, `source_class` (where its
+text came from, as a document read names it; left out for an entity) and `state`: `live`;
 `revised` when a link that found it names an older revision of it; `gone` when it is
 deleted; or `unresolved` for an entity no item stands for. A node whose item moved names
 the address the link holds in `moved_from`. An address is one node: when the links to one
@@ -6151,13 +6153,15 @@ before its links ended, and its cut has no `remaining`. A graph past the reply b
 cut at the last link that fits, leaving the text at least its smallest page: the graph's
 `cut` names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text
 does, and its `next` serves the links past it. Every `next` repeats the call's own
-`reply_chars`, `chars`, `lines`, `include_superseded` and `include_hidden`, so the links
-that follow are read under the same budget beside the same span of the text.
+`reply_chars`, `chars`, `lines`, `include_superseded`, `include_hidden`,
+`machine_authored`, `fields` and audience, so the links that follow are read under the
+same budget beside the same span of the text.
 
-A read with `known_as_of` or `revision` reads no links and names `links` in
-`ignored_args`; `links.as_of` and `links.derived` are named there too. A server a
-release behind names `links` in `ignored_args`, and the SDKs raise their not-applied
-error. A deleted document answers no `graph`.
+A read with `known_as_of` or `revision`, and a catalogue card, read no links and name
+`links` in `ignored_args`; `links.as_of` and `links.derived` are named there too. `links`
+with `items` answers 422 `items_with_source_uri`, as the other single-document fields do.
+A server a release behind names `links` in `ignored_args`, and the SDKs raise their
+not-applied error. A deleted document answers no `graph`.
 
 ### Hidden text
 
@@ -6568,7 +6572,7 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   fewer such documents fit a budget than over HTTP.
 - **Refused together.** `items` with `source_uri`, `lines`, `chars`, `known_as_of`,
   `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
-  `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its
+  `reply_set`, `reply_unit` or `links` answers 422 `reason: "items_with_source_uri"`, its
   `fields` naming the ones sent; a call with neither `source_uri` nor `items` answers
   `reason: "source_uri_required"`. An item's range, and `include_superseded` or
   `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the

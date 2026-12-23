@@ -101,7 +101,14 @@ LinkKey = tuple[str, int, int]  # a link at its end: (relation, direction code, 
 LINKS_SHAPE: Final = "links"
 # What a head read of a links read selects beside the address, version and deletion: what
 # a node shows, and the label columns `label_scope.admits` reads.
-_HEAD_COLUMNS: Final = ("namespace", "title", "tags", "revision", "label_set_id", "reach_removed")
+_HEAD_COLUMNS: Final = (
+    "namespace",
+    "title",
+    "tags",
+    "revision",
+    "source_class",
+    *label_scope.DEPENDENT_COLUMNS,
+)
 _HEAD_READS_AT_ONCE: Final = 4  # not a setting: the head reads one page runs at once
 # not a setting: the copies one access-list check reads, as other callers of
 # `ReadPlan.check` batch them
@@ -208,7 +215,7 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
 @dataclass(frozen=True, slots=True)
 class SeedRef:
     """An item a read starts from: where it is stored, the address its node shows, the
-    address keys it is linked by, its own first, and its title and tags."""
+    address keys it is linked by, its own first, and its title, tags and source class."""
 
     namespace: str
     source_uri: str
@@ -217,6 +224,7 @@ class SeedRef:
     keys: tuple[int, ...]
     title: str = ""
     tags: tuple[str, ...] = ()
+    source_class: str = ""
 
     @property
     def node_key(self) -> int:
@@ -310,6 +318,7 @@ class Resolved:
     # an entity's kind; '' for an item, whose kind its served node reads (`_kinds`)
     kind: str = ""
     revision: int = 0
+    source_class: str = ""
     moved_from: str | None = None
     copies: tuple[Admitted, ...] = ()
     # true when it stands in for another item at the same address, the one the link's
@@ -549,6 +558,7 @@ def _found(
         str(pick.get("title") or ""),
         tags,
         revision=int(pick.get("revision") or 0),
+        source_class=str(pick.get("source_class") or ""),
         moved_from=end.address if moved else None,
         copies=tuple(c for c in copies if c is not None),
     )
@@ -793,8 +803,8 @@ def _decode(
 def _next(
     org: str, seed: SeedRef, req: LinksRequest, cursor: WalkCursor, call: Mapping[str, Any]
 ) -> NextCall:
-    """The call that serves the links past `cursor`: the same item, the fields of the
-    call that select its text and its reply budget (`call`), and the same links fields."""
+    """The call that serves the links past `cursor`: the same item, the arguments every
+    continuation of the call sends again (`call`), and the same links fields."""
     packed = cursor_envelope.pack(cursor.fields(), _digest(seed.shown_namespace, seed.address, req))
     sent = req.model_dump(mode="json", exclude_defaults=True, exclude={"cursor"})
     sent["cursor"] = cursors.encode_bound_key(_cursor_scope(org, seed.shown_namespace), packed)
@@ -867,6 +877,7 @@ def _seed_node(seed: SeedRef, kinds: Mapping[Address, str]) -> GraphNode:
         title=seed.title,
         kind=kinds[(seed.namespace, seed.source_uri)],
         namespace=seed.shown_namespace,
+        source_class=seed.source_class or None,
         state="live",
         hop=0,
     )
@@ -905,6 +916,7 @@ def _nodes(
                 title=end.title,
                 kind=end.kind or kinds[(end.namespace, end.source_uri)],
                 namespace=end.shown_namespace,
+                source_class=end.source_class or None,
                 state=_state(end, found),
                 hop=1,
                 moved_from=end.moved_from,
@@ -1066,6 +1078,7 @@ async def read_links(
                 keys,
                 seed.title,
                 tuple(seed.tags),
+                seed.source_class,
             )
             if not keys:  # an address no link can name
                 kinds = await _kinds(input.org, {(ref.namespace, ref.source_uri): ref.tags})

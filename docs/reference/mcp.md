@@ -870,6 +870,7 @@ does.
 | `fresh`              | yes    | Also each document as its source holds it now, stored nowhere.                                  |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
+| `links`              | yes    | The document's links in `graph`, by relation and direction, a page at a time.                   |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
 | `reply_offset`       | hidden | Sent only by a `cut.next`.                                                                      |
 | `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                                      |

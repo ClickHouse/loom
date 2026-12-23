@@ -719,6 +719,7 @@ async def test_a_deferred_item_keeps_no_publication_proof_of_its_read() -> None:
         {"turns_cursor": "c"},
         {"draft": "mine"},
         {"draft_id": "11111111-1111-4111-8111-111111111111"},
+        {"links": {}},
         {"reply_offset": 0},
         # A continuation's other fields go with its `reply_offset`, as `cut.next` sends them.
         {"reply_offset": 0, "reply_set": "0" * 32},

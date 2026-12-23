@@ -144,6 +144,10 @@ class GraphNode(_Sparse):
     kind: str
     # The namespace to read it in; '' for an entity.
     namespace: str = ""
+    # Where its text came from, as a document read names it (`asserted`, `derived`,
+    # `external`, `imported`); left out for an entity and an item that names none, which
+    # take the answer's.
+    source_class: str | None = None
     # live; revised (changed since the link named a revision); gone (deleted); or
     # unresolved (an entity no item stands for).
     state: NodeState

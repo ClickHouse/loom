@@ -205,6 +205,10 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
+    ("loom_fetch", "links"): (
+        "Also the document's links in graph, by relations, direction and limit; a cut's next "
+        "serves the rest."
+    ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
         "A stored result to page, as a call's next or a search's cut.next_live names it."

@@ -7938,6 +7938,8 @@ pub struct GraphNode {
     pub kind: String,
     #[serde(default = "default_graph_node_namespace")]
     pub namespace: String,
+    #[serde(default = "default_graph_node_source_class")]
+    pub source_class: Option<String>,
     pub state: GraphNodeState,
     pub hop: Integer,
     #[serde(default = "default_graph_node_moved_from")]
@@ -142084,6 +142086,9 @@ fn default_graph_node_title() -> String {
 }
 fn default_graph_node_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_graph_node_source_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_node_moved_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

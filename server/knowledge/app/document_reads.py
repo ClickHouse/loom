@@ -1195,11 +1195,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         output._projection = keep  # before the graph and the page are measured
-        if input.links is not None and row is not None and row.superseded_at is None:
-            await _links(input, row, output)
-        # Last, so the page is measured with every other field the answer carries.
-        _fit_page(output, input)
-        return output
+        return await _fit_answer(input, row, output)
     finally:
         _drop(marks_task)
         _drop(rules_task)
@@ -1227,6 +1223,18 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
         _fit_page(output, input)
     elif unit == "passages":
         _fit_passages(output, input)
+    return output
+
+
+async def _fit_answer(
+    input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
+) -> KnowledgeGetOutput:
+    """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
+    then paged (`_fit_page`): last, so the page is measured with every other field the
+    answer carries."""
+    if input.links is not None and row is not None and row.superseded_at is None:
+        await _links(input, row, output)
+    _fit_page(output, input)
     return output
 
 
@@ -1266,8 +1274,8 @@ def _graph_room(
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
     is measured, the count of `unread` namespaces included, and with text the least page
     of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None
-    with no budget. A graph's share of the reply is its own measure: it is one value of
-    the measured answer."""
+    with no budget. A graph's share of the reply is its own measure (`_graph_chars`): it
+    is one value of the measured answer."""
     budget = current_budget()
     if budget.chars is None:
         return None
@@ -1281,9 +1289,27 @@ def _graph_room(
         text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
         rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
     room = rest + units.reply_chars(empty.model_dump(mode="json"))
+    fenced = budget.fences_copied_text
     return item_links_read.Room(
-        lambda graph: units.reply_chars(graph.model_dump(mode="json")) <= room, budget.cut_reason
+        lambda graph: _graph_chars(graph, output.source_class, fenced=fenced) <= room,
+        budget.cut_reason,
     )
+
+
+def _graph_chars(graph: Graph, source_class: str | None, *, fenced: bool) -> int:
+    """What `graph` takes in an answer of `source_class`, as `units.reply_chars` measures a
+    reply. When the transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP),
+    as the reply fences it: a node's title by the node's class, or the answer's when it
+    names none, and every edge's attributes, with the line that says what the markers
+    mean."""
+    sent: Any = graph.model_dump(mode="json")
+    if not fenced:
+        return units.reply_chars(sent)
+    held, count = prompt_fence.fence_untrusted(
+        {"source_class": source_class or "", "graph": sent}, prompt_fence.new_nonce()
+    )
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(held["graph"]) + note
 
 
 async def _fetched(
