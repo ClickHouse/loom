@@ -708,7 +708,7 @@ async def _clusters_left(
         return await steps_memory.delete_chunk_ivf(org, ns, model, copies)
 
     async def run(*, resume: bool) -> int:
-        left = upkeep.Erased(*copies.held())  # inside `beside_holds`' filter, as the delete
+        left = steps_memory.held(copies)  # inside `beside_holds`' filter, as the delete
         if resume:
             return await upkeep.reverify(org, namespaces, before=cut, left=left, delete=delete)
         return await upkeep.count_stale(org, namespaces, before=cut, left=left)
@@ -1625,7 +1625,7 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Nine things are counted: their orphan row links (entity_triple_rows, "
+        "Ten things are counted: their orphan row links (entity_triple_rows, "
         "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
         "live row and no row written since the census); the read receipts that landed after "
         "the census (a namespace's stamped before the second the census finished in, a "
@@ -1640,13 +1640,13 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "their verifier, the holder of their lock or who settled a conflict over them, or "
         "as the writer of a version of a memory not their own, from before the census, and "
         "the document versions of any writer, with the Postgres authority's heads and owed "
-        "rows, that name them as publisher, protector or hidden-passage reviewer before it. "
-        "A build without those steps left them; --resume deletes them, and rewrites to "
-        "<erased> a user named on a memory or in a document. For a saga whose steps name "
-        "chunk_ivf.delete, the clustered document copies that erasure may have left "
-        "computed from erased vectors are counted too; --resume re-centres each from the "
-        "rows left, one namespace at a time under its clusters lease, then deletes the "
-        "scope's copy rows written before the census",
+        "rows, that name them as publisher, protector or hidden-passage reviewer before it; "
+        "and for a saga whose steps name chunk_ivf.delete, the clustered document copies "
+        "that erasure may have left computed from erased vectors. A build without those "
+        "steps left them; --resume deletes them, rewrites to <erased> a user named on a "
+        "memory or in a document, and re-centres each clustered copy from the rows left, "
+        "one namespace at a time under its clusters lease, then deletes the scope's copy "
+        "rows written before the census",
     )
     p_erv.add_argument(
         "--purge",

@@ -963,16 +963,16 @@ async def test_a_rewrite_bounds_its_unapplied_deletes_and_the_check_waits_for_al
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ClickHouse applies a delete every third read of them: no batch begins while
-    `REWRITE_DELETES_AHEAD` are unapplied, and the check begins once none is, since
-    until then a moved row is read under both its clusters. A turn reads them once and
-    leaves the build waiting, the count in its detail, rather than sleep on them."""
+    `copy_repo.REWRITE_DELETES_AHEAD` are unapplied, and the check begins once none is,
+    since until then a moved row is read under both its clusters. A turn reads them once
+    and leaves the build waiting, the count in its detail, rather than sleep on them."""
     w = world()
     half = sorted(w.chunks)[::2]
     await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
     monkeypatch.setattr(vector_copy_fill, "FILL_ROWS_CLUSTERED", 20)
     width = ch_params.rendered_width(min(w.copy))
     monkeypatch.setattr(copy_repo, "REWRITE_DELETE_BYTES", 20 * width + 2)
-    monkeypatch.setattr(ivf_build, "REWRITE_DELETES_AHEAD", 3)
+    monkeypatch.setattr(copy_repo, "REWRITE_DELETES_AHEAD", 3)
     w.apply_every = 3
 
     assert (await _turns(w, most=40))[-1] == vi.READY
@@ -1131,7 +1131,7 @@ async def test_a_user_erasure_during_the_fill_deletes_a_generation_of_the_chunk_
     """A first training samples the chunk rows while the copy is not complete, so a
     centroid can be a vector of a user's that no copy row holds yet. The user step
     deletes every generation but the serving one of a namespace whose build is under way
-    where the user wrote a document (`saga_steps._building_ivf`), and the build trains
+    where the user wrote a document (`saga_steps._clustered_of`), and the build trains
     again on the rows left."""
     w = world()
     env = w.env()

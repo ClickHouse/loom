@@ -23,13 +23,14 @@ the build:
   ids of a generation that failed) into their cluster, in key order, a batch at a time.
   The moved rows of consecutive batches are deleted together, by deletes ClickHouse
   applies after it answers, each as full as one statement holds; no batch begins while
-  `REWRITE_DELETES_AHEAD` of them are unapplied. A row a stopped turn moved before its
-  delete was sent or applied is read again, and not inserted again. Then each centroid
-  moves to the mean of a sample of the copy rows its id holds, as a new generation with
-  the same ids (`of_members`): a training's last mean step took each sample row by the
-  centroids before it, and a copy row takes its nearest final one, so a training's
-  centroid may hold a vector its id does not. A generation serves only once each of its
-  centroids is a mean of rows its id holds, which an erasure's re-centre relies on.
+  `copy_repo.REWRITE_DELETES_AHEAD` of them are unapplied. A row a stopped turn moved
+  before its delete was sent or applied is read again, and not inserted again. Then each
+  centroid moves to the mean of a sample of the copy rows its id holds, as a new
+  generation with the same ids (`of_members`): a training's last mean step took each
+  sample row by the centroids before it, and a copy row takes its nearest final one, so
+  a training's centroid may hold a vector its id does not. A generation serves only once
+  each of its centroids is a mean of rows its id holds, which an erasure's re-centre
+  relies on.
 - `verify` begins once every one is applied, then checks recall@10 of the clustered
   read (the one a search reads, `ivf.probe_ids`) against an exact scan of the copy,
   raising the codes multiplier, then the probes, until it reaches
@@ -108,11 +109,6 @@ _COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
 # What a build fails for, each counted from 0 at every pass.
 _FAIL_REASONS: Final = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 ONE_CLUSTER: Final = "one_cluster"
-# The deletes of a namespace's rewritten rows ClickHouse may hold unapplied before its
-# rewrite begins no batch: a table past `number_of_mutations_to_delay` unapplied
-# mutations delays every insert into it.
-# not a setting: it bounds the mutations one build queues.
-REWRITE_DELETES_AHEAD: Final = 8
 # How long a build waits for ClickHouse to apply those deletes before it fails: one left
 # unapplied that long is stuck, as `system.mutations` says why.
 # not a setting: a lightweight delete is applied in seconds.
@@ -510,11 +506,9 @@ async def _train_held(t: _Turn) -> str | None:
     org, namespace, model = t.org, t.namespace, env.model
     if not await t.stamp_start():
         return "waiting"
-    serving, served = await vector_ivf_maintenance.generation_row(org, namespace)
-    env.slots[(org, namespace, methods.GENERATION_SLOT)] = {
-        "value": str(serving) if serving else "",
-        "detail": served,
-    }
+    row = await vector_ivf_maintenance.generation_slot(org, namespace)
+    env.slots[(org, namespace, methods.GENERATION_SLOT)] = row
+    served = dict(row.get("detail") or {})
     # Short of the fill limit by the store's margin, which the first step, the exact
     # step and the second stamp take.
     deadline = min(env.deadline, time.monotonic() + copy_repo.FILL_SECONDS)
@@ -662,8 +656,8 @@ async def _rewrite(t: _Turn) -> str | None:
     rows of consecutive batches are deleted together, a statement for each group of
     `copy_repo.rewrite_groups`, and the cursor in the detail passes rows only once
     their delete is sent: a group not yet full is deleted when the turn ends. A batch
-    begins only while fewer than REWRITE_DELETES_AHEAD of the namespace's deletes are
-    unapplied, and holds the rows of `vector_copy_fill.batch_rows`.
+    begins only while fewer than `copy_repo.REWRITE_DELETES_AHEAD` of the namespace's
+    deletes are unapplied, and holds the rows of `vector_copy_fill.batch_rows`.
 
     A turn stopped between a batch's insert and its delete, or before ClickHouse applied
     the delete, leaves the saved cursor behind rows it moved, and the next turn reads
@@ -695,7 +689,7 @@ async def _rewrite_held(t: _Turn) -> str | None:
     moved: list[copy_repo.RewriteKey] = []
     while not env.spent():
         unapplied = await copy_repo.rewrites_unapplied(t.org, t.namespace)
-        if unapplied >= REWRITE_DELETES_AHEAD:
+        if unapplied >= copy_repo.REWRITE_DELETES_AHEAD:
             await _delete_moved(t, moved)
             return await _waits(t, unapplied, vi.CLUSTERING)
         d.pop(WAITING, None)

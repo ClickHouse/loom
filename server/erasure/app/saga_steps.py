@@ -1316,17 +1316,26 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
     return dropped
 
 
-async def _building_ivf(org: str, user_id: str) -> list[str]:
-    """The namespaces of the org whose `ivf` build is under way and where the user wrote
-    a document: a training it ran may have sampled the vectors of the user's chunk rows
-    not copied yet, so its generation goes with the user's erasure, and the build trains
-    again. A build where the user wrote nothing keeps its progress."""
+async def _clustered_of(org: str, user_id: str) -> tuple[list[str], list[str]]:
+    """Of the org's namespaces where the user wrote a document: those whose `ivf` build
+    is under way, whose generation goes with the user's erasure, since a training it ran
+    may have sampled the vectors of the user's chunk rows not copied yet, and the build
+    trains again (a build where the user wrote nothing keeps its progress); and those
+    that serve a generation, whose every cluster the erasure moves, since a centroid may
+    hold the vector of a row of the user's the copy's retention TTL took."""
     with own_write_reads(), decision_reads():
         states = await index_state.org_build_states(DOCUMENT_INDEX, org)
-        building = sorted(
+        building = {
             s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+        }
+        rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
+        serving = {
+            str(r["namespace"]) for r in rows if methods.generation_of(str(r["value"] or ""))
+        }
+        written = set(
+            await memory_steps.with_documents_of(org, user_id, sorted(building | serving))
         )
-        return await memory_steps.with_documents_of(org, user_id, building)
+    return sorted(building & written), sorted(serving & written)
 
 
 async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
@@ -1384,21 +1393,24 @@ async def _step_delete_chunk_ivf_by_user(
     the copy back-fill trained and no read serves yet, for the namespaces it touches and
     each whose trained walk is under way, are deleted and their clusters forgotten
     (`_forget_centroids`). Then each namespace that holds a row of the user, and each
-    whose `ivf` build is under way where the user wrote a document, is re-centred under
-    its clusters lease before the rows go (`vector_ivf_maintenance.recentre_and_delete`).
-    A saga that stops inside the step finds the same namespaces again by the rows left."""
+    where the user wrote a document whose `ivf` build is under way or that serves a
+    generation (`_clustered_of`), is re-centred under its clusters lease before the rows
+    go (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step
+    finds the same namespaces again by the rows and documents left."""
     await _wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
     await _wait_out_copy_fill(org, None, sleep)
     scope = memory_steps.chunk_ivf_of_user(user_id)
-    erased = vector_ivf_maintenance.Erased(*scope.held())
+    erased = memory_steps.held(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
     await _forget_centroids(org, await vector_copy_backfill.trained_namespaces(org, models))
+    building, serving = await _clustered_of(org, user_id)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
         erased,
         lambda ns, model: memory_steps.delete_chunk_ivf(org, ns, model, scope),
         models=models,
-        building=await _building_ivf(org, user_id),
+        building=building,
+        whole=serving,
     )
 
 
@@ -1409,9 +1421,10 @@ async def _step_delete_chunk_ivf_by_ns(
     back-fill begun before `chunks.supersede` ended can write one back. With no
     legal-hold filter every row goes, with the namespace's centroids and its
     `generation` and `maintenance` rows (`vector_ivf_maintenance.clear_namespaces`);
-    under one, the rows of the documents it erases go once the clusters that hold one,
-    and those a delete outside the clusters lease recorded in these namespaces, are
-    re-centred (`vector_ivf_maintenance.recentre_and_delete`)."""
+    under one, the rows of the documents it erases go once every cluster of these
+    namespaces is re-centred from the rows the holds keep
+    (`vector_ivf_maintenance.recentre_and_delete`), since a centroid may hold the vector
+    of a row of an erased document the copy's retention TTL took."""
     names = namespaces_of(namespace)
     await _wait_out_copy_fill(org, names, sleep)
     await _wait_out_fill(DOCUMENT_INDEX, org, names, sleep)
@@ -1422,8 +1435,9 @@ async def _step_delete_chunk_ivf_by_ns(
     scope = memory_steps.chunk_ivf_of_namespaces(names)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
-        vector_ivf_maintenance.Erased(*scope.held()),
+        memory_steps.held(scope),
         lambda ns, model: memory_steps.delete_chunk_ivf(org, ns, model, scope),
+        whole=names,
         namespaces=names,
     )
 

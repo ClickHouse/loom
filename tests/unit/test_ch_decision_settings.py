@@ -101,6 +101,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
     document_removals,
@@ -688,7 +689,7 @@ async def _erasure_recentre(client: _SettingsRecorder) -> None:
     async def deleted(ns: str, model: str) -> int:
         return 0
 
-    erased = vector_ivf_maintenance.Erased("user_id = {uid:String}", {"uid": "ada"})
+    erased = CopyRows("user_id = {uid:String}", {"uid": "ada"})
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(vector_ivf_maintenance, "clusters_lease", lease)
         patch.setattr(vector_ivf_maintenance, "generation_row", serving)
@@ -722,10 +723,10 @@ async def _purge_record(client: _SettingsRecorder) -> None:
     assert [sent.get("select_sequential_consistency") for _sql, sent in client.sent] == [1, 1]
 
 
-async def _building_ivf(client: _SettingsRecorder) -> None:
-    """The `ivf` builds under way whose generation a user erasure deletes: the builds of
-    the org, of which `team` trains, and the namespaces where the user wrote a
-    document."""
+async def _clustered_of(client: _SettingsRecorder) -> None:
+    """The namespaces a user erasure re-centres though they may hold no row of the user:
+    the builds of the org, of which `team` trains, the generations served, and of those
+    the namespaces where the user wrote a document."""
     states = index_state.org_build_states
 
     async def building(*args: Any, **kw: Any) -> list[vi.IndexState]:
@@ -738,8 +739,8 @@ async def _building_ivf(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_state, "org_build_states", building)
-        assert await saga_steps._building_ivf("acme", "ada") == []
-    assert len(client.sent) == 2
+        assert await saga_steps._clustered_of("acme", "ada") == ([], [])
+    assert len(client.sent) == 3
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -1491,7 +1492,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,
     ),
     "clustered copies an erasure re-centres": _erasure_recentre,
-    "ivf builds whose generation a user erasure deletes": _building_ivf,
+    "clustered copies a user erasure re-centres whole": _clustered_of,
     "clusters a purge records": _purge_record,
     # A copy under the clusters lease deletes the copies of the rows these miss.
     "copy rows a rewrite batch still finds": lambda c: vector_copy.held_keys(

@@ -83,7 +83,8 @@ class World:
         self.deleted: list[str] = []  # the users whose rows were deleted, in order
         self.lagging = False
         self.other_deletes = 0  # the deletes of every generation but one sent
-        self.pending: list[Key] = []  # the moved-row deletes not applied yet
+        self.pending: list[Key] = []  # the moved-row and rewritten-row deletes not applied
+        self.rewrites_lagging = 0  # the rewritten-row deletes among them
         self.deletes: list[str] = []  # the addresses each purge's delete was sent for
         # the namespace's build, as a turn reads it under the lease
         self.state = vi.index_state(
@@ -286,7 +287,7 @@ class World:
 
     async def rewrites_unapplied(self, org, namespace, *, ch=None):
         self._call()
-        return 0
+        return self.rewrites_lagging
 
     async def insert_copy_rows(self, rows, *, ch=None):
         self._call()
@@ -295,10 +296,14 @@ class World:
         self._wrote()
 
     async def delete_rewritten(self, org, namespace, *, model, keys, wait=False, ch=None):
+        """Applied at once, or with `lagging` once a delete waits: a table's mutations
+        are applied in order."""
         self._call()
-        for k in keys:
-            self.copy.pop(tuple(k), None)
-        self._wrote()
+        self.pending += [tuple(k) for k in keys]
+        if wait or not self.lagging:
+            self.apply_deletes()
+        else:
+            self.rewrites_lagging += 1
 
     async def held_keys(self, org, namespace, *, model, keys, ch=None):
         self._call()
@@ -362,7 +367,7 @@ class World:
     def apply_deletes(self) -> None:
         for k in self.pending:
             self.copy.pop(k, None)
-        self.pending = []
+        self.pending, self.rewrites_lagging = [], 0
         self._wrote()
 
     async def delete_copies(self, org, namespace, *, model, cid, ch=None):

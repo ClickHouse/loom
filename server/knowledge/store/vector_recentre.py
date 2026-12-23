@@ -42,11 +42,12 @@ from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
-RECENTRE_SLOT: Final = methods.slot("recentre", "documents")
-# The lease over the `recentre` row, held for one read and one write of it. Not
-# settings: a delete that cannot record its clusters within the wait fails, and runs
-# again.
+RECENTRE_SLOT: Final = methods.RECENTRE_SLOT
+# The lease over the `recentre` row, held for one read and one write of it.
+# not a setting: one read and one write of a row fit it many times over
 LEASE_SECONDS: Final = 60.0
+# not a setting: a delete that cannot record its clusters within the wait fails, and
+# runs again
 WAIT_SECONDS: Final = 30.0
 _HELD: Final = "<held>"
 # The clusters of the namespace that hold a row the delete's condition names; the fresh

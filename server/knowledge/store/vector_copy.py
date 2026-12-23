@@ -240,6 +240,11 @@ HELD_KEYS: Final = (
     "AND (set_id, cid, source_uri, chunk_idx, doc_version) IN "
     "{keys:Array(Tuple(UInt64, UInt32, String, UInt32, UInt64))}"
 )
+# The deletes of a namespace's rewritten rows ClickHouse may hold unapplied before a
+# rewrite (the build's, or the upkeep's assignment) begins no batch: a table past
+# `number_of_mutations_to_delay` unapplied mutations delays every insert into it.
+# not a setting: it bounds the mutations one rewrite queues.
+REWRITE_DELETES_AHEAD: Final = 8
 # The deletes of a namespace's rewritten rows ClickHouse has not applied yet: until it
 # has, a moved row is read under its former cluster too.
 REWRITES_UNAPPLIED: Final = (
@@ -901,10 +906,11 @@ CLUSTER_MEANS: Final = (
     f"AND {_KEPT}) GROUP BY cid"
 )
 # The rows one mean statement reads at most, by each cluster's count (a cluster past it
-# is read alone). Not a setting: the sort key holds `cid` after the set, so a statement
-# reads the granules of its clusters alone, seconds of reading even on one thread and
-# well inside the clusters lease's statement bound, and enough rows that ClickHouse
-# reads them on many threads, where a batch of a few small clusters reads on one.
+# is read alone).
+# not a setting: the sort key holds `cid` after the set, so a statement reads the
+# granules of its clusters alone, seconds of reading even on one thread and well inside
+# the clusters lease's statement bound, and enough rows that ClickHouse reads them on
+# many threads, where a batch of a few small clusters reads on one
 MEAN_ROWS: Final = 1_000_000
 # Of a cluster split in two: the rows nearer its second centre than its first.
 _NEARER_B = (

@@ -15919,7 +15919,7 @@ in ClickHouse as before.
      change or reset the embedder only once every replica runs N
      ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
      Before a rollback, stop the last process of N, empty the table and delete its
-     namespaces' `copy/documents` and `generation` state rows
+     namespaces' `copy/documents`, `generation`, `maintenance` and `recentre` state rows
      ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach the
      table, and a `ready` row kept over the emptied table would have N, once upgraded to
      again, read the namespace from a copy that lacks its rows. With them gone, N
@@ -16776,6 +16776,7 @@ in ClickHouse as before.
      no document and `not_linked` leaves none out. Nothing is stored, so a rollback
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
      digest and N's pages; the mixed-version gate does not check this rule.
+
 724. **A tracker source's client follows the source's row in every process** (no
      migration; no stored form; no wire change). N builds a source's client again at the
      first read after its process holds another address or credential for the source,
@@ -16803,6 +16804,7 @@ in ClickHouse as before.
      needs no step.
      `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
      does not check this rule.
+
 726. **An erasure N-1 runs deletes coded-copy rows without re-centring their clusters**
      (no migration): N's copy step, `chunk_ivf.recentre`, moves each cluster an erased
      row was in to the mean of its rows left, under the namespace's clusters lease, and

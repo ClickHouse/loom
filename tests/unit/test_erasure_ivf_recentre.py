@@ -19,8 +19,10 @@ leaves a row a copy wrote back after its delete, a re-verify of a saga whose own
 re-centred, a re-verify that leaves the centroids an earlier build's erasure left, also
 once a later re-centre moved some of them, or re-centres a copy trained since, a
 re-centre of every cluster that starts over at each hold of the lease, or deletes the
-rows before it ends, a re-verify that goes on from one begun before its census, and a
-recorded cluster dropped while the serving generation is stored under another model.
+rows before it ends, a re-verify that goes on from one begun before its census, a
+recorded cluster dropped while the serving generation is stored under another model, and
+a centroid left computed from a row of the user the retention TTL took, also where the
+user has no row left.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf
 from server.knowledge.app import vector_ivf_build
 from server.knowledge.app import vector_ivf_maintenance as upkeep
+from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import vector_recentre
 from tests.unit import ivf_copy_world as cw
 
@@ -65,7 +68,7 @@ def _namespace(monkeypatch: pytest.MonkeyPatch) -> cw.World:
 def _erase(w: cw.World, user: str) -> object:
     return upkeep.recentre_and_delete(
         ORG,
-        upkeep.Erased("user_id = {uid:String}", {"uid": user}),
+        CopyRows("user_id = {uid:String}", {"uid": user}),
         lambda ns, model: w.delete_user(ns, model, user),
     )
 
@@ -223,6 +226,76 @@ async def test_a_version_purged_before_the_erasure_leaves_no_centroid_that_holds
     assert w.slots[vector_recentre.RECENTRE_SLOT]["value"] == ""
 
 
+def _expire(w: cw.World, uris: list[str]) -> None:
+    """The copy's retention TTL takes the rows of `uris`: no lease, and no record."""
+    w.copy = {k: r for k, r in w.copy.items() if k[2] not in uris}
+    w.live = {k for k in w.live if k[0] not in uris}
+
+
+def _erase_whole(w: cw.World, user: str) -> object:
+    """The user step's re-centre in a namespace that serves a generation and holds a
+    document of the user (`saga_steps._clustered_of`)."""
+    return upkeep.recentre_and_delete(
+        ORG,
+        CopyRows("user_id = {uid:String}", {"uid": user}),
+        lambda ns, model: w.delete_user(ns, model, user),
+        whole=[NS],
+    )
+
+
+def _all_of_members(w: cw.World) -> None:
+    """The serving generation is the only one, keeps the ids, and each centroid is the
+    mean of the rows its cluster holds, a cluster with none emptied."""
+    serving = w.serving()
+    assert set(w.gens) == {serving} and serving > 3
+    held = w.gens[serving]
+    assert held.ids.tolist() == [1, 2, 3]
+    for i, cid in enumerate(held.ids.tolist()):
+        rows = w.vectors(cid)
+        if rows:
+            assert np.allclose(held.matrix[i], cw.unit(cw.mean_of(rows)), atol=1e-5), cid
+        else:
+            assert not held.matrix[i].any(), cid
+    detail = w.slots[cw.GEN]["detail"]
+    assert detail[upkeep.OF_MEMBERS] == serving and upkeep.RECENTRED_AT in detail
+    assert all(r["user_id"] != "bob" for r in w.copy.values())
+
+
+async def test_rows_the_retention_ttl_took_leave_no_centroid_once_every_cluster_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Generation 3 took cluster 1's mean with bob's rows there, which the copy's
+    retention TTL has taken since, recording nothing; his rows of cluster 2 are left, so
+    re-centring the clusters that hold one would keep cluster 1 at a mean of his
+    vectors. The namespace holds a document of his, so the erasure moves every cluster,
+    and goes on from no re-centre of every cluster begun before it: one may have taken a
+    mean with a row the TTL took since."""
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    w = _namespace(monkeypatch)
+    _expire(w, _bobs(w, 1))
+    w.slots[cw.GEN]["detail"] |= {upkeep.MEMBERS_TO: [3, 3], upkeep.MEMBERS_SINCE: cw.SERVED_AT}
+
+    assert await _erase_whole(w, "bob") == 11
+
+    _all_of_members(w)
+    assert w.slots[cw.GEN]["detail"]["recentred"] == 3
+
+
+async def test_an_erasure_that_finds_no_row_still_moves_every_cluster_of_its_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The TTL took every copy row of bob's while his documents remain: the erasure
+    finds no row and deletes none, and still moves every cluster from the rows left."""
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    w = _namespace(monkeypatch)
+    _expire(w, sorted(k[2] for k, r in w.copy.items() if r["user_id"] == "bob"))
+
+    assert await _erase_whole(w, "bob") == 0
+
+    _all_of_members(w)
+    assert w.deleted == []
+
+
 async def test_a_build_under_way_where_the_user_wrote_nothing_keeps_its_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -344,7 +417,7 @@ async def test_a_reverify_recentres_each_copy_an_earlier_erasure_left(
     monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
     census = datetime(2026, 3, 5)
     before = w.gens[3].matrix.copy()
-    bob = upkeep.Erased("user_id = {uid:String}", {"uid": "bob"})
+    bob = CopyRows("user_id = {uid:String}", {"uid": "bob"})
 
     async def delete(ns: str, model: str) -> int:
         return await w.delete_user(ns, model, "bob")
@@ -385,7 +458,7 @@ async def test_a_reverify_still_finds_a_copy_a_later_recentre_moved_in_part(
     w.add("doc://c/carol", cw.blob(2, 1, seed=8)[0], 3, user="carol")
     monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
     census = datetime(2026, 3, 5)
-    bob = upkeep.Erased("user_id = {uid:String}", {"uid": "bob"})
+    bob = CopyRows("user_id = {uid:String}", {"uid": "bob"})
 
     async def delete(ns: str, model: str) -> int:
         return await w.delete_user(ns, model, "bob")
@@ -616,7 +689,7 @@ async def test_a_reverify_of_every_cluster_takes_holds_and_reads_each_cluster_on
     # a run that starts the sweep over stops at its fifth hold
     taken = _short_holds(monkeypatch, w, stop=5)
     sent = _means_read(monkeypatch, w)
-    bob = upkeep.Erased("user_id = {uid:String}", {"uid": "bob"})
+    bob = CopyRows("user_id = {uid:String}", {"uid": "bob"})
 
     async def delete(ns: str, model: str) -> int:
         return await w.delete_user(ns, model, "bob")
@@ -641,7 +714,7 @@ async def test_a_reverify_goes_on_only_from_a_recentre_begun_after_its_census(
     Begun after it, they hold none, and the re-verify goes on from cluster 3, its
     `recentred_at` the time that re-centre began."""
     census = datetime(2026, 3, 5)
-    bob = upkeep.Erased("user_id = {uid:String}", {"uid": "bob"})
+    bob = CopyRows("user_id = {uid:String}", {"uid": "bob"})
     for since, read, stamped in (
         ("2026-03-04 00:00:00.000", [[1, 2, 3]], cw.STAMPED_AT),
         ("2026-03-06 00:00:00.000", [[3]], "2026-03-06 00:00:00.000"),

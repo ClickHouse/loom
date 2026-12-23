@@ -1953,14 +1953,15 @@ by `ALTER UPDATE` and never writes a patch part, which would turn off a codes-fi
 of the table, and no statement updates the vector.
 At an embedding rebuild's publication the table is published empty at the new width
 (`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)),
-`vector_centroids` empty beside it, and the namespaces' `generation` and `copy/documents`
-state rows are cleared, so each clustered namespace fills and trains again. The
+`vector_centroids` empty beside it, and the namespaces' `generation`, `copy/documents`,
+`maintenance` and `recentre` state rows are cleared, so each clustered namespace fills
+and trains again and no split plan or recorded cluster names an id of the old copy. The
 `copy/documents` rows are cleared before the tables are swapped too, and the swap waits
 `SEARCH_HOLD_SECONDS` after them, the state cache period and a search's candidate read:
 no search reads a copy as complete once it is empty. Searches read a whole copy only
 once every live replica runs migration 370, whose builds wait so at publication
 ([rolling upgrades rule 722](rolling-upgrades.md#the-rules)). A rollback to a build
-without the table empties it and deletes the same two slots' rows
+without the table empties it and deletes the same four slots' rows
 ([rollback](../operations/upgrades.md#rollback)), so the build upgraded to again copies
 and trains every namespace again.
 
@@ -2156,8 +2157,14 @@ of model until the build that replaces it serves. In a namespace where the erasu
 deletes nothing, it deletes only the generation that re-centre replaced, so a build
 under way there keeps its progress, and clears the record only once the namespace holds
 no other generation: a build's generation may hold a mean taken with a purged row, and
-the upkeep re-centres those clusters once it serves. So no centroid keeps the vector of
-a row an erasure no longer finds. The means are read a statement per batch of clusters
+the upkeep re-centres those clusters once it serves. The copy's retention TTL, the
+chunks' window, deletes rows with no lease and records nothing, so a centroid may hold
+the vector of a row the TTL took: a user erasure therefore moves every cluster of each
+namespace that serves a generation and holds a document of the user, the erased rows
+left out, going on only from holds of its own run, and a namespace erasure under a legal
+hold moves every cluster of its namespaces. So no centroid keeps the vector of a row of
+what an erasure reaches; a user whose documents the documents' own retention took as
+well leaves nothing for an erasure to find. The means are read a statement per batch of clusters
 holding at most 1,000,000 rows by the generation's counts, whose sort key leads to those
 clusters' granules alone. Each re-centre is counted in `loom.vector_ivf.recentres`. A
 namespace erasure with no legal hold deletes the namespace's rows, every generation of
@@ -2181,7 +2188,7 @@ again. Once the copy is `ready`, its check first moves the generation to the mea
 the rows each id holds, under the clusters lease, as a new generation the copy's row
 names (and its `of_members` key names), and names it in the `generation` row under the
 lease too, so a generation an erasure deleted meanwhile is not named. Under a legal hold,
-a namespace erasure re-centres from the rows the hold keeps, and so does the release
+a namespace erasure re-centres every cluster from the rows the hold keeps, and so does the release
 that later deletes the held documents' rows, so the namespace census leaves a held
 namespace's centroids out.
 
@@ -2900,14 +2907,15 @@ windows.
   table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)). The
   `ivf` build's rewrite and the assignment of the fresh tier delete the rows they
   inserted again under their cluster, by literal key and former `cid`, the rewrite the
-  rows of consecutive batches in one delete up to 512 KiB of keys: it begins no batch
-  while 8 of a namespace's deletes are unapplied, and checks recall only once all are
-  applied. A split deletes the rows it copied from the cluster they left, by literal
+  rows of consecutive batches in one delete up to 512 KiB of keys: each begins no batch
+  while 8 of a namespace's deletes are unapplied, and a row whose key a cluster already
+  holds is not inserted again; the rewrite checks recall only once all are applied. A
+  split deletes the rows it copied from the cluster they left, by literal
   key, once no search routes by the generation before, or deletes its copies when it
   stopped before reads switched to it. Each runs with `lightweight_deletes_sync = 0`,
-  but a split's last moved-row delete, which waits until every replica applied it, so
-  every page before it is applied before the re-centre and before the split's row is
-  cleared. A copy row these inserted again for a row a purge took meanwhile is deleted
+  but the assignment's last delete of a pass and a split's last moved-row delete, which
+  wait until every replica applied them, so every delete before is applied before the
+  next pass, and before the split's re-centre and its row is cleared. A copy row these inserted again for a row a purge took meanwhile is deleted
   by key the same way, also waiting for every replica, before a mean reads it.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build

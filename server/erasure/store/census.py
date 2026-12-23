@@ -931,8 +931,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # Centroids are means of a scope's vectors, with no identity column, so no count
     # finds a user in them. A namespace erasure deletes them. The user and document
     # steps `chunk_ivf.recentre` recompute each cluster that holds an erased row from the
-    # rows left before those rows are deleted, then delete every older generation, and
-    # delete and forget the clusters the copy back-fill trained that no read serves yet.
+    # rows left before those rows are deleted (every cluster of a namespace that holds a
+    # document of the user, since the copy's retention TTL takes rows unrecorded), then
+    # delete every older generation, and delete and forget the clusters the copy
+    # back-fill trained that no read serves yet.
     # A held namespace's are computed from the documents its holds keep, so its rows are
     # not counted (`steps_held.RETRAINED_TABLES`).
     Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),

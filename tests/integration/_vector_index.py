@@ -208,9 +208,7 @@ async def delete_user_copies(org: str, user_id: str) -> int:
     (`steps_memory.delete_chunk_ivf`), as the user step does once their clusters are
     re-centred; the rows deleted."""
     scope = steps_memory.chunk_ivf_of_user(user_id)
-    found = await vector_ivf_maintenance.erased_models(
-        org, vector_ivf_maintenance.Erased(*scope.held())
-    )
+    found = await vector_ivf_maintenance.erased_models(org, steps_memory.held(scope))
     deleted = 0
     for namespace, models in sorted(found.items()):
         for model in models:

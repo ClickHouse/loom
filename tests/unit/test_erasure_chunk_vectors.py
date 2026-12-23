@@ -25,6 +25,7 @@ import pytest
 
 from server.core import leases
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
@@ -625,6 +626,53 @@ async def test_a_build_under_way_loses_its_generation_to_a_user_erasure(
         ("lease", "plain"),
         ("generations", "plain", 0),
     ]
+
+
+async def test_every_cluster_moves_where_the_erased_user_wrote_a_document(
+    copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy's retention TTL takes rows with no record, so a centroid may hold a
+    vector of the user's that no copy row holds: the user step has every cluster moved
+    in each namespace that serves a generation and holds a document of the user (`idle`
+    holds none), beside the build under way where the user wrote one; a namespace
+    erasure under a legal hold, in each of its namespaces."""
+
+    async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
+        return [
+            vi.index_state(
+                {"org": org, "namespace": "growing", "method": vi.IVF, "build": vi.CLUSTERING}
+            )
+        ]
+
+    served = {"kb": "2:b2", "served": "3:a1", "idle": "4:c3", "plain": ""}
+
+    async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
+        return [
+            {"org": "o", "namespace": ns, "slot": slot, "value": value, "detail": {}}
+            for ns, value in served.items()
+            for slot in slots
+            if slot == methods.GENERATION_SLOT
+        ]
+
+    asked: list[dict[str, Any]] = []
+
+    async def recentre_and_delete(org: str, erased: Any, delete: Any, **kw: Any) -> int:
+        asked.append(kw)
+        return 0
+
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete)
+
+    await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    assert ("documents of", "alice", ("growing", "idle", "kb", "served")) in copy_step
+    [user] = asked
+    assert (user["building"], user["whole"]) == (["growing"], ["kb", "served"])
+
+    held = DocFilter(mode="exclude", doc_keys=((11, 12),), namespaces=("legal",))
+    with erasure_mutations.doc_filter_scope(held):
+        await saga_steps._step_delete_chunk_ivf_by_ns("o", ["kb", "plain"])
+    assert asked[1]["whole"] == asked[1]["namespaces"] == ["kb", "plain"]
 
 
 async def test_a_user_erasure_fails_with_nothing_deleted_while_the_lease_is_held(

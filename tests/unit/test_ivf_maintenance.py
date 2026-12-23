@@ -13,8 +13,10 @@ left at a mean an erasure took with the rows it copied out, or a split ended bef
 moved-row deletes are applied; a split under way left once the namespace's method moved
 off the clusters; a cluster a purge took rows from left at a mean with them, or a
 re-centre of every cluster that a pass's budget cuts starting over each pass or settling
-the record before it ends; a row a purge took while a split or an assignment copied it written back under
-another cluster; a fresh tier left unassigned past the target; a count missing from the
+the record before it ends; a row a purge took while a split or an assignment copied it
+written back under another cluster; a fresh tier left unassigned past the target; an
+assignment that queues deletes past its bound, or moves a row twice after a pass that
+stopped before its delete; a count missing from the
 `maintenance` row or the gauge; a means statement past its bound of rows; a row
 copied or moved without its set, its label columns, its band or its stamps; and the copy
 rows of namespaces with no band given partitions beyond the shared buckets, or those of
@@ -378,7 +380,7 @@ async def test_a_split_cluster_an_erasure_recentred_inside_the_hold_is_recentred
 
     await upkeep.recentre_and_delete(
         ORG,
-        upkeep.Erased("user_id = {uid:String}", {"uid": "bob"}),
+        vector_copy.CopyRows("user_id = {uid:String}", {"uid": "bob"}),
         lambda ns, model: w.delete_user(ns, model, "bob"),
     )
     held = w.gens[w.serving()]
@@ -567,6 +569,56 @@ async def test_a_row_a_purge_takes_while_an_assignment_moves_it_leaves_no_copy(
 
     assert all(k[2] != "doc://f/0" for k in w.copy)
     assert {k[1] for k in w.copy if k[2].startswith("doc://f/")} == {2}
+
+
+async def test_an_assignment_bounds_its_deletes_and_never_moves_a_row_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deletes of the moved rows lag: a pass begins no batch once
+    `copy_repo.REWRITE_DELETES_AHEAD` of them are unapplied, and its last delete waits
+    until they are all applied. A pass that stopped after a batch's insert, its delete
+    not sent, leaves those rows under both ids: the next reads them again and inserts
+    none of them twice."""
+    w = _namespace(monkeypatch)
+    for i, v in enumerate(cw.blob(2, 10, seed=4)):
+        w.add(f"doc://f/{i}", v, 0)
+    monkeypatch.setattr(upkeep, "ASSIGN_BATCH_ROWS", 2)
+    monkeypatch.setattr(copy_repo, "REWRITE_DELETES_AHEAD", 2)
+    w.lagging = True
+    cents = await upkeep.ivf_routers.load_generation(ORG, NS, MODEL, str(w.slots[cw.GEN]["value"]))
+    assert cents is not None
+
+    def fresh() -> int:
+        return sum(1 for k in w.copy if k[1] == 0)
+
+    inserted: list[tuple[Any, ...]] = []  # a row inserted twice is two rows in ClickHouse
+    insert = w.insert_copy_rows
+
+    async def counted(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        inserted.extend(w._key(r) for r in rows)
+        await insert(rows)
+
+    monkeypatch.setattr(copy_repo, "insert_copy_rows", counted)
+
+    assert await upkeep.assign(ORG, NS, model=MODEL, cents=cents, spent=lambda: False) == 4
+    assert w.pending == [] and fresh() == 6
+
+    sent = w.delete_rewritten
+
+    async def unsent(*args: Any, **kw: Any) -> None:
+        raise cw.Crash(0)
+
+    monkeypatch.setattr(copy_repo, "delete_rewritten", unsent)
+    with pytest.raises(cw.Crash):
+        await upkeep.assign(ORG, NS, model=MODEL, cents=cents, spent=lambda: False)
+    monkeypatch.setattr(copy_repo, "delete_rewritten", sent)
+    assert fresh() == 6 and len(w.copy) == 160 + 10 + 2
+
+    w.lagging = False
+    assert await upkeep.assign(ORG, NS, model=MODEL, cents=cents, spent=lambda: False) == 6
+    assert fresh() == 0 and len(w.copy) == 160 + 10
+    assert {k[1] for k in w.copy if k[2].startswith("doc://f/")} == {2}
+    assert len(inserted) == len(set(inserted)) == 10
 
 
 async def test_the_clusters_a_purge_took_rows_from_are_recentred_before_the_count(

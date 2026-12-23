@@ -16,10 +16,8 @@ from collections.abc import (
     Callable,
     Collection,
     Iterator,
-    Mapping,
     Sequence,
 )
-from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from itertools import groupby
@@ -108,6 +106,7 @@ from server.erasure.store.scope_reads import (
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import (
     IDENTITY,
@@ -994,52 +993,43 @@ async def delete_chunk_ivf_by_namespace(
     )
 
 
-@dataclass(frozen=True)
-class CopyScope:
-    """The vector copy rows (`loom.chunk_ivf`) an erasure step deletes in each namespace
-    and model, as a condition with no org, namespace or model term and its parameters:
-    one value, so the rows a re-centre leaves out of its means (`held`) are the rows
-    `delete_chunk_ivf` deletes."""
-
-    where: str
-    params: Mapping[str, Any]
-
-    def held(self) -> tuple[str, dict[str, Any]]:
-        """The condition under the step's legal-hold filter, which `delete_chunk_ivf`
-        gets from `count_then_mutate`, and its parameters."""
-        held_sql, held_params = doc_filter_sql("loom.chunk_ivf")
-        return f"{self.where}{held_sql}", {**self.params, **held_params}
+def held(rows: CopyRows) -> CopyRows:
+    """`rows` under the step's legal-hold filter, which `delete_chunk_ivf` gets from
+    `count_then_mutate`: one value, so the rows a re-centre leaves out of its means are
+    the rows `delete_chunk_ivf` deletes."""
+    held_sql, held_params = doc_filter_sql("loom.chunk_ivf")
+    return CopyRows(f"{rows.where}{held_sql}", {**rows.params, **held_params})
 
 
 # The copy rows written before a completed saga's census, for its re-verify.
 _CHUNK_IVF_BEFORE: Final = " AND created_at < {before:DateTime}"
 
 
-def chunk_ivf_of_user(user_id: str, *, before: datetime | None = None) -> CopyScope:
+def chunk_ivf_of_user(user_id: str, *, before: datetime | None = None) -> CopyRows:
     """The copy rows of the chunks the user wrote (written before `before` alone, when
     given)."""
-    return _before(CopyScope(UID, {"uid": user_id}), before)
+    return _before(CopyRows(UID, {"uid": user_id}), before)
 
 
 def chunk_ivf_of_namespaces(
     namespaces: Sequence[str], *, before: datetime | None = None
-) -> CopyScope:
+) -> CopyRows:
     """The copy rows of the namespaces' chunks (written before `before` alone, when
     given)."""
     return _before(
-        CopyScope("namespace IN {erased_ns:Array(String)}", {"erased_ns": list(namespaces)}),
+        CopyRows("namespace IN {erased_ns:Array(String)}", {"erased_ns": list(namespaces)}),
         before,
     )
 
 
-def _before(scope: CopyScope, before: datetime | None) -> CopyScope:
+def _before(scope: CopyRows, before: datetime | None) -> CopyRows:
     if before is None:
         return scope
-    return CopyScope(scope.where + _CHUNK_IVF_BEFORE, {**scope.params, "before": before})
+    return CopyRows(scope.where + _CHUNK_IVF_BEFORE, {**scope.params, "before": before})
 
 
 async def delete_chunk_ivf(
-    org: str, namespace: str, model: str, scope: CopyScope, *, ch: _CHClient | None = None
+    org: str, namespace: str, model: str, scope: CopyRows, *, ch: _CHClient | None = None
 ) -> int:
     """The copy rows of `scope` in one namespace, of one model, under the step's
     legal-hold filter: the clusters lease that orders their re-centre is the
