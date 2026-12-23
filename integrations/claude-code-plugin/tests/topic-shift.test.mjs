@@ -66,7 +66,7 @@ test("rule `words` waits for two prompts after a recall", () => {
 test("a file the session read or edited is no new topic, whichever way it is named", () => {
   const seenPaths = () => pathKeys("/w/src/billing/export.py");
   const names = ["src/billing/export.py", "billing/export.py", "export.py", "/w/src/billing/export.py"];
-  for (const named of [...names, "@billing/export.py"]) {
+  for (const named of [...names, "/billing/export.py", "@billing/export.py"]) {
     assert.equal(why(`fix ${named} totals rounding`), "path", named);
     assert.equal(why(`fix ${named} totals rounding`, { seenPaths }), "same_topic", named);
   }
@@ -92,6 +92,7 @@ test("pasted text is not read as the person's words", () => {
     "    at async file:///w/src/queue/dlq.ts:19:31",
     "    at async Queue.drain [as onTick] (/w/src/queue/dlq.ts:19:31)",
     "    at Socket.afterConnect (/w/src/queue/dlq.ts:19:31) {\n  code: 'ECONNREFUSED'",
+    "    at Invoice.get total [as total] (/w/src/billing/invoice.ts:42:11)",
     "    at JSON.parse (<anonymous>)",
     "\tat com.acme.billing.InvoiceService.create(InvoiceService.java:42)",
     "\tat com.acme.billing.InvoiceService.create(InvoiceService.java:42) ~[classes/:na]",
@@ -99,6 +100,8 @@ test("pasted text is not read as the person's words", () => {
     "\tat com.acme.billing.InvoiceTest.charges the customer twice(InvoiceTest.kt:42)",
     "   at Shop.Cart.Remove(Item item) in C:\\w\\Cart.cs:line 77",
     "   at Shop.Cart.Remove(Item item)",
+    "  at Shop.Cart.Remove (Item item) [0x00012] in /w/Cart.cs:77 ",
+    "  at Shop.Cart.Remove (Item item) <0x40b0e1d0 + 0x0001f> in <filename unknown>:0 ",
     "3 failed, 12 passed in 1.2s",
   ]) {
     assert.deepEqual(topicStep(`still failing\n${paste}`, newTopic()).state.terms.length, 0, paste);

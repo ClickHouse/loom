@@ -69,8 +69,9 @@ const hash8 = (text) => createHash("sha1").update(text).digest("hex").slice(0, 8
 // most two", and may end it in a place ("at startup it hangs, see src/boot.py:88").
 const FRAME = [
   /(?:async )?\S+:\d+/, // Node and Rust: a place alone
-  /(?:(?:async|new|get|set) )?\S+ (?:\[as \S+\] )?\((?:.*:\d+|<anonymous>|index \d+)\)/, // Node
+  /(?:(?:async|new|(?:\S+\.)?[gs]et) )?\S+ (?:\[as \S+\] )?\((?:.*:\d+|<anonymous>|index \d+)\)/, // Node
   /[^\s(]+\([^()\n]*\)(?: in .*:line \d+)?/, // Java and .NET, with or without the place
+  /\S+ \([^()\n]*\) [[<]0x[\da-fx+ ]+[\]>] in .*:\d+/, // Mono and Unity
   /[^(\n]*[^\s(]\([^\s()]+:\d+\)/, // a Kotlin test's name has spaces
 ]
   .map(({ source }) => source)
@@ -98,7 +99,7 @@ const typed = (text) =>
 export function pathKeys(file) {
   const parts = file
     .toLowerCase()
-    .split(/(?:^|[\\/])@*/)
+    .split(/[\\/]@*|^@+/)
     .filter((part) => part && !/^(?:~|\.{1,2})$/.test(part));
   return [parts.slice(-1), parts.slice(-2)]
     .filter((key, i) => key.length === i + 1)
