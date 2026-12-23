@@ -55,7 +55,9 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   memory's tags or other metadata alone fails no run: the text is already in the copy, so
   the run prints `skipped <path>` and counts the concept as unchanged. A pinned memory
   that the public Loom merges into another key's row does not pin that row: each run names
-  the file and that key on standard error.
+  the file and that key on standard error. One that the public Loom stores as a duplicate of
+  another memory, because that memory holds the fact in other words, has a pin that guards
+  nothing: each run names the file on standard error.
 - **A memory's files, and never the removal of the last one.** The export leaves an empty
   list out, so a memory whose files are all removed at the source keeps its earlier files
   in the copy, `memory.for_file` still serves it for them, and a run that finds no other

@@ -221,8 +221,17 @@ pins, so that none takes the place of the pinned row it repeats:
   refused one. A refused duplicate whose text was edited since the export counts as failed.
 - An unpinned concept with a pinned one's text under another key. The target merges it into
   the pinned row, or, when it belongs to another user, stores it as that user's row beside
-  the pinned one. A shared row with the text that a user pinned as their own is still
-  written before that pin: written after it, the shared row would merge into the user's.
+  the pinned one. An unpinned shared row with the text that a user pinned as their own is
+  still written before that pin: written after it, the shared row would merge into the
+  user's.
+
+For the same reason, shared rows are written before users' rows in each of these groups, so
+a shared pin is written before a user's pin of the same text.
+
+A pinned concept close to a live unpinned memory at the target that holds the fact in other
+words is stored as a duplicate of that memory, and its pin guards nothing. Each run names it
+on standard error:
+`! <path>: stored as a duplicate of another memory; its pin guards nothing`.
 
 `loom.files` replaces the row's files, and `[]` clears them; without it, a write takes the
 files the text names, or keeps the row's when it names none. When the body was edited after

@@ -543,6 +543,8 @@ def test_a_second_import_of_a_high_concept_writes_nothing(tmp_path: Path, loom: 
         {"valid_to": "2026-12-01T00:00:00"},
         {"entities": ["MergeTree", "S3"]},
         {"source_class": "derived"},
+        {"files": ["src/retry.py"]},
+        {"pinned": True},
     ],
     ids=lambda c: next(iter(c), "nothing"),
 )
@@ -1223,6 +1225,32 @@ def test_a_concept_merged_into_another_key_is_counted_apart(
     # The row a pinned concept merged into takes no pin from it, so the run says so.
     assert "! semantic/b.md: merged into kept; its pin was not written" in ran.err
     assert "semantic/a.md: merged" not in ran.err
+
+
+def test_a_pin_stored_on_a_duplicate_is_named_by_every_run(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    serve = loom.post
+
+    async def duplicates(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        answer = await serve(op, body)
+        if op != "memory.set":
+            return answer
+        loom.rows[(body["agent"], "-", body["memory_key"])]["status"] = "duplicate"
+        return {"status": "duplicate", "conflict_verdict": "duplicate"}
+
+    monkeypatch.setattr(loom, "post", duplicates)
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b", pinned=True)])
+    for counts in ("2 written, 0 unchanged, 0 failed", "0 written, 2 unchanged, 0 failed"):
+        assert _run(root) == 0
+        ran = capsys.readouterr()
+        assert counts in ran.out
+        named = "! semantic/b.md: stored as a duplicate of another memory; its pin guards nothing"
+        assert named in ran.err
+        assert "semantic/a.md" not in ran.err
 
 
 def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
@@ -1922,6 +1950,19 @@ def test_files_are_asked_for_only_when_the_bundle_has_them(tmp_path: Path, loom:
     assert asked(_bundle(tmp_path / "2", [_entry("a", files=["src/retry.py"]), _entry("b")]))
 
 
+def test_an_emptied_list_of_files_clears_the_rows(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a", files=["src/retry.py"])])
+    assert _run(root) == 0
+    concept = root / "semantic" / "a.md"
+    listed = "  files:\n  - src/retry.py\n"
+    assert listed in concept.read_text()
+    concept.write_text(concept.read_text().replace(listed, "  files: []\n"))
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == ["memory.set"]
+    assert loom.rows[("okf-sync", "-", "a")]["files"] == []
+
+
 def test_an_edited_body_adds_the_file_it_names(tmp_path: Path, loom: _FakeLoom) -> None:
     value = "Retries stop after 3 attempts."
     entry = _entry("a", value=value, content_sha256=sha256_value(value), files=["src/retry.py"])
@@ -1949,6 +1990,21 @@ def test_pins_are_written_after_other_rows_and_before_duplicates(
     assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
     sent = [(b["memory_key"], b["agent"]) for op, b in loom.calls if op == "memory.set"]
     assert sent == [("b", "second"), ("c", "writer-a"), ("b", "first"), ("a", "writer-a")]
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+def test_a_shared_row_is_written_before_a_users_row_with_its_text(
+    tmp_path: Path, loom: _FakeLoom, pinned: bool
+) -> None:
+    # A shared write is judged against every user's rows, so it would merge into alice's.
+    text = "Never raise the attempts above 3."
+    rows = [
+        _entry("a", value=text, user_id="alice", pinned=pinned),
+        _entry("z", value=text, pinned=pinned),
+    ]
+    assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
+    sent = [(b["memory_key"], b["user_id"]) for op, b in loom.calls if op == "memory.set"]
+    assert sent == [("z", "-"), ("a", "alice")]
 
 
 @pytest.mark.parametrize(

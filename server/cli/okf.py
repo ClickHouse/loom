@@ -1296,6 +1296,7 @@ async def _live_rows(
             break
         offset += len(entries)
 
+    # A server that predates `files` answers 422 for it, so only a bundle that has files asks.
     fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
     by_writer: dict[tuple[str, str, str], list[str]] = {}
     for a, u, sid, key in sorted(rows.keys() & planned):
@@ -1481,20 +1482,23 @@ def _in_write_order(
     write into a row that holds its text under another key, and a merged write pins nothing:
     an unpinned concept with the text of a pinned one goes after it, as the source's
     duplicates do. Not when the pin's write names another user: it is judged against that
-    user's rows alone, and a shared row written after it would merge into the user's."""
+    user's rows alone, and a shared row written after it would merge into the user's.
+
+    Within each group shared rows go before a user's: a shared write merges into any user's
+    row with its text, a user's write only into their own."""
     pins: dict[str, set[tuple[str, str]]] = {}  # text -> (user_id, memory_key) of each pin
     for _, p in planned:
         if "pinned" in p:
             pins.setdefault(_merge_text(p), set()).add((p["user_id"], p["memory_key"]))
 
-    def rank(item: tuple[okf.Concept, dict[str, Any]]) -> tuple[bool, bool]:
+    def rank(item: tuple[okf.Concept, dict[str, Any]]) -> tuple[bool, bool, bool]:
         c, p = item
         pinned = "pinned" in p
         takes_place = not pinned and any(
             user in (SENTINEL, p["user_id"]) and key != p["memory_key"]
             for user, key in pins.get(_merge_text(p), ())
         )
-        return _is_duplicate(c) or takes_place, pinned
+        return _is_duplicate(c) or takes_place, pinned, p["user_id"] != SENTINEL
 
     return sorted(planned, key=rank)
 
@@ -1573,6 +1577,8 @@ async def _import_concepts(
             waiting.append(payload["memory_key"])
         else:
             n["written"] += 1
+            if verdict == "duplicate":
+                _name_idle_pin(c, payload)
         # The judge runs after the write unless asked to wait: its conflicts arrive as pending.
         if verdict in ("conflict", "pending"):
             n[verdict] += 1
@@ -1596,10 +1602,22 @@ async def _left_as_is(
     if row.get("status") == "proposed":
         # Still served to nobody until a review accepts it.
         waiting.append(payload["memory_key"])
+    if row.get("status") == "duplicate":
+        _name_idle_pin(c, payload)
     unattested = row.get("verification") in ("none", "stale")
     if args.verify and not args.dry_run and unattested and okf.human_verified_actor(c):
         counts.append(await _verify(client, org, args, payload, c))
     return counts
+
+
+def _name_idle_pin(c: okf.Concept, payload: dict[str, Any]) -> None:
+    """Name a concept that pins and that the target holds as a duplicate of another row: a
+    write is checked against the pins of live rows only."""
+    if payload.get("pinned"):
+        print(
+            f"  ! {c.path}: stored as a duplicate of another memory; its pin guards nothing",
+            file=sys.stderr,
+        )
 
 
 def _is_duplicate(c: okf.Concept) -> bool:

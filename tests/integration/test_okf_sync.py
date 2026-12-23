@@ -452,10 +452,13 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
 ) -> None:
     """A pinned row and two duplicates of it whose files sort before its own, one with its
     text and one in other words: the copy holds the pinned row, live and pinned, and each
-    run counts the duplicates as merged, whether the target folds or refuses them."""
+    run counts the duplicates as merged, whether the target folds or refuses them. A target
+    where another writer holds the text in other words stores the pinned row as a duplicate
+    of theirs, and each run says that its pin guards nothing."""
     url, org = control_plane_url, unique_org("okfdups")
-    src, dst = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("dups", "dups-copy"))
-    token = mint_test_token(org=org, namespaces=[src, dst], subject="copier")
+    names = ("dups", "dups-copy", "dups-held")
+    src, dst, held = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in names)
+    token = mint_test_token(org=org, namespaces=[src, dst, held], subject="copier")
     # Long enough, under keys close enough, that a word left out is still a duplicate.
     rule = (
         "Never raise the retry attempts of the upload queue above 3: the provider blocks the "
@@ -480,25 +483,35 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
         got = _op(url, token, org, "memory.get", {"namespace": dst, **pinned})
         assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
 
+    theirs = {"agent": "codex", "memory_key": "talks/retry-limit", "value": reworded}
+    _op(url, token, org, "memory.set", {"namespace": held, **theirs})
+    idle = "rules-retry-limit.md: stored as a duplicate of another memory; its pin guards nothing"
+    for _run in (1, 2):
+        ran = _loom(url, token, "import", bundle, "--org", org, "--namespace", held)
+        assert "0 failed" in ran and idle in ran
+
 
 def test_a_text_two_users_hold_is_copied_with_its_pin(
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
-    """A shared pinned rule that a user's own row restates, and a shared fact that a user
-    pinned as their own. A copy that keeps each row's writer holds the four rows with their
-    pins, and a second import writes nothing. A copy under one agent folds each text into
-    one row, the pinned one."""
+    """A shared pinned rule that a user's own row restates, a shared fact that a user pinned
+    as their own, and a rule pinned both as shared and as a user's own. A copy that keeps
+    each row's writer holds the six rows with their pins, and a second import writes nothing.
+    A copy under one agent folds each text into one row, a pinned one."""
     url, org = control_plane_url, unique_org("okftwo")
     names = ("two", "two-copy", "two-merged")
     src, dst, merged = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in names)
     token = mint_test_token(org=org, namespaces=[src, dst, merged], subject="copier")
     rule = "Never raise the retry attempts of the upload queue above 3."
     fact = "The staging cluster restarts every Monday morning."
+    both = "Billing deploys need two approvals from finance."
     rows = [  # (user_id, memory_key, value, pinned)
         ("-", "rules/retry-limit", rule, True),
         ("alice", "notes/retry-limit", rule, False),
         ("-", "facts/staging", fact, False),
         ("alice", "notes/staging", fact, True),
+        ("-", "rules/billing", both, True),
+        ("alice", "notes/billing", both, True),
     ]
     for user, key, value, pinned in rows:
         row = {"agent": "claude", "user_id": user, "memory_key": key, "value": value}
@@ -507,21 +520,22 @@ def test_a_text_two_users_hold_is_copied_with_its_pin(
     bundle = str(tmp_path / "bundle")
     _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
     to = ["--org", org, "--namespace", dst]
-    assert "4 written, 0 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+    assert "6 written, 0 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
     for user, key, value, pinned in rows:
         body = {"namespace": dst, "agent": "claude", "user_id": user, "memory_key": key}
         got = _op(url, token, org, "memory.get", body)
         assert (got["value"], got["pinned"], got["status"]) == (value, pinned, "active")
-    assert "0 written, 4 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+    assert "0 written, 6 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
 
     ran = _loom(
         url, token, "import", bundle, "--org", org, "--namespace", merged, "--agent", "sync"
     )
-    assert "2 written, 0 unchanged, 0 failed, 2 merged into another key" in ran
+    assert "3 written, 0 unchanged, 0 failed, 3 merged into another key" in ran
     held = _op(url, token, org, "memory.list", {"namespace": merged, "agent": "sync"})["entries"]
     assert {(r["memory_key"], r["pinned"]) for r in held} == {
         ("rules/retry-limit", True),
         ("notes/staging", True),
+        ("notes/billing", True),
     }
 
 
