@@ -2152,7 +2152,7 @@
             }
           ],
           "default": null,
-          "description": "Numeric gid of the prepared var/code_repos: mirror and checkout directories in it 2770, locks 0660, server and `loom code` umask 007. Unset: 0700, 0600, the caller's umask."
+          "description": "Numeric gid of the prepared var/code_repos: mirror and checkout directories in it 2770, locks 0640, server and `loom code` umask 007. Unset: 0700, 0600, the caller's umask."
         },
         "code_result_lessons": {
           "default": true,

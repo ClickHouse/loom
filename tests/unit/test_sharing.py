@@ -1361,6 +1361,22 @@ def test_an_outage_answers_503_for_a_collection_as_for_any_namespace(
         asyncio.run(sharing.readable(user, ORG))
 
 
+def test_an_unreadable_collection_logs_one_line_and_refuses_shares(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.auth import fail_closed
+
+    auth = _person(subject="sa:ci\rjob", org="org\nteam")
+    monkeypatch.setattr(
+        sharing, "tree", AsyncMock(side_effect=RuntimeError("read\r\nfailed\u2028here"))
+    )
+    found, failed = asyncio.run(fail_closed.noting_failures(sharing.readable(auth, auth.org)))
+    assert failed and found == []
+    assert caplog.messages == [
+        r"readable collections of sa:ci\rjob in org\nteam not resolved: read\r\nfailed\u2028here"
+    ]
+
+
 def test_an_unreadable_grant_refuses_with_the_short_words(
     monkeypatch: pytest.MonkeyPatch, org_state: dict[str, Any]
 ) -> None:
