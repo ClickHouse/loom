@@ -57,12 +57,11 @@ wrote it since (`_known_retry`, `_absorb`, `_of_checkout`), but for a file the w
 from the watermark hands on or deletes with it, which that window's runs answer for. A
 module whose delta applied is built, whatever line of the output names it failed. A
 module noted `unavailable` runs again when a window changes it, or with a module that
-failed or was held beside it. A module failure
-that no retry key names clears the watermark, so every module runs until a run gets as
-far as naming the modules that failed; the commit it clears is kept first
-(`DELETED_SINCE`), so the full run, in that pass or a later one, still retires the Go
-files the branch deleted since, and so does a pass that finds the watermark set to its
-target since by another writer.
+failed or was held beside it. A module failure that no retry key names clears the
+watermark, so every module runs until a run gets as far as naming the modules that
+failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
+pass or a later one, still retires the Go files the branch deleted since, and so does a
+pass that finds the watermark set to its target since by another writer.
 Each refused delta holds the run it came from (a retry's base, or the window's), and a
 pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -687,15 +686,15 @@ async def _known_retry(
     `go.mod` of a module still owed, leaving its files to the module above it, and where
     the module was added after the watermark's commit no window from there names them
     (`_handed_on` reads no `go.mod` change): the run of the module that holds them now ends
-    their marks (`_end_unbuilt`, or in full its apply of each file, `_unbuilt_under`), or
-    the module stays owed. Where the window from the
-    watermark names the removal, it hands each such file on or deletes it (`vacated`,
-    `_runs`), and no module is owed for it: the window's run of the module that holds it
-    applies or retires it, which ends its mark (`apply_delta`), or leaves the module owed
-    from the window's base, whose run answers for the file again, or the module's retry
+    their marks (`_end_unbuilt`, or, for a module owed in full, its run's apply of each
+    file, `_apply_run`), or the module stays owed. Where the window from the watermark
+    names the removal, it hands each such file on or deletes it (`vacated`, `_runs`),
+    and no module is owed for it: the window's run of the module that holds it applies
+    or retires it, which ends its mark (`apply_delta`), or leaves the module owed from
+    the window's base, whose run answers for the file again, or the module's retry
     answers for it, run in full where its base's run does not (`_rebuilt_whole`). The
-    pass's writes of the key, each under its claim (`_put_retry`), leave the dropped keys
-    out; the log counts them and does not name them."""
+    pass's writes of the key, each under its claim (`_put_retry`), leave the dropped
+    keys out; the log counts them and does not name them."""
     kept, dropped = await _of_checkout(repo, cfg, dirs, retry, vacated)
     if dropped:
         logger.warning(
@@ -743,7 +742,7 @@ async def _unbuilt_under(repo: CodeRepo, cfg: RepoConfig, base: str, gone: list[
     prefix = f"{SCIP_STALE_PREFIX}{PRODUCER}:"
     with own_write_reads():  # a stopped pass can have written them just now
         marked = await repo.scip_stale_marks(
-            cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base if base else ""
+            cfg.org, cfg.namespace, PRODUCER, value=(_UNBUILT + base) if base else ""
         )
         under = sorted(p for p in marked if any(m == "." or p.startswith(f"{m}/") for m in gone))
         if base or not under:

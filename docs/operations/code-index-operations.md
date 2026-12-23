@@ -3599,16 +3599,16 @@ the key names whose `go.mod` the branch no longer holds leaves the key, and each
 that holds one of its files marked from its base runs from that base in its place, or in
 full where the key names it from another commit: where the module was added after the
 watermark's commit and taken out again, no window from there names those files. For a
-module the key owes in full, which may have been owed from a commit before whose marks
-stand, a file marked from any base counts, and the module holding it runs in full. Where
-the window from the watermark takes the `go.mod` out, it hands each such file on to the
-module above or deletes it, and no module runs from the removed module's base for it:
-the run of the module that holds it applies or retires it, which ends its mark, or
-leaves that module owed from the window's base, and a module already owed from another
-base runs from there, or in full where that run misses the file. Such a module that
-another pass, whose checkout holds it, writes to the key while a pass builds leaves that
-pass's key the same way, the modules in its place owed past the move unless a run of the
-pass built them from its base or in full.
+module the key owes in full, which may have been owed from an earlier commit whose
+unbuilt marks still stand, a file marked unbuilt from any base counts, and the module
+holding it runs in full. Where the window from the watermark takes the `go.mod` out, it
+hands each such file on to the module above or deletes it, and no module runs from the
+removed module's base for it: the run of the module that holds it applies or retires it,
+which ends its mark, or leaves that module owed from the window's base, and a module
+already owed from another base runs from there, or in full where that run misses the
+file. Such a module that another pass, whose checkout holds it, writes to the key while
+a pass builds leaves that pass's key the same way, the modules in its place owed past
+the move unless a run of the pass built them from its base or in full.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still

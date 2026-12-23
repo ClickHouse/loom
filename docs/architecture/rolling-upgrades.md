@@ -17037,24 +17037,24 @@ in ClickHouse as before.
      key, and owes in its place, from that entry's base, or in full where the key names
      it from another commit, each module of the checkout that holds a file under its
      directory marked `unbuilt:` and that base, or `unbuilt:` and any base for an entry
-     owed in full, which can have taken the place of an earlier base whose marks stand,
-     whether N read the entry or another pass
-     wrote it after N's read, but for a file the window from N's watermark hands on to
-     the module above or deletes with it, which N's run of that module over the window
-     applies or retires, or leaves the module owed from the window's base, and which a
-     module the key already owes from another base applies or retires in its run from
-     there, or in full where that run misses the file. N writes a module that failed to
-     the key before it marks the module's files `unbuilt:`, so an N pass that stops
-     between leaves no mark that no retry ends; N-1 writes no such mark. N-1 writes the
-     key from the map it read, holding no such lease, just before its move, and after its
-     checkout where it drops a name that is no module of it, so where no `code_tier:go`
-     lease keeps the two builds' passes apart (the ClickHouse authority), an N-1 pass
-     that overlaps one of N's can drop a module N owes in full, or bring back one N built
-     and dropped: the module then runs from its old base, and the rows of a later build
-     can read as current after a window that puts that base back, as with two overlapping
-     N-1 passes. Of a module N marked so and an N-1 pass dropped from the key, each file
-     N-1 does not apply stays stale until a delta applies it. N-1 drops an entry naming
-     no module of its checkout and owes no module in its place, so the files that entry's
+     owed in full, which can have taken the place of an earlier base whose `unbuilt:`
+     marks still stand, whether N read the entry or another pass wrote it after N's
+     read, but for a file the window from N's watermark hands on to the module above or
+     deletes with it, which N's run of that module over the window applies or retires,
+     or leaves the module owed from the window's base, and which a module the key
+     already owes from another base applies or retires in its run from there, or in full
+     where that run misses the file. N writes a module that failed to the key before it
+     marks the module's files `unbuilt:`, so an N pass that stops between leaves no mark
+     that no retry ends; N-1 writes no such mark. N-1 writes the key from the map it
+     read, holding no such lease, just before its move, and after its checkout where it
+     drops a name that is no module of it, so where no `code_tier:go` lease keeps the
+     two builds' passes apart (the ClickHouse authority), an N-1 pass that overlaps one
+     of N's can drop a module N owes in full, or bring back one N built and dropped: the
+     module then runs from its old base, and the rows of a later build can read as
+     current after a window that puts that base back, as with two overlapping N-1
+     passes. Of a module N marked so and an N-1 pass dropped from the key, each file N-1
+     does not apply stays stale until a delta applies it. N-1 drops an entry naming no
+     module of its checkout and owes no module in its place, so the files that entry's
      module left marked `unbuilt:` read stale on both builds until a delta applies each,
      or until a module an N pass owes in that entry's place (above) builds on N from the
      entry's base or in full, which ends the marks: the pass read the entry, or found it
