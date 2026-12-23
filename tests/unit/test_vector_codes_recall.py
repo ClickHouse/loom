@@ -1215,7 +1215,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
     asyncio.run(_run_anchor_pool(anchored))
     assert pool.sent[0]["limit"] == _limit("anchor_pool")
 
-    from server.memory.app.retrieval import summaries
+    from server.memory.app.retrieval import derived, summaries
 
     ch = _Capture()
     asyncio.run(
@@ -1230,10 +1230,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
         )
     )
     assert ch.sent[0]["lim"] == _limit("session_summary_leg")
-    assert "LIMIT 3\n" in _function_source(
-        "server/memory/app/retrieval/derived.py", "_resolve_operand_event_date"
-    )
-    assert _limit("derived_date_seed") == 3
+    assert derived._TEMPORAL_DIFF_CANDIDATES == _limit("derived_date_seed") == 3
 
 
 def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:

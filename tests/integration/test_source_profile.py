@@ -67,7 +67,7 @@ from tests.integration._consolidation import process_stores
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run, stores
 from tests.integration._mirrored_copy import document
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on, unique_org
 from tests.integration._sources import seed_source
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -212,8 +212,16 @@ async def _expanded(org: str, uri: str) -> list[LinkedItem]:
     """The linked items a search answer serves under a hit on `uri` with
     `expand: {links: {authority: "all"}}`: the expansion it runs once its hits are
     ranked."""
+
+    async def reads() -> tuple[str, ...]:
+        return (NS,)
+
     expanding = await links_expand.prepare(
-        org, NS, ExpandRequest(links=ExpandLinks(authority="all"))
+        org,
+        NS,
+        ExpandRequest(links=ExpandLinks(authority="all")),
+        op="knowledge.search",
+        reads=reads,
     )
     hit: dict[str, Any] = {"namespace": NS, "source_uri": uri}
     leg = await links_expand.decorate(org, NS, expanding, [hit])
@@ -481,7 +489,10 @@ async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
     """A mirrored source holds two copies: the access list of one names the namespace
     admin who previews, the other's names someone else. The server under test previews
     the first; the second is neither listed nor counted, nothing of it is in the answer,
-    and no row is written."""
+    and no row is written. A mirrored copy is served only to a signed-in caller, so the
+    case needs a server that enforces auth."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org = unique_org("profile-mirror")
     secret = f"minutes-{uuid4().hex[:8]}"
     async with process_stores(control_plane_url):

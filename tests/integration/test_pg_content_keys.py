@@ -525,7 +525,11 @@ async def _commit(conn: Any, row: dict[str, Any]) -> None:
         "ON CONFLICT DO NOTHING"
     )
     await pg_memory.commit_versions(
-        [row], [audit_row_for(row, request_id="", writer="")], writer="human:test", rules={}
+        [row],
+        [audit_row_for(row, request_id="", writer="")],
+        writer="human:test",
+        rules={},
+        protection=frozenset(),
     )
 
 

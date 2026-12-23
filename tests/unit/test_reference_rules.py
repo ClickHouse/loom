@@ -569,6 +569,103 @@ def test_the_rules_of_one_item_share_its_budget() -> None:
     assert (len(first.matches), len(second.matches), second.counts["capped"]) == (3, 0, 2)
 
 
+def test_reads_cut_the_text_at_a_blank_and_stop_the_scan_saturated() -> None:
+    """A text past the reads left is cut at its last blank inside them, so the
+    reference the cut would split is not read in part; every character read is paid."""
+    c = rr.compile(rule(r"#(?P<value>\d+)"))
+    reads = rr.Reads(10)
+    res = rr.match(c, rr.prepare("#1 #22 #333"), CONTAINER, rr.Budget(500, 2_000), reads=reads)
+    assert addresses(res) == ["ref://1", "ref://22"]
+    assert res.saturated and reads.chars == 4
+    rest = rr.match(c, rr.prepare("#4444"), CONTAINER, rr.Budget(500, 2_000), reads=reads)
+    # no blank inside the reads left: the stop falls inside the word, where the reference
+    # may run on, so the candidate reaching it is not read; the text searched is paid
+    assert rest.matches == [] and rest.saturated and reads.chars == 0
+    whole = rr.match(c, rr.prepare("#1 #22"), CONTAINER, rr.Budget(500, 2_000), reads=rr.Reads(6))
+    assert addresses(whole) == ["ref://1", "ref://22"] and not whole.saturated
+
+
+def test_reads_stop_a_text_without_blanks_at_a_separator_or_where_they_run_out() -> None:
+    """A long line of CJK text stops at its last separator within the reads, and one
+    with none where the reads run out: its first references are read either way."""
+    c = rr.compile(rule(r"#(?P<value>\d+)"))
+    budget = rr.Budget(500, 2_000)
+    prose = "\u898b#1\u3001" + "\u5b57" * 20 + "\u3002#22" + "\u5b57" * 10_000
+    reads = rr.Reads(30)
+    res = rr.match(c, rr.prepare(prose), CONTAINER, budget, reads=reads)
+    assert addresses(res) == ["ref://1"] and res.saturated and reads.chars == 6
+    solid = "\u898b#1" + "\u5b57" * 10_000 + " #3"
+    res = rr.match(c, rr.prepare(solid), CONTAINER, budget, reads=rr.Reads(30))
+    assert addresses(res) == ["ref://1"] and res.saturated
+    # A pattern that ends at a word boundary finds no reference cut at the stop.
+    bounded = rr.compile(rule(r"#(?P<value>\d+)\b"))
+    res = rr.match(bounded, rr.prepare("\u5b57#4444"), CONTAINER, budget, reads=rr.Reads(4))
+    assert res.matches == [] and res.saturated
+
+
+def test_the_sections_of_a_multibyte_text_convert_its_offsets_once_for_every_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each section's offsets are converted to UTF-8 from the nearest one converted
+    before, so many sections and rules convert the text once."""
+    converted: list[int] = []
+    convert = rr._CHARS_TO_BYTES
+
+    def counting(data: bytes, at: int, chars: int) -> int:
+        converted.append(chars)
+        return int(convert(data, at, chars))
+
+    monkeypatch.setattr(rr, "_CHARS_TO_BYTES", counting)
+    text = "".join(f"## Notes\n\u00fcber #{n}\n" for n in range(1, 301))
+    p = rr.prepare(text)
+    spans = rr.section_spans(p, ["Notes"])
+    budget = rr.Budget(5_000, 10_000)
+    for pattern in (r"#(?P<value>\d+)", r"(?P<value>\d+)"):
+        c = rr.compile(rule(pattern))
+        found = [
+            m.text
+            for lo, hi in spans
+            for m in rr.match(c, p, rr.MatchContext(within=(lo, hi)), budget).matches
+        ]
+        assert len(found) == 300 and found[0] in ("#1", "1")
+    assert sum(converted) <= len(text)
+
+
+def test_reads_pay_for_each_candidates_negative_window() -> None:
+    c = rr.compile(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["wontfix"]}))
+    text = "#1 #2 #3"
+    reads = rr.Reads(len(text) + 2 * len(text))
+    res = rr.match(c, rr.prepare(text), CONTAINER, rr.Budget(500, 2_000), reads=reads)
+    # the line is each candidate's window: two are paid for, the third is not read
+    assert addresses(res) == ["ref://1", "ref://2"] and res.saturated
+
+
+def test_reads_are_paid_in_text_order_and_the_windows_paid_move_the_stop_back() -> None:
+    """The text up to each candidate is paid as the search reaches it, then the
+    candidate's window, so a long text's first references are read with their windows.
+    The windows paid move the search's stop back to a blank or line end within what is
+    left, in a text of multibyte characters too, so the characters read come to the
+    reads in all."""
+    c = rr.compile(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["wontfix"]}))
+    text = "#1\n" + "\u00fc" * 10 + " \n#2\n#3"
+    reads = rr.Reads(len(text) + 2)
+    res = rr.match(c, rr.prepare(text), CONTAINER, rr.Budget(500, 2_000), reads=reads)
+    # #1 and its line, 2 + 2, then the text to #2 and its line, 15 + 2: one is left, and
+    # the stop moved back to the line end before #3
+    assert addresses(res) == ["ref://1", "ref://2"]
+    assert res.saturated and reads.chars == 1
+
+
+def test_a_rules_scans_of_one_item_sharing_what_they_saw_match_a_reference_once() -> None:
+    c = rr.compile(rule(r"#(?P<value>\d+)"))
+    seen: rr.Seen = set()
+    budget = rr.Budget(500, 2_000)
+    title = rr.match(c, rr.prepare("#12"), CONTAINER, budget, seen=seen)
+    body = rr.match(c, rr.prepare("see #12 and #13"), CONTAINER, budget, seen=seen)
+    assert addresses(title) == ["ref://12"] and addresses(body) == ["ref://13"]
+    assert (body.counts["matched"], body.counts["repeated"], budget.limit) == (1, 1, 498)
+
+
 def test_budget_for_item_reads_at_least_the_scan_floor() -> None:
     assert rr.Budget.for_item(500) == rr.Budget(500, 2_000)
     assert rr.Budget.for_item(5_000) == rr.Budget(5_000, 10_000)

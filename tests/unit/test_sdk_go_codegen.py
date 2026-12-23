@@ -253,3 +253,11 @@ def test_a_uint64_that_also_takes_a_decimal_string_stays_uint64_in_go() -> None:
     assert field("KnowledgeReportSearchHitServed", "Version") == "*uint64"
     # A number-or-string field without the UInt64 mark keeps the raw JSON.
     assert field("MemoryDeleteVersionInput", "Version") == "json.RawMessage"
+
+
+def test_a_union_of_models_is_raw_json_and_any_other_one_of_is_refused() -> None:
+    em = sdk_go_gen.Emitter({"Named": {}, "Counted": {}}, {})
+    union = {"oneOf": [{"$ref": "#/$defs/Named"}, {"$ref": "#/$defs/Counted"}]}
+    assert em.render(union) == sdk_go_gen._RAW
+    with pytest.raises(ValueError, match="unsupported Go wire schema"):
+        em.render({"oneOf": [{"type": "string"}, {"type": "integer"}]})

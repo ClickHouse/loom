@@ -26,9 +26,13 @@ NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 # cap bounds.
 _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statement
 _FLEET_READ = 100_000  # not a setting: one row per ruled source of the deployment
-# The sources one profile read takes, so their rows never pass _READ: a cut would decode
-# a partial profile. A source name is at most 32 characters, so the list fits a parameter.
-_PROFILE_NAMES = _READ // PROFILE_ROWS_MAX
+# The rows one profile read takes: a source may hold PROFILE_ROWS_MAX of them (each
+# extractor is a row) and most hold a few, so a page of sources still takes few reads.
+_PROFILE_READ = 40_000  # not a setting
+# The sources one profile read takes, so their rows never pass _PROFILE_READ: a cut would
+# decode a partial profile. A source name is at most 32 characters, so the list fits a
+# parameter.
+_PROFILE_NAMES = _PROFILE_READ // PROFILE_ROWS_MAX
 _COLUMNS = (
     "source_name, rule_id, toString(source_id) AS source_id, kind, value, match_keys, note, "
     "state, created_by, created_at, reason, requester, version"
@@ -87,7 +91,7 @@ async def profile_rows(
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_name IN {names:Array(String)} AND kind IN {kinds:Array(String)} "
             "AND state = 'active' "
-            f"ORDER BY source_name, rule_id LIMIT {_READ}",
+            f"ORDER BY source_name, rule_id LIMIT {_PROFILE_READ}",
             params={"org": org, "ns": namespace, "names": list(part), "kinds": list(kinds)},
         )
         out += [dict(r) for r in rows]

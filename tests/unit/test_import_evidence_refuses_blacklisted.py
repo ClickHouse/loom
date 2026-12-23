@@ -20,7 +20,6 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
-from server.memory.domain.refusals import fingerprint
 from server.memory.store.refusals import ErasureUnfinished
 from tests.unit._fake_credentials import AWS_KEY_ID
 from tests.unit.test_extraction_refused_facts import DeletedValues
@@ -478,7 +477,7 @@ async def test_a_deletion_that_lands_after_the_split_fails_the_call_at_the_inser
     later = "a fact deleted while the call ran"
 
     async def embed_then_delete(texts: list[str]) -> list[list[float]]:
-        ch.patterns.update(fingerprint(later))
+        ch.holding("namespace", "", later)
         return [list(VECTOR) for _ in texts]
 
     monkeypatch.setattr(embedder, "embed_many", embed_then_delete)

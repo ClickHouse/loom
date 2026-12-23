@@ -29,6 +29,7 @@ from server.memory.app import pipeline as mp
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import memory_stage
 from server.memory.domain.provenance import pipeline_actor
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import MemoryRow
 
 CODING = "source:claude-code"
@@ -194,11 +195,13 @@ class _World:
         async def policy(state: WorkflowState) -> str:
             return "auto_reinforce"
 
-        async def rule_of(ch: Any, org: str, namespace: str) -> dict[tuple[str, str], str]:
+        async def rule_of(
+            ch: Any, org: str, namespace: str
+        ) -> dict[tuple[str, str], NamespaceRules]:
             self.review_reads += 1
             if isinstance(review_rule, Exception):
                 raise review_rule
-            return {(org, namespace): "hold" if review_rule else ""}
+            return {(org, namespace): NamespaceRules(review="hold" if review_rule else "")}
 
         monkeypatch.setattr(mp, "_verify_clients", lambda state: [self.verifier])
         monkeypatch.setattr(mp, "_stored_neighbours", near)

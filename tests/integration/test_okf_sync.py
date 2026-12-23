@@ -11,9 +11,10 @@ row of its key, copied to another namespace, one beside its duplicates, one besi
 user's row with its text, and one retired by a decision at the source; a copy deleted at
 the target, which stays deleted and fails no run, beside a rejected one, which is written
 again; a raw chunk that quotes the deleted copy, which is left out while the chunk beside
-it is written; rows the target stores with other tags or another type than the bundle
-sends, which are written once; and the commands with no token on a server without sign-in,
-as Loom Lite runs."""
+it is written; the chunks and digests of one call under one user and under two, of which
+those that quote a text their own user deleted are left out and no other; rows the target
+stores with other tags or another type than the bundle sends, which are written once; and
+the commands with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 import uuid
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -839,6 +841,79 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
     assert [answer[count] for count in counts] == [1, 1, 0, 2]
     named = (answer["forgotten_chunks"], answer["forgotten_digests"])
     assert named == (["sess-deleted:0"], ["sess-deleted"])
+
+
+@pytest.mark.parametrize("users", [("-",), ("ana", "ben")], ids=["one user", "two users"])
+def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted(
+    control_plane_url: str, mint_test_token: Any, users: tuple[str, ...]
+) -> None:
+    """One `memory.import_evidence` call carries eight chunks and two digests under each
+    user. A short text and one long enough to be found through its anchor were deleted
+    at the target: both by the one user, or one by each of two. Fails when an item that
+    quotes a text its own user deleted is written or not named, or when a chunk that
+    quotes only the other user's deleted text, or none, is left out, named or not
+    served."""
+    url = control_plane_url
+    ns = f"okf-refused-{uuid.uuid4().hex[:6]}"
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    short = "the orchard gate stays open on Sundays"
+    long = "The rota for the payments on-call changes every Monday morning."
+    deleted_by = {short: users[0], long: users[-1]}
+    for at, (text, user) in enumerate(deleted_by.items()):
+        who = {"namespace": ns, "agent": "follow", "user_id": user, "memory_key": f"gone-{at}"}
+        _op(url, writer, DST_ORG, "memory.set", {**who, "memory_type": "semantic", "value": text})
+        assert _op(url, writer, DST_ORG, "memory.delete", who)["tombstoned"]
+    contents = [
+        f"The user said: {short}",
+        "A plain note about the parade.",
+        f"Remember that {long}",
+        "A plain note about the harbour.",
+        f"Twice now: {long}",
+        "A plain note about the ferry.",
+        f"Until Friday {short.upper()}, as agreed.",
+        "A plain note about the market.",
+    ]
+
+    def refused(user: str, content: str) -> bool:
+        return any(
+            text.lower() in content.lower() and by == user for text, by in deleted_by.items()
+        )
+
+    chunks, digests = [], []
+    for n, user in enumerate(users):
+        for index, content in enumerate(contents):
+            where = {"session_id": f"sess-{n}-{index // 4}", "chunk_index": index % 4}
+            chunks.append({**where, "user_id": user, "content": f"{index}. {content}"})
+        for half, text in enumerate(deleted_by):
+            summary = f"The session was about this: {text}"
+            digests.append(
+                {"session_id": f"sess-{n}-{half}", "user_id": user, "summary_text": summary}
+            )
+    answer = _op(
+        url,
+        writer,
+        DST_ORG,
+        "memory.import_evidence",
+        {"namespace": ns, "agent": "follow", "chunks": chunks, "digests": digests},
+    )
+    left_out = [c for c in chunks if refused(c["user_id"], c["content"])]
+    assert (len(left_out), len(chunks)) == (4, 8 * len(users))
+    assert answer["forgotten_chunks"] == [f"{c['session_id']}:{c['chunk_index']}" for c in left_out]
+    assert answer["forgotten_digests"] == [
+        d["session_id"] for d in digests if refused(d["user_id"], d["summary_text"])
+    ]
+    # A digest that quotes no text of its user's has no source proof here: skipped, unnamed.
+    counts = ("chunks_written", "digests_written", "skipped")
+    assert [answer[count] for count in counts] == [
+        len(chunks) - len(left_out),
+        0,
+        len(left_out) + len(digests),
+    ]
+    page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
+    fields = itemgetter("user_id", "session_id", "chunk_index", "content")
+    assert sorted(fields(c) for c in page["chunks"]) == sorted(
+        fields(c) for c in chunks if c not in left_out
+    )
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

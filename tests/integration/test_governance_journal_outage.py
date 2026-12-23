@@ -165,7 +165,11 @@ async def _remove_a_memory(key: str) -> str:
         },
         now=datetime.now(UTC),
     )
-    (stored,) = (await pg_memory.commit_versions([first], [{}], writer="human:test", rules={})).rows
+    (stored,) = (
+        await pg_memory.commit_versions(
+            [first], [{}], writer="human:test", rules={}, protection=frozenset()
+        )
+    ).rows
     head = rows._hydrate(stored)
     tombstone = rows.build_memory_version_row(
         head, tombstoned_at=datetime.now(UTC), version=rows.version_over(head), expires_at=None
@@ -182,7 +186,9 @@ async def _remove_a_memory(key: str) -> str:
             session_id="s1",
             in_pg_commit=True,
         ) as (record_id,):
-            await pg_memory.commit_versions([tombstone], [{}], writer="human:test", rules={})
+            await pg_memory.commit_versions(
+                [tombstone], [{}], writer="human:test", rules={}, protection=frozenset()
+            )
     return str(record_id)
 
 

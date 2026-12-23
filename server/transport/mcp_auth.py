@@ -34,6 +34,7 @@ from server.memory.domain.request_repo import (
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
@@ -347,6 +348,8 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # And its line of work, which serves a session- or branch-scoped memory on it.
     set_request_lineage(request.headers.get("x-loom-lineage"))
     set_request_branch(request.headers.get("x-loom-branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("x-loom-repo-ids"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core import request_tail
 from server.core.ch_errors import retry_may_pass
 from server.core.errors import (
     AuthInsufficientError,
@@ -43,6 +44,7 @@ from server.knowledge.app import (
     sources,
 )
 from server.knowledge.app.item_links_read import LinkScope
+from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import (
     PROFILE_RULE_KINDS,
@@ -140,12 +142,12 @@ def test_digest_text_parts_and_currency() -> None:
 
 
 def test_an_unknown_profile_key_survives_and_an_unknown_kind_is_skipped() -> None:
-    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"extractors": [{"default": "x"}]})
-    rows.append({"kind": "reference", "rule_id": "p_reference_a", "value": "{}", "version": 2})
+    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"facets": [{"field": "x"}]})
+    rows.append({"kind": "facet", "rule_id": "p_facet_a", "value": "{}", "version": 2})
     stored = profiles.decode(rows)
-    assert stored.extra == {"extractors": [{"default": "x"}]}
+    assert stored.extra == {"facets": [{"field": "x"}]}
     (kind, _, value), *_ = profiles.encode(stored.profile, 3, extra=stored.extra)
-    assert kind == "profile" and value["extractors"] == [{"default": "x"}]
+    assert kind == "profile" and value["facets"] == [{"field": "x"}]
 
 
 def test_a_row_that_does_not_decode_is_unreadable_and_named() -> None:
@@ -378,7 +380,7 @@ def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
     )
 
 
-@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 2)])
+@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 3)])
 def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     monkeypatch: pytest.MonkeyPatch, sources: int, statements: int
 ) -> None:
@@ -404,7 +406,8 @@ def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     limit = int(sent[0][0].rsplit("LIMIT ", 1)[1])
     assert all(len(p["names"]) * profiles.PROFILE_ROWS_MAX <= limit for _, p in sent)
     sql, params = sent[0]
-    assert "source_name IN {names:Array(String)}" in sql and params["kinds"] == ["profile", "trust"]
+    assert "source_name IN {names:Array(String)}" in sql
+    assert params["kinds"] == ["profile", "trust", "reference"]
 
 
 # ---- an admin's change and a writer's preview ----
@@ -669,34 +672,90 @@ async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
 
 
-async def test_preview_retains_the_proof_of_each_mirrored_copy_it_lists(
-    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Copies in a mirror are checked by their access list: the copy the plan admits is
-    listed and the answer retains its admission; the copy it does not admit is not
-    listed, its text is not read and nothing of it is retained."""
-    admitted, refused = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
-    rows = [_ticket(u, "no URL", parent="40") for u in (admitted, refused)]
-    _sampling(monkeypatch, rows, unread=frozenset({refused}))
+def _mirror(
+    monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow], admitted: set[str]
+) -> SimpleNamespace:
+    """The sampled `rows` are copies in a mirror, which `eng` stands for: the plan admits
+    a copy for as long as its address is in `admitted`, so a proof checked again after an
+    address leaves it fails."""
+    by_uri = {r.source_uri: r for r in rows}
 
-    class Plan:
-        async def check(self, candidates: list[dict[str, str]]) -> list[Any]:
-            return [SimpleNamespace(candidate=c) for c in candidates if c["source_uri"] == admitted]
+    async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+        return [
+            Admitted(c["namespace"], c, by_uri[c["source_uri"]].model_dump())
+            for c in candidates
+            if c["source_uri"] in admitted
+        ]
 
-    plan = Plan()
+    plan = SimpleNamespace(
+        check=check,
+        failed=False,
+        unread=False,
+        current=lambda _item: True,
+        current_evidence=lambda _evidence: True,
+    )
 
     async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
-        # `eng` stands for the mirror that holds the copies
         return LinkScope(org, (), 0, plan, ("eng",), LabelScope(targets=()))  # type: ignore[arg-type]
 
-    retained: list[Any] = []
     monkeypatch.setattr(item_links_read, "scope_for", scope)
+    return plan
+
+
+async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copies in a mirror are checked by their access list: a copy the plan does not
+    admit is not listed and its text is not read, and the answer retains one proof over
+    every copy the plan admits, those past the items it lists too."""
+    copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 152)]
+    refused = "https://tracker.example.com/acme/secret"
+    rows = [_ticket(u, "no URL", parent="40") for u in (copies[0], refused, *copies[1:])]
+    _sampling(monkeypatch, rows, unread=frozenset({refused}))
+    plan = _mirror(monkeypatch, rows, set(copies))
+    retained: list[Any] = []
     monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
     monkeypatch.setattr(source_publication, "retain", retained.append)
     got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
-    assert [i.source_uri for i in got.items] == [admitted]
-    listed = [(p, [a.candidate["source_uri"] for a in items]) for p, items in retained]
-    assert listed == [(plan, [admitted])]
+    assert got.sampled == len(copies)
+    assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
+    ((held, items),) = retained
+    assert held is plan and [a.candidate["source_uri"] for a in items] == copies
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_previewed_copy_is_proved_again_before_the_answer_is_sent(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """Fails when the preview keeps no proof of a mirrored copy it read: access to the
+    copy that ends between the preview's check and the answer would still send its
+    address, title and links."""
+    uri = "https://tracker.example.com/acme/1"
+    rows = [_ticket(uri, "no URL", parent="40")]
+    _sampling(monkeypatch, rows)
+    admitted = {uri}
+    _mirror(monkeypatch, rows, admitted)
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+        assert [i.source_uri for i in got.items] == [uri]
+        if ended:  # the copy's access list no longer admits the caller
+            admitted.clear()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": got.model_dump_json().encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    answer = request_tail.RequestTailMiddleware(app)({"type": "http"}, None, deliver)
+    if not ended:
+        await answer
+        assert uri.encode() in sent[-1]["body"]
+        return
+    with pytest.raises(request_tail.RequiredTailError):
+        await answer
+    assert sent == []
 
 
 async def test_preview_plans_each_chunk_before_reading_the_next(
