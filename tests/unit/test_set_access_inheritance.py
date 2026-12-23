@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +19,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import authz, grant_claims
-from server.code.api.models_repos import CodeRepoSetAccessInput
+from server.code.api.models_repos import CodeRepoSetAccessInput, CodeRepoSetAccessOutput
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
 from server.code.app.audit_names import listed_namespaces
@@ -32,6 +33,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GrantBusyError,
+    LoomServerError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -79,14 +81,17 @@ class World:
     page; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
     what another call changes once a namespace's directory row has been read; `branches`
-    the trunk's branches as the registry lists them; `registry_unread` whether the
-    registry read a trunk's write makes under its claims fails; `unread` the namespaces
+    the trunk's branches as the registry lists them; `unresolved` those of them that
+    resolve to no entry; `registry_unread` which of a call's registry reads fails, the one
+    `at the call` or the one a trunk's write makes `under the claims`; `unread` the namespaces
     whose join rule the classification snapshot does not hold; `stale` the classification
     and join rule the snapshot still holds for a namespace whose rows another process has
     changed since; `entries` the classification of a namespace's entry, as this process
     holds it, where it differs from its rows; `claimed` the namespaces whose account claim a write
-    asked for, in order; `refusing` what asking for a namespace's account claim raises;
-    `removed` the branches whose registry row is gone."""
+    asked for, in order; `held` the namespaces whose account claim a call holds;
+    `refusing` what asking for a namespace's account claim raises; `removed` the branches
+    whose registry row is gone; `steps` the schedule that runs several calls one step at
+    a time (`_Steps`), none for a call run alone."""
 
     classes: dict[str, str] = field(
         default_factory=lambda: dict.fromkeys((TRUNK, B1, B3), "standard")
@@ -101,11 +106,14 @@ class World:
     hidden: set[str] = field(default_factory=set)
     on_read: dict[str, Callable[[], object]] = field(default_factory=dict)
     branches: list[str] = field(default_factory=lambda: [B1, B3])
-    registry_unread: bool = False
+    unresolved: set[str] = field(default_factory=set)
+    registry_unread: str = ""
     unread: set[str] = field(default_factory=set)
     stale: dict[str, tuple[str, str]] = field(default_factory=dict)
     entries: dict[str, str] = field(default_factory=dict)
     claimed: list[str] = field(default_factory=list)
+    held: set[str] = field(default_factory=set)
+    steps: Any = None
     refusing: dict[str, Callable[[str, str], Awaitable[None]]] = field(default_factory=dict)
     removed: set[str] = field(default_factory=set)
     rowless: set[str] = field(default_factory=set)
@@ -117,6 +125,13 @@ class World:
 
     def classify(self, classification: str) -> None:
         self.classes = dict.fromkeys(self.classes, classification)
+
+    async def step(self, waits_for: str = "") -> None:
+        """Where a schedule decides which call goes on: before a call takes the account
+        claim of `waits_for`, which it cannot while another holds it, and before it
+        writes a registry row."""
+        if self.steps is not None:
+            await self.steps.park(waits_for)
 
     def register(self, ns: str) -> None:
         """Another call registers the branch `ns` from the trunk as the trunk stands: with
@@ -158,11 +173,25 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         yield
 
     @asynccontextmanager
-    async def account_claimed(org: str, ns: str, **_k: Any) -> Any:
-        w.claimed.append(ns)
-        if ns in w.refusing:
-            await w.refusing[ns](org, ns)
-        yield
+    async def accounts_claimed(org: str, names: list[str]) -> Any:
+        """The account claims of `names`, taken in order of name as `grant_claims` takes
+        them, each once no other call holds it."""
+        taken: list[str] = []
+        try:
+            for ns in sorted(set(names)):
+                w.claimed.append(ns)
+                if ns in w.refusing:
+                    await w.refusing[ns](org, ns)
+                await w.step(waits_for=ns)
+                assert ns not in w.held
+                w.held.add(ns)
+                taken.append(ns)
+            yield
+        finally:
+            w.held.difference_update(taken)
+
+    def account_claimed(org: str, ns: str, **_k: Any) -> Any:
+        return accounts_claimed(org, [ns])
 
     async def none(*_a: Any, **_k: Any) -> None:
         return None
@@ -191,9 +220,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.events.append("refresh")
         return []
 
-    async def read_registry(*_a: Any, **_k: Any) -> bool:
+    async def read_registry(*under_claims: Any, **_k: Any) -> bool:
         w.events.append("read")
-        return not w.registry_unread
+        return w.registry_unread != ("under the claims" if under_claims else "at the call")
 
     async def sync(_org: str, ns: str, **_k: Any) -> None:
         w.events.append(("sync", ns))
@@ -201,6 +230,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def upsert(cfg: Any, *, classification: str, join_policy: str, **k: Any) -> None:
         if w.fail_on == cfg.namespace:
             raise BackendUnavailableError("the registry write failed")
+        await w.step()
         value = k.get("inherits_trunk_access")
         w.writes.append((cfg.namespace, classification, join_policy, value))
         w.events.append(("write", cfg.namespace))
@@ -227,6 +257,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return {ns: None if ns in w.hidden else True for ns in names}
 
     monkeypatch.setattr(h, "account_change", account_claimed)
+    monkeypatch.setattr(h, "accounts_change", accounts_claimed)
     monkeypatch.setattr(h, "admins_change", claimed)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(h, "current_auth", lambda: None)
@@ -238,7 +269,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(reg, "read_registry", read_registry)
     monkeypatch.setattr(reg, "live_row", live_row)
     monkeypatch.setattr(reg, "upsert_access", upsert)
-    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: w.cfg(ns))
+    monkeypatch.setattr(
+        repos, "repo_for_namespace", lambda org, ns: None if ns in w.unresolved else w.cfg(ns)
+    )
     monkeypatch.setattr(
         identity_directory, "branch_trunk", lambda org, ns: None if ns == TRUNK else w.cfg(TRUNK)
     )
@@ -443,7 +476,7 @@ async def test_a_trunk_call_reads_the_registry_once_after_every_write(world: Wor
     write."""
     await _call(TRUNK, join_policy="closed")
     assert world.events == [
-        "refresh",
+        "read",
         ("write", B3),
         "read",
         ("write", TRUNK),
@@ -729,11 +762,13 @@ async def test_a_call_on_a_branch_keeps_the_closed_join_rule_its_registry_row_al
 ) -> None:
     """Fails when a call that restricts a branch and sets no join rule writes `approval`
     over the `closed` its registry row holds, the branch having no directory row: the
-    entry keeps no `closed`, and the rule the call leaves out is the one that stands."""
+    entry keeps no `closed`, and the rule the call leaves out is the one that stands.
+    Fails too when the answer names another previous join rule than that one."""
     _without_directory_row(world, B1, configured=True)
     world.policies[B1] = "closed"
-    await _call(B1, classification="restricted")
+    out = await _call(B1, classification="restricted")
     assert world.writes == [(B1, "restricted", "closed", None)]
+    assert (out.previous_join_policy, out.join_policy) == ("closed", "closed")
 
 
 @pytest.mark.asyncio
@@ -893,7 +928,7 @@ async def test_a_registry_that_cannot_be_read_under_the_trunk_s_claims_refuses_i
 ) -> None:
     """Fails when a trunk is written although the registry read under its claims failed:
     the snapshot kept may miss a branch registered since."""
-    world.registry_unread = True
+    world.registry_unread = "under the claims"
     with pytest.raises(GrantBusyError):
         await _call(TRUNK, classification="restricted")
     assert world.writes == [(B3, "restricted", "approval", None)]
@@ -1123,3 +1158,364 @@ async def test_a_preview_past_its_bound_is_refused(
     _signed_in(monkeypatch)
     detail = await _refused(B1, inherits_trunk_access=True, dry_run=True)
     assert detail["reason"] == "preview_too_large" and world.writes == []
+
+
+class _Steps:
+    """Several calls run as tasks, one step at a time. A step ends where its call asks
+    for an account claim or is about to write a registry row (`World.step`), and a call
+    that asks for a claim another call holds cannot go on until it is released."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.calls: dict[Any, int] = {}
+        # Each parked call's turn, and the namespace whose claim it waits for ("": none).
+        self.parked: dict[int, tuple[asyncio.Future[None], str]] = {}
+        self.moved = asyncio.Event()
+
+    async def park(self, waits_for: str) -> None:
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self.parked[self.calls[asyncio.current_task()]] = (turn, waits_for)
+        self.moved.set()
+        await turn
+
+    async def _answer(self, call: Callable[[], Awaitable[Any]]) -> Any:
+        await self.park("")
+        try:
+            return await call()
+        except LoomServerError as e:
+            return e
+
+    async def play(
+        self, calls: Sequence[Callable[[], Awaitable[Any]]], first: list[int]
+    ) -> tuple[list[Any], list[list[int]]]:
+        """Run `calls` to their ends: the steps `first` names, by call, then at each
+        step the first call that can go on. Answers what each call answered (a refusal as
+        raised), and every order that leaves this one after `first`."""
+        tasks: list[asyncio.Task[Any]] = []
+        for i, call in enumerate(calls):
+            self.moved.clear()
+            task = asyncio.ensure_future(self._answer(call))
+            self.calls[task] = i
+            task.add_done_callback(lambda _task: self.moved.set())
+            tasks.append(task)
+            await self.moved.wait()
+        taken: list[int] = []
+        others: list[list[int]] = []
+        while not all(task.done() for task in tasks):
+            able = sorted(i for i, (_, ns) in self.parked.items() if ns not in self.world.held)
+            assert able, "the calls wait on each other's claims"
+            if len(taken) < len(first):
+                goes = first[len(taken)]
+            else:
+                goes = able[0]
+                others += [[*taken, i] for i in able[1:]]
+            taken.append(goes)
+            turn, _ = self.parked.pop(goes)
+            self.moved.clear()
+            turn.set_result(None)
+            await self.moved.wait()
+        return [task.result() for task in tasks], others
+
+
+async def _orders(
+    world: World,
+    setup: Callable[[World], object],
+    calls: Sequence[Callable[[], Awaitable[Any]]],
+) -> AsyncIterator[list[Any]]:
+    """`calls` run at once in every order of their steps (`_Steps`), each run on the
+    world `setup` makes: what the calls answered, after each run."""
+    todo: list[list[int]] = [[]]
+    while todo:
+        first = todo.pop()
+        vars(world).update(vars(World()))
+        setup(world)
+        world.steps = _Steps(world)
+        answers, others = await world.steps.play(calls, first)
+        world.steps = None
+        todo += others
+        assert not world.held
+        yield answers
+
+
+def _left_wider(world: World, ns: str) -> bool:
+    """Whether the branch `ns` is set to take its trunk's readers and stands standard
+    under the trunk restricted."""
+    return (
+        world.fields[ns] == inheritance.YES
+        and world.classes[ns] == "standard"
+        and world.classes[TRUNK] == "restricted"
+    )
+
+
+_BRANCHES_CHANGED = (
+    f"the branches of {quoted_name(TRUNK)} changed while this call ran; send it again"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("join_policy", ["closed", "open"], ids=["a-narrowing", "a-widening"])
+async def test_a_listed_branch_that_resolves_to_no_entry_refuses_the_call(
+    world: World, join_policy: str
+) -> None:
+    """Fails when a trunk call passes over a branch it listed because the branch resolves
+    to no entry, as where another task's registry read replaced this process's snapshot
+    after the listing: a narrowing would write the trunk with that branch left as it was,
+    since its read under the trunk's claims finds the branch among those listed. The call
+    refuses before any claim and names no branch."""
+    world.unresolved = {B3}
+    with pytest.raises(GrantBusyError) as e:
+        await _call(TRUNK, join_policy=join_policy)
+    assert e.value.to_detail()["message"] == _BRANCHES_CHANGED
+    assert world.writes == [] and world.claimed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("namespace", "change"),
+    [
+        (TRUNK, {"classification": "restricted"}),
+        (B3, {"join_policy": "closed"}),
+        (B3, {"inherits_trunk_access": False}),
+    ],
+    ids=["on-a-trunk", "on-a-branch", "of-a-branch-s-value"],
+)
+async def test_a_registry_that_cannot_be_read_at_the_call_refuses_it(
+    world: World, namespace: str, change: dict[str, Any]
+) -> None:
+    """Fails when an access call goes on with the registry snapshot a failed read kept:
+    the entry, its trunk and its branches would be those of an older read."""
+    world.registry_unread = "at the call"
+    with pytest.raises(GrantBusyError) as e:
+        await _call(namespace, **change)
+    assert e.value.to_detail()["message"] == (
+        "the self-service registry cannot be read; retry shortly"
+    )
+    assert world.writes == [] and world.claimed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [TRUNK, B3], ids=["the-trunk-s-entry", "the-branch-s-entry"])
+async def test_a_trunk_call_decides_by_the_rows_where_an_entry_is_restricted_over_standard_rows(
+    world: World, stale: str
+) -> None:
+    """Fails when a trunk call reads an entry as restricted from this process's copy of
+    the registry while both of its rows say standard, as after another process opened
+    it. For the trunk, the call would fill in `restricted`, leave each standard branch as
+    classified otherwise and write the trunk restricted, a classification no row held
+    and the caller did not send. For a branch, a narrowing would leave it as it is under
+    the trunk it narrows. The rows decide: the join rule changes on the branch that takes
+    the trunk's readers and on the trunk, and both stay standard."""
+    world.entries = {stale: "restricted"}
+    out = await _call(TRUNK, join_policy="closed")
+    assert world.writes == [(B3, "standard", "closed", None), (TRUNK, "standard", "closed", None)]
+    assert (out.previous_classification, out.classification) == ("standard", "standard")
+    assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+
+
+@pytest.mark.asyncio
+async def test_a_call_on_a_branch_keeps_the_classification_its_rows_hold(world: World) -> None:
+    """Fails when a join rule change on a branch writes the classification of this
+    process's copy of its entry, restricted while both rows say standard: the branch
+    would be restricted by a call that did not ask for it."""
+    world.entries = {B3: "restricted"}
+    out = await _call(B3, join_policy="open")
+    assert world.writes == [(B3, "standard", "open", None)]
+    assert (out.previous_classification, out.classification) == ("standard", "standard")
+
+
+@pytest.mark.asyncio
+async def test_each_write_of_a_repository_s_access_holds_the_trunk_s_account_claim(
+    world: World,
+) -> None:
+    """Fails when a write of a trunk call, a call on a branch or a branch that starts
+    taking its trunk's readers does not hold the trunk's account claim, taken before the
+    branch's own as `accounts_change` orders them by name: a write of the trunk could
+    land between what the write read of the trunk and its own write. A branch that stops
+    taking them reads nothing of the trunk and holds its own claim alone."""
+    await _call(TRUNK, join_policy="closed")
+    assert world.claimed == [TRUNK, B3, TRUNK, B1, TRUNK]
+    world.claimed.clear()
+    await _call(B1, join_policy="open")
+    assert world.claimed == [TRUNK, B1]
+    world.claimed.clear()
+    await _call(B1, inherits_trunk_access=True)
+    assert world.claimed == [TRUNK, B1] and world.fields[B1] == inheritance.YES
+    world.claimed.clear()
+    await _call(B1, inherits_trunk_access=False)
+    assert world.claimed == [B1]
+
+
+@pytest.mark.asyncio
+async def test_a_narrowing_refuses_where_a_branch_it_left_was_opened_before_the_trunk_s_write(
+    world: World,
+) -> None:
+    """Fails when a restriction writes the trunk although a branch it tried and left,
+    restricted then, was opened since by another call and takes the trunk's readers
+    again: the branch would stand standard under the trunk restricted, with a call that
+    answered success. The trunk's write reads each branch again under the trunk's
+    claims and refuses, naming no branch. Sent again, the call restricts the branch
+    first."""
+    world.classes[B3] = "restricted"
+    world.on_read = {B3: lambda: world.classes.update({B3: "standard"})}
+    with pytest.raises(GrantBusyError) as e:
+        await _call(TRUNK, classification="restricted")
+    assert e.value.to_detail()["message"] == _BRANCHES_CHANGED
+    assert world.writes == [] and world.classes[TRUNK] == "standard"
+    out = await _call(TRUNK, classification="restricted")
+    assert world.writes == [
+        (B3, "restricted", "approval", None),
+        (TRUNK, "restricted", "approval", None),
+    ]
+    assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+
+
+@pytest.mark.asyncio
+async def test_an_opening_and_a_restriction_of_one_trunk_leave_no_branch_wider_in_any_order(
+    world: World,
+) -> None:
+    """Fails when, in some order of their steps, a call that opens a restricted trunk
+    and one that restricts it leave the branch that takes the trunk's readers standard
+    under the trunk restricted: the opening writes the branch after the restriction
+    tried it and left it, and the restriction then writes the trunk. Every write holds
+    the trunk's account claim and the restriction's trunk write reads the branches
+    again, so it refuses there and, sent again, restricts the branch first. Fails too
+    when the branch that keeps its own readers is written, or the calls wait on each
+    other's claims."""
+    opening = partial(_call, TRUNK, classification="standard", confirm=TRUNK)
+    restriction = partial(_call, TRUNK, classification="restricted")
+    orders = read_again = 0
+    async for opened, restricted in _orders(
+        world, lambda w: w.classify("restricted"), [opening, restriction]
+    ):
+        orders += 1
+        for answer in (opened, restricted):
+            assert isinstance(answer, GrantBusyError | CodeRepoSetAccessOutput), answer
+        assert not _left_wider(world, B3)
+        assert B1 not in [ns for ns, *_ in world.writes]
+        if isinstance(restricted, GrantBusyError):
+            read_again += restricted.to_detail()["message"] == _BRANCHES_CHANGED
+            await restriction()
+            assert (world.classes[TRUNK], world.classes[B3]) == ("restricted", "restricted")
+    assert orders > 10 and read_again
+
+
+@pytest.mark.asyncio
+async def test_two_narrowings_of_one_trunk_leave_no_branch_with_a_wider_access_in_any_order(
+    world: World,
+) -> None:
+    """Fails when a restriction and a stricter join rule sent at once for one trunk leave
+    the branch that takes the trunk's readers, by its rows, with another access than the
+    trunk's, or when both answer success with the trunk holding one call's access and
+    the branch the other's. One of two calls that read the trunk before either wrote it
+    is refused. The branch it wrote before that stays narrower than the trunk was."""
+    restriction = partial(_call, TRUNK, classification="restricted")
+    closing = partial(_call, TRUNK, join_policy="closed")
+    orders = 0
+    async for answers in _orders(world, lambda w: None, [restriction, closing]):
+        orders += 1
+        for answer in answers:
+            assert isinstance(answer, GrantBusyError | CodeRepoSetAccessOutput), answer
+        trunk, branch = world.access(world.cfg(TRUNK)), world.access(world.cfg(B3))
+        if inheritance.inherits(branch, trunk):
+            assert (branch.classification, branch.join_policy) == (
+                trunk.classification,
+                trunk.join_policy,
+            )
+        if all(isinstance(answer, CodeRepoSetAccessOutput) for answer in answers):
+            assert (world.classes[TRUNK], world.policies[TRUNK]) == ("restricted", "closed")
+            assert (world.classes[B3], world.policies[B3]) == ("restricted", "closed")
+        assert (world.classes[B1], world.policies[B1]) == ("standard", "approval")
+    assert orders > 10
+
+
+@pytest.mark.asyncio
+async def test_a_branch_s_own_opening_and_its_trunk_s_restriction_leave_it_apart_or_restricted(
+    world: World,
+) -> None:
+    """Fails when, in some order of their steps, a confirmed opening of a restricted
+    branch by a call of its own and a restriction of its standard trunk leave the branch
+    standard and still set to take the readers of the trunk restricted: the opening read
+    the trunk standard, the restriction wrote the trunk, and the opening wrote the
+    branch. The opening holds the trunk's account claim and reads the trunk's rows under
+    it. So it lands before the trunk's write, which then refuses or finds the branch
+    restricted again, or after it, and then stops the branch taking the trunk's
+    readers."""
+
+    def setup(w: World) -> None:
+        w.classes[B3] = "restricted"
+
+    opening = partial(_call, B3, classification="standard", confirm=B3)
+    restriction = partial(_call, TRUNK, classification="restricted")
+    orders = apart = 0
+    async for opened, restricted in _orders(world, setup, [opening, restriction]):
+        orders += 1
+        assert isinstance(opened, CodeRepoSetAccessOutput), opened
+        assert isinstance(restricted, GrantBusyError | CodeRepoSetAccessOutput), restricted
+        assert not _left_wider(world, B3)
+        assert opened.inheritance_turned_off == (world.fields[B3] == inheritance.NO)
+        apart += opened.inheritance_turned_off
+    assert orders > 5 and apart
+
+
+@pytest.mark.asyncio
+async def test_a_branch_set_to_take_its_trunk_s_readers_is_not_left_standard_under_a_restriction(
+    world: World,
+) -> None:
+    """Fails when, in some order of their steps, a call that has a standard branch take
+    its trunk's readers and a restriction of the trunk leave the branch standard and
+    taking the readers of the trunk restricted: the restriction tried the branch while
+    it kept its own readers, and wrote the trunk before the branch's value landed. The
+    value is written under the trunk's account claim, by the trunk's rows read there: the
+    restriction's trunk write then refuses, or the value is refused for a branch
+    classified otherwise than its trunk."""
+    turning_on = partial(_call, B1, inherits_trunk_access=True)
+    restriction = partial(_call, TRUNK, classification="restricted")
+    orders = refused = 0
+    async for turned_on, restricted in _orders(world, lambda w: None, [turning_on, restriction]):
+        orders += 1
+        assert isinstance(turned_on, ValidationError | CodeRepoSetAccessOutput), turned_on
+        assert isinstance(restricted, GrantBusyError | CodeRepoSetAccessOutput), restricted
+        assert not _left_wider(world, B1) and not _left_wider(world, B3)
+        refused += isinstance(turned_on, ValidationError)
+    assert orders > 5 and refused
+
+
+@pytest.mark.asyncio
+async def test_a_branch_s_own_opening_is_set_apart_by_the_trunk_s_rows(world: World) -> None:
+    """Fails when a confirmed opening of a branch under a restricted trunk leaves the
+    branch set to take the trunk's readers because this process's classification
+    snapshot still holds the trunk standard, as before another process restricted it:
+    the branch would take the trunk's readers again when the trunk is opened, with no
+    call of its own. The trunk's rows, read under its account claim, set it apart."""
+    world.classify("restricted")
+    world.stale = {TRUNK: ("standard", "approval")}
+    out = await _call(B3, classification="standard", confirm=B3)
+    assert world.writes == [(B3, "standard", "approval", inheritance.NO)]
+    assert out.inheritance_turned_off is True and world.claimed == [TRUNK, B3]
+
+
+@pytest.mark.asyncio
+async def test_turning_inheritance_on_decides_by_both_entries_rows_under_their_claims(
+    world: World,
+) -> None:
+    """Fails when a branch is set to take its trunk's readers by this process's
+    classification snapshot alone, which holds the access as it was before another
+    process changed it. A standard branch would take the readers of a trunk restricted
+    since. A branch restricted since, with its trunk, would take them with no preview
+    confirmed. The rows read under the two account claims decide: the first is refused,
+    and the second is answered its preview and nothing is written."""
+    world.classes[TRUNK] = "restricted"
+    world.stale = {TRUNK: ("standard", "approval")}
+    detail = await _refused(B1, inherits_trunk_access=True)
+    assert (detail["reason"], detail["why"]) == ("inherit_not_allowed", "classification")
+    assert world.writes == [] and world.claimed == [TRUNK, B1]
+    world.classify("restricted")
+    world.stale = {TRUNK: ("standard", "approval"), B1: ("standard", "approval")}
+    out = await _call(B1, inherits_trunk_access=True)
+    assert out.preview is not None and out.preview.trunk == TRUNK
+    assert out.inherits_trunk_access is False and world.writes == []
+    confirmed = await _call(
+        B1, inherits_trunk_access=True, preview_sha256=out.preview.preview_sha256
+    )
+    assert world.writes == [(B1, "restricted", "approval", inheritance.YES)]
+    assert confirmed.preview == out.preview

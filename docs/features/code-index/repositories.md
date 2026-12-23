@@ -161,7 +161,9 @@ Rules:
   server stops or the write outlasts the add's claims, may still land with the access it
   read. So every claim it holds is left to expire, up to 60 seconds after the add took
   it, and until then `code.repo.add_branch`, `code.repo.set_access` and
-  `code.repo.remove` on that entry answer 503 `GRANT_BUSY`. A branch added from a
+  `code.repo.remove` on that entry answer 503 `GRANT_BUSY`. Where the entry is the
+  trunk, so does `code.repo.set_access` on each of its branches, except a call that
+  turns `inherits_trunk_access` off. A branch added from a
   self-service entry takes that entry's registry row: its remote, classification, whether
   it is open to join, path rules and access token. A branch of an operator-configured
   entry takes the entry's configuration, token included, under the classification and
@@ -1246,32 +1248,52 @@ readers while the call runs keeps its own access too. A narrowing change writes 
 branches before the trunk, so a call that stops part way leaves no branch wider than its
 trunk; repeat it. It does not go by the server's copy of the classifications and join
 rules, which can be 30 seconds old: it tries every branch of the trunk and changes each
-one that takes the trunk's readers by its own rows. A branch is restricted where its
+one that takes the trunk's readers by its own rows. A repository is restricted where its
 directory row or its registry row is, and its join rule is its directory row's or, with
-no directory row, its registry row's. A branch the change would have to open
-is left as it is, with no `confirm` asked for it, and is opened only by a call on its own
-namespace. A widening change writes the trunk first, so a call that stops part way leaves
-each branch it had not reached with its own, narrower access: repeated, the call names
-those branches in `left_unchanged` and leaves them, and each is opened or loosened on its
-own. A call that finds the trunk's access changed while it ran answers 503 `GRANT_BUSY`;
-send it again. So does a call that finds, as it writes the trunk, a branch registered
-since it found the trunk's branches: sent again, it finds that branch, changes it where
-the branch takes the trunk's readers and leaves it otherwise. So does a call that cannot
-take, within 10 seconds, the claim of the trunk or of a branch it tries: a branch add cut
-off at its write holds its entry's claim for up to 60 seconds. One busy branch refuses
-the whole call, and a narrowing change takes the claim of every branch of the trunk, so
-changes that keep one branch's claim busy hold back the trunk's narrowing until they
-stop. A call whose claim cannot be taken at all, or whose change of a branch does not
-finish in time, up to 20 seconds for each branch, answers 503 `BACKEND_UNAVAILABLE`,
-with `outcome_unknown: true` where the change was cut off at a write and may be in
-force. The call is safe to send again after either, and `code.repos` shows the access
-each branch holds meanwhile. Where a branch is the cause, the refusal names the trunk
-alone, whether or not `code.repos` lists that branch to you. A branch removed since the
-call found it is passed over. The audit row of a call that succeeds names every
-branch that call changed, and `audit.list` names to each reader only the branches
-`code.repos` lists to that reader, counting the others in `hidden_branches`. A refused
-call writes no audit row: the branches a narrowing change wrote before it was refused
-stay narrowed and, when the call is sent again, are named in `left_unchanged`.
+no directory row, its registry row's. The server's copy of an entry counts only for an
+operator entry with no registry row. A branch the change would have to open is left as
+it is, with no `confirm` asked for it, and is opened only by a call on its own namespace.
+A widening change writes the trunk first, so a call that stops part way leaves each
+branch it had not reached with its own, narrower access: repeated, the call names those
+branches in `left_unchanged` and leaves them, and each is opened or loosened on its own.
+
+A call answers 503 `GRANT_BUSY`, and is safe to send again, where:
+
+- the registry cannot be read as the call starts;
+- the trunk's access changed while the call ran;
+- a branch was registered since the call found the trunk's branches: sent again, the
+  call finds that branch, changes it where it takes the trunk's readers and leaves it
+  otherwise;
+- a narrowing change is about to write the trunk and a branch that takes the trunk's
+  readers holds another access than the one written, such as a branch its admin opened
+  meanwhile: sent again, the call narrows that branch first;
+- it cannot take, within 10 seconds, a claim one of its writes needs.
+
+Every write of the call holds the trunk's claim, and a branch's write holds the branch's
+own with it. So does a change of a branch's own classification or join rule, and a call
+that has a branch take its trunk's readers: the access changes of one repository run one
+at a time, and a change on a branch is decided by the trunk's access as it stands then. A
+branch add cut off at its write holds its entry's claim for up to 60 seconds, the trunk's
+when the branch is added from the trunk. One busy branch refuses the whole call, and a
+narrowing change takes the claim of every branch of the trunk, so changes that keep one
+branch's claim busy hold back the trunk's narrowing until they stop. A call whose claim
+cannot be taken at all, or whose change of a branch does not finish in time, up to 20
+seconds for each branch, answers 503 `BACKEND_UNAVAILABLE`, with `outcome_unknown: true`
+where the change was cut off at a write and may be in force. The call is safe to send
+again after either, and `code.repos` shows the access each branch holds meanwhile. Where
+a branch is the cause, the refusal names the trunk alone, whether or not `code.repos`
+lists that branch to you. A branch removed since the call found it is passed over.
+
+The audit row of a call that succeeds names every branch that call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`. A refused call writes no audit row, so what it
+wrote before it was refused is in no audit row as its own. The branches a narrowing
+change wrote stay narrowed and, when the call is sent again, are named in
+`left_unchanged`. The trunk and the branches a widening change wrote keep the access
+written, and the call sent again names those branches in `applied_to`. The request ledger
+holds a row for the refused call, and the
+[governance journal](../../architecture/governance-journal.md), where a journal store is
+configured, records each write.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk, on a branch registered before its

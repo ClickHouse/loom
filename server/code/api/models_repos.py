@@ -566,11 +566,12 @@ class CodeRepoSetAccessOutput(BaseModel):
     classification: str
     # The join policy as written (lower-cased).
     join_policy: str
-    # The entry's classification before this call: `restricted` when either the
-    # entry, as this process last read it, or its directory row said so.
+    # The entry's classification before this call: `restricted` when its directory row or
+    # its registry row said so (an operator entry with no registry row: as configured).
     previous_classification: str
-    # The directory row's join policy before this call (when it had none: `open` for a
-    # public entry, else `approval`).
+    # The join policy before this call: the directory row's, and with no directory row the
+    # registry row's, which can be `closed` (where none is stored: `open` for a public
+    # entry, else `approval`).
     previous_join_policy: str
     # True when the namespace's directory row got the new access too, a branch added
     # from the page with no row yet getting its first one; False for an operator entry

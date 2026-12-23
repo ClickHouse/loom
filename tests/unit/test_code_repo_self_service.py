@@ -2721,6 +2721,89 @@ async def test_a_trunk_is_not_restricted_past_a_branch_registered_while_the_call
 
 
 @pytest.mark.asyncio
+async def test_a_trunk_is_not_restricted_past_a_branch_registered_from_one_of_its_branches(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.set_access` restricts a trunk although a branch was
+    registered, standard and open, from one of the trunk's branches since the call found
+    them. The add holds the account claim of the branch it is added from, not the
+    trunk's, its row not yet written; the access call finds one branch and waits on that
+    branch's claim; the add ends. The call then restricts the branch it found, reads the
+    registry under the trunk's claims, finds the other and answers GRANT_BUSY with the
+    trunk as it was. Sent again, it restricts the branch registered meanwhile, leaves
+    the one it restricted before, and restricts the trunk."""
+    from server.auth import grant_claims
+    from server.core.listed_names import quoted_name
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    directory = _access_writes(plane, monkeypatch)
+    source = (await admin.handle_code_repo_add_branch(_release())).namespace
+    directory[source] = {**directory["code-widgets"], "namespace": source}
+    of_trunk = grant_claims._account(ORG, "code-widgets")[0]
+    of_source = grant_claims._account(ORG, source)[0]
+    waited = asyncio.Event()
+
+    async def _take(name: str, **kw: Any) -> Any:
+        if name == of_source and name in claims.held:
+            waited.set()
+        return await claims.take(name, **kw)
+
+    monkeypatch.setattr(grant_claims, "take", _take)
+    entered, go = asyncio.Event(), asyncio.Event()
+    insert = reg.insert_entry
+    held_at_insert: list[tuple[bool, bool]] = []
+
+    async def _paused(**kw: Any) -> None:
+        held_at_insert.append((of_source in claims.held, of_trunk in claims.held))
+        entered.set()
+        await go.wait()
+        await insert(**kw)
+
+    monkeypatch.setattr(reg, "insert_entry", _paused)
+
+    add = asyncio.create_task(
+        admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace=source, branch="release/1.3")
+        )
+    )
+    await asyncio.wait_for(entered.wait(), 30)
+    assert held_at_insert == [(True, False)]  # the source branch's claim, not the trunk's
+    restrict = asyncio.create_task(_restrict_widgets())
+    await asyncio.wait_for(waited.wait(), 30)
+    assert not restrict.done()
+    go.set()
+    branch = await asyncio.wait_for(add, 30)
+    with pytest.raises(GrantBusyError) as ei:
+        await asyncio.wait_for(restrict, 30)
+
+    assert ei.value.to_detail()["message"] == (
+        f"the branches of {quoted_name('code-widgets')} changed while this call ran; send it again"
+    )
+    assert (branch.classification, branch.join_policy) == ("standard", "open")
+    assert _access_of(plane, branch.namespace) == ("standard", "open")
+    # The branch the call found is narrower than the trunk, which is as it was.
+    assert _access_of(plane, source) == ("restricted", "approval")
+    assert _access_of(plane, "code-widgets") == ("standard", "open")
+    row = directory["code-widgets"]
+    assert (row["classification"], row["join_policy"]) == ("standard", "open")
+    assert not claims.held
+
+    # The new branch's directory row, as its registration writes it.
+    directory[branch.namespace] = {**directory["code-widgets"], "namespace": branch.namespace}
+    again = await _restrict_widgets()
+
+    assert _access_of(plane, branch.namespace) == ("restricted", "approval")
+    assert _access_of(plane, source) == ("restricted", "approval")
+    assert _access_of(plane, "code-widgets") == ("restricted", "approval")
+    assert (again.applied_to, again.left_unchanged) == ([branch.namespace], [source])
+    assert not claims.held
+
+
+@pytest.mark.asyncio
 async def test_an_extra_branch_past_the_quota_runs_no_remote_job(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:

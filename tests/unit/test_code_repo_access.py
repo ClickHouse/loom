@@ -344,6 +344,7 @@ async def test_set_access_on_a_removed_page_branch_writes_nothing(monkeypatch) -
     cfg = _cfg("code-weave-dev", classification="standard", source="registry")
     ch = _CH({"org": ORG, "namespace": "code-weave-dev"}, registry=_LIVE | {"active": False})
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
@@ -756,7 +757,9 @@ async def test_a_page_branch_with_no_directory_row_gets_its_first_one(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: _cfg("code-weave-rc", classification=snapshot, source=source),
     )
-    ch = _CH(None)
+    # The registry row the entry was read from: with no directory row it alone says how
+    # the branch is classified.
+    ch = _CH(None, registry=_LIVE | {"classification": snapshot})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     inp = CodeRepoSetAccessInput(
         org=ORG,
@@ -1105,7 +1108,7 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     )
     with pytest.raises(pg_lease.PublicationPending):
         await h.handle_code_repo_set_access(inp)
-    done = ["refresh", "directory row", "registry row", "noted", "host mirror", "refresh", "sync"]
+    done = ["directory row", "registry row", "noted", "host mirror", "refresh", "sync"]
     assert steps[: len(done)] == done and set(steps[len(done) :]) == {"wait"}
     owed.clear()
     steps.clear()
