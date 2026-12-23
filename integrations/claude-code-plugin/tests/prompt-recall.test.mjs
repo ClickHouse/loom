@@ -219,7 +219,7 @@ test("past-session turns are whole lines in the room the memories leave", () => 
   assert.equal(renderRecall(withTurns(PACK), [], { maxChars: memoriesOnly.length + 20 }).text, memoriesOnly);
 });
 
-test("a turn the session has seen is not injected again", () => {
+test("a turn whose ref is in `seen` is not injected again", () => {
   const first = renderRecall(withTurns(PACK), []);
   assert.equal(renderRecall(withTurns(PACK), first.seen).text, "");
   const fresh = ["session:s3#1", "- [session:s3#1 2026-09-14] we kept Redis only for the rate limiter"];

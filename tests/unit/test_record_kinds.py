@@ -3,6 +3,7 @@ read from its own tags, and the SQL twins of that read are built from the same c
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -403,3 +404,25 @@ def test_reaches_follows_who_reads_the_hypothesis(
     evidence: tuple[str, str], target: tuple[str, str], reached: bool
 ) -> None:
     assert rk.reaches(evidence, target) is reached
+
+
+@pytest.mark.parametrize(
+    ("experiment", "hypothesis", "counts"),
+    [
+        ((), (), True),
+        ((), ("a#0:public",), True),
+        (("a#0:public",), ("a#0:public", "b#1:everyone"), True),
+        (("a#0:public",), (), False),
+        (("a#0:public", "b#1:everyone"), ("a#0:public",), False),
+    ],
+)
+def test_an_experiment_counts_only_where_it_carries_no_entry_the_row_does_not(
+    experiment: tuple[str, ...], hypothesis: tuple[str, ...], counts: bool
+) -> None:
+    """Fails when an experiment counts for a hypothesis row that some reader of the row
+    reads without reading the experiment: one whose removal entries the row lacks."""
+    exp = dataclasses.replace(head("experiment", memory_key="exp:a"), reach_removed=experiment)
+    hyp = dataclasses.replace(head("hypothesis"), reach_removed=hypothesis)
+    assert rk.assesses(exp, hyp) is counts
+    # A row of another user is read by readers the experiment's user and session leave out.
+    assert not rk.assesses(exp, dataclasses.replace(hyp, user_id="u1"))

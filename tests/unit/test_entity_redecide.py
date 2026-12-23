@@ -15,7 +15,7 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendTimeoutError
 from server.memory.app import entity_redecide as app
-from server.memory.domain.entity_blocking import MAX_CLEN
+from server.memory.domain.entity_blocking import MAX_FILED_CHARS
 from server.memory.domain.entity_identity import (
     Facts,
     MapRow,
@@ -655,9 +655,10 @@ async def test_person_held_stars_are_left_out_of_variant_joins(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_variants_pass_over_heads_longer_than_max_clen(monkeypatch) -> None:
-    spaced, underscored = " ".join(["northwind"] * 7_000), "_".join(["northwind"] * 7_000)
-    assert len(spaced) > MAX_CLEN and compact_canonical(spaced) == compact_canonical(underscored)
+async def test_variants_pass_over_heads_longer_than_any_filed_name(monkeypatch) -> None:
+    spaced, underscored = " ".join(["northwind"] * 26), "_".join(["northwind"] * 26)
+    assert len(spaced) > MAX_FILED_CHARS
+    assert compact_canonical(spaced) == compact_canonical(underscored)
     joins = {
         spaced: spaced,
         underscored: underscored,

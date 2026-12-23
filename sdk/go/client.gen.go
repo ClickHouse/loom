@@ -15641,7 +15641,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.verify_citations":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.why":                               {{"reply_offset", ""}, {"audience", "audience"}},
 	"collection.list":                        {{"reply_offset", ""}, {"audience", "audience"}},
-	"compliance.export":                      {{"audience", "audience"}},
 	"conflicts.allowlist_list":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"conflicts.propose_revision":             {{"reply_offset", ""}, {"audience", "audience"}},

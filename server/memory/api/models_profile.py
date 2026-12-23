@@ -42,7 +42,8 @@ class ProfileSetInput(_Identity):
     # client writing a persona leaves it empty (`asserted`).
     source_trace: str = ""
     # Require this content hash, or 'absent' for no unexpired section under the exact
-    # identity (concrete agent required); mismatch is 409, empty skips checking.
+    # identity (concrete agent required); mismatch, or a live section the caller may not
+    # read, is 409, empty skips checking.
     if_match_sha256: str = ""
 
     @field_validator("source_trace")

@@ -437,7 +437,10 @@ async def live_rows_for_key(
     """Live (not tombstoned, not superseded) rows carrying `memory_key`
     under the namespace, newest version first, narrowed by whichever
     identity fields the caller supplied. Expired rows are included: the
-    update path answers 409 EXPIRED with a revive hint for them."""
+    update path answers 409 EXPIRED with a revive hint for them. A row the
+    caller's label scope leaves out is not a candidate: the read by id that
+    follows answers it as missing, so it neither makes the key ambiguous nor
+    is named in the 409."""
     # "-" means unset, and "*" too for agent, as in memory.ask.
     narrowing = {
         "agent": named(input.agent, wildcard=True),
@@ -455,18 +458,14 @@ async def live_rows_for_key(
             user_id=narrowing["user_id"],
             session_id=narrowing["session_id"],
         )
+    params: dict[str, Any] = {"org": input.org, "key": input.memory_key}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=input.org, targets=[input.namespace]),
         "memory_key = {key:String}",
         "tombstoned_at IS NULL",
         "status IN ('active', 'duplicate', 'conflicted')",
     ]
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "key": input.memory_key,
-    }
     for col, val in narrowing.items():
         if val is not None:
             where.append(f"{col} = {{{col}:String}}")

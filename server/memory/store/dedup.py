@@ -1,7 +1,10 @@
 """Duplicate and supersession reads over loom.memory — clusters, pairs,
 orphans, canonicals and successors — and the in-place duplicate-tag clear.
 Under Postgres the canonicals, successors and live ids a read names come from the heads
-(`loom.memory_current`), each read filtered as its ClickHouse statement is.
+(`loom.memory_current`), each read filtered as its ClickHouse statement is. Every read a
+request makes leaves out the rows its label scope does not admit (`label_scope`): a read of
+the rows a search pooled, or of the ids they name, scopes each namespace by its target
+(`naming.target_of`), as a read by id does, and the others scope the namespace they list.
 """
 
 from __future__ import annotations
@@ -11,8 +14,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.search_types import RowKey
@@ -285,6 +289,8 @@ async def find_duplicate_clusters(
     duplicates per cluster in the groupArray.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT
@@ -293,45 +299,46 @@ async def find_duplicate_clusters(
             groupArray(50)((memory_id, memory_key, agent, created_at)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {in_label}
           AND {DUPLICATE_SQL}
           AND tombstoned_at IS NULL
         GROUP BY duplicate_of
         ORDER BY dup_count DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "lim": int(limit),
-        },
+        params=params,
     )
     return [DuplicateCluster.from_row(r) for r in rows]
 
 
 async def get_canonical_row(
     org: str,
+    namespace: str,
     memory_id: str,
     *,
     ch: _CHClient | None = None,
 ) -> CanonicalRef | None:
-    """Point-fetch a canonical row by memory_id (UUID).
+    """Point-fetch a canonical row of `namespace` by memory_id (UUID): a duplicate names
+    a peer of its own namespace.
 
     Used by `memory.dedup_list` to enrich clusters with the canonical
     row's memory_key + agent for display. Returns None if the row was
-    tombstoned or doesn't exist.
+    tombstoned, doesn't exist, or the request's label scope leaves it out.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "mid": memory_id}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     r = await ch.query_one(
-        """
+        f"""
         SELECT memory_id, memory_key, agent, value, created_at
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND memory_id = {mid:UUID}
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND memory_id = {{mid:UUID}}
           AND tombstoned_at IS NULL
         LIMIT 1
         """,
-        params={"org": org, "mid": memory_id},
+        params=params,
     )
     return None if r is None else CanonicalRef.from_row(r)
 
@@ -366,14 +373,17 @@ async def status_by_rows(
     moment ago is served once more at worst; its own mirror row already
     carries the status.
 
-    Only rows inside `scope` are read, so another user's row never names a
-    canonical for this read.
+    Only rows inside `scope` and the request's label scope are read, so another user's
+    row, or one the request may not read, never names a canonical for this read.
     """
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
+    in_label = await label_scope.where(
+        params, org=org, targets={target_of(r.namespace) for r in wanted}
+    )
     in_scope = scope_and(scope, params)
     found = await query_all_sliced(
         ch,
@@ -385,6 +395,7 @@ async def status_by_rows(
         WHERE org = {{org:String}}
           AND (namespace, agent, user_id, session_id, memory_key)
               IN {{rows:Array(Tuple(String, String, String, String, String))}}
+          AND {in_label}
           AND tombstoned_at IS NULL{in_scope}
         SETTINGS select_sequential_consistency = 0
         """,
@@ -407,16 +418,19 @@ async def canonical_rows_by_ids(
     Returns nothing for an id whose row is gone or no longer active, so the
     caller drops the duplicate without a substitute. Malformed ids are
     skipped rather than bound, and the rest go a form field of ids a statement. A
-    canonical outside `scope` is not returned: to this read it is gone."""
+    canonical outside `scope` or the request's label scope is not returned: to this read
+    it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
+    id scopes its row."""
     ids = _uuid_strings(memory_ids)
-    nss = sorted({str(n) for n in namespaces if n})
+    nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return []
     if pg.enabled():
         heads = await pg_memory.active_heads_by_ids(org, nss, ids, scope=scope)
         return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "nss": nss, "ids": ids}
+    params: dict[str, Any] = {"org": org, "ids": ids}
+    in_label = await label_scope.where(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
     rows = await query_all_sliced(
         ch,
@@ -427,7 +441,7 @@ async def canonical_rows_by_ids(
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace IN {{nss:Array(String)}}
+          AND {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
           AND status = 'active'{in_scope}
@@ -462,24 +476,26 @@ async def live_ids_in_scope(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope`,
-    whatever its status: a successor that was itself superseded or conflicted still
-    names a row this read may see. Malformed ids are skipped rather than bound."""
+    """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
+    request's label scope, whatever its status: a successor that was itself superseded or
+    conflicted still names a row this read may see. Each namespace is scoped by its target
+    (`naming.target_of`). Malformed ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
-    nss = sorted({str(n) for n in namespaces if n})
+    nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return set()
     if pg.enabled():
         return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "nss": nss, "ids": ids}
+    params: dict[str, Any] = {"org": org, "ids": ids}
+    in_label = await label_scope.where(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT toString(memory_id) AS mid
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace IN {{nss:Array(String)}}
+          AND {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL{in_scope}
         SETTINGS select_sequential_consistency = 0
@@ -500,18 +516,18 @@ async def superseded_successors(
     search pooled: its `superseded_by` id, the successor's memory_key when that row is
     still live, and the retirement instant (`invalid_at`, else the row's own `updated_at`).
     The pooled rows only, a slice of them per statement. Both the superseded row and its
-    successor are read inside `scope`: a successor outside it is unnamed ('')."""
+    successor are read inside `scope` and the request's label scope: a successor outside
+    them is unnamed ('')."""
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
     if pg.enabled():
         return await _successors_from_heads(org, wanted, scope)
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "nss": sorted({r.namespace for r in wanted}),
-        "rows": wanted,
-    }
+    params: dict[str, Any] = {"org": org, "rows": wanted}
+    in_label = await label_scope.where(
+        params, org=org, targets={target_of(r.namespace) for r in wanted}
+    )
     in_scope = scope_and(scope, params)
     found = await query_all_sliced(
         ch,
@@ -527,6 +543,7 @@ async def superseded_successors(
             WHERE org = {{org:String}}
               AND (namespace, agent, user_id, session_id, memory_key)
                   IN {{rows:Array(Tuple(String, String, String, String, String))}}
+              AND {in_label}
               AND status = 'superseded'
               AND tombstoned_at IS NULL{in_scope}
         ) AS m
@@ -534,7 +551,7 @@ async def superseded_successors(
             SELECT namespace, toString(memory_id) AS mid, memory_key
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND namespace IN {{nss:Array(String)}}
+              AND {in_label}
               AND tombstoned_at IS NULL{in_scope}
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
         SETTINGS select_sequential_consistency = 0
@@ -549,8 +566,9 @@ async def _successors_from_heads(
     org: str, rows: list[RowKey], scope: ReadFilters
 ) -> list[SupersededSuccessor]:
     """`superseded_successors` from the heads: the pooled rows' heads by key, then the
-    successors' keys by id, both inside `scope`. `superseded_at` becomes the string
-    ClickHouse's toString writes, as the ClickHouse read returns it."""
+    successors' keys by id, both inside `scope` and scoped by their namespaces' targets.
+    `superseded_at` becomes the string ClickHouse's toString writes, as the ClickHouse read
+    returns it."""
     old = await pg_memory.superseded_heads(org, rows, scope=scope)
     successors = await pg_memory.keys_by_ids(
         org,
@@ -583,14 +601,14 @@ async def find_duplicate_pairs(
     the worklist of `memory.dedup_collapse`. Ordered by key
     so a bounded pass is deterministic; `key_prefix` narrows it."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "tombstoned_at IS NULL",
         "status = 'duplicate'",
         "duplicate_of != ''",
     ]
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     if key_prefix:
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix
