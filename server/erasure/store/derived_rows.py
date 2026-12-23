@@ -280,6 +280,65 @@ async def memory_versions(
     ]
 
 
+# The same read for many keys at once: each key's versions (VERSIONS_MAX at most),
+# oldest first, a version held redacted by any copy as redacted.
+_KEY_COLUMNS = "namespace, agent, user_id, session_id, memory_key"
+_AT_KEYS = (
+    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key)"
+    " IN {keys:Array(Tuple(String, String, String, String, String))}"
+)
+_MEMORY_VERSIONS_BY_KEYS = """
+    SELECT * FROM (
+        SELECT @KEYS, memory_id, version, value, redacted, tombstoned FROM (
+            SELECT @KEYS, toString(memory_id) AS memory_id, version, value,
+                   redacted_at IS NOT NULL AS redacted,
+                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+            FROM loom.memory_versions WHERE @AT
+            UNION ALL
+            SELECT @KEYS, toString(memory_id) AS memory_id, version, value,
+                   redacted_at IS NOT NULL AS redacted,
+                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+            FROM loom.memory WHERE @AT
+        )
+        ORDER BY @KEYS, version, redacted DESC
+        LIMIT 1 BY @KEYS, memory_id, version
+    )
+    ORDER BY @KEYS, version
+    LIMIT {lim:UInt32} BY @KEYS
+""".replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_KEYS)
+
+
+async def memory_versions_by_keys(
+    org: str,
+    keys: Sequence[MemoryKey],
+    *,
+    limit: int = VERSIONS_MAX,
+    ch: _CHClient | None = None,
+) -> dict[MemoryKey, list[MemoryVersion]]:
+    """`memory_versions` of each of `keys`, read together: key -> its versions, oldest
+    first; a key with none is absent."""
+    if not keys:
+        return {}
+    params = {"org": org, "keys": sorted(set(keys)), "lim": limit}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), _MEMORY_VERSIONS_BY_KEYS, params, "keys"
+        )
+    out: dict[MemoryKey, list[MemoryVersion]] = {}
+    for r in rows:
+        key = (str(r["namespace"]), str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
+        out.setdefault((*key, str(r["memory_key"])), []).append(
+            MemoryVersion(
+                memory_id=str(r["memory_id"]),
+                version=int(r["version"]),
+                value=str(r["value"] or ""),
+                redacted=bool(r["redacted"]),
+                tombstoned=bool(r["tombstoned"]),
+            )
+        )
+    return out
+
+
 _DOCUMENT_REVISIONS = """
     SELECT revision, argMax(title, version) AS title, argMax(content, version) AS content
     FROM loom.documents
@@ -368,6 +427,47 @@ async def memory_left(
     return int((row or {}).get("n") or 0)
 
 
+_MEMORY_LEFT_BY_KEYS = """
+    SELECT @KEYS, count() AS n FROM (
+        SELECT @KEYS, memory_id, version FROM (
+            SELECT @KEYS, memory_id, version, redacted_at, value FROM loom.memory_versions
+            WHERE @AT
+            UNION ALL
+            SELECT @KEYS, memory_id, version, redacted_at, value FROM loom.memory WHERE @AT
+        )
+        GROUP BY @KEYS, memory_id, version
+        HAVING max(redacted_at IS NULL AND value != '') = 1
+    )
+    GROUP BY @KEYS
+""".replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_KEYS)
+
+
+async def memory_left_by_keys(
+    org: str, keys: Sequence[MemoryKey], *, ch: _CHClient | None = None
+) -> dict[MemoryKey, int]:
+    """`memory_left` of each of `keys`, every version, read together: key -> how many
+    versions still hold their text unredacted; a key with none is absent."""
+    if not keys:
+        return {}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _MEMORY_LEFT_BY_KEYS,
+            {"org": org, "keys": sorted(set(keys))},
+            "keys",
+        )
+    return {
+        (
+            str(r["namespace"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        ): int(r["n"])
+        for r in rows
+    }
+
+
 __all__ = [
     "FOUND_MAX",
     "VERSIONS_MAX",
@@ -384,6 +484,8 @@ __all__ = [
     "memory_heads_at",
     "memory_key_text",
     "memory_left",
+    "memory_left_by_keys",
     "memory_versions",
+    "memory_versions_by_keys",
     "parse_key",
 ]

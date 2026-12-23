@@ -17213,6 +17213,7 @@ class SpeakerAddedRow(TypedDict, total=False):
 class SpeakerAddedLine(TypedDict, total=False):
     line: Required[int]
     text: Required[str]
+    kind: Required[Literal["identifier", "display_name", "name"]]
 
 
 class NextCall(TypedDict, total=False):

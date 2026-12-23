@@ -35,8 +35,10 @@ _NO_IDENTIFIER = (
 )
 
 
-# The keys of one kind one page of `erasure.speaker_preview`'s `added_rows` names.
+# The keys of one kind one page of `erasure.speaker_preview`'s `added_rows` names, and the
+# pages one call carries.
 ADDED_PAGE_KEYS = 500
+MAX_ADDED_PAGES = 20
 _NO_ANSWERS = "This file holds no search answers; run the identifier search and add its file."
 _NOT_AN_ANSWER = (
     "Item {n} of this file is not a knowledge.grep or memory.list answer; add the file the "
@@ -44,15 +46,35 @@ _NOT_AN_ANSWER = (
 )
 
 
+def added_pages(
+    documents: Mapping[str, Sequence[str]], memories: Mapping[str, Sequence[str]]
+) -> list[dict[str, Any]]:
+    """Keys as `added_rows` pages, ADDED_PAGE_KEYS of a kind a page, in the order given:
+    the documents of each namespace, then the memory ids of each, those under '' in pages
+    with no namespace, which the server resolves."""
+    k = ADDED_PAGE_KEYS
+    pages = [
+        {"namespace": ns, "documents": list(uris[i : i + k])}
+        for ns, uris in documents.items()
+        for i in range(0, len(uris), k)
+    ]
+    return pages + [
+        {**({"namespace": ns} if ns else {}), "memories": list(ids[i : i + k])}
+        for ns, ids in memories.items()
+        for i in range(0, len(ids), k)
+    ]
+
+
 def parse_added_text(text: str) -> list[dict[str, Any]]:
     """The `added_rows` pages of an identifier search's file: the `knowledge.grep` and
     `memory.list` answers it holds, concatenated as `loom call` printed them (each one
     pretty-printed or on one line). A grep answer's lines give each document by
     (namespace, source_uri); a memory.list answer's entries give each memory id, in pages
-    with no namespace, which the server resolves. Every other field is ignored and a key
-    seen twice is kept once. Documents come first, by namespace in the order found, then
-    memory ids, ADDED_PAGE_KEYS a page. ValueError with the words the dashboard shows for
-    a file with no answer, or a value that is neither answer."""
+    with no namespace, which the server resolves. Every other field, and a line or entry
+    that is no object, is ignored, and a key seen twice is kept once. Documents come
+    first, by namespace in the order found, then memory ids (`added_pages`). ValueError
+    with the words the dashboard shows for a file with no answer, or a value that is
+    neither answer."""
     decoder = json.JSONDecoder()
     documents: dict[str, list[str]] = {}
     memories: list[str] = []
@@ -70,13 +92,15 @@ def parse_added_text(text: str) -> list[dict[str, Any]]:
             raise ValueError(_NOT_AN_ANSWER.format(n=n)) from None
         if isinstance(value, dict) and isinstance(value.get("lines"), list):
             for line in value["lines"]:
+                if not isinstance(line, dict):
+                    continue
                 ns, uri = str(line.get("namespace") or ""), str(line.get("source_uri") or "")
                 if ns and uri and (ns, uri) not in seen:
                     seen.add((ns, uri))
                     documents.setdefault(ns, []).append(uri)
         elif isinstance(value, dict) and isinstance(value.get("entries"), list):
             for entry in value["entries"]:
-                memory_id = str(entry.get("memory_id") or "")
+                memory_id = str(entry.get("memory_id") or "") if isinstance(entry, dict) else ""
                 if memory_id and ("", memory_id) not in seen:
                     seen.add(("", memory_id))
                     memories.append(memory_id)
@@ -84,14 +108,7 @@ def parse_added_text(text: str) -> list[dict[str, Any]]:
             raise ValueError(_NOT_AN_ANSWER.format(n=n))
     if n == 0:
         raise ValueError(_NO_ANSWERS)
-    k = ADDED_PAGE_KEYS
-    pages: list[dict[str, Any]] = [
-        {"namespace": ns, "documents": uris[i : i + k]}
-        for ns, uris in documents.items()
-        for i in range(0, len(uris), k)
-    ]
-    pages += [{"memories": memories[i : i + k]} for i in range(0, len(memories), k)]
-    return pages
+    return added_pages(documents, {"": memories})
 
 
 def read_added_file(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
@@ -108,40 +125,47 @@ def _quoted(text: str) -> str:
 _SEARCH_SCRIPT = r"""#!/bin/sh
 # The identifier search: every answer is appended to rows.json, the file
 # `loom erasure speaker preview --add-rows rows.json` and the dashboard read.
+# A form and a cursor go to `loom call` as JSON (name:=...): a text sent as
+# name=TEXT that starts with @ would be read as a file name.
 set -eu
 out=rows.json
 namespaces=''
-cursor=''
+cursor=null
 while :; do
-  if [ -n "$cursor" ]; then
-    page=$(loom call namespace.list limit:=2000 cursor="$cursor")
-  else
-    page=$(loom call namespace.list limit:=2000)
+  if [ "$cursor" != null ]; then
+    page=$(loom call namespace.list limit:=2000 cursor:="$cursor")
+  elif ! page=$(loom call namespace.list limit:=2000); then
+    # Listing the org takes an org admin: search the namespaces you hold a role in.
+    echo 'Searching the namespaces you hold a role in.' >&2
+    page=$(loom call namespace.list_mine)
+    namespaces=$(printf '%s' "$page" | jq -r '.rows[] | select(.status == "active") | .namespace')
+    break
   fi
   namespaces="$namespaces $(printf '%s' "$page" | jq -r '.rows[].namespace')"
-  cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
-  [ -n "$cursor" ] || break
+  cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
+  [ "$cursor" != null ] || break
 done
 
 search() {
+  form=$(printf '%s' "$1" | jq -Rs .)
   for ns in $namespaces; do
-    cursor=''
+    cursor=null
     while :; do
-      if [ -n "$cursor" ]; then
-        page=$(loom call knowledge.grep pattern="$1" namespace="$ns" \
-          ignore_case:=true limit:=1000 cursor="$cursor")
+      if [ "$cursor" != null ]; then
+        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \
+          ignore_case:=true limit:=1000 cursor:="$cursor")
       else
-        page=$(loom call knowledge.grep pattern="$1" namespace="$ns" \
+        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \
           ignore_case:=true limit:=1000)
       fi
       printf '%s\n' "$page" >> "$out"
-      cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
-      [ -n "$cursor" ] || break
+      cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
+      [ "$cursor" != null ] || break
     done
     offset=0
     while :; do
       page=$(loom call memory.list namespace="$ns" agent='*' user_id='*' session_id='*' \
-        contains="$1" offset:="$offset")
+        contains:="$form" offset:="$offset")
       printf '%s\n' "$page" >> "$out"
       [ "$(printf '%s' "$page" | jq -r '.truncated')" = true ] || break
       offset=$((offset + $(printf '%s' "$page" | jq -r '.rows_read')))
@@ -154,11 +178,12 @@ search() {
 
 def search_commands(forms: Sequence[str]) -> str:
     """The identifier search as a POSIX shell script for a preview's `search_forms`: per
-    form and per namespace the caller lists, every page of `knowledge.grep` (any case,
-    1,000 lines a call, following `next_cursor`) and of `memory.list` over every agent,
-    user and session (`offset` advanced by `rows_read` until `truncated` is false), each
-    answer appended to rows.json. The dashboard's Copy search commands gives the same
-    bytes."""
+    form and per namespace the caller lists (`namespace.list`, or for a caller that may
+    not list the org the namespaces it holds a role in), every page of `knowledge.grep`
+    (any case, 1,000 lines a call, following `next_cursor`) and of `memory.list` over
+    every agent, user and session (`offset` advanced by `rows_read` until `truncated` is
+    false), each answer appended to rows.json. A form and a cursor are sent as JSON. The
+    dashboard's Copy search commands gives the same bytes."""
     return _SEARCH_SCRIPT + "".join(f"search {_quoted(f)}\n" for f in forms)
 
 

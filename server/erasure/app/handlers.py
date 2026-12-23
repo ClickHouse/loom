@@ -72,7 +72,6 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import codes_only, outside_left, reached_namespaces
 from server.erasure.domain.scope_sentences import ADDED_NAMESPACES_LABEL, OUTSIDE_LINE
 from server.erasure.domain.scopes import (
-    PERSON_ADDED_MIGRATION,
     PERSON_DERIVED_MIGRATION,
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
@@ -213,21 +212,6 @@ async def require_derived_rollout(input: ErasureRequestInput) -> None:
         await machines.require_fleet(ch.get_client(), PERSON_DERIVED_MIGRATION)
 
 
-async def require_added_rollout(input: ErasureRequestInput) -> None:
-    """A confirmation whose preview record keeps a row the requester added from the
-    identifier search, or leaves one out, is accepted only once every live replica runs
-    `speaker.added`, writes an entry's added addresses, forms and units, and reads the
-    stored scope's added keys (`PERSON_ADDED_MIGRATION`): a build before it would resume
-    the saga without the step and pass its census with the rows left, or refuse the
-    stored scope. Until then a retryable 503 `rollout_incomplete`, nothing erased."""
-    scope = parse_speaker_scope(input.scope_value)
-    if scope.added_left_out or (
-        scope.preview_id
-        and await speaker_added.keeps_rows(input.org, scope.preview_id, scope.added_left_out)
-    ):
-        await machines.require_fleet(ch.get_client(), PERSON_ADDED_MIGRATION)
-
-
 async def require_reference_rollout() -> None:
     """A request's `reference` is stored only once every live replica keeps it: a build
     before the migration would drop it on its next checkpoint of the saga."""
@@ -346,7 +330,6 @@ async def _request_speaker(
     reach = await speaker_saga.authorize(input, auth)
     await require_speaker_rollout()
     await require_derived_rollout(input)
-    await require_added_rollout(input)
     # Before the request's read: a failed registration hands back what that read found.
     started_s = int(time.time())
     report = None
@@ -927,7 +910,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         counts = _detail_counts(detail)
         _set_speaker_counts(out, counts)
         await _set_derived_fields(out, str(row["org"]), counts)
-        await _set_added_fields(out, row, counts)
+        await _set_added_fields(out, auth, row, counts)
         await _set_outside_fields(out, auth, row, _detail_reached(detail), counts)
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
@@ -1124,18 +1107,33 @@ async def _set_derived_fields(
 
 
 async def _set_added_fields(
-    out: ErasureStatusOutput, row: Mapping[str, Any], counts: Mapping[str, int]
+    out: ErasureStatusOutput,
+    auth: AuthInfo | None,
+    row: Mapping[str, Any],
+    counts: Mapping[str, int],
 ) -> None:
     """A person receipt's rows added from the identifier search, each one in a namespace
-    the caller reads, and the namespaces reached only for them under their label; left
-    out, noted in `degraded`, when they cannot be read."""
+    the caller reads, and the namespaces reached only for them under their label, as the
+    caller's view shows them (none, noted in `degraded`, when the view cannot be read);
+    the rows are left out, noted in `degraded`, when they cannot be read."""
+    org = str(row["org"])
     try:
-        out.added_namespaces = list(parse_speaker_scope(str(row["scope_value"])).added_namespaces)
+        names = list(parse_speaker_scope(str(row["scope_value"])).added_namespaces)
     except ValueError:
-        out.added_namespaces = []
+        names = []
+    view = None
+    if auth is not None and names:
+        try:
+            view = await org_wide_view(auth, org)
+        except Exception as e:  # noqa: BLE001 — a receipt never fails on its added namespaces
+            log.warning("erasure.status: added namespaces unread: %s", type(e).__name__)
+            degradations.partial("erasure.status", "reached_namespaces_unread", e)
+    out.added_namespaces = [
+        ns for ns in names if auth is None or (view is not None and admits_org_wide(ns, view))
+    ]
     out.added_namespaces_label = ADDED_NAMESPACES_LABEL
     try:
-        fields = await speaker_added.status_fields(str(row["org"]), out.erasure_id, counts)
+        fields = await speaker_added.status_fields(org, out.erasure_id, counts)
     except Exception as e:  # noqa: BLE001 — an answer never fails on its added rows
         log.warning("erasure.status: added rows unread: %s", type(e).__name__)
         degradations.partial("erasure.status", "added_rows_unread", e)

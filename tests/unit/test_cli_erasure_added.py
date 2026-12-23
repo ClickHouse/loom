@@ -2,12 +2,14 @@
 20 a call, the first with the preview and the rest to its record; every page of the
 added rows listed and printed with its label's words and the lines that name the person;
 `--skip-document` leaving an added row out by NS/KEY; the search printed after the
-preview; and `erase` naming the follow-up of a repository document whose text it kept.
+preview; a server a release behind, which previews afresh without the rows, refused;
+and `erase` naming the follow-up of a repository document whose text it kept.
 
 A defect these fail on: a page past the 20 a call takes sent anyway, an added row's
 listing cut at its first page, a hash from a call before the last, an added row's token
-sent as a document the preview never listed, or a kept repository document's follow-up
-lost with the deleted preview file."""
+sent as a document the preview never listed, a fresh preview from an older server taken
+as one with the rows added, a kept head's line printed without how it writes the
+person, or a kept repository document's follow-up lost with the deleted preview file."""
 
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ def _row(key: str, **kw: Any) -> dict[str, Any]:
         "kind": "document",
         "label": "erased_whole",
         "words": "erased whole, every author's text",
-        "lines": [{"line": 2, "text": "owner: ana@acme.com"}],
+        "lines": [{"line": 2, "text": "owner: ana@acme.com", "kind": "identifier"}],
         "lines_gone": 0,
         **kw,
     }
@@ -125,6 +127,71 @@ def test_pages_go_20_a_call_and_every_listed_page_is_read(
     assert f"eng/{MEMORY}" in out
     head = "Search for rows this preview cannot find:\n"
     assert head + search_commands(["ana@acme.com"]) in out + "\n"
+
+
+def _preview_with_rows(tmp_path: Path, save: Path) -> int:
+    return cli.main(
+        [
+            "erasure",
+            "speaker",
+            "preview",
+            "--namespace",
+            "eng",
+            "--email",
+            "ana@acme.com",
+            "--add-rows",
+            str(_rows_file(tmp_path, n_docs=1)),
+            "--save",
+            str(save),
+        ]
+    )
+
+
+def test_a_server_that_ignores_the_added_rows_is_refused_with_nothing_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.unit.test_cli_curator import _wired
+
+    fresh = _answer(_block(documents=[_doc("zoom://1/rest")]))
+    fresh["ignored_args"] = ["added_rows"]
+    _wired(monkeypatch, tmp_path, _Wire((200, fresh)))
+    save = tmp_path / "ana.json"
+    assert _preview_with_rows(tmp_path, save) == 1
+    err = capsys.readouterr().err
+    assert "not applied by this server: added_rows" in err
+    assert not save.exists()
+
+
+def test_a_continuation_an_older_server_answers_afresh_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.unit.test_cli_curator import _wired
+
+    monkeypatch.setattr(cli_erasure, "MAX_ADDED_PAGES", 1)
+    first = {**_answer(_block()), "preview_id": "p-1", "added_rows": [_row("drive://d/0")]}
+    fresh = {**_answer(_block()), "ignored_args": ["preview_id", "added_rows"]}
+    _wired(monkeypatch, tmp_path, _Wire((200, first), (200, fresh)))
+    save = tmp_path / "ana.json"
+    assert _preview_with_rows(tmp_path, save) == 1
+    assert "not applied by this server: preview_id, added_rows" in capsys.readouterr().err
+    assert not save.exists()
+
+
+def test_a_kept_heads_line_says_how_it_writes_the_person() -> None:
+    answer = {
+        **_answer(_block()),
+        "added_rows": [
+            _row("repo-doc:r1:A.md", label="head_kept", repo_file=True),
+            _row(
+                "drive://d/0",
+                lines=[{"line": 4, "text": "Ana Ruiz wrote", "kind": "display_name"}],
+            ),
+        ],
+        "added_rows_total": 2,
+    }
+    lines = cli_erasure._added_lines(answer, 50)
+    assert "    line 2 (identifier): owner: ana@acme.com" in lines
+    assert "    line 4: Ana Ruiz wrote" in lines
 
 
 def test_the_request_carries_every_leave_out_and_none_when_there_is_none() -> None:

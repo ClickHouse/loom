@@ -21,6 +21,7 @@ from server.erasure.domain.added_rows import (
     Unrecorded,
 )
 from server.erasure.domain.added_rows import Label as AddedLabel
+from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
@@ -156,11 +157,13 @@ class AddedRowsPage(ClosedModel):
     documents: list[_Address] = Field(
         default_factory=list,
         max_length=ADDED_PAGE_KEYS,
+        fail_fast=True,
         description="Document addresses (source_uri) a knowledge.grep answer listed. Default [].",
     )
     memories: list[Annotated[str, Field(min_length=1, max_length=_MAX_MEMORY_ID_CHARS)]] = Field(
         default_factory=list,
         max_length=ADDED_PAGE_KEYS,
+        fail_fast=True,
         description="Memory ids a memory.list answer listed. Default [].",
     )
 
@@ -241,9 +244,10 @@ class ErasureSpeakerPreviewInput(ReplyChars, AudienceInput):
     from_erasure: str | None = Field(
         default=None,
         pattern=_UUID,
-        description="A completed person erasure's id, requested less than 89 days ago: "
-        "preview its namespaces again, carrying its added rows, their leave-outs and the "
-        "documents it left out. Default null.",
+        description="A completed person erasure's id, requested less than 89 days ago, "
+        "whose namespaces you administer: this preview of the namespaces sent carries its "
+        "added rows and their leave-outs. The documents it left out of its selection are "
+        "not carried. Default null.",
     )
 
     @model_validator(mode="after")
@@ -452,6 +456,9 @@ class SpeakerPreviewNamespace(BaseModel):
 class SpeakerAddedLine(BaseModel):
     line: int  # from 1, as knowledge.get `lines` counts it
     text: Annotated[str, CONTENT]  # cut past 500 characters, marked with "…"
+    # How the line writes the person, the first form found on it: an identifier (an
+    # email, a login or a raw mention), a mention of a display name, or a name.
+    kind: FormKind
 
 
 class SpeakerAddedRow(BaseModel):

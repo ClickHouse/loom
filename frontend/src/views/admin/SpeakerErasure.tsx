@@ -582,7 +582,10 @@ export function SpeakerErasure({
         if (carried.length > 0) body.added_rows = carried.slice(0, MAX_ADDED_PAGES);
       }
       let answered = await speakerPreview(identity.org, body, signal);
-      if (body.from_erasure && (answered.ignored_args ?? []).includes("from_erasure")) setUncarried(true);
+      const ignored = answered.ignored_args ?? [];
+      // An older server previews afresh without the rows it was sent.
+      if (body.added_rows && ignored.includes("added_rows")) throw new Error(NOT_ADDED_YET);
+      if (body.from_erasure && ignored.includes("from_erasure")) setUncarried(true);
       const rested = carried.slice(MAX_ADDED_PAGES);
       if (rested.length > 0) answered = await addPages(answered, rested, { namespaces, identifiers }, signal);
       const left = [...new Set([...answered.unchecked_namespaces, ...rest])];
@@ -623,11 +626,19 @@ export function SpeakerErasure({
 
   const previewAgain = () => void run(asked, true, askedRest);
 
+  /** A call to an answer's record; throws for an older server, which previews afresh
+   *  instead of adding to the record or listing its rows. */
+  const toRecord = async (body: SpeakerPreviewBody, signal: AbortSignal): Promise<SpeakerPreview> => {
+    const page = await speakerPreview(identity.org, body, signal);
+    if (page.continued !== true) throw new Error(NOT_ADDED_YET);
+    return page;
+  };
+
   /** Every row the answer's record holds as added: those listed and the pages past them. */
   const allAdded = async (from: SpeakerPreview, signal: AbortSignal): Promise<SpeakerAddedRow[]> => {
     const rows = [...(from.added_rows ?? [])];
     for (let next = from.added_next; next; ) {
-      const page = await speakerPreview(identity.org, next.arguments, signal);
+      const page = await toRecord(next.arguments, signal);
       rows.push(...(page.added_rows ?? []));
       next = page.added_next;
     }
@@ -645,12 +656,10 @@ export function SpeakerErasure({
     let last = to;
     const unrecorded = [...(to.added_unrecorded ?? [])];
     for (let i = 0; i < pages.length; i += MAX_ADDED_PAGES) {
-      last = await speakerPreview(
-        identity.org,
+      last = await toRecord(
         { ...asked, preview_id: to.preview_id, added_rows: pages.slice(i, i + MAX_ADDED_PAGES) },
         signal,
       );
-      if (last.continued !== true) throw new Error(NOT_ADDED_YET);
       unrecorded.push(...(last.added_unrecorded ?? []));
     }
     return withAdded(to, last, false, unrecorded);
@@ -890,7 +899,7 @@ export function SpeakerErasure({
               onMore={() =>
                 continued("Listing more added rows.", async (from, signal) => {
                   if (!from.added_next) return from;
-                  return withAdded(from, await speakerPreview(identity.org, from.added_next.arguments, signal), true);
+                  return withAdded(from, await toRecord(from.added_next.arguments, signal), true);
                 })
               }
             />

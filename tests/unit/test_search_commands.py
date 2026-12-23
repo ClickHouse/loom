@@ -3,13 +3,15 @@ bytes the dashboard's Copy search commands gives (tests/fixtures/search_commands
 The namespace listing and every grep call follow `next_cursor`, a grep reading any case
 1,000 lines at a time; every memory.list call reads every agent, user and session and
 advances `offset` by `rows_read` until `truncated` is false; a form is one shell word
-whatever it holds. The script runs against a fake `loom` and writes every answer to
-rows.json, which reads as the pages the preview takes.
+whatever it holds, sent as JSON; a caller who may not list the org searches the active
+namespaces it holds a role in. The script runs against a fake `loom` and writes every
+answer to rows.json, which reads as the pages the preview takes.
 
 A defect these fail on: a namespace past the listing's first page left unsearched, a grep
 that misses a form stored in another case, a memory loop that stops at a page whose rows
-were filtered out, a form split or run by the shell, or the two clients giving different
-scripts."""
+were filtered out, a form split or run by the shell, a form that starts with @ read as a
+file name, a namespace admin's search that stops at the org listing, or the two clients
+giving different scripts."""
 
 from __future__ import annotations
 
@@ -36,31 +38,42 @@ def test_every_call_carries_its_paging_arguments() -> None:
     script = erasure.search_commands(["a"])
     grep_calls = script.count("loom call knowledge.grep")
     assert grep_calls == 2 == script.count("ignore_case:=true limit:=1000")
-    assert script.count('cursor="$cursor"') == 2  # namespace.list and knowledge.grep
+    assert script.count('cursor:="$cursor"') == 2  # namespace.list and knowledge.grep
+    assert script.count('pattern:="$form"') == 2 and 'contains:="$form"' in script
     assert "agent='*' user_id='*' session_id='*'" in script
     assert "offset=$((offset + $(printf '%s' \"$page\" | jq -r '.rows_read')))" in script
     assert "jq -r '.truncated')\" = true ] || break" in script
 
 
-# A fake `loom call` answering two namespace.list pages, then per namespace two grep
-# pages and two memory.list pages (the first truncated, with more rows read than listed),
-# as the guide's loop meets them.
+# A fake `loom call` answering two namespace.list pages (or, under NOT_ORG_ADMIN, refusing
+# it and answering namespace.list_mine), then per namespace two grep pages and two
+# memory.list pages (the first truncated, with more rows read than listed), as the
+# guide's loop meets them. Like the real one it reads `name=@file` as a file, which no
+# call may send; each call's arguments are logged one a line to calls.log.
 FAKE_LOOM = r"""#!/bin/sh
 shift  # call
 op=$1; shift
 ns=''
 for arg in "$@"; do
-  case "$arg" in namespace=*) ns=${arg#namespace=} ;; esac
+  printf '%s\n' "$arg" >> calls.log
+  case "$arg" in
+  namespace=*) ns=${arg#namespace=} ;;
+  *:=*) ;;
+  *=@*) echo "no such file: ${arg#*=@}" >&2; exit 2 ;;
+  esac
 done
 case "$op" in
 namespace.list)
+  [ -z "${NOT_ORG_ADMIN:-}" ] || { echo 'forbidden' >&2; exit 1; }
   case "$*" in
-  *cursor=n1*) echo '{"rows": [{"namespace": "ops"}], "next_cursor": null}' ;;
+  *'cursor:="n1"'*) echo '{"rows": [{"namespace": "ops"}], "next_cursor": null}' ;;
   *) echo '{"rows": [{"namespace": "eng"}], "next_cursor": "n1"}' ;;
   esac ;;
+namespace.list_mine)
+  echo '{"rows": [{"namespace": "eng", "status": "active"}, {"namespace": "hr", "status": "pending"}]}' ;;
 knowledge.grep)
   case "$*" in
-  *cursor=c1*) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://b\"}], \"next_cursor\": null}" ;;
+  *'cursor:="c1"'*) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://b\"}], \"next_cursor\": null}" ;;
   *) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://a\"}], \"next_cursor\": \"c1\"}" ;;
   esac ;;
 memory.list)
@@ -73,20 +86,51 @@ esac
 """
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="the script reads answers with jq")
-def test_the_script_writes_every_page_to_rows_json(tmp_path: Path) -> None:
+def _run(tmp_path: Path, forms: list[str], **env: str) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     loom = bin_dir / "loom"
     loom.write_text(FAKE_LOOM)
     loom.chmod(loom.stat().st_mode | stat.S_IEXEC)
     script = tmp_path / "search.sh"
-    script.write_text(erasure.search_commands(["Ana O'Brien"]))
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    subprocess.run(["sh", str(script)], cwd=tmp_path, env=env, check=True, timeout=60)
+    script.write_text(erasure.search_commands(forms))
+    path = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    return subprocess.run(
+        ["sh", str(script)],
+        cwd=tmp_path,
+        env={**os.environ, **path, **env},
+        check=True,
+        timeout=60,
+        capture_output=True,
+        text=True,
+    )
+
+
+NEEDS_JQ = pytest.mark.skipif(shutil.which("jq") is None, reason="the script reads answers with jq")
+
+
+@NEEDS_JQ
+def test_the_script_writes_every_page_to_rows_json(tmp_path: Path) -> None:
+    _run(tmp_path, ["@Ana O'Brien"])
     pages = erasure.read_added_file(tmp_path / "rows.json")
     assert pages == [
         {"namespace": "eng", "documents": ["drive://a", "drive://b"]},
         {"namespace": "ops", "documents": ["drive://a", "drive://b"]},
+        {"memories": ["m1", "m2"]},
+    ]
+    # The form reaches each call whole, as JSON: never a file name.
+    sent = (tmp_path / "calls.log").read_text().splitlines()
+    form = json.dumps("@Ana O'Brien")
+    assert sent.count(f"pattern:={form}") == 4 and sent.count(f"contains:={form}") == 4
+
+
+@NEEDS_JQ
+def test_a_caller_who_may_not_list_the_org_searches_its_own_namespaces(tmp_path: Path) -> None:
+    done = _run(tmp_path, ["ana@acme.com"], NOT_ORG_ADMIN="1")
+    assert "Searching the namespaces you hold a role in." in done.stderr
+    pages = erasure.read_added_file(tmp_path / "rows.json")
+    # The pending request's namespace is not one the caller reads.
+    assert pages == [
+        {"namespace": "eng", "documents": ["drive://a", "drive://b"]},
         {"memories": ["m1", "m2"]},
     ]

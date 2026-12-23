@@ -1,12 +1,15 @@
 """What a person erasure's added rows need after the saga: the release runner, which erases
 a held added document once no hold covers it (a repository's document purged below its
-head), and Preview again of a completed erasure (`carried`), which carries its added
-rows as pages with its leave-outs to the caller who administers its every namespace.
+head), the receipt, which shows a released row with what its release applied, and
+Preview again of a completed erasure (`carried`), which carries its added rows as pages
+with its leave-outs to the caller who administers its every namespace.
 
 A defect these fail on: a runner hold_waits does not find, a document still held erased,
-a kept repository head purged, a purge left reported done, or Preview again carrying an
-erasure of another org, a running or an old one, or one whose namespaces the caller does
-not administer in full, each answered otherwise than as a missing id."""
+a kept repository head purged, a purge left reported done, a released row shown held or
+its erasure left uncounted, a row of an unread namespace shown, a namespace the
+reader's view hides named, or Preview again
+carrying an erasure of another org, a running or an old one, or one whose namespaces the
+caller does not administer in full, each answered otherwise than as a missing id."""
 
 from __future__ import annotations
 
@@ -21,6 +24,8 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.erasure.app import hold_waits, speaker_added
 from server.erasure.app import speaker_saga as saga
+from server.erasure.domain import added_rows as ar
+from server.erasure.store import hold_waits as waits_store
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import speaker_items
 from server.knowledge.app import legal_holds
@@ -40,9 +45,9 @@ class _Release:
         self.purged_below: list[str] = []
         self.left_by_purge: list[str] = []
         values = {
-            HELD: {"label": "erased_whole", "synced": True},
-            WIKI: {"label": "erased_whole"},
-            README: {"label": "head_kept", "repo_file": True},
+            HELD: {"label": "erased_whole", "synced": True, "released": "erased"},
+            WIKI: {"label": "erased_whole", "released": "erased"},
+            README: {"label": "head_kept", "repo_file": True, "released": "head_kept"},
         }
 
         async def held_set(org: str, ns: str) -> HeldSet:
@@ -55,9 +60,7 @@ class _Release:
             assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
             return {k: json.dumps(values[k]) for k in keys if k in values}
 
-        async def erase(
-            org: str, ns: str, uris: Any, vals: Any, erasure_id: str, held: Any
-        ) -> None:
+        async def erase(org: str, ns: str, uris: Any, erasure_id: str, held: Any) -> None:
             self.erased += list(uris)
 
         async def version_heads(org: str, ns: str, uris: Any) -> Any:
@@ -109,6 +112,107 @@ async def test_a_purge_that_leaves_rows_keeps_them_waiting(monkeypatch: pytest.M
 
     monkeypatch.setattr(speaker_added, "_erase", unfinished)
     assert await _left(HELD, WIKI) == [HELD, WIKI]
+
+
+# ---------------------------------------------------------------- The receipt
+
+
+async def test_the_receipt_shows_a_released_row_with_what_its_release_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def held(released: str, **extra: Any) -> dict[str, Any]:
+        return {"kind": "document", "outcome": "held", "released": released, **extra}
+
+    recorded = [
+        (NS, HELD, held("erased", label="erased_whole", source="drive")),
+        (NS, README, held("head_kept", label="head_kept", repo_file=True)),
+        (NS, WIKI, held("erased", label="erased_whole")),
+        (
+            "hr",
+            "drive://hr/plan",
+            {"kind": "document", "label": "erased_whole", "outcome": "erased"},
+        ),
+    ]
+
+    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
+        assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
+        page = [(kind, ns, key, json.dumps(v)) for ns, key, v in recorded]
+        return page if after is None else []
+
+    async def stored_rows(org: str, ns: str, erasure_id: str, uris: Any) -> Any:
+        # WIKI's hold still holds it.
+        return {u: {"state": hold_waits.DONE} for u in uris if u in (HELD, README)}
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        return ns != "hr"
+
+    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    monkeypatch.setattr(waits_store, "stored_rows", stored_rows)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    fields = await speaker_added.status_fields(ORG, ERASURE, {"added_erased_document": 1})
+    assert [(r["key"], r["outcome"]) for r in fields.rows] == [
+        (HELD, "erased"),
+        (README, "head_kept"),
+        (WIKI, "held"),
+    ]
+    assert fields.rows[0]["source"] == "drive"
+    assert fields.rows[1]["follow_up"] == ar.FOLLOW_UP_LINE
+    # The one the step erased, unread or not, and the one a release erased.
+    assert fields.erased["document"] == 2 and fields.total == 4
+
+
+async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_shows_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace the reader's view hides stays unnamed, and a view that cannot be read
+    names none, noted in `degraded`, rather than failing the receipt."""
+    from server.auth.jwt import AuthInfo
+    from server.auth.org_view import OrgWideView
+    from server.erasure.api.erasure import ErasureStatusOutput
+    from server.erasure.app import handlers
+    from server.erasure.domain import scopes
+    from server.observability import degradations
+    from server.operations.base import Role
+
+    reader = AuthInfo(
+        subject="dana@acme.com",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    stored = scopes.hash_speaker_scope(
+        ORG,
+        scopes.parse_speaker_scope(json.dumps(sw.request(preview_id=sw.PREVIEW_ID))),
+        preview_sha256="",
+        narrowed={},
+        decisions_reach="org",
+        added_namespaces=["ops", "vault"],
+    )
+    row = {"org": ORG, "scope_value": stored}
+
+    async def status_fields(org: str, erasure_id: str, counts: Any) -> Any:
+        return speaker_added.AddedFields(rows=[], total=0, erased={})
+
+    async def view(auth: Any, org: str) -> OrgWideView:
+        return OrgWideView(frozenset({"vault"}), None)
+
+    monkeypatch.setattr(speaker_added, "status_fields", status_fields)
+    monkeypatch.setattr(handlers, "org_wide_view", view)
+    out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
+    await handlers._set_added_fields(out, reader, row, {})
+    assert out.added_namespaces == ["ops"]
+    await handlers._set_added_fields(out, None, row, {})
+    assert out.added_namespaces == ["ops", "vault"]
+
+    async def unread(auth: Any, org: str) -> OrgWideView:
+        raise RuntimeError("grant map unread")
+
+    monkeypatch.setattr(handlers, "org_wide_view", unread)
+    with degradations.scoped():
+        await handlers._set_added_fields(out, reader, row, {})
+        assert any("reached_namespaces_unread" in d for d in degradations.current())
+    assert out.added_namespaces == []
 
 
 # ---------------------------------------------------------------- Preview again

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import type { SpeakerAddedRow, SpeakerPreview } from "../../api/speakerErasure";
+import type { FormKind, SpeakerAddedRow, SpeakerPreview } from "../../api/speakerErasure";
 import { type AddedRowsPage, parseAddedFile, searchCommands } from "../../lib/addedRows";
 import { errorLine } from "../../lib/errorWords";
 import { toast } from "../../components/Toast";
@@ -12,6 +12,13 @@ import { Alert } from "../../components/ui";
 const ROWS_SHOWN = 50;
 
 export const COPIED = "Search commands copied";
+
+/** How a line of a repository's kept head writes the person, as the CLI words it. */
+export const FORM_WORDS: Record<FormKind, string> = {
+  identifier: "identifier",
+  display_name: "display name",
+  name: "name",
+};
 
 /** A row's NS/KEY: how a leave-out names it. */
 export function addedToken(r: { namespace: string; key: string }): string {
@@ -203,7 +210,9 @@ function AddedRowItem({
         {row.value_withheld && <p>A high-sensitivity memory: matched by its key, its value not shown.</p>}
         {row.lines.map((l) => (
           <p key={l.line} className="font-mono">
-            line {l.line}: {l.text}
+            {/* A repository's kept head names what to edit in the file. */}
+            line {l.line}
+            {row.label === "head_kept" ? ` (${FORM_WORDS[l.kind]})` : ""}: {l.text}
           </p>
         ))}
         {row.lines_gone > 0 && <p>{plural(row.lines_gone, "line", "lines")} no longer in its current text</p>}

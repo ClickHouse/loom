@@ -418,16 +418,6 @@ async def preview_person(
     return value if isinstance(value, dict) else None
 
 
-async def preview_added_page(
-    org: str, preview_id: str, after: After, limit: int, *, ch: _CHClient | None = None
-) -> list[Item]:
-    """One page of the rows a preview's requester added, every namespace, in (namespace,
-    key) order after `after`."""
-    return await _page_ch(
-        org, preview_id, PREVIEW_ADDED, None, after, limit, ch or _default_client()
-    )
-
-
 async def preview_keys(
     org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> set[str]:
@@ -443,23 +433,12 @@ async def preview_keys(
     return {str(r["key"]) for r in found}
 
 
-async def preview_count(
-    org: str, preview_id: str, kind: str, *, ch: _CHClient | None = None
-) -> int:
-    """How many rows of `kind` a preview record holds, every namespace."""
-    with sequential_reads():
-        found = await (ch or _default_client()).query_all(
-            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_ch_where(None)}",
-            {"org": org, "id": preview_id, "kind": kind},
-        )
-    return int(found[0]["n"]) if found else 0
-
-
 async def items_page(
     org: str, erasure_id: str, kind: str, after: After, limit: int, *, ch: _CHClient | None = None
 ) -> list[Item]:
-    """One page of a saga's items of `kind`, every namespace, read from ClickHouse alone,
-    which every write reaches: what a receipt lists, writing nothing back."""
+    """One page of a saga's or a preview record's items of `kind`, every namespace, in
+    (namespace, key) order after `after`, read from ClickHouse alone, which every write
+    reaches: what a receipt or a preview lists, writing nothing back."""
     return await _page_ch(org, erasure_id, kind, None, after, limit, ch or _default_client())
 
 
@@ -513,8 +492,6 @@ __all__ = [
     "key_of",
     "key_text",
     "page",
-    "preview_added_page",
-    "preview_count",
     "preview_keys",
     "preview_marker",
     "preview_page",

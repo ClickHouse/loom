@@ -443,8 +443,11 @@ async def prepare(
     hash must be the record's with this narrowing applied, and each selected document must
     still hold the person's turns the preview showed. Each namespace's record is read
     once, and its selected documents loaded, before the last three checks answer in that
-    order. `report`: the (namespace, report id) of the removal request the erasure
-    answers, kept in the stored scope."""
+    order. The record's added rows are checked with them (`speaker_added.plan`): a kept
+    one waits for the rollout of their step, and one in a namespace the preview did not
+    search needs this caller's own reach there, before the stale check. `report`: the
+    (namespace, report id) of the removal request the erasure answers, kept in the stored
+    scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -480,6 +483,7 @@ async def prepare(
     from server.erasure.app import speaker_added  # it imports this module
 
     added = await speaker_added.plan(org, scope)
+    await speaker_added.require_rollout(added.kept, scope.added_left_out)
     hashed = {**parts, ADDED_PART: added.part} if added.part else parts
     if len(parts) < len(scope.namespaces) or sm.preview_sha256(hashed) != input.preview_sha256:
         raise ValidationError(
@@ -487,6 +491,7 @@ async def prepare(
             "build the request from the preview answer, or preview again",
             reason="preview_mismatch",
         )
+    await speaker_added.check_reach(org, added.namespaces, decisions_reach)
     if stale or added.stale:
         raise PreconditionFailedError(
             "This person's words in a selected document or an added row changed since the "

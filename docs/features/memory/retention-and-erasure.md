@@ -1437,7 +1437,9 @@ holds no search answer, or a value that is neither a `knowledge.grep` nor a `mem
 answer, is refused with the same words in the CLI and the dashboard. Leave a row out with
 `--skip-document NS/ADDRESS` or `NS/MEMORY_ID`, or its checkbox on the tab. An org-wide
 admin's erasure also erases added rows in namespaces the preview did not search that the
-admin administers; the receipt names them. A row changed since the preview refuses the
+admin administers; the receipt names them, and a confirmation by a caller who may not
+erase one of those namespaces is refused. The list of added rows shows only those in
+namespaces the caller reads. A row changed since the preview refuses the
 erasure `preview_stale`, naming it, and a namespace it needs a keep-out entry in counts
 toward `erasure_keep_out_max_entries`.
 

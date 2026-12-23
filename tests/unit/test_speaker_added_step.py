@@ -1,14 +1,17 @@
 """`speaker.added`: each kept row the requester added from the identifier search is
 recorded with its outcome before its write, then erased by its label and kind: a memory
 tombstoned with every version redacted, an upload erased whole, a synced document erased
-with its source named, a held one left to its hold, the person's item in a namespace the
-preview did not search rewritten without their units, a repository's document purged
-below its head and kept, or `erased` once its head names the person no more. A left-out
-row or one labelled to stay is never touched; the census counts what an outcome left.
+with its source named, a held one, live or deleted, left to its hold with the outcome
+its release applies, the person's item in a namespace the preview did not search
+rewritten without their units, a repository's document purged below its head and kept,
+or `erased` once its head names the person no more. A left-out row or one labelled to
+stay is never touched; the census counts what an outcome left.
 
-A defect these fail on: a write before its record, a synced document erased as an
-upload, a held document erased, a whole item erased where only the person's units go,
-or a kept head purged."""
+A defect these fail on: a write before its record, an upload's removal naming no
+source, a held document erased or recorded as erased, a held item given a second wait
+row, a whole item erased where only the person's units go, a kept head purged, or a
+census that counts a clear head's rows as an erased document's or a held one's at
+all."""
 
 from __future__ import annotations
 
@@ -50,15 +53,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World().install(monkeypatch)
     w.writes: list[str] = []  # type: ignore[attr-defined]
     writes: list[str] = w.writes  # type: ignore[attr-defined]
+    w.on_hold: set[str] = {HELD}  # type: ignore[attr-defined]
+    w.deleted: set[str] = set()  # type: ignore[attr-defined]
 
     async def head_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadFacts]:
-        return {u: _head(u) for u in uris}
+        return {u: _head(u, deleted=u in w.deleted) for u in uris}  # type: ignore[attr-defined]
 
     async def held_set(org: str, ns: str) -> HeldSet:
         return HeldSet({}, {HELD: (7,)})
 
     async def held_documents(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
-        return {u: (7,) for u in uris if u == HELD}
+        return {u: (7,) for u in uris if u in w.on_hold}  # type: ignore[attr-defined]
 
     def unrecorded(uris: Sequence[str]) -> str:
         """A write's mark when a row it changes has no outcome recorded yet."""
@@ -83,8 +88,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         text = {REPO: f"maintainer: {EMAIL}", CLEAR: "maintainer: someone else"}
         return {u: SimpleNamespace(content=text[u]) for u in uris if u in text}
 
-    async def memory_versions(org: str, key: Any, **kw: Any) -> list[Any]:
-        return [derived_rows.MemoryVersion(MEMORY, 1, "v", False, False)]
+    async def memory_versions_by_keys(org: str, keys: Sequence[Any], **kw: Any) -> Any:
+        return {k: [derived_rows.MemoryVersion(MEMORY, 1, "v", False, False)] for k in keys}
 
     async def tombstone(org: str, key: Any, *, trace: str) -> bool:
         writes.append(f"{unrecorded([MEMORY])}tombstone:{key[4]}")
@@ -101,12 +106,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    monkeypatch.setattr(docs, "erase_synced", eraser("synced"))
-    monkeypatch.setattr(docs, "erase_derived", eraser("upload"))
+    monkeypatch.setattr(docs, "erase_synced", eraser("erase"))
     monkeypatch.setattr(docs, "version_heads", version_heads)
     monkeypatch.setattr(docs, "purge_older_versions", purge_older_versions)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
-    monkeypatch.setattr(derived_rows, "memory_versions", memory_versions)
+    monkeypatch.setattr(derived_rows, "memory_versions_by_keys", memory_versions_by_keys)
     monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
     monkeypatch.setattr(derived_erasure, "redact", redact)
     monkeypatch.setattr(speaker_saga, "_rewrite_page", rewrite_page)
@@ -163,6 +167,15 @@ def _outcomes(world: World) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _released(world: World) -> dict[str, str]:
+    """What the release of each held row applies, as the step recorded it."""
+    return {
+        key: json.loads(value)["released"]
+        for kind, _ns, key, value in world.items
+        if kind == speaker_added.ITEM and json.loads(value)["outcome"] == "held"
+    }
+
+
 async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_label(
     world: World,
 ) -> None:
@@ -178,9 +191,9 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
         CLEAR: ("head_clear", "erased"),
     }
     writes: list[str] = world.writes  # type: ignore[attr-defined]
+    # An upload's removal names its source as a synced one's does: none.
     assert writes == [
-        f"synced:{SYNCED}",
-        f"upload:{UPLOAD}",
+        f"erase:{SYNCED},{UPLOAD}",
         f"rewrite:{ITEM}",
         f"below:{CLEAR},{REPO},{ITEM}",
         "tombstone:fact",
@@ -190,3 +203,67 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
     assert erased == 4  # the memory, the upload, the synced document, the clear head
     assert run.counts["added_erased_document"] == 3
     assert (run.counts["added_units_removed"], run.counts["added_head_kept"]) == (1, 1)
+
+
+async def test_a_held_item_waits_through_the_rewrite_and_a_deleted_held_document_waits(
+    world: World,
+) -> None:
+    world.on_hold = {HELD, ITEM, UPLOAD}  # type: ignore[attr-defined]
+    world.deleted = {UPLOAD}  # type: ignore[attr-defined]
+    await speaker_added.step(_run())
+    outcomes = _outcomes(world)
+    assert outcomes[ITEM] == ("matched_item", "held")
+    assert outcomes[UPLOAD] == ("erased_whole", "held")
+    assert _released(world) == {HELD: "erased", ITEM: "units_removed", UPLOAD: "erased"}
+    writes: list[str] = world.writes  # type: ignore[attr-defined]
+    # The rewrite leaves a held item to its hold through its own wait row; the item's
+    # versions stay until the release.
+    assert f"rewrite:{ITEM}" in writes
+    assert f"erase:{SYNCED}" in writes
+    assert f"below:{CLEAR},{REPO}" in writes
+    assert [w["docs"] for w in world.waits] == [{HELD: (7,), UPLOAD: (7,)}]
+
+
+async def test_the_census_counts_what_each_outcome_left(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run()
+    await speaker_added.step(run)
+    asked: dict[str, Any] = {}
+
+    async def deleted_residue(org: str, ns: str, by_uri: Any) -> dict[str, int]:
+        asked["deleted"] = sorted(by_uri)
+        return {"versions:loom.documents": 1}
+
+    async def version_residue(org: str, ns: str, heads: Any) -> dict[str, int]:
+        asked["below"] = sorted(heads)
+        return {"loom.document_versions": 2}
+
+    async def memory_left_by_keys(org: str, keys: Sequence[Any]) -> dict[Any, int]:
+        asked["memories"] = list(keys)
+        return {k: 3 for k in keys}
+
+    async def units_left(run: Any, ns: str, uris: Sequence[str]) -> int:
+        asked["units"] = list(uris)
+        return 0
+
+    async def tombstoned(org: str, keys: Sequence[Any], **kw: Any) -> Any:
+        return {k: [derived_rows.MemoryVersion(MEMORY, 2, "", True, True)] for k in keys}
+
+    monkeypatch.setattr(docs, "deleted_residue", deleted_residue)
+    monkeypatch.setattr(docs, "version_residue", version_residue)
+    monkeypatch.setattr(derived_rows, "memory_left_by_keys", memory_left_by_keys)
+    monkeypatch.setattr(derived_rows, "memory_versions_by_keys", tombstoned)
+    monkeypatch.setattr(speaker_added, "_units_left", units_left)
+    left = await speaker_added.residue(run)
+    assert left == {
+        "added:loom.memory": 3,
+        "added:loom.documents": 1,
+        "added:loom.document_versions": 2,
+    }
+    # The erased documents' rows; below every kept head, the clear one's too, and the
+    # rewritten item's; never the held document.
+    assert asked["deleted"] == [SYNCED, UPLOAD]
+    assert asked["below"] == [CLEAR, REPO, ITEM]
+    assert asked["units"] == [ITEM]
+    assert asked["memories"] == [("ops", "agent", "-", "-", "fact")]

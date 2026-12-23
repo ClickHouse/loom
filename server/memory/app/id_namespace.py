@@ -71,6 +71,15 @@ async def namespaces_for_ids(
     return out
 
 
+async def heads_by_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> dict[str, MemoryRow]:
+    """Each live id's head in `namespace`, keyed by the id as given: read current from the
+    memory authority, less a head the request's label scope leaves out
+    (`memory_repo.heads_by_ids`). An id no head carries now is absent."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.heads_by_ids(org, namespace, memory_ids, strong=True)
+
+
 def refuse_wildcard_row(namespace: str) -> None:
     """A row stored under `*` is read and erased, never revised: a write by id names no
     namespace the transports could refuse (`gates.wildcard_refusal`), so each writer by id

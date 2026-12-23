@@ -684,16 +684,18 @@ async def _continue(
 ) -> ErasureSpeakerPreviewOutput:
     """A call with `preview_id`: its pages added to that preview's record, with the
     record's stamp, and the record's added rows listed from `added_cursor`, without
-    previewing again. The caller must still be allowed to preview the namespaces, and
-    send the identifiers the preview was asked for (else 422 `preview_mismatch`)."""
+    previewing again. The caller must still be allowed to preview every namespace the
+    preview searched, and send the identifiers it was asked for (else 422
+    `preview_mismatch`); the listing shows only the rows this caller reads."""
     org, preview_id = input.org, str(input.preview_id)
-    await _authorized_namespaces(input, caller)
+    reach = await _authorized_namespaces(input, caller)
     record = await speaker_added.person_record(org, preview_id)
     if record is None:
         raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
-    if record.digest != _digest(input):
+    if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
         raise ValidationError(
-            "send the identifiers this preview was asked for", reason="preview_mismatch"
+            "send the identifiers and namespaces this preview was asked for",
+            reason="preview_mismatch",
         )
     unrecorded = []
     if input.added_rows:
@@ -732,16 +734,14 @@ def _may_erase(
     org: str, caller: AuthInfo | None, searched: Iterable[str]
 ) -> Callable[[str], Awaitable[bool]]:
     """Whether a confirmation may erase an added row of a namespace: one the preview
-    searched, or for an org-wide caller one it administers, a restricted one only with
-    its grant. Asked once a namespace."""
+    searched, or one `speaker_added.may_erase_outside` admits for this caller. Asked once
+    a namespace."""
     known: dict[str, bool] = dict.fromkeys(searched, True)
     org_wide = caller is None or authz.org_wide_admin(caller, org)
 
     async def may(ns: str) -> bool:
         if ns not in known:
-            known[ns] = org_wide and await authz.row_in_scope(
-                org, ns, Role.ADMIN, hides_answer=False
-            )
+            known[ns] = await speaker_added.may_erase_outside(org, ns, org_wide=org_wide)
         return known[ns]
 
     return may
@@ -759,7 +759,7 @@ async def _added_fields(
     only for a row this preview recorded again."""
     org = input.org
     page = await speaker_added.listing(org, preview_id, record, input.added_cursor)
-    part = await speaker_added.added_part(org, preview_id)
+    part, total = await speaker_added.added_part(org, preview_id)
     parts = {**record.parts, added_rows.ADDED_PART: part} if part else dict(record.parts)
     arguments = {
         "namespaces": input.namespaces,
@@ -769,7 +769,7 @@ async def _added_fields(
     return {
         "preview_sha256": sm.preview_sha256(parts),
         "added_rows": page.rows,
-        "added_rows_total": page.total,
+        "added_rows_total": total,
         "added_next": speaker_added.next_call(arguments, page.next_cursor),
         "added_unrecorded": list(unrecorded),
         "added_left_out": await _recorded_tokens(org, preview_id, left_out),

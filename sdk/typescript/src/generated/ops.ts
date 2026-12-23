@@ -6066,7 +6066,7 @@ export interface ErasureSpeakerPreviewInput {
   added_rows?: AddedRowsPage[];
   /** added_next's cursor: the next page of the added rows listed. Default null. */
   added_cursor?: string | null;
-  /** A completed person erasure's id, requested less than 89 days ago: preview its namespaces again, carrying its added rows, their leave-outs and the documents it l */
+  /** A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows an */
   from_erasure?: string | null;
 }
 
@@ -6225,6 +6225,7 @@ export interface SpeakerAddedRow {
 export interface SpeakerAddedLine {
   line: number;
   text: string;
+  kind: "identifier" | "display_name" | "name";
 }
 
 export interface NextCall {

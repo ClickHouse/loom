@@ -212,6 +212,10 @@ export type AddedLabel =
   | "head_clear"
   | "erased_whole";
 
+/** How a line writes the person: an identifier (an email, a login or a raw mention), a
+ *  mention of a display name, or a name. */
+export type FormKind = "identifier" | "display_name" | "name";
+
 /** A row the requester added from the identifier search, as the preview record keeps it. */
 export interface SpeakerAddedRow {
   namespace: string;
@@ -226,8 +230,9 @@ export interface SpeakerAddedRow {
   repo_file: boolean;
   /** In a namespace the preview did not search: the answer's `not_searched_line` applies. */
   not_searched: boolean;
-  /** The lines that name the person, read from its current text now; `line` counts from 1. */
-  lines: { line: number; text: string }[];
+  /** The lines that name the person, read from its current text now; `line` counts from 1,
+   *  `kind` is how the line writes the person. */
+  lines: { line: number; text: string; kind: FormKind }[];
   lines_gone: number;
   /** A high-sensitivity memory, listed without its value. */
   value_withheld: boolean;

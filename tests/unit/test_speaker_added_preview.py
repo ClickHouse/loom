@@ -3,14 +3,18 @@ reads each added key's current text again and records it with a label, never tru
 the line the search's file showed; a key the caller cannot read and one that does not
 exist answer the same `missing`; a row whose text names the person on no line answers
 `no_match`; the record's added rows are listed a page at a time with the lines that
-match now, and the preview's hash covers them.
+match now, each one in a namespace the current caller reads, and the preview's hash
+covers them.
 
 A defect these fail on: a forged or stale line listed, an unreadable key told apart from
-a missing one, a continuation with other identifiers accepted, an added row the hash
-does not cover, or a page that cannot be followed."""
+a missing one, a memory id of a mirror or code store left unanswered, a continuation
+with other identifiers or namespaces accepted, a row listed to a caller who no longer
+reads its namespace, an added row the hash does not cover, or a page that cannot be
+followed."""
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -29,7 +33,6 @@ from server.erasure.app import speaker_added, speaker_preview
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
-from server.erasure.store import added_rows as added_store
 from server.erasure.store import speaker_items
 from server.knowledge.app import legal_holds
 from server.knowledge.app import speaker_documents as docs
@@ -40,6 +43,10 @@ from tests.unit.speaker_world import EMAIL, NS, ORG, PREVIEW_ID, World
 
 FORMS = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 MEMORY = "11111111-1111-4111-8111-111111111111"
+MIRRORED = "33333333-3333-4333-8333-333333333333"
+# The namespace that holds each memory id: MIRRORED's is a mirror's.
+HOLDERS = {MEMORY: NS, MIRRORED: "acl-0123456789abcdef01234567"}
+UNREAD = {"hr"}
 TEXTS = {
     (NS, "drive://eng/sheet"): f"budget\nowner: {EMAIL}\nreply: thanks",
     (NS, "drive://eng/plain"): "nothing about anyone",
@@ -56,7 +63,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             w.item_store[(preview_id, kind, ns, key)] = value
 
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
-        return ns != "hr"
+        return ns not in UNREAD
 
     async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         return {
@@ -72,13 +79,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return {}
 
     async def namespaces_for_ids(org: str, ids: Sequence[str], *a: Any) -> dict[str, str]:
-        return {i: NS for i in ids if i == MEMORY}
+        return {i: HOLDERS[i] for i in ids if i in HOLDERS}
 
-    async def memory_heads(org: str, pairs: Sequence[tuple[str, str]]) -> dict[Any, Any]:
+    async def heads_by_ids(org: str, ns: str, ids: Sequence[str]) -> dict[str, Any]:
         # A high-sensitivity row: matched by its key alone, listed without its value.
-        key = f"contact {EMAIL}"
-        head = added_store.AddedMemory(NS, "agent", "-", "-", key, MEMORY, 2, "v", True, False)
-        return {p: head for p in pairs if p == (NS, MEMORY)}
+        head = SimpleNamespace(
+            namespace=NS,
+            agent="agent",
+            user_id="-",
+            session_id="-",
+            memory_key=f"contact {EMAIL}",
+            version=2,
+            value_text="v",
+            value="v",
+            sensitivity="high",
+            redacted_at=None,
+            status="active",
+        )
+        return {i: head for i in ids if (ns, i) == (NS, MEMORY)}
 
     async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         return {}
@@ -90,7 +108,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(id_namespace, "namespaces_for_ids", namespaces_for_ids)
-    monkeypatch.setattr(added_store, "memory_heads", memory_heads)
+    monkeypatch.setattr(id_namespace, "heads_by_ids", heads_by_ids)
     record = speaker_added.PersonRecord(
         at=naive_utc_now(),
         digest=speaker_added.identifiers_digest(ORG, [EMAIL], [], [], []),
@@ -139,9 +157,36 @@ async def test_each_key_is_read_again_and_labelled_or_answered(world: World) -> 
         ("hr", "drive://hr/none"): "missing",
         ("", "22222222-2222-4222-8222-222222222222"): "missing",
     }
-    part = await speaker_added.added_part(ORG, PREVIEW_ID)
+    part, total = await speaker_added.added_part(ORG, PREVIEW_ID)
     assert out.preview_sha256 == sm.preview_sha256({NS: "p", ar.ADDED_PART: part or ""})
-    assert out.added_rows_total == 2 and out.added_next is None
+    assert total == out.added_rows_total == 2 and out.added_next is None
+
+
+async def test_a_memory_id_a_mirror_holds_is_answered_missing(world: World) -> None:
+    page = AddedRowsPage(memories=[MIRRORED])
+    out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    assert out.added_rows == []
+    assert [(u.namespace, u.key, u.reason) for u in out.added_unrecorded] == [
+        ("", MIRRORED, "missing")
+    ]
+
+
+async def test_a_row_whose_namespace_the_caller_no_longer_reads_is_not_listed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await speaker_preview.speaker_preview(_input(added_rows=PAGES), caller=None)
+    read: list[str] = []
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        read.append(ns)
+        return {}
+
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(sys.modules[__name__], "UNREAD", {"hr", NS})
+    out = await speaker_preview.speaker_preview(_input(), caller=None)
+    assert out.added_rows == [] and read == []
+    # The record still holds both rows: the hash covers what was recorded.
+    assert out.added_rows_total == 2
 
 
 async def test_a_listed_line_is_the_current_text_never_the_files(world: World) -> None:
@@ -173,6 +218,14 @@ async def test_a_continuation_with_other_identifiers_is_a_mismatch(world: World)
     other = SpeakerIdentifiersInput(emails=["ben@example.com"])
     with pytest.raises(ValidationError) as e:
         await speaker_preview.speaker_preview(_input(identifiers=other), caller=None)
+    assert e.value.extra["reason"] == "preview_mismatch"
+
+
+async def test_a_continuation_that_does_not_reach_every_searched_namespace_is_a_mismatch(
+    world: World,
+) -> None:
+    with pytest.raises(ValidationError) as e:
+        await speaker_preview.speaker_preview(_input(namespaces=["sales"]), caller=None)
     assert e.value.extra["reason"] == "preview_mismatch"
 
 

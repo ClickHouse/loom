@@ -52,15 +52,20 @@ from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
-from loom.erasure import CHAT_KIND, read_added_file, search_commands
-from loom.errors import LoomError
+from loom.erasure import (
+    CHAT_KIND,
+    MAX_ADDED_PAGES,
+    added_pages,
+    read_added_file,
+    search_commands,
+)
+from loom.errors import LoomError, NotAppliedError
 
 OP: Final = "erasure.speaker_preview"
 SAVE_VERSION: Final = 1
 MAX_NAMESPACES: Final = 500  # the namespaces one preview names
 DEFAULT_LIMIT: Final = 50
 MAX_LIMIT: Final = 5000
-MAX_ADDED_PAGES: Final = 20  # the added_rows pages one preview call carries
 _BASIS: Final[Mapping[str, str]] = {
     "email": "email",
     "uid": "account",
@@ -320,17 +325,7 @@ def _carried_pages(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
     for r in answer.get("added_rows") or []:
         kind = documents if r.get("kind") == "document" else memories
         kind.setdefault(str(r.get("namespace")), []).append(str(r.get("key")))
-    k = 500
-    pages = [
-        {"namespace": ns, "documents": keys[i : i + k]}
-        for ns, keys in documents.items()
-        for i in range(0, len(keys), k)
-    ]
-    return pages + [
-        {"namespace": ns, "memories": keys[i : i + k]}
-        for ns, keys in memories.items()
-        for i in range(0, len(keys), k)
-    ]
+    return added_pages(documents, memories)
 
 
 def _added_keys(pages: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
@@ -587,6 +582,21 @@ def _token(row: Mapping[str, Any]) -> str:
     return f"{ns}/{key}" if ns else key
 
 
+# How a line of a repository's kept head writes the person, as the dashboard words it.
+_FORM_WORDS: Final[Mapping[str, str]] = {
+    "identifier": "identifier",
+    "display_name": "display name",
+    "name": "name",
+}
+
+
+def _added_line(x: Mapping[str, Any], *, kind: bool) -> str:
+    """An added row's matched line; with `kind` (a repository's kept head, whose file is
+    edited by hand) how it writes the person."""
+    how = f" ({_FORM_WORDS.get(str(x.get('kind')), _line(x.get('kind')))})" if kind else ""
+    return f"line {int(x.get('line') or 0)}{how}: {_escaped(x.get('text'))}"
+
+
 def _added_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
     """The rows added from the identifier search, each with what the erasure does with it
     and the lines that name the person now, then the keys it did not add and why."""
@@ -604,10 +614,8 @@ def _added_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
         if r.get("held"):
             fields.append("on legal hold: erased when the hold is released")
         listed.append(f"  {_SEP.join([*fields, token])}")
-        listed += [
-            f"    line {int(x.get('line') or 0)}: {_escaped(x.get('text'))}"
-            for x in r.get("lines") or []
-        ]
+        kept = r.get("label") == "head_kept"
+        listed += [f"    {_added_line(x, kind=kept)}" for x in r.get("lines") or []]
         if gone := int(r.get("lines_gone") or 0):
             listed.append(f"    {_plural(gone, 'line', 'lines')} no longer in its current text")
         if r.get("not_searched") and answer.get("not_searched_line"):
@@ -904,16 +912,28 @@ async def _call(
             "left_out_slack_user_ids": ids.get("left_out_slack_user_ids") or [],
         }
         pages = list(body.get("added_rows") or [])
-        answer = await client.speaker_preview(
-            **identifiers,
-            selection=body.get("selection") or None,
-            earlier=body.get("earlier") or None,
-            earlier_revisions=body.get("earlier_revisions") or None,
-            added_rows=pages[:MAX_ADDED_PAGES],
+        answer = _applied(
+            await client.speaker_preview(
+                **identifiers,
+                selection=body.get("selection") or None,
+                earlier=body.get("earlier") or None,
+                earlier_revisions=body.get("earlier_revisions") or None,
+                added_rows=pages[:MAX_ADDED_PAGES],
+            ),
+            ["added_rows"] if pages else [],
         )
         if pages or answer.get("added_next"):
             answer = await _added_answer(client, identifiers, answer, pages[MAX_ADDED_PAGES:])
         return answer, server_shown(agent.transport.base_url), agent.org
+
+
+def _applied(answer: dict[str, Any], sent: Sequence[str]) -> dict[str, Any]:
+    """`answer`, or NotAppliedError when it names a field of `sent` in `ignored_args`: a
+    server a release behind previews afresh, taking no added row and adding to no
+    record."""
+    if missed := cli_output.unapplied(answer, sent):
+        raise NotAppliedError("", fields=tuple(missed))
+    return answer
 
 
 async def _added_answer(
@@ -923,20 +943,25 @@ async def _added_answer(
     rest: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """The answer with the rest of the added pages sent to its record, MAX_ADDED_PAGES a
-    call, then every page of its added rows listed: the last call's hash covers them all."""
+    call, then every page of its added rows listed: the last call's hash covers them all.
+    NotAppliedError when a call to the record comes back as a fresh preview."""
     preview_id = str(answer.get("preview_id") or "")
     unrecorded = list(answer.get("added_unrecorded") or [])
     last = answer
     for i in range(0, len(rest), MAX_ADDED_PAGES):
-        last = await client.speaker_preview(
-            **identifiers, preview_id=preview_id, added_rows=rest[i : i + MAX_ADDED_PAGES]
+        last = _applied(
+            await client.speaker_preview(
+                **identifiers, preview_id=preview_id, added_rows=rest[i : i + MAX_ADDED_PAGES]
+            ),
+            ["preview_id", "added_rows"],
         )
         unrecorded += last.get("added_unrecorded") or []
     rows = list(last.get("added_rows") or [])
     while nxt := last.get("added_next"):
         cursor = str((nxt.get("arguments") or {}).get("added_cursor") or "")
-        last = await client.speaker_preview(
-            **identifiers, preview_id=preview_id, added_cursor=cursor
+        last = _applied(
+            await client.speaker_preview(**identifiers, preview_id=preview_id, added_cursor=cursor),
+            ["preview_id", "added_cursor"],
         )
         rows += last.get("added_rows") or []
     return {
@@ -970,6 +995,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 2
     try:
         answer, server, org = asyncio.run(_call(args, base_url, body))
+    except NotAppliedError as e:
+        cli_output.report("erasure", e)
+        return 1
     except LoomError as e:
         message = str(e.detail.get("message") or e)
         print(f"loom erasure: {e.code}: {_line(message)}", file=sys.stderr)

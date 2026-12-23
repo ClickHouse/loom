@@ -23271,6 +23271,7 @@ type SourceWithoutReader struct {
 type SpeakerAddedLine struct {
 	Line int64  `json:"line"`
 	Text string `json:"text"`
+	Kind string `json:"kind"`
 }
 
 // SpeakerAddedRow is a model used by Loom operations.

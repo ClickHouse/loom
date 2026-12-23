@@ -38735,11 +38735,23 @@ pub enum SpeakerAddedRowLabel {
     ErasedWhole,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerAddedLineKind {
+    #[serde(rename = "identifier")]
+    Identifier,
+    #[serde(rename = "display_name")]
+    DisplayName,
+    #[serde(rename = "name")]
+    Name,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerAddedLine {
     pub line: Integer,
     pub text: String,
+    pub kind: SpeakerAddedLineKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

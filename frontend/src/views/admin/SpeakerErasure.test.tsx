@@ -1271,7 +1271,7 @@ describe("rows found by search", () => {
       held: false,
       repo_file: false,
       not_searched: true,
-      lines: [{ line: 3, text: "Ask ana@acme.com about it" }],
+      lines: [{ line: 3, text: "Ask ana@acme.com about it", kind: "identifier" }],
       lines_gone: 0,
       value_withheld: false,
       ...over,
@@ -1411,6 +1411,47 @@ describe("rows found by search", () => {
     await screen.findByRole("button", { name: "Add rows found by search" });
     await upload(FILE);
     expect(await screen.findByRole("alert")).toHaveTextContent(NOT_ADDED_YET);
+  });
+
+  // Fails when an older server, which previews afresh without the rows Preview again
+  // sends, is taken as one that carried them.
+  it("refuses an older server's preview that ignored the added rows", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(continuedWith([added()]))
+      .mockResolvedValueOnce({ ...searchable(), ignored_args: ["added_rows"] });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    await screen.findByText("1 row added from the search");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_ADDED_YET);
+  });
+
+  // Fails when a repository's kept head lists a line without how it writes the person,
+  // or another row's line says it.
+  it("says how a kept head's line writes the person", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(
+        continuedWith([
+          added({
+            key: "repo-doc:r1:README.md",
+            label: "head_kept",
+            repo_file: true,
+            lines: [{ line: 7, text: "Maintainer: Ana Ruiz", kind: "display_name" }],
+          }),
+          added(),
+        ]),
+      );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    expect(await screen.findByText("line 7 (display name): Maintainer: Ana Ruiz")).toBeInTheDocument();
+    expect(screen.getByText("line 3: Ask ana@acme.com about it")).toBeInTheDocument();
   });
 
   // Fails when Show more lists the first page again or drops the rows already listed.

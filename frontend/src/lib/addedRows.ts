@@ -83,7 +83,7 @@ export function parseAddedFile(text: string): AddedRowsPage[] {
         const key = JSON.stringify([ns, uri]);
         if (ns && uri && !seen.has(key)) {
           seen.add(key);
-          documents.set(ns, [...(documents.get(ns) ?? []), uri]);
+          keysOf(documents, ns).push(uri);
         }
       }
     } else if (isRecord(value) && Array.isArray(value["entries"])) {
@@ -100,14 +100,33 @@ export function parseAddedFile(text: string): AddedRowsPage[] {
     }
   }
   if (n === 0) throw new Error(NO_ANSWERS);
+  return addedPages(documents, new Map([["", memories]]));
+}
+
+/** The list `keys` holds under `ns`, made empty the first time. */
+function keysOf(keys: Map<string, string[]>, ns: string): string[] {
+  let list = keys.get(ns);
+  if (list === undefined) {
+    list = [];
+    keys.set(ns, list);
+  }
+  return list;
+}
+
+/** Keys as `added_rows` pages, ADDED_PAGE_KEYS of a kind a page, in the order given: the
+ *  documents of each namespace, then the memory ids of each, those under "" in pages with
+ *  no namespace, which the server resolves. The SDK's `added_pages`. */
+function addedPages(documents: Map<string, string[]>, memories: Map<string, string[]>): AddedRowsPage[] {
   const pages: AddedRowsPage[] = [];
   for (const [ns, uris] of documents) {
     for (let i = 0; i < uris.length; i += ADDED_PAGE_KEYS) {
       pages.push({ namespace: ns, documents: uris.slice(i, i + ADDED_PAGE_KEYS) });
     }
   }
-  for (let i = 0; i < memories.length; i += ADDED_PAGE_KEYS) {
-    pages.push({ memories: memories.slice(i, i + ADDED_PAGE_KEYS) });
+  for (const [ns, ids] of memories) {
+    for (let i = 0; i < ids.length; i += ADDED_PAGE_KEYS) {
+      pages.push({ ...(ns ? { namespace: ns } : {}), memories: ids.slice(i, i + ADDED_PAGE_KEYS) });
+    }
   }
   return pages;
 }
@@ -120,40 +139,47 @@ function quoted(text: string): string {
 const SEARCH_SCRIPT = `#!/bin/sh
 # The identifier search: every answer is appended to rows.json, the file
 # \`loom erasure speaker preview --add-rows rows.json\` and the dashboard read.
+# A form and a cursor go to \`loom call\` as JSON (name:=...): a text sent as
+# name=TEXT that starts with @ would be read as a file name.
 set -eu
 out=rows.json
 namespaces=''
-cursor=''
+cursor=null
 while :; do
-  if [ -n "$cursor" ]; then
-    page=$(loom call namespace.list limit:=2000 cursor="$cursor")
-  else
-    page=$(loom call namespace.list limit:=2000)
+  if [ "$cursor" != null ]; then
+    page=$(loom call namespace.list limit:=2000 cursor:="$cursor")
+  elif ! page=$(loom call namespace.list limit:=2000); then
+    # Listing the org takes an org admin: search the namespaces you hold a role in.
+    echo 'Searching the namespaces you hold a role in.' >&2
+    page=$(loom call namespace.list_mine)
+    namespaces=$(printf '%s' "$page" | jq -r '.rows[] | select(.status == "active") | .namespace')
+    break
   fi
   namespaces="$namespaces $(printf '%s' "$page" | jq -r '.rows[].namespace')"
-  cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
-  [ -n "$cursor" ] || break
+  cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
+  [ "$cursor" != null ] || break
 done
 
 search() {
+  form=$(printf '%s' "$1" | jq -Rs .)
   for ns in $namespaces; do
-    cursor=''
+    cursor=null
     while :; do
-      if [ -n "$cursor" ]; then
-        page=$(loom call knowledge.grep pattern="$1" namespace="$ns" \\
-          ignore_case:=true limit:=1000 cursor="$cursor")
+      if [ "$cursor" != null ]; then
+        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \\
+          ignore_case:=true limit:=1000 cursor:="$cursor")
       else
-        page=$(loom call knowledge.grep pattern="$1" namespace="$ns" \\
+        page=$(loom call knowledge.grep pattern:="$form" namespace="$ns" \\
           ignore_case:=true limit:=1000)
       fi
       printf '%s\\n' "$page" >> "$out"
-      cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
-      [ -n "$cursor" ] || break
+      cursor=$(printf '%s' "$page" | jq -c '.next_cursor')
+      [ "$cursor" != null ] || break
     done
     offset=0
     while :; do
       page=$(loom call memory.list namespace="$ns" agent='*' user_id='*' session_id='*' \\
-        contains="$1" offset:="$offset")
+        contains:="$form" offset:="$offset")
       printf '%s\\n' "$page" >> "$out"
       [ "$(printf '%s' "$page" | jq -r '.truncated')" = true ] || break
       offset=$((offset + $(printf '%s' "$page" | jq -r '.rows_read')))
@@ -164,10 +190,11 @@ search() {
 `;
 
 /** The identifier search as a POSIX shell script for a preview's `search_forms`: per form
- *  and per namespace the caller lists, every page of `knowledge.grep` (any case, 1,000
- *  lines a call, following `next_cursor`) and of `memory.list` over every agent, user and
- *  session (`offset` advanced by `rows_read` until `truncated` is false), each answer
- *  appended to rows.json. */
+ *  and per namespace the caller lists (`namespace.list`, or for a caller that may not list
+ *  the org the namespaces it holds a role in), every page of `knowledge.grep` (any case,
+ *  1,000 lines a call, following `next_cursor`) and of `memory.list` over every agent, user
+ *  and session (`offset` advanced by `rows_read` until `truncated` is false), each answer
+ *  appended to rows.json. A form and a cursor are sent as JSON. */
 export function searchCommands(forms: string[]): string {
   return SEARCH_SCRIPT + forms.map((f) => `search ${quoted(f)}\n`).join("");
 }
@@ -176,20 +203,6 @@ export function searchCommands(forms: string[]): string {
 export function pagesOf(rows: { namespace: string; key: string; kind: string }[]): AddedRowsPage[] {
   const documents = new Map<string, string[]>();
   const memories = new Map<string, string[]>();
-  for (const r of rows) {
-    const into = r.kind === "document" ? documents : memories;
-    into.set(r.namespace, [...(into.get(r.namespace) ?? []), r.key]);
-  }
-  const pages: AddedRowsPage[] = [];
-  for (const [ns, keys] of documents) {
-    for (let i = 0; i < keys.length; i += ADDED_PAGE_KEYS) {
-      pages.push({ namespace: ns, documents: keys.slice(i, i + ADDED_PAGE_KEYS) });
-    }
-  }
-  for (const [ns, keys] of memories) {
-    for (let i = 0; i < keys.length; i += ADDED_PAGE_KEYS) {
-      pages.push({ namespace: ns, memories: keys.slice(i, i + ADDED_PAGE_KEYS) });
-    }
-  }
-  return pages;
+  for (const r of rows) keysOf(r.kind === "document" ? documents : memories, r.namespace).push(r.key);
+  return addedPages(documents, memories);
 }

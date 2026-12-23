@@ -3,12 +3,14 @@ search, before anything is written: the preview's hash covers the record's added
 a row the erasure changes refuses `preview_stale` only when a line the preview showed is
 no longer in its current text (a reply or an edit elsewhere, a row deleted since, or a
 repository's document refuses nothing), a namespace the preview did not search that
-needs an entry counts toward `erasure_keep_out_max_entries`, and the confirmation waits
-for every replica to run `speaker.added`.
+needs an entry counts toward `erasure_keep_out_max_entries`, a kept row there is
+erased only for a confirming caller who may erase it, and the confirmation waits for
+every replica to run `speaker.added`.
 
 A defect these fail on: an added row erased without the hash covering it, a stale line
 accepted, a reply refused, a leave-out of no recorded row accepted, a full namespace
-taking one more entry, or a build before the step resuming the saga."""
+taking one more entry, an org admin's preview confirmed by a caller who does not reach
+its rows, or a build before the step resuming the saga."""
 
 from __future__ import annotations
 
@@ -20,18 +22,23 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.core.datetimes import naive_utc_now
-from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.erasure.api.erasure import ErasureRequestInput
-from server.erasure.app import handlers, speaker_added, speaker_entries, speaker_saga
+from server.erasure.app import speaker_added, speaker_entries, speaker_saga
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import PERSON_ADDED_MIGRATION, parse_speaker_scope
-from server.erasure.store import added_rows as added_store
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
+from server.memory.app import id_namespace
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, EMAIL, NS, ORG, PREVIEW_ID, SHIP, World
 
@@ -46,6 +53,8 @@ LINE = f"owner: {EMAIL}"
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World().install(monkeypatch)
     w.texts: dict[tuple[str, str], str] = {}  # type: ignore[attr-defined]
+    w.fleet: list[int] = []  # type: ignore[attr-defined]  # each migration the gate asked
+    w.admin_of: set[str] | None = None  # type: ignore[attr-defined]  # None: every one
 
     async def active_count(org: str, ns: str) -> int:
         return w.active_counts.get(ns, 0)
@@ -58,12 +67,23 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if (ns, u) in texts
         }
 
-    async def memory_heads(org: str, pairs: Sequence[tuple[str, str]]) -> dict[Any, Any]:
+    async def heads_by_ids(org: str, ns: str, ids: Sequence[str]) -> dict[str, Any]:
         return {}
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        w.fleet.append(migration)  # type: ignore[attr-defined]
+        return True
+
+    async def row_in_scope(org: str, ns: str, role: Any = None, **kw: Any) -> bool:
+        admin_of = w.admin_of  # type: ignore[attr-defined]
+        return admin_of is None or ns in admin_of
 
     monkeypatch.setattr(speaker_entries, "active_count", active_count)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
-    monkeypatch.setattr(added_store, "memory_heads", memory_heads)
+    monkeypatch.setattr(id_namespace, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(speaker_added.ch, "get_client", lambda: None)
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     _person(w)
     return w
 
@@ -190,6 +210,11 @@ def _body(sha: str) -> ErasureRequestInput:
     )
 
 
+async def _sha(world: World) -> str:
+    part, _total = await speaker_added.added_part(ORG, PREVIEW_ID)
+    return sm.preview_sha256({NS: _ns_part(world), ar.ADDED_PART: part or ""})
+
+
 @pytest.fixture
 def previewed(world: World) -> World:
     d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
@@ -207,27 +232,23 @@ async def test_the_hash_covers_the_added_rows_and_the_scope_names_their_namespac
     with pytest.raises(ValidationError) as e:
         await speaker_saga.prepare(_body(without), decisions_reach="org")
     assert e.value.extra["reason"] == "preview_mismatch"
-    part = await speaker_added.added_part(ORG, PREVIEW_ID)
-    sha = sm.preview_sha256({NS: _ns_part(previewed), ar.ADDED_PART: part or ""})
-    out = await speaker_saga.prepare(_body(sha), decisions_reach="org")
+    previewed.fleet.clear()  # type: ignore[attr-defined]
+    out = await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
     assert parse_speaker_scope(out.scope_value).added_namespaces == ("ops",)
+    assert previewed.fleet == [PERSON_ADDED_MIGRATION]  # type: ignore[attr-defined]
 
 
 async def test_an_unsearched_namespace_at_the_limit_refuses_naming_it(previewed: World) -> None:
     previewed.active_counts["ops"] = 10_000
-    part = await speaker_added.added_part(ORG, PREVIEW_ID)
-    sha = sm.preview_sha256({NS: _ns_part(previewed), ar.ADDED_PART: part or ""})
     with pytest.raises(PreconditionFailedError) as e:
-        await speaker_saga.prepare(_body(sha), decisions_reach="org")
+        await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
     assert (e.value.extra["reason"], e.value.extra["namespace"]) == ("suppressions_full", "ops")
 
 
 async def test_a_stale_added_row_refuses_with_the_row_named(previewed: World) -> None:
     _texts(previewed)[("ops", "drive://ops/synced")] = "owner: someone else"
-    part = await speaker_added.added_part(ORG, PREVIEW_ID)
-    sha = sm.preview_sha256({NS: _ns_part(previewed), ar.ADDED_PART: part or ""})
     with pytest.raises(PreconditionFailedError) as e:
-        await speaker_saga.prepare(_body(sha), decisions_reach="org")
+        await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
     assert e.value.extra["reason"] == "preview_stale"
     assert e.value.extra["added_rows"] == [{"namespace": "ops", "key": "drive://ops/synced"}]
 
@@ -240,28 +261,49 @@ def test_the_gate_is_the_comment_only_migration_of_its_number() -> None:
 
 
 async def test_a_confirmation_keeping_an_added_row_waits_for_the_rollout(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    previewed: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[int] = []
-
     async def fleet_at(ch: Any, migration: int) -> bool:
-        asked.append(migration)
         return False
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(handlers.ch, "get_client", lambda: None)
-    _added(world, "ops", "drive://ops/synced", synced=True)
-    left = {**sw.request(preview_id=PREVIEW_ID), "added_left_out": ["ops/drive://ops/synced"]}
-    req = _body("0" * 64)
     with pytest.raises(OverloadedError) as e:
-        await handlers.require_added_rollout(req)
+        await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
     assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+
+
+async def test_the_rollout_gate_asks_only_for_a_kept_or_left_out_added_row(
+    world: World,
+) -> None:
+    asked = world.fleet  # type: ignore[attr-defined]
+    await speaker_added.require_rollout(0, ())
+    assert asked == []
+    await speaker_added.require_rollout(1, ())
     # A leave-out alone is a stored key a build before the step cannot read.
-    with pytest.raises(OverloadedError):
-        await handlers.require_added_rollout(
-            req.model_copy(update={"scope_value": json.dumps(left)})
-        )
+    await speaker_added.require_rollout(0, ["ops/drive://ops/synced"])
     assert asked == [PERSON_ADDED_MIGRATION, PERSON_ADDED_MIGRATION]
-    world.item_store.clear()
-    await handlers.require_added_rollout(req)
-    assert len(asked) == 2
+
+
+async def test_a_caller_who_may_not_erase_an_unsearched_row_is_refused_unnamed(
+    previewed: World,
+) -> None:
+    sha = await _sha(previewed)
+    # A namespace admin's confirmation never writes past the namespaces searched.
+    with pytest.raises(AuthInsufficientError) as e:
+        await speaker_saga.prepare(_body(sha), decisions_reach="scope")
+    assert "ops" not in str(e.value)
+    # Nor does an org-wide admin's in a namespace it does not administer now.
+    previewed.admin_of = {NS}  # type: ignore[attr-defined]
+    with pytest.raises(AuthInsufficientError):
+        await speaker_saga.prepare(_body(sha), decisions_reach="org")
+    previewed.admin_of = {NS, "ops"}  # type: ignore[attr-defined]
+    out = await speaker_saga.prepare(_body(sha), decisions_reach="org")
+    assert parse_speaker_scope(out.scope_value).added_namespaces == ("ops",)
+
+
+async def test_a_left_out_unsearched_row_asks_nothing_of_the_caller(previewed: World) -> None:
+    previewed.admin_of = {NS}  # type: ignore[attr-defined]
+    left = {**sw.request(preview_id=PREVIEW_ID), "added_left_out": ["ops/drive://ops/synced"]}
+    body = _body(await _sha(previewed)).model_copy(update={"scope_value": json.dumps(left)})
+    out = await speaker_saga.prepare(body, decisions_reach="scope")
+    assert parse_speaker_scope(out.scope_value).added_namespaces == ()

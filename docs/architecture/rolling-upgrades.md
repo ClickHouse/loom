@@ -13026,11 +13026,13 @@ in ClickHouse as before.
      erasure changes, or whose request leaves one out, with 503 `OVERLOADED`, reason
      `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 365; the preview is served meanwhile, and a preview with no added row is
-     confirmed at once. N-1 ignores `added_rows`, `preview_id` and `from_erasure` and
-     names them in `ignored_args`: N's dashboard reads a call that added rows and came
-     back as a fresh preview as refused, and shows that the server cannot carry an
-     erasure's added rows when `from_erasure` is named, with no Confirm. N-1 reads the new
+     migration 365 (checked in `prepare`, `speaker_added.require_rollout`); the preview
+     is served meanwhile, and a preview with no added row is confirmed at once. N-1
+     ignores `added_rows`, `preview_id` and `from_erasure` and names them in
+     `ignored_args`: N's dashboard and CLI read a call whose `added_rows` came back in
+     `ignored_args`, or a continuation that came back as a fresh preview, as refused,
+     erasing nothing, and the dashboard shows that the server cannot carry an erasure's
+     added rows when `from_erasure` is named, with no Confirm. N-1 reads the new
      record rows as nothing of its own. After a rollback, N-1's release leg has no runner
      for the held added documents' wait rows (scope type `speaker_added`) and leaves them
      waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.

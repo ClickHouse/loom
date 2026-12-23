@@ -48,6 +48,15 @@ describe("searchCommands", () => {
     expect(script).toContain("agent='*' user_id='*' session_id='*'");
     expect(script).toContain(`search 'a'`);
   });
+
+  // Fails when a form that starts with @ reaches loom call as name=TEXT, read as a file.
+  it("sends each form and cursor as JSON", () => {
+    const script = searchCommands(["@ana"]);
+    expect(script.match(/pattern:="\$form"/g)).toHaveLength(2);
+    expect(script).toContain('contains:="$form"');
+    expect(script.match(/cursor:="\$cursor"/g)).toHaveLength(2);
+    expect(script).not.toMatch(/ (pattern|contains|cursor)="/);
+  });
 });
 
 describe("pagesOf", () => {
