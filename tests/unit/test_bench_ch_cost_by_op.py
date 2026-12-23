@@ -4,6 +4,7 @@ makes possible: ClickHouse cost per loom operation, and one request's queries.""
 from __future__ import annotations
 
 from bench.ch_cost_by_op import (
+    _NOT_A_REQUEST,
     build_report,
     by_op_sql,
     op_of,
@@ -20,6 +21,23 @@ def test_tag_parsing_matches_the_transports_and_workers() -> None:
         op_of("worker.usage_fold") == "worker.usage_fold" and request_of("worker.usage_fold") == ""
     )
     assert op_of("") == "<untagged>" and op_of("   ") == "<untagged>"
+
+
+def test_a_digest_a_leg_or_a_slot_mark_in_second_place_is_no_request_id() -> None:
+    """A step that sets its own one-word tag, as the literal leg does, has no request id:
+    the word after the tag is a digest, a search leg's word or a scan slot's mark."""
+    for comment in (
+        "knowledge.search.literal leg:knowledge_literal:9f3a",
+        "knowledge.search.literal scan_slot",
+        "knowledge.search.literal sql:1234 SELECT",
+    ):
+        assert request_of(comment) == "", comment
+    tagged = "knowledge.search 3f2a-1 leg:knowledge_vector:9f3a scan_slot"
+    assert request_of(tagged) == "3f2a-1"
+    # The count of requests skips the same words.
+    sql = by_op_sql(1.0)
+    assert "AND NOT match(splitByChar(' ', log_comment)[2]," in sql
+    assert f"'{_NOT_A_REQUEST}')) AS requests" in sql
 
 
 def test_by_op_sql_derives_op_and_request_the_same_way() -> None:

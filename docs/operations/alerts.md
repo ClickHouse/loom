@@ -880,18 +880,23 @@ SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
        formatReadableSize(avg(read_bytes)) AS read_avg,
        count() AS statements
 FROM clusterAllReplicas('<cluster>', system.query_log)
-WHERE event_time > now() - INTERVAL 1 HOUR AND type = 'QueryFinish'
+WHERE event_time > now() - INTERVAL 1 HOUR
+  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND position(log_comment, 'leg:') > 0
 GROUP BY leg, op ORDER BY cpu_s_p95 DESC
 ```
 
 Then the settings that bound each leg:
 
-- `knowledge_vector`: a namespace that scans `loom.chunks` or its coded copy reads every
-  vector it holds. Past `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunks the `hnsw` or `ivf`
-  method reads a graph or the nearest clusters instead
-  ([document vector search method](../features/document-vector-search.md)); the codes-first
-  shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` times the page.
+- `knowledge_vector`: the namespace's method decides what a search reads: the one
+  `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
+  ([document vector search method](../features/document-vector-search.md)). A brute-force
+  read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  times the page. `hnsw`, which a namespace may set once it holds
+  `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
+  clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
+  reads the nearest clusters and the rows written since.
 - `knowledge_lexical`: a namespace of at least `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` live
   chunks prunes its postings, and `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` caps the blocks of
   one word it reads.

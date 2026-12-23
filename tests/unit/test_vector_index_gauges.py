@@ -128,20 +128,32 @@ def test_the_search_leg_probe_names_each_leg_and_quantile(monkeypatch: pytest.Mo
 @needs_clickhouse
 def test_the_search_leg_probe_sums_each_searchs_statements_of_a_leg() -> None:
     """Fails when a search's statements of a leg are not summed before the quantiles, when
-    a statement without the leg's word, an unknown leg, an insert or an old one counts, or
+    a statement that a deadline stopped does not count, when a statement's start, a
+    statement without the leg's word, an unknown leg, an insert or an old one counts, or
     when a word inside the op's tag is read as the leg."""
     from server.core.leg_work import SEARCH_LEGS
 
-    def row(comment: str, cpu_us: int, kind: str = "Select", age_s: int = 60) -> str:
+    def row(
+        comment: str,
+        cpu_us: int,
+        kind: str = "Select",
+        age_s: int = 60,
+        type_: str = "QueryFinish",
+    ) -> str:
         return (
             f"('{comment}', map('UserTimeMicroseconds', {cpu_us}, 'SystemTimeMicroseconds', 0), "
-            f"toDate(now() - {age_s}), now() - {age_s}, 'QueryFinish', '{kind}')"
+            f"toDate(now() - {age_s}), now() - {age_s}, '{type_}', '{kind}')"
         )
 
+    stopped = "ExceptionWhileProcessing"
     rows = [
         row("knowledge.search r1 leg:knowledge_vector:aa", 200_000),
-        row("knowledge.search r1 leg:knowledge_vector:aa scan_slot", 300_000),
+        row("knowledge.search r1 leg:knowledge_vector:aa scan_slot", 200_000, type_=stopped),
+        row("knowledge.search r1 leg:knowledge_vector:aa scan_slot", 9_000_000, type_="QueryStart"),
+        row("knowledge.search r1 leg:knowledge_vector:aa", 9_000_000, type_="ExceptionBeforeStart"),
+        row("knowledge.search r1 leg:knowledge_vector:aa", 100_000),
         row("knowledge.search r2 leg:knowledge_vector:bb", 2_000_000),
+        row("knowledge.search r9 leg:knowledge_vector:fe", 1_500_000, type_=stopped),
         row("knowledge.search r8 leg:knowledge_vector:a1", 1_000_000),
         row("knowledge.search r3 leg:knowledge_vector:cc", 9_000_000, age_s=1200),
         row("knowledge.search r3 leg:knowledge_vector:dd", 9_000_000, kind="Insert"),
@@ -161,7 +173,7 @@ def test_the_search_leg_probe_sums_each_searchs_statements_of_a_leg() -> None:
     got = clickhouse_local.run(setup, sql, {"legs": list(SEARCH_LEGS)})
 
     assert [(r["leg"], int(r["searches"]), r["p50"], r["p95"]) for r in got] == [
-        ("knowledge_vector", 3, 1.0, 2.0),
+        ("knowledge_vector", 4, 1.5, 2.0),
         ("memory_lexical", 1, 0.1, 0.1),
     ]
 

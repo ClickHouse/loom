@@ -101,12 +101,18 @@ def op_of(log_comment: str) -> str:
     return tag.split(" ", 1)[0]
 
 
+# The words that follow a tag and are never its request id: a statement digest
+# (`sql:<shape> <head>`), a search leg's `leg:<leg>:<search>` and a scan slot's mark
+# `scan_slot`. A step that sets its own one-word tag has no request id, so one of them
+# can stand second. One pattern for Python and ClickHouse, so the two never disagree.
+_NOT_A_REQUEST = "^(sql:|leg:|scan_slot$)"
+
+
 def request_of(log_comment: str) -> str:
-    """The request id half of a tag, or '' for workers and untagged rows. A statement
-    digest (`sql:<shape> <head>`) follows the tag as trailing tokens and is never the
-    request id."""
+    """The request id half of a tag, or '' for workers, untagged rows and a tag whose
+    second word is a digest, a leg or a scan slot's mark (`_NOT_A_REQUEST`)."""
     parts = (log_comment or "").strip().split(" ")
-    if len(parts) < 2 or parts[1].startswith("sql:"):
+    if len(parts) < 2 or re.match(_NOT_A_REQUEST, parts[1]):
         return ""
     return parts[1].strip()
 
@@ -122,7 +128,8 @@ def by_op_sql(hours: float, database: str = "loom") -> str:
             count() AS queries,
             uniqExactIf(splitByChar(' ', log_comment)[2],
                         length(splitByChar(' ', log_comment)) >= 2
-                        AND NOT startsWith(splitByChar(' ', log_comment)[2], 'sql:')) AS requests,
+                        AND NOT match(splitByChar(' ', log_comment)[2],
+                                      '{_NOT_A_REQUEST}')) AS requests,
             quantile(0.5)(query_duration_ms) AS p50_ms,
             quantile(0.95)(query_duration_ms) AS p95_ms,
             avg(read_rows) AS read_rows_avg,

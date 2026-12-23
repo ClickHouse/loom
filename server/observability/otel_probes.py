@@ -902,7 +902,9 @@ def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
 # its median and 95th percentile per leg. A leg's statements end their `log_comment` with
 # `leg:<leg>:<search>` (`leg_work.comment_word`), so a statement without one, a build's
 # before it, counts nowhere, and only the named legs make a series. The CPU expression is
-# the usage rollup's.
+# the usage rollup's. It sums every statement that ran: one that a cut, a deadline or
+# `max_execution_time` stopped is logged as `ExceptionWhileProcessing` with the CPU it
+# spent, and one refused before it started spent none.
 _SEARCH_LEG_CPU_SQL = """
 SELECT leg,
        count() AS searches,
@@ -916,7 +918,7 @@ FROM (
     FROM {source}
     WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
       AND event_time > now() - INTERVAL 10 MINUTE
-      AND type = 'QueryFinish'
+      AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
       AND query_kind = 'Select'
       AND position(log_comment, 'leg:') > 0
     GROUP BY leg, search

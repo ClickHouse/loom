@@ -1105,8 +1105,7 @@ short of memory reads on fewer.
 The threads split the rows, not the ranking: a read returns the same rows, except among
 rows tied on distance at its `LIMIT`, such as the chunks of two copies of one text. Which
 of those it keeps depends on how the threads split the read and can change from one call
-to the next, as on a read of a scope past 163,840 rows. A server of the previous release,
-which sends no setting, reads on one thread during a rolling upgrade.
+to the next, as on a read of a scope past 163,840 rows.
 
 ### The index row is written first
 

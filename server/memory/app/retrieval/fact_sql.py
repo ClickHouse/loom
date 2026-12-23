@@ -196,9 +196,10 @@ async def _fact_leg_sql(
     # `fact_codes_first` says yes only under `on`, or under `auto` when the
     # 60 s probe of system.parts read zero patch parts; the shortlist is then
     # LIMIT x `memory_search_fact_codes_fetch_multiplier`.
-    # Off, the statement carries no vector settings: an exact scan. No table
-    # has a vector index; the identity PREWHERE keeps the read to the tenant's
-    # granules, and ClickHouse sorts their distances exactly.
+    # Off, the statement is an exact scan whose fragment carries only the
+    # concurrent-read threshold. No table has a vector index; the identity PREWHERE
+    # keeps the read to the tenant's granules, and ClickHouse sorts their distances
+    # exactly.
     codes = codes_first_applies(quantized=await fact_codes_first(ch, settings_obj=_vs_settings))
     codes_sql = vector_search_settings(
         limit=internal_limit,
