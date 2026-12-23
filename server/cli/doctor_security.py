@@ -19,12 +19,15 @@ from server.cli._client import (
     detail_line,
     not_signed_in,
     post_json,
+    printed_command,
     refused_for_agent,
+    sdk_words,
 )
 
-RUN = "/v1/admin/security_canary.run"
-RESULTS = "/v1/admin/security_canary.results"
-REMOVE = "/v1/admin/security_canary.remove"
+# Each route as the path that follows the server's address and a `/`.
+RUN = "v1/admin/security_canary.run"
+RESULTS = "v1/admin/security_canary.results"
+REMOVE = "v1/admin/security_canary.remove"
 # Seconds between two reads of a running round, and between two progress lines.
 POLL_S = 2.0  # not a setting: the client's pace, which no server sees
 PROGRESS_S = 10.0  # not a setting: the client's pace, which no server sees
@@ -71,9 +74,9 @@ def _post(
     base: str, route: str, body: dict[str, Any], token: str, args: argparse.Namespace
 ) -> dict[str, Any] | None:
     """The route's answer; None after printing why there is none to use."""
-    status, out = post_json(f"{base}{route}", body, token, timeout=600.0)
+    status, out = post_json(f"{base}/{route}", body, token, timeout=600.0)
     if status == 0:
-        print(f"{route} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
+        print(f"/{route} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
         return None
     if status in (401, 403):
         print(NEEDS_ADMIN, file=sys.stderr)
@@ -81,7 +84,7 @@ def _post(
             print(not_signed_in(args), file=sys.stderr)
         return None
     if not 200 <= status < 300:
-        print(f"{route} → {detail_line(status, '', answered_detail(out))}", file=sys.stderr)
+        print(f"/{route} → {detail_line(status, '', answered_detail(out))}", file=sys.stderr)
         return None
     return out
 
@@ -184,10 +187,13 @@ def _remove(base: str, token: str, args: argparse.Namespace) -> int:
     for ns in out.get("namespaces_removed") or []:
         print(f"namespace {ns}: erased and deleted")
     if code:
+        # On the server and under the profile and org this run was given (`sdk_words`).
+        follow = printed_command(
+            ["loom", "erasure", "status", str(out.get("erasure_id", ""))], sdk_words(args)
+        )
         print(
             "the canary namespaces stay until their erasure completes: "
-            f"`loom erasure status {out.get('erasure_id', '')}` follows it, and --remove "
-            "again retries",
+            f"`{follow}` follows it, and --remove again retries",
             file=sys.stderr,
         )
     return code

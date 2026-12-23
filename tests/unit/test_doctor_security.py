@@ -159,7 +159,9 @@ def test_a_removal_whose_erasure_did_not_complete_exits_1_and_says_so(server, ca
     assert doctor._cmd_doctor(_args(remove=True, yes=True)) == 1
     out, err = capsys.readouterr()
     assert out.splitlines() == ["principal sa:loom-canary: disabled", "erasure e-1: failed"]
-    assert "loom erasure status e-1" in err and "erased and deleted" not in out
+    # The command that follows the erasure names the server this run was given.
+    follow = "`loom erasure status e-1 --server https://loom.example.com` follows it"
+    assert follow in err and "erased and deleted" not in out
 
 
 @pytest.mark.parametrize(("answer", "code", "routes"), [("n\n", 1, []), ("y\n", 0, ["remove"])])
@@ -252,4 +254,5 @@ def test_json_of_the_last_round_has_no_started_key(server, capsys) -> None:
 def test_no_answer_from_the_server_exits_1(server, capsys) -> None:
     server.answers["run"] = [(0, {"detail": "connection refused"})]
     assert doctor._cmd_doctor(_args()) == 1
-    assert "no Loom answer" in capsys.readouterr().err
+    line = "/v1/admin/security_canary.run → no Loom answer: connection refused"
+    assert line in capsys.readouterr().err
