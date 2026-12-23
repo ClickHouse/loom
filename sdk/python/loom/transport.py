@@ -275,8 +275,9 @@ EVENT_STREAM = "text/event-stream"
 ASSISTANT_ROUTE = "/v1/assistant/chat/completions"
 # The routes outside the op endpoint that read `X-Loom-Audience`: the download keeps its
 # file to the audience, and the assistant's chat refuses one it cannot keep its answer to
-# (`assistant_audience_unsupported`). Every other such route answers no content and
-# refuses the header 403 `audience_unsupported`.
+# (`assistant_audience_unsupported`). Every other route outside the op endpoint is sent
+# none: most refuse it (403 `audience_unsupported`), `/v1/whoami` would only report it,
+# and `/v1/health` would answer as to no caller.
 _AUDIENCE_ROUTES = frozenset({DOWNLOAD_ROUTE, ASSISTANT_ROUTE})
 
 
@@ -675,8 +676,9 @@ class Transport:
     `user:<person>`), sent as `X-Loom-Audience` with every op call, the download and the
     assistant's chat: a content read serves only what both the caller and the audience may
     read and echoes it, which the not-applied check requires, and any other op ignores it.
-    The other routes outside the op registry answer no content and refuse the header, so
-    neither `request` nor `stream` sends it to them. '' sends none.
+    Every other route outside the op endpoint is sent none by `request` and `stream`: most
+    refuse it, `/v1/whoami` would only report it, and `/v1/health` would answer as to no
+    caller. '' sends none.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -993,7 +995,7 @@ class Transport:
         whose answer does not echo it (`check_download_audience`); returns the response
         for the caller to read. `path` is a path on this server: the credential goes
         nowhere else. The audience goes to the download and the assistant's chat alone
-        (`_takes_audience`): every other such route answers no content and refuses it.
+        (`_AUDIENCE_ROUTES` says what the other routes would do with it).
         `request_id` is sent as `X-Request-Id` when it is of the form the server keeps,
         else a new uuid is (`post_with_meta`). A header of `headers`, such as
         `X-Loom-On-Behalf-Of`, never replaces or doubles one the SDK sets or a client

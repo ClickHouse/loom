@@ -273,7 +273,7 @@ from loom._not_applied import AUDIENCE_HEADER
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
-from loom.errors import AuthInsufficient, BackendUnavailable, NotAppliedError
+from loom.errors import AuthInsufficient, BackendUnavailable, LoomError, NotAppliedError
 from loom.ops import OPS, TOOLSET_MAX_CHARS
 from loom.run import run_header
 from loom.transport import HEADER_VALUE_RULE, is_header_value
@@ -521,6 +521,18 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
         if op := _person_only.op_of_path(method, args.target):  # the op, by its route
             tokenless = agent.transport.token_claims() is None
             body = await _person_only.checked(agent, op, body, tokenless=tokenless)
+            if op in OPS:
+                # Sent as `loom call <op>` sends it, the body aside: the audience goes with
+                # it and an answer that does not show a field applied raises.
+                answer = await agent.transport.post_with_meta(f"/v1/{op}", body or {})
+                return answer.data, answer.request_id
+            if "/" not in op and agent.transport.audience:
+                # An op this SDK lacks: no answer of it can be checked against the
+                # audience, and one sent without it would read for the caller alone.
+                raise LoomError(
+                    f"/v1/{op} is no op this SDK knows, so its answer cannot be checked "
+                    "against the audience: upgrade the SDK, or call it with --audience ''"
+                )
         resp = await agent.transport.request(method, args.target, json=body)
         request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):

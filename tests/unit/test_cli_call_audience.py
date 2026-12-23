@@ -6,6 +6,7 @@ did not apply, and a printed command repeats it, but for a printed `loom login`.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,44 @@ def test_loom_call_sends_the_audience_and_requires_its_echo(
         "loom call: not applied by this server: audience; try again after the upgrade\n",
     )
     assert server.audiences == ["group:g", "group:g"]
+
+
+ROUTE_WORDS = ["org=acme", "namespace=team", "query=q", "--audience", "group:g"]
+
+
+def test_loom_call_by_the_op_route_sends_the_audience_and_requires_its_echo(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom call /v1/<op>` takes the audience off the op's call, which the op
+    endpoint then answers for the caller alone, or prints an answer that does not echo it
+    and exits 0, as `loom call <op>` never does. The body goes as given."""
+    server = wired(_Heard(search_query=[ECHOED, {"results": []}]))
+    assert cli.main(["call", "/v1/search.query", *ROUTE_WORDS]) == 0
+    assert json.loads(capsys.readouterr().out) == ECHOED
+    assert cli.main(["call", "/v1/search.query", *ROUTE_WORDS]) == 1
+    assert capsys.readouterr() == (
+        "",
+        "loom call: not applied by this server: audience; try again after the upgrade\n",
+    )
+    assert server.audiences == ["group:g", "group:g"]
+    assert server.sent("search.query") == [{"org": "acme", "namespace": "team", "query": "q"}] * 2
+
+
+def test_loom_call_refuses_an_audience_for_an_op_route_the_sdk_does_not_know(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an audience goes, or is dropped, on a call of an op the installed SDK
+    lacks: the CLI cannot check that answer against the audience, so nothing is sent. A
+    route outside the op endpoint is still called, with no audience."""
+    server = wired(_Heard())
+    assert cli.main(["call", "/v1/memory.frobnicate", *ROUTE_WORDS]) == 1
+    assert capsys.readouterr().err == (
+        "loom call: /v1/memory.frobnicate is no op this SDK knows, so its answer cannot be "
+        "checked against the audience: upgrade the SDK, or call it with --audience ''\n"
+    )
+    assert server.audiences == []
+    assert cli.main(["call", "/v1/me/service_accounts", *ROUTE_WORDS]) == 1  # the 404 here
+    assert server.audiences == [None]
 
 
 class _Download(_Heard):
