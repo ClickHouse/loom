@@ -3157,7 +3157,7 @@ def repo_set_access_audit_subject(input: CodeRepoSetAccessInput, response: Any) 
     reader, `caller_audit_subject`), whether a branch stopped taking its trunk's readers,
     and a preview's count."""
     # The preview's hash as its length alone, as `audit.input_subject` keeps one.
-    subject = audit.hashes_as_lengths(input.model_dump(mode="json"))
+    subject: dict[str, Any] = audit.hashes_as_lengths(input.model_dump(mode="json"))
     subject["applied_to"] = list(
         request_work.audit_notes().get("applied_to", response["applied_to"])
     )
