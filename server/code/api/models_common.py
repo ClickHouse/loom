@@ -26,9 +26,14 @@ from server.operations.base import MCP_HIDDEN
 # (`pr_overlay.capped_read`).
 PR_FILES_MAX = 50
 PR_DIFF_MAX_CHARS = 1_500_000
+# not a setting: a bound of the request's `working_files`, which a client reads from the op's
+# schema; the same as the files a pull request's overlay parses
 WORKING_FILES_MAX = 50
+# not a setting: a bound of the request's `working_deleted`, which a client reads from the
+# op's schema
 WORKING_DELETED_MAX = 200
-# `overlay_changes` rows an answer lists; `overlay_changes_more` counts the rest.
+# not a setting: the `overlay_changes` rows an answer lists, the same on every replica;
+# `overlay_changes_more` counts the rest
 CHANGES_MAX = 200
 
 
