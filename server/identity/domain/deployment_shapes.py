@@ -124,14 +124,14 @@ def bring_in(shape: str) -> list[BringIn]:
     return [BringIn(what, f"{absorb} --source-secret-file <its-root-secret> --live"), merge]
 
 
-def postgres_address(dsn: str, pgport: str = "") -> str:
+def postgres_address(dsn: str, pgport: str) -> str:
     """`host:port/database` of a Postgres URL as asyncpg reads it, with no user or password
     (`postgres_parts`); '' where it names no host."""
     hosts, database = postgres_parts(dsn, pgport)
     return hosts + (f"/{database}" if hosts and database else "")
 
 
-def postgres_parts(dsn: str, pgport: str = "") -> tuple[str, str]:
+def postgres_parts(dsn: str, pgport: str) -> tuple[str, str]:
     """The hosts and the database of a Postgres URL as asyncpg reads them, `pgport` being
     the environment's `PGPORT`. The URL's own hosts each take their port, else the default
     (`pgport`, else 5432), and the query's `port` is not read; with no host in the URL, the
@@ -139,9 +139,10 @@ def postgres_parts(dsn: str, pgport: str = "") -> tuple[str, str]:
     over a port the host gives. The database is the one the path names; the query's
     `dbname` or `database` only where the URL has no path. Several hosts are listed as the
     URL gives them. No hosts for a DSN in another form, one that names no host, a service,
-    whose file a connection reads the rest from, or a port that is not a number, and where
-    the ports listed are neither one nor one a host; no database where the URL names none,
-    which the driver then takes from the user or the environment."""
+    whose file a connection reads the rest from, or a port that is not a number (a default
+    one included), and for a port list that is neither one port nor one per host; no
+    database where the URL names none, which the driver then takes from the user or the
+    environment."""
     try:
         parsed = urllib.parse.urlsplit(dsn)
     except ValueError:  # a bracket out of place, which asyncpg's parse refuses too
@@ -152,11 +153,14 @@ def postgres_parts(dsn: str, pgport: str = "") -> tuple[str, str]:
     if "service" in query:
         return "", ""
     hostspec = parsed.netloc.rpartition("@")[2]
-    named = "" if hostspec else query.get("port", "")
+    query_port = "" if hostspec else query.get("port", "")
     hosts = (hostspec or query.get("host", "")).split(",")
     if not hosts[0]:
         return "", ""
-    ports = (named or pgport or "5432").split(",")
+    ports = (query_port or pgport or "5432").split(",")
+    # asyncpg reads each as a number before it looks at the hosts, a host's own port or not.
+    if not all(p.isdigit() for p in ports):
+        return "", ""
     if len(ports) == 1:
         ports *= len(hosts)
     elif len(ports) != len(hosts):
@@ -171,7 +175,7 @@ def postgres_parts(dsn: str, pgport: str = "") -> tuple[str, str]:
         else:
             addr, _, port = spec.partition(":")
             addr = urllib.parse.unquote(addr)
-        port = default if named else port or default
+        port = default if query_port else port or default
         if not port.isdigit():
             return "", ""
         where.append(f"{addr}:{port}")

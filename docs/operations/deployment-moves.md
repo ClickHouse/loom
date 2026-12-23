@@ -185,16 +185,18 @@ of those stores.
   (`--to-postgres` alone) copies no ClickHouse table and refuses `--allow-live`.
 - **Resume.** A run that stops (a lost connection, a full disk) is run again with the same
   arguments: it finds the move under one id in the source's record and the target's, and
-  copies only what it did not verify. Postgres is copied whole on each run until the move gives the target its next
-  epoch; it holds the live state and is small beside ClickHouse. Once the targets took
-  the move over (the next epoch on both, or a switch to Postgres begun on the target
-  ClickHouse), they are the deployment's, and a rerun copies nothing into them; before
-  that, a rerun refuses while a process serves from what it copies into, and refuses a
-  target Postgres that records another deployment. A move that keeps the ClickHouse
-  resumes past the authority record it already wrote there: a switch to Postgres frozen
-  or done, or the next epoch of a move of the Postgres alone. The source's ClickHouse
-  records the move from before its first copy: until it finishes, a run naming another
-  target is refused.
+  copies only what it did not verify. The record names the target Postgres by the port the
+  driver connects to, which for a URL that names none is `PGPORT`, else 5432: run it again
+  with the same `PGPORT`, or a run naming the same URL is refused as another target.
+  Postgres is copied whole on each run until the move gives the target its next epoch; it
+  holds the live state and is small beside ClickHouse. Once the targets took the move over
+  (the next epoch on both, or a switch to Postgres begun on the target ClickHouse), they
+  are the deployment's, and a rerun copies nothing into them; before that, a rerun refuses
+  while a process serves from what it copies into, and refuses a target Postgres that
+  records another deployment. A move that keeps the ClickHouse resumes past the authority
+  record it already wrote there: a switch to Postgres frozen or done, or the next epoch of
+  a move of the Postgres alone. The source's ClickHouse records the move from before its
+  first copy: until it finishes, a run naming another target is refused.
 - **Abandon.** A move whose target is gone, or turned out to be the wrong one, is
   forgotten with `loom deployment move --abandon --apply` (`--move --abandon --apply` for
   Loom Lite), which deletes its record on the source's ClickHouse; without `--apply` it
@@ -276,6 +278,7 @@ same bucket settings.
 | `a switch to Postgres marked a copy of this deployment's memory`                   | `--abandon` refuses: truncate `loom.authority_copy` and discard that copy's Postgres, then abandon                                       |
 | `the move's target Postgres cannot be read`                                        | bring it back, or `--abandon --apply` the move                                                                                           |
 | `name the target Postgres by a URL with its host and database`                     | give the host and the database in the URL, or a local socket's directory as `?host=`, and no `service`                                   |
+| `PGPORT (…) is not a port, nor one port for each host of the target Postgres`      | unset `PGPORT`, or give each host its port in the URL                                                                                    |
 | `the source still serves`                                                          | stop every process, or pass `--allow-live` for a pre-copy pass                                                                           |
 | `this move keeps the ClickHouse`                                                   | stop every process of the source and run the move without `--allow-live`                                                                 |
 | `this deployment is not on this command's Loom version`                            | upgrade it in place first ([upgrades](upgrades.md)), then move it with the same build                                                    |

@@ -115,8 +115,8 @@ def test_no_move_goes_from_postgres_back_to_clickhouse_alone() -> None:
     ],
 )
 def test_a_postgres_address_names_no_user_or_password(dsn: str, address: str, tls: bool) -> None:
-    assert shapes.postgres_address(dsn) == address
-    assert "secret" not in shapes.postgres_address(dsn)
+    assert shapes.postgres_address(dsn, "") == address
+    assert "secret" not in shapes.postgres_address(dsn, "")
     assert shapes.postgres_requires_tls(dsn) is tls
 
 
@@ -139,13 +139,13 @@ def test_a_postgres_address_names_no_user_or_password(dsn: str, address: str, tl
         "postgresql://loom@h1,h2/d",
     ],
 )
-@pytest.mark.parametrize("pgport", ["", "6000", "6000,6001"])
+@pytest.mark.parametrize("pgport", ["", "6000", "6000,6001", "abc"])
 def test_a_postgres_address_is_where_asyncpg_connects(
     dsn: str, pgport: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """The address a move records names the hosts, ports and database asyncpg connects
     to, read by asyncpg's own parser with no service file and no environment but
-    `PGPORT`, which both read; none where asyncpg refuses the ports."""
+    `PGPORT`, which both read; none where asyncpg refuses the ports or fails to read one."""
     from asyncpg import connect_utils, exceptions
 
     for name in ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE"):
@@ -171,7 +171,7 @@ def test_a_postgres_address_is_where_asyncpg_connects(
             krbsrvname=None,
             gsslib=None,
         )
-    except exceptions.ClientConfigurationError:
+    except (exceptions.ClientConfigurationError, ValueError):
         assert shapes.postgres_parts(dsn, pgport) == ("", "")
         return
 

@@ -210,7 +210,13 @@ def target_side(args: argparse.Namespace, source: Side) -> Side:
             "this deployment keeps its memory in Postgres: a move keeps it there, so name "
             "the target Postgres too (--to-postgres); no move goes back to ClickHouse alone"
         )
-    if pg_dsn and not all(postgres_parts(pg_dsn, os.environ.get("PGPORT", ""))):
+    pgport = os.environ.get("PGPORT", "")
+    if pg_dsn and not all(postgres_parts(pg_dsn, pgport)):
+        if all(postgres_parts(pg_dsn, "")):
+            raise MoveRefused(
+                f"PGPORT ({pgport}) is not a port, nor one port for each host of the target "
+                "Postgres, which the driver refuses: unset it, or give the ports in the URL"
+            )
         # The move's records name it by its address alone, which tells a resume from a run
         # into another database: a database the driver picks from the user or the
         # environment, or a service file's, is not in it.

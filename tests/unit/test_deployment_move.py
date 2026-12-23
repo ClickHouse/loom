@@ -14,6 +14,7 @@ import re
 import shlex
 import struct
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1246,6 +1247,109 @@ class _Records(_MoveStore):
         self.rows = [r for r in self.rows if r["move_id"] not in parameters["m"]]
 
 
+class _TargetTables:
+    """A target ClickHouse's read of its content tables in `system.tables`: their row
+    counts, or the error the read raises."""
+
+    def __init__(self, rows: list[tuple[str, int]], error: Exception | None = None) -> None:
+        self.rows, self.error = rows, error
+
+    def query(self, sql: str, parameters: Any = None) -> Any:
+        assert "system.tables" in sql
+        if self.error is not None:
+            raise self.error
+        assert parameters["names"] == list(dm._CONTENT)
+        return SimpleNamespace(result_rows=self.rows)
+
+
+def _held_rows(held: dict[str, int]) -> Callable[[str, tuple[str, ...]], Awaitable[dict[str, int]]]:
+    async def read(dsn: str, tables: tuple[str, ...]) -> dict[str, int]:
+        assert dsn == "postgres://target"
+        assert tables == dm._PG_CONTENT
+        return held
+
+    return read
+
+
+@pytest.mark.parametrize(
+    ("rows", "refusal"),
+    [
+        (
+            [("memory", 5), ("namespaces", 0)],
+            "the target ClickHouse holds another deployment ({'memory': 5})",
+        ),
+        ([("memory", 0)], ""),
+    ],
+    ids=["holds-memory", "empty"],
+)
+def test_a_move_refuses_a_target_clickhouse_that_holds_another_deployment(
+    rows: list[tuple[str, int]], refusal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy replaces partitions and empties tables on the target ClickHouse, so one
+    whose content tables hold rows is another deployment's, refused before anything is
+    written; an empty table there holds none."""
+    source, target = _side(dm.CLICKHOUSE, "a"), _side(dm.CLICKHOUSE, "b")
+    steps = dm.steps_for(source, target)
+    assert steps.copy_clickhouse and not steps.copy_postgres
+    if refusal:
+        with pytest.raises(MoveRefused, match=re.escape(refusal)):
+            dm._check_targets(_TargetTables(rows), target, steps)
+    else:
+        dm._check_targets(_TargetTables(rows), target, steps)
+
+
+@pytest.mark.parametrize(
+    ("held", "refused"), [({"orgs": 1}, True), ({}, False)], ids=["orgs", "empty"]
+)
+def test_a_move_refuses_a_target_postgres_that_holds_another_deployment(
+    held: dict[str, int], refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A switch to Postgres fills the target Postgres: one that holds an org, memory or
+    a document head is another deployment's."""
+    monkeypatch.setattr(dm.move_pg, "held_rows", _held_rows(held))
+    source = _side(dm.CLICKHOUSE, "a")
+    target = _side(dm.POSTGRES, "a", pg="postgres://target")
+    steps = dm.steps_for(source, target)
+    assert steps.switch_authority and not steps.copy_clickhouse
+    if refused:
+        with pytest.raises(
+            MoveRefused,
+            match=re.escape("the target Postgres holds another deployment ({'orgs': 1})"),
+        ):
+            dm._check_targets(object(), target, steps)
+    else:
+        dm._check_targets(object(), target, steps)
+
+
+def test_a_move_whose_read_of_the_target_fails_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of the target's content tables that fails ends the run before the target is
+    prepared, the move recorded or a row copied: the target may hold another deployment."""
+    source, target = _side(dm.CLICKHOUSE, "a"), _side(dm.CLICKHOUSE, "b")
+    failed = ConnectionResetError("the read of system.tables was cut off")
+    by_host = {
+        source.clickhouse.describe: _Views(_ONE),
+        target.clickhouse.describe: _TargetTables([], failed),
+    }
+    monkeypatch.setattr(dm.move_ch, "connect", lambda ep: by_host[ep.describe])
+    monkeypatch.setattr(dm, "_moves", lambda client, database: [])
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: None)
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    monkeypatch.setattr(dm, "target_side", lambda args, src: target)
+    monkeypatch.setattr(dm, "check_version", lambda side: None)
+    monkeypatch.setattr(dm, "check_no_absorb", lambda side: None)
+    monkeypatch.setattr(dm, "_check_stopped", lambda side: None)
+    done: list[str] = []
+    monkeypatch.setattr(dm, "_prepare_targets", lambda *a: done.append("prepared"))
+    monkeypatch.setattr(dm, "_write_move", lambda *a, **k: done.append("recorded"))
+    monkeypatch.setattr(dm, "_copy_clickhouse", lambda *a: done.append("copied"))
+    args = type("Args", (), {"apply": True, "allow_live": False})()
+    with pytest.raises(ConnectionResetError):
+        dm._move(args)
+    assert done == []
+
+
 def test_a_move_refuses_a_source_whose_sli_roll_up_is_ambiguous_before_it_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2065,6 +2169,18 @@ def test_a_target_postgres_named_without_its_host_or_database_is_refused(dsn: st
         "Postgres /run/pg:5432/loom_a",
         "Postgres /run/pg:5432/loom_b",
     ]
+
+
+@pytest.mark.parametrize("pgport", ["5432,5433", "abc"], ids=["two-ports-one-host", "not-a-port"])
+def test_a_pgport_the_driver_refuses_is_named_in_the_refusal(
+    pgport: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """asyncpg reads `PGPORT` for the hosts of a URL, and refuses a value that is not a
+    port or a list of another length than the hosts: the refusal names it, not the URL."""
+    monkeypatch.setenv("PGPORT", pgport)
+    named = argparse.Namespace(to_clickhouse=None, to_postgres="postgresql://u@pg:5432/loom")
+    with pytest.raises(MoveRefused, match=re.escape(f"PGPORT ({pgport}) is not a port")):
+        dm.target_side(named, _side(dm.CLICKHOUSE))
 
 
 def test_an_abandon_forgets_the_unfinished_moves_until_one_wrote_its_record_here(

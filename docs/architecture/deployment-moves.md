@@ -214,8 +214,9 @@ Each store keeps `loom.deployment_moves`, one row per move and role (`source`, `
 replaced as the move's state changes: `copying`, then `moved`, and for the source
 `released` once the operator lets it serve again, which keeps where it moved to and when.
 A row names a Postgres by `host:port/database` alone, read from the URL as asyncpg reads
-it (`deployment_shapes.postgres_parts`): a target Postgres URL that names no host or no
-database, or names a service, is refused. A move that copies the ClickHouse prepares the
+it (`deployment_shapes.postgres_parts`), with the environment's `PGPORT` as the port of a
+host the URL gives none: a target Postgres URL that names no host or no database, or names
+a service, is refused, and so is a `PGPORT` the driver would refuse. A move that copies the ClickHouse prepares the
 target, then writes the source's row `copying` before its first copy, then the target's;
 one that keeps the ClickHouse writes the target's row there. So the source's ClickHouse
 records every move of it that has not finished, and every row `copying` there but an
