@@ -47,6 +47,7 @@ interface Asked {
   limit: number;
   contains?: string;
   private_to?: string;
+  known_version?: string;
 }
 
 /** A server that could not read the notes, once set. */
@@ -82,9 +83,11 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
     const rows = (q.namespace === HOME ? notes : team).filter(holds);
     const own = q.namespace === TEAM && !q.offset ? notes.filter(holds) : [];
     const offset = q.offset ?? 0;
-    const page = rows.slice(offset, offset + Math.min(q.limit, pageCap));
+    const unchanged = q.known_version === "1";
+    const page = unchanged ? [] : rows.slice(offset, offset + Math.min(q.limit, pageCap));
     return {
       entries: page,
+      unchanged,
       rows_read: page.length,
       total: rows.length,
       today: 0,
@@ -276,6 +279,51 @@ describe("Memories with private notes", () => {
     await screen.findByText("my_note");
     expect(keys()).not.toContain("new_note");
     expect(within(toolbar()).getByText("60 memories, 2 private to you")).toBeInTheDocument();
+  });
+
+  // Fails when only a team row takes the error of a failed first read away.
+  it("shows the notes of a team with no memories once a refresh reads the page that failed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve([], [note("my_note", 5)]);
+    fails = (q) => q.op === "memory.list";
+    render(<Recent />);
+    await screen.findByRole("button", { name: "Retry" });
+
+    fails = () => false;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await screen.findByText("my_note")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    // A write's read fails after a refresh answered: the next refresh still brings the rows.
+    let answer = (_failed: boolean) => {};
+    const late = new Promise<boolean>((resolve) => (answer = resolve));
+    fails = (q) => !q.known_version && late;
+    useStore.getState().bumpMemoriesVersion();
+    await vi.advanceTimersByTimeAsync(100);
+    fails = () => false;
+    await vi.advanceTimersByTimeAsync(8000);
+    answer(true);
+    await screen.findByRole("button", { name: "Retry" });
+    expect(keys()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await screen.findByText("my_note")).toBeInTheDocument();
+  });
+
+  // A page of 100 from a server that caps it there is read with the next page's row after it.
+  it("reads the page again at the next refresh when one failed at its last read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    localStorage.setItem("loom_page_size_memories_v1", "100");
+    serve(many(120), [note("my_note", 5)], 100);
+    fails = (q) => q.op === "memory.list";
+    render(<Recent />);
+    await screen.findByRole("button", { name: "Retry" });
+
+    fails = (q) => q.limit === 1;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    fails = () => false;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await screen.findByText("my_note")).toBeInTheDocument();
   });
 
   it("says nothing of a read of the notes that failed after a later one answered", async () => {

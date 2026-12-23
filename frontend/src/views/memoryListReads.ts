@@ -721,6 +721,8 @@ export function useMemoryListRead({
       // page, total or today.
       let knownVersion = "";
       let hiddenProfiles = 0;
+      // The page shows a failed read: the next answer, a refresh's too, is painted as a first one.
+      let failed = false;
       const notesKey = [identity, memoriesVersion, showDeleted, filter];
       const notesOwed = () => notesKey.some((k, i) => k !== notesFor.current[i]);
       const request = listRequest(filter, showDeleted);
@@ -769,7 +771,6 @@ export function useMemoryListRead({
             if (off === 0) takeNotes(r);
             return;
           }
-          knownVersion = r.namespace_version ?? "";
           setTruncated(filtered && r.truncated);
           if (filtered) {
             const ignored = r.ignored_args ?? [];
@@ -799,6 +800,9 @@ export function useMemoryListRead({
             if (!live()) return;
             next = after.entries[0] ?? null;
           }
+          // Known once nothing is left to read: were a read above to fail, the next refresh would
+          // answer "unchanged" and the page keep its old rows.
+          knownVersion = r.namespace_version ?? "";
           // With the rows below, so no note shows before the rows it stands among.
           if (off === 0) takeNotes(r);
           const at = {
@@ -809,7 +813,8 @@ export function useMemoryListRead({
             next,
           };
           // A profile can displace the last card without adding a new visible row.
-          if (isFirst || hiddenProfiles !== (r.hiddenProfiles ?? 0)) {
+          if (isFirst || failed || hiddenProfiles !== (r.hiddenProfiles ?? 0)) {
+            failed = false;
             hiddenProfiles = r.hiddenProfiles ?? 0;
             knownRows.current = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
             setEntries(r.entries);
@@ -861,6 +866,8 @@ export function useMemoryListRead({
             return;
           }
           if (isFirst) {
+            failed = true;
+            knownVersion = ""; // a refresh during a Retry may have set it, and "unchanged" brings no rows
             setRefreshing(false);
             // Say so inline — an empty list that is really a failed read looked like "no
             // memories yet".

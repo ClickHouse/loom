@@ -44,7 +44,7 @@ const FOR_AGENTS = " Do not save it to the team instead; tell the user.";
 const NOT_CONFIRMED = "Loom saved the note but did not confirm that it is private.";
 const UNCONFIRMED = `${NOT_CONFIRMED} Open it and check for the Private badge.`;
 const hiddenByTeam = (team: string, key: string) =>
-  `${NOT_CONFIRMED} ${team} holds another memory under ${key}: look on the Memories page for yours, with the Private badge.`;
+  `${NOT_CONFIRMED} ${team} holds another memory under ${key}: look on the Memories page for yours, with the Private badge. It can take a moment to appear there.`;
 
 /** The line for a failed save. A private note that was refused has the server's own words,
  *  which name what is missing and the step (commands in backticks). */

@@ -157,7 +157,7 @@ describe("AddMemoryDialog", () => {
       expect(vi.mocked(toastCommitted).mock.calls).toEqual([
         [
           pending,
-          "Loom saved the note but did not confirm that it is private. team holds another memory under coffee_pref: look on the Memories page for yours, with the Private badge.",
+          "Loom saved the note but did not confirm that it is private. team holds another memory under coffee_pref: look on the Memories page for yours, with the Private badge. It can take a moment to appear there.",
         ],
       ]);
     });
