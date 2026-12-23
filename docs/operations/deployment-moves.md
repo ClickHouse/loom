@@ -184,8 +184,8 @@ of those stores.
   as you like; each pass copies what changed. A move that keeps the ClickHouse
   (`--to-postgres` alone) copies no ClickHouse table and refuses `--allow-live`.
 - **Resume.** A run that stops (a lost connection, a full disk) is run again with the same
-  arguments: it finds the move in the target's record and copies only what it did not
-  verify. Postgres is copied whole on each run until the move gives the target its next
+  arguments: it finds the move under one id in the source's record and the target's, and
+  copies only what it did not verify. Postgres is copied whole on each run until the move gives the target its next
   epoch; it holds the live state and is small beside ClickHouse. Once the targets took
   the move over (the next epoch on both, or a switch to Postgres begun on the target
   ClickHouse), they are the deployment's, and a rerun copies nothing into them; before
@@ -202,8 +202,9 @@ of those stores.
   switch frozen, the next epoch of a move of the Postgres alone): the target serves the
   deployment from then on, and the move finishes with a run naming it. It is refused too
   while a switch to Postgres has marked a copy of the memory (`loom.authority_copy`,
-  which `loom authority switch --abort` keeps): truncate it (`TRUNCATE TABLE
-loom.authority_copy`) and discard that Postgres first, as for an abandoned pre-copy.
+  which `loom authority switch --abort` keeps): truncate it
+  (`TRUNCATE TABLE loom.authority_copy`) and discard that Postgres first, as for an
+  abandoned pre-copy.
   What the move copied stays on its target: start nothing on it, and empty or drop it
   before a move names it again, which refuses it until then.
 - **Parallelism.** `--parallel N` copies N tables at once (default 4). Each partition is

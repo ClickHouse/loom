@@ -27,6 +27,8 @@ _COLUMNS = (
     "embedding_model, embedding_dim, created_at, version"
 )
 _ROW = "'o', 'ns', 'agent', '-', '-'"
+# A row's key from `numbers()`: the kind's letter and the number, seven digits.
+_KEY = "concat('{kind}', leftPad(toString(number), 7, '0'))"
 
 
 def _table() -> str:
@@ -42,11 +44,11 @@ def test_each_key_is_judged_by_its_newest_row_before_the_limit() -> None:
         _NO_MERGES,
         # One write queues 425 stubs at versions 1 to 425 in key order.
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-        "concat('k', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 0, "
+        f"{_KEY.format(kind='k')}, 'fact', 'shared', 'm', 0, "
         f"now(), number + 1 FROM numbers({waiting + filled})",
         # The worker fills the newest 400, one version above, in a part of its own.
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-        "concat('k', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 768, "
+        f"{_KEY.format(kind='k')}, 'fact', 'shared', 'm', 768, "
         f"now(), number + 2 FROM numbers({waiting}, {filled})",
         # A stub whose calls are held until an hour from now.
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}, embed_retry_at) VALUES "
@@ -80,19 +82,18 @@ def test_a_key_whose_newest_row_is_tombstoned_poisoned_spent_or_held_takes_no_sl
         "r": (300, "embed_retry_at", "now64(3) + INTERVAL 1 HOUR"),
         "t": (400, "tombstoned_at", "now()"),
     }
-    key = "concat({kind!r}, leftPad(toString(number), 7, '0'))"
     inserts = [
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-        f"{key.format(kind='w')}, 'fact', 'shared', 'm', 0, now(), number + 1 "
+        f"{_KEY.format(kind='w')}, 'fact', 'shared', 'm', 0, now(), number + 1 "
         f"FROM numbers({waiting})"
     ]
     for kind, (first, column, value) in kinds.items():
         inserts += [
             f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-            f"{key.format(kind=kind)}, 'fact', 'shared', 'm', 0, now(), {first} + 2 * number "
+            f"{_KEY.format(kind=kind)}, 'fact', 'shared', 'm', 0, now(), {first} + 2 * number "
             f"FROM numbers({crowd})",
             f"INSERT INTO loom.memory_embeddings ({_COLUMNS}, {column}) SELECT {_ROW}, "
-            f"{key.format(kind=kind)}, 'fact', 'shared', 'm', 0, now(), {first} + 2 * number "
+            f"{_KEY.format(kind=kind)}, 'fact', 'shared', 'm', 0, now(), {first} + 2 * number "
             f"+ 1, {value} FROM numbers({crowd})",
         ]
     local = clickhouse_local.LocalCH(_table(), _NO_MERGES, *inserts)
@@ -110,17 +111,16 @@ def test_stubs_stranded_in_another_months_partition_take_no_slot() -> None:
     window (batch x 4), at versions above the stubs that wait, each judged by its newest
     row, take no slot from them."""
     batch, waiting, stranded = 5, 5, 21
-    key = "concat('{kind}', leftPad(toString(number), 7, '0'))"
     local = clickhouse_local.LocalCH(
         _table(),
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-        f"{key.format(kind='w')}, 'fact', 'shared', 'm', 0, now(), number + 1 "
+        f"{_KEY.format(kind='w')}, 'fact', 'shared', 'm', 0, now(), number + 1 "
         f"FROM numbers({waiting})",
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-        f"{key.format(kind='s')}, 'fact', 'shared', 'm', 0, now() - INTERVAL 3 MONTH, "
+        f"{_KEY.format(kind='s')}, 'fact', 'shared', 'm', 0, now() - INTERVAL 3 MONTH, "
         f"100 + number FROM numbers({stranded})",
         f"INSERT INTO loom.memory_embeddings ({_COLUMNS}) SELECT {_ROW}, "
-        f"{key.format(kind='s')}, 'fact', 'shared', 'm', 768, now(), 200 + number "
+        f"{_KEY.format(kind='s')}, 'fact', 'shared', 'm', 768, now(), 200 + number "
         f"FROM numbers({stranded})",
         "OPTIMIZE TABLE loom.memory_embeddings FINAL",
     )

@@ -136,10 +136,13 @@ class Side:
     pg_dsn: str
 
     def describe(self) -> str:
-        """Where the stores are, as the record keeps it: no user, password or option."""
+        """Where the stores are, as the record keeps it: the ClickHouse URL with its user
+        and no password, and the Postgres hosts and database with no user, password or
+        option. So a target named again under another ClickHouse user is another target."""
         if not self.pg_dsn:
             return self.clickhouse.describe
-        where = postgres_address(self.pg_dsn) or "(a DSN that names no host)"
+        where = postgres_address(self.pg_dsn, os.environ.get("PGPORT", ""))
+        where = where or "(a DSN that names no host)"
         return f"{self.clickhouse.describe} + Postgres {where}"
 
 
@@ -207,7 +210,7 @@ def target_side(args: argparse.Namespace, source: Side) -> Side:
             "this deployment keeps its memory in Postgres: a move keeps it there, so name "
             "the target Postgres too (--to-postgres); no move goes back to ClickHouse alone"
         )
-    if pg_dsn and not all(postgres_parts(pg_dsn)):
+    if pg_dsn and not all(postgres_parts(pg_dsn, os.environ.get("PGPORT", ""))):
         # The move's records name it by its address alone, which tells a resume from a run
         # into another database: a database the driver picks from the user or the
         # environment, or a service file's, is not in it.
@@ -285,9 +288,11 @@ def check_unfinished(source: Side, target: Side) -> None:
 
 def _begun(source: Side) -> list[dict[str, Any]]:
     """The moves of this deployment that stopped part way, as its own ClickHouse records
-    them: every row there in state `copying` but an absorb's. Only a move of these stores
-    writes one (the source's row of a move to another ClickHouse, the target's of one that
-    keeps it), and no move or absorb copies the table, so a row is not matched by how its
+    them: every row there in state `copying` but an absorb's. A move of these stores writes
+    one (the source's row of a move to another ClickHouse, the target's of one that keeps
+    it), and so does a move into them that stopped part way, whose target row stays here:
+    if these stores serve after all, a move from them names that move, and `--abandon`
+    forgets it. No move or absorb copies the table, so a row is not matched by how its
     source was spelled when it was written: a user or host name changed since finds it."""
     from server.core.absorbs_here import ABSORB_PREFIX
 
@@ -518,15 +523,13 @@ def _write_move(
 
 
 def _target_content(client: Any, database: str) -> dict[str, int]:
-    """Rows the target already holds in the content tables, before any migration."""
-    try:
-        rows = client.query(
-            "SELECT name, total_rows FROM system.tables "
-            "WHERE database = {db:String} AND name IN {names:Array(String)}",
-            parameters={"db": database, "names": list(_CONTENT)},
-        ).result_rows
-    except Exception:  # noqa: BLE001 — an unreachable target fails its own preparation
-        return {}
+    """Rows the target already holds in the content tables, before any migration. A read
+    that fails ends the run: the copy replaces partitions and empties tables there."""
+    rows = client.query(
+        "SELECT name, total_rows FROM system.tables "
+        "WHERE database = {db:String} AND name IN {names:Array(String)}",
+        parameters={"db": database, "names": list(_CONTENT)},
+    ).result_rows
     return {str(n): int(r or 0) for n, r in rows if r}
 
 

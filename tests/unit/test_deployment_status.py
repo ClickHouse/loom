@@ -133,35 +133,47 @@ def test_a_postgres_address_names_no_user_or_password(dsn: str, address: str, tl
         "postgresql://loom@h/loom?database=z",
         "postgresql://?host=h&port=7000&dbname=d",
         "postgres://loom@db.example:6432/loom?sslmode=require",
+        "postgresql://?host=h:6000&port=5433&dbname=d",
+        "postgresql://?host=h1:6000,h2&dbname=d",
+        "postgresql://?host=h1,h2&port=5433,5434&dbname=d",
+        "postgresql://loom@h1,h2/d",
     ],
 )
+@pytest.mark.parametrize("pgport", ["", "6000", "6000,6001"])
 def test_a_postgres_address_is_where_asyncpg_connects(
-    dsn: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    dsn: str, pgport: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """The address a move records names the hosts, ports and database asyncpg connects
-    to, read by asyncpg's own parser with no environment or service file to fill in."""
-    from asyncpg import connect_utils
+    to, read by asyncpg's own parser with no service file and no environment but
+    `PGPORT`, which both read; none where asyncpg refuses the ports."""
+    from asyncpg import connect_utils, exceptions
 
     for name in ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE"):
         monkeypatch.delenv(name, raising=False)
+    if pgport:
+        monkeypatch.setenv("PGPORT", pgport)
     monkeypatch.setenv("PGSERVICEFILE", str(tmp_path / "none"))
-    addrs, params = connect_utils._parse_connect_dsn_and_args(
-        dsn=dsn,
-        host=None,
-        port=None,
-        user=None,
-        password=None,
-        passfile=str(tmp_path / "none"),
-        database=None,
-        ssl=None,
-        service=None,
-        servicefile=None,
-        direct_tls=None,
-        server_settings=None,
-        target_session_attrs=None,
-        krbsrvname=None,
-        gsslib=None,
-    )
+    try:
+        addrs, params = connect_utils._parse_connect_dsn_and_args(
+            dsn=dsn,
+            host=None,
+            port=None,
+            user=None,
+            password=None,
+            passfile=str(tmp_path / "none"),
+            database=None,
+            ssl=None,
+            service=None,
+            servicefile=None,
+            direct_tls=None,
+            server_settings=None,
+            target_session_attrs=None,
+            krbsrvname=None,
+            gsslib=None,
+        )
+    except exceptions.ClientConfigurationError:
+        assert shapes.postgres_parts(dsn, pgport) == ("", "")
+        return
 
     def named(addr: Any) -> str:
         if isinstance(addr, str):  # a socket: <directory>/.s.PGSQL.<port>
@@ -171,7 +183,7 @@ def test_a_postgres_address_is_where_asyncpg_connects(
         return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
     hosts = ",".join(named(a) for a in addrs)
-    assert shapes.postgres_parts(dsn) == (hosts, params.database or "")
+    assert shapes.postgres_parts(dsn, pgport) == (hosts, params.database or "")
 
 
 class _Fakes:

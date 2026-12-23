@@ -8,6 +8,8 @@ up. A move itself runs from the CLI with every process stopped (`loom deployment
 
 from __future__ import annotations
 
+import os
+
 from server import __version__
 from server.auth import authz
 from server.core import absorbs_here, pg, pg_profile
@@ -88,7 +90,8 @@ async def _postgres() -> DeploymentStore:
     dsn = settings.pg_dsn
     return DeploymentStore(
         kind="postgres",
-        address=shapes.postgres_address(dsn),
+        # The port asyncpg defaults to here, as `pg` connects with it.
+        address=shapes.postgres_address(dsn, os.environ.get("PGPORT", "")),
         version=await store.postgres_version(),
         secure=shapes.postgres_requires_tls(dsn),
     )
