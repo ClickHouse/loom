@@ -286,7 +286,9 @@ def test_the_line_of_a_held_configuration_no_root_opens_names_the_hold(
     [check] = [c for c in out.checks if c.name == "session_search"]
     assert (check.status, check.detail, check.repair) == ("warn", *ops_mod.unopened_hold_gap())
     assert check.detail.startswith("unavailable: session search by meaning — model work is held")
+    assert "LOOM_SEALING_SECRET_PREVIOUS" in check.repair
     assert "loom secrets reseal" in check.repair
+    assert check.repair.endswith("then restart the replicas")
 
 
 @pytest.mark.parametrize(
