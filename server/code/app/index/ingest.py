@@ -194,9 +194,8 @@ async def ingest_file(
     left alone (no reads, no embedding, no description) and just edges + declined sites
     are re-derived and key-diffed. A file whose parse degrades in this mode writes
     nothing: a parser fault must not retire edges the last full ingest derived. It is
-    `skipped` when its parse ran and failed, including one that ran past its limit: the
-    same source fails the same way again. Only a parse that could not run is not
-    `skipped`, so the caller retries and counts it."""
+    `skipped` when its parse ran and failed, even past its limit, as the same source fails
+    again; a parse that could not run is not, so the caller retries and counts it."""
     stats = FileIngestStats(path=path, edges_only=edges_only)
     rules = denylist if denylist is not None else default_denylist()
     refused, declared_only = await _refused(

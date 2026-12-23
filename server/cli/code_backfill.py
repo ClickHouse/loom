@@ -587,11 +587,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         return 1
     # A sample's pass resolved its own files only: the whole tree's pass stays owed.
     if second is not None and not repair and not args.limit:
-        # The pass ran to its end and every write landed. A file that failed in it is
-        # counted and named, and does not keep the pass owed, whatever raised (its own
-        # content, or a read that timed out) and whatever the exit code: a file that
-        # always fails would otherwise keep the pass owed by every later run. A full
-        # rerun owes the pass again; only `--no-edges-second-pass` then skips it.
+        # Every write of the pass landed. A failed file is counted, not kept owed: one that
+        # always fails would keep the pass owed for good. A full rerun owes the pass again.
         await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
@@ -632,8 +629,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
     if publish:
-        # The pin goes after the cursor, as the worker's `_finish` clears it: a cursor
-        # beside a watermark and no pin would be resumed on the next run's tree.
+        # after the cursor, as in `_finish`: a cursor left with no pin resumes on any tree
         await repo.set_state(org, ns, HEAD_KEY, "")
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
