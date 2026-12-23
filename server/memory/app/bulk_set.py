@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, org_quota, pg, pg_lease
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -168,26 +169,28 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
         # Postgres a deleted head comes in the same read: a write goes above it too.
-        held = await memory_repo.memory_rows_by_identity_keys(
-            [
-                (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
-                for k in (entry.memory_key for entry in input.entries)
-            ],
-            ch=ch,
-            sequential=True,
-            include_tombstoned=pg.enabled(),
-        )
-        state.pinned_holders = await conflict_candidates.pinned_key_holders(
-            ch,
-            memory_repo.Identity(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                user_id=input.user_id,
-                session_id=input.session_id,
+        reads: list[Any] = await gather_or_cancel(
+            memory_repo.memory_rows_by_identity_keys(
+                [
+                    (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
+                    for k in (entry.memory_key for entry in input.entries)
+                ],
+                ch=ch,
+                sequential=True,
+                include_tombstoned=pg.enabled(),
             ),
-            {entry.memory_key for entry in input.entries if not entry.pinned},
-            {fact_scope.scope_id(entry.tags or (), input.session_id) for entry in input.entries},
+            conflict_candidates.pinned_key_holders(
+                ch,
+                memory_repo.Identity(
+                    org=input.org,
+                    namespace=input.namespace,
+                    agent=input.agent,
+                    user_id=input.user_id,
+                    session_id=input.session_id,
+                ),
+                {entry.memory_key for entry in input.entries if not entry.pinned},
+                {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
+            ),
         )
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
@@ -197,6 +200,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         raise BackendUnavailableError(
             f"{op} could not read its keys' live rows; nothing was written"
         ) from e
+    held, state.pinned_holders = reads
     rows = {key[5]: r for key, r in held.items() if r.tombstoned_at is None}
     state.existing_rows = rows
     # Every key with no live head is a new one: the batch is refused whole at the org's

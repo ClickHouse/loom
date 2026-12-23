@@ -509,13 +509,17 @@ def _bulk_skip_gate(
     if not restated and _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
         return True
-    # A pinning write may replace a pinned value, as on memory.set.
+    # A pinning write may replace a pinned value, and the text of the writer's own pinned
+    # row passes whatever other row is pinned, as on memory.set.
     if not getattr(entry, "pinned", False):
-        if not restated and state.existing_pinned.get(entry.memory_key):
-            _refuse_pinned(state, entry.memory_key, state.existing_ids.get(entry.memory_key, ""))
-            return True
-        kept = state.existing_rows.get(entry.memory_key) if restated else None
-        if holder is not None and pin_guard.refuses(holder, entry_sha, kept):
+        if state.existing_pinned.get(entry.memory_key):
+            if not restated:
+                blocker = state.existing_ids.get(entry.memory_key, "")
+                _refuse_pinned(state, entry.memory_key, blocker)
+                return True
+        elif holder is not None and pin_guard.refuses(
+            holder, entry_sha, state.existing_rows.get(entry.memory_key) if restated else None
+        ):
             _refuse_pinned(state, entry.memory_key, pin_guard.blocker_id(holder))
             return True
     # Restated too: the stored hash again over a row its key does not serve is new served text.

@@ -193,7 +193,8 @@ pinned. A pin is a write-time rule, not a ranking hint:
   with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
   pin, and of the pinned text by another writer, whose row stands beside it. An update that
-  changes only tags or other fields of a row beside the pin passes as well. A head the
+  changes only tags or other fields of a row beside the pin passes as well, unless it
+  brings the row's text back to reads, as `revive=true` does for an expired row. A head the
   caller's label scope leaves out, which a read answers as missing, restates nothing, so
   its own value is refused as a changed one is, in `memory.set` and in `memory.bulk_set`
   alike ([labels](../../architecture/labels.md#reading-labelled-rows)).

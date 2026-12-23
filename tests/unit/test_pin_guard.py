@@ -28,13 +28,18 @@ from server.memory.app.write import _guard_existing_row
 from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.store import MemoryRow, conflict_candidates, pg_memory
 from server.memory.store.conflict_candidates import PinnedHolder, pinned_key_holders
-from server.memory.store.rows import Identity, build_first_version_row
+from server.memory.store.rows import (
+    Identity,
+    build_first_version_row,
+    build_memory_version_row,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 _KEY = "release-cut"
 _PINNED = "release branches are cut on Tuesdays"
 _OTHER = "release branches are cut on Fridays"
 _REMOVED = "finance#0:default_label"
+_PAST = naive_utc_now() - timedelta(days=1)
 _WRITER = Identity(org="o", namespace="n", agent="second", user_id="alice", session_id="s-2")
 
 
@@ -60,6 +65,11 @@ def _head(value: str, **fields: Any) -> MemoryRow:
         version=1,
         **{"pinned": False, "created_at": now, "expires_at": None, **fields},
     )
+
+
+def _version(value: str, **fields: Any) -> dict[str, Any]:
+    """The version row an update or a restore is about to write."""
+    return build_memory_version_row(_head(value), **fields)
 
 
 async def _refusal(existing: MemoryRow | None, write: MemorySetInput, holder: PinnedHolder) -> dict:
@@ -126,7 +136,7 @@ async def test_restated_value_passes() -> None:
     "head",
     [
         _head(_OTHER, status="superseded"),
-        _head(_OTHER, expires_at=naive_utc_now() - timedelta(days=1)),
+        _head(_OTHER, expires_at=_PAST),
         _head(_OTHER, tags=["scope:session"]),
     ],
     ids=["retired", "expired", "of-another-scope"],
@@ -148,12 +158,54 @@ def test_a_copy_never_replaces_the_pinned_row_itself() -> None:
 
 @pytest.mark.pinned_holders
 async def test_a_row_that_pins_or_is_not_served_asks_for_no_holder() -> None:
-    row = {**_WRITER.model_dump(), "memory_key": _KEY, "tags": [], "status": "active", "pinned": 0}
-    row["content_sha256"] = sha256_value(_OTHER)
     # `ch` is None: a statement would raise.
-    await pin_guard.refuse_beside_pin({**row, "pinned": 1}, ch=None)
-    await pin_guard.refuse_beside_pin({**row, "status": "proposed"}, ch=None)
-    await pin_guard.refuse_beside_pin(row, ch=None, head=_head(_OTHER))
+    await pin_guard.refuse_beside_pin(_version(_OTHER, pinned=1), ch=None)
+    await pin_guard.refuse_beside_pin(_version(_OTHER, status="proposed"), ch=None)
+    await pin_guard.refuse_beside_pin(_version(_OTHER), ch=None, head=_head(_OTHER))
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("unserved", [{"valid_to": _PAST}, {"status": "duplicate"}])
+async def test_a_change_of_tags_over_a_row_no_read_serves_passes(unserved: dict[str, Any]) -> None:
+    head, row = _head(_OTHER, **unserved), _version(_OTHER, tags=["team:infra"], **unserved)
+    await pin_guard.refuse_beside_pin(row, ch=None, head=head)  # a statement would raise
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("unserved", [{"expires_at": _PAST}, {"status": "duplicate"}])
+async def test_a_version_that_serves_its_text_again_is_refused(
+    monkeypatch: pytest.MonkeyPatch, unserved: dict[str, Any]
+) -> None:
+    async def holders(*_: Any) -> dict[tuple[str, str], PinnedHolder]:
+        return {(_KEY, "everywhere"): _holder()}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    with pytest.raises(HTTPException) as refused:
+        await pin_guard.refuse_beside_pin(_version(_OTHER), ch=None, head=_head(_OTHER, **unserved))
+    assert refused.value.detail["pinned_blocker_id"] == "pin-1"
+
+
+@pytest.mark.parametrize(
+    ("held", "entry", "holder"),
+    [
+        ({"valid_to": _PAST}, {"ttl_seconds": 60}, _holder(memory_id="own-1", own=True)),
+        ({}, {"tags": ["scope:session", "lineage:l1"]}, _holder(scope_id="session|l1")),
+    ],
+    ids=["ended", "under-another-scope"],
+)
+async def test_a_writers_own_pinned_text_again_passes_in_a_batch_as_in_a_set(
+    held: dict[str, Any], entry: dict[str, Any], holder: PinnedHolder
+) -> None:
+    own = _head(_OTHER, pinned=True, **held)
+    assert await _guard_existing_row(own, _set(_OTHER, **entry), "", holder) == (True, None)
+    state = _BulkWriteState(
+        existing_rows={_KEY: own},
+        existing_sha={_KEY: own.content_sha256},
+        existing_pinned={_KEY: True},
+    )
+    item = SimpleNamespace(memory_key=_KEY, **{"tags": [], **entry})
+    assert not _bulk_skip_gate(item, own.content_sha256, state, None, holder)
+    assert state.skipped_pinned == []
 
 
 def test_bulk_entry_beside_another_agents_pin_is_skipped() -> None:

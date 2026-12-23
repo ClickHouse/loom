@@ -54,9 +54,10 @@ async def refuse_beside_pin(
 ) -> None:
     """Refuse (409 PINNED_CONFLICT) the version row `row`, about to be written over `head`,
     where a pinned row holds its key and scope. One that pins, a proposal or a retired row
-    passes, and so does one that keeps the text `head` serves: none of them asks."""
+    passes, and so does one that keeps the text of `head`, unless it brings that text back
+    to reads: none of them asks."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
-    if row["pinned"] or row["status"] not in LIVE_STATUSES or _keeps_text(head, sha, scope_id):
+    if row["pinned"] or row["status"] not in LIVE_STATUSES or _keeps_text(head, sha, scope_id, row):
         return
     key = str(row["memory_key"])
     writer = Identity(**{field: row[field] for field in Identity.model_fields})
@@ -71,11 +72,15 @@ def _readable(holder: PinnedHolder) -> bool:
     return not holder.hidden and _peer_in_read_scope(holder)
 
 
-def _keeps_text(head: MemoryRow | None, sha: str, scope_id: str) -> bool:
-    """Whether reads serve the text `sha` from `head` in `scope_id` now."""
+def _keeps_text(
+    head: MemoryRow | None, sha: str, scope_id: str, row: Mapping[str, Any] | None = None
+) -> bool:
+    """Whether a write of the text `sha` over `head` shows the reads of `scope_id` nothing
+    new: `head` holds that text there, and reads serve it now or will not serve `row`, the
+    version written, either."""
     return (
         head is not None
         and head.content_sha256 == sha
-        and served_now(head)
         and fact_scope.scope_id(head.tags, head.session_id) == scope_id
+        and (served_now(head) or (row is not None and not served_now(row)))
     )

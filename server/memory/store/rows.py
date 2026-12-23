@@ -279,12 +279,15 @@ class MemoryRow(BaseModel):
         return cls(**data)
 
 
-def served_now(row: MemoryRow) -> bool:
-    """Whether reads serve `row` now: not deleted, a served status, not ended."""
-    if row.tombstoned_at is not None or row.status not in SERVED_STATUSES:
+def served_now(row: MemoryRow | Mapping[str, Any]) -> bool:
+    """Whether reads serve `row` now, a stored row or a version about to be written: not
+    deleted, a served status, not ended."""
+    deleted = row_field(row, "tombstoned_at") is not None
+    if deleted or row_field(row, "status") not in SERVED_STATUSES:
         return False
     now = naive_utc_now()
-    return all(end is None or end > now for end in (row.expires_at, row.valid_to))
+    ends = (row_field(row, "expires_at"), row_field(row, "valid_to"))
+    return all(end is None or end > now for end in ends)
 
 
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
