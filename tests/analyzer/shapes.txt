@@ -5459,6 +5459,7 @@ ecec1b37841a	SELECT count() AS n FROM loom.document_open_marks FINAL WHERE org =
 ecf5e967b815	SELECT memory_key, groupUniqArray(toString(record_id)) AS ids FROM loom.memory_record_versions WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = ? AND identity_agent = {agent:Stri
 ed30af4d157c	SELECT term, df, avgdl FROM loom.code_term_df WHERE org = {org:String} AND namespace = {ns:String} AND term IN {terms:Array(String)}
 ed385baa8eec	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
+ed3a0abd000f	SELECT namespace, owner_uri, alias_address FROM loom.address_alias_owners FINAL WHERE org = {org:String} AND (namespace, owner_uri, canonical_address) IN {named:Array(Tuple(String, String, String))} A
 ed4ce5aaf6c0	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 ed5c7d5a097f	(SELECT end_key, relation, direction, namespace, owner_uri, asserter, other_key, end_address, other_address, basis, toString(authority) AS served, authority_rule, attributes, valid_from, valid_to, ass
 ed8dccd0d04f	SELECT normalized, uniqExact(asker) AS askers, uniqExactIf(asker, recorded_rule = ?) AS marked_askers FROM loom.search_misses WHERE org = {org:String} AND namespace = {ns:String} AND normalized IN {qu

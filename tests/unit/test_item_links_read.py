@@ -271,6 +271,14 @@ def seed_ref() -> item_links_read.SeedRef:
     return item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
 
 
+async def links_of(
+    scope: LinkScope, seed: item_links_read.SeedRef, want: int
+) -> item_links_read.NodeLinks:
+    """`seed`'s strong links as `node_links` reads them, under the hub degree set now."""
+    terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
+    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub))[seed]
+
+
 @pytest.mark.parametrize("last_first", [False, True])
 async def test_invisible_rows_never_fill_a_page(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, last_first: bool
@@ -288,7 +296,7 @@ async def test_invisible_rows_never_fill_a_page(
         world.link(SEED, SEED, t)
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
-    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 2))[seed]
+    got = await links_of(scope, seed, 2)
 
     assert sorted(link.other_address for link in got.links) == sorted(names[30:])
     assert got.degree == 3 and not got.degree_bounded
@@ -403,7 +411,7 @@ async def test_an_end_is_looked_for_by_the_asserters_of_its_own_link(
 
     async def read() -> list[tuple[str, str]]:
         seed = seed_ref()
-        got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
+        got = await links_of(scope, seed, 5)
         return [(link.relation, link.other_address) for link in got.links]
 
     wide = await read()
@@ -480,7 +488,7 @@ async def test_a_link_across_pages_is_checked_with_every_row(
     scope = await item_links_read.scope_for(ORG, "pub")
 
     seed = seed_ref()
-    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
+    got = await links_of(scope, seed, 5)
 
     (link,) = got.links
     assert len(link.asserters) == 13 and len(world.pages) == 2
@@ -943,7 +951,7 @@ async def test_node_links_carries_a_link_across_pages(
         world.link(SEED, SEED, f"docs/s{i}.md", relation="mentions")
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
-    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
+    got = await links_of(scope, seed, 5)
 
     assert len(got.links) == 7 and not got.degree_bounded
     long = next(link for link in got.links if link.other_address == "docs/long.md")

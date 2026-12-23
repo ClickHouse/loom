@@ -186,7 +186,7 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await item_links.alias_rows(ORG, [1], [NS], ch=ch)
-    await item_links.owned_alias_addresses(ORG, [(NS, _PUBLIC_URI)], ch=ch)
+    await item_links.owned_alias_addresses(ORG, [(NS, _PUBLIC_URI, [_PUBLIC_URI])], ch=ch)
 
 
 def cases() -> list[Case]:

@@ -42,6 +42,7 @@ from server.knowledge.store.documents import DocumentRow
 
 ORG = "acme"
 AT = datetime(2026, 12, 1, 12, 0)
+FOLLOW_MAX = 200  # the pages `LinkWorld.follow` reads before it fails as never ending
 
 
 @dataclass
@@ -397,9 +398,11 @@ class LinkWorld:
     async def follow(
         self, uri: str, *, ns: str = "pub", room: Any = None, **links: Any
     ) -> list[dict[str, Any]]:
-        """Every page of a links read: the first, then each `next` until none."""
+        """Every page of a links read: the first, then each `next` until none. Fails once
+        the pages pass `FOLLOW_MAX` instead of looping."""
         pages = [await self.get(uri, ns=ns, room=room, **links)]
         while (nxt := next_call(pages[-1])) is not None:
+            assert len(pages) < FOLLOW_MAX, "the pages of a links read never end"
             pages.append(await self.call(nxt["arguments"], room=room))
         return pages
 

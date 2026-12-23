@@ -699,6 +699,12 @@ class NodeLinks:
     # the items asserting the links of every seed of the call the reader may read, each
     # mirrored copy with its admission (`visible`)
     owners: Mapping[Address, Admitted | None]
+    # the admissions of the mirrored copies the node itself rests on, which each link
+    # served from it keeps, so a page that replays the walk past the link that reached
+    # the node still holds them: for a node a walk reached, those of the end that
+    # reached it (`Resolved.copies`, set by `_Walk.look_ahead`); none for an item read,
+    # whose proofs the walk keeps
+    copies: tuple[Admitted, ...] = ()
 
 
 @dataclass(eq=False)
@@ -743,25 +749,27 @@ async def node_links(
     terms: AuthorityTerms,
     want: int,
     *,
+    hub_degree: int,
     direction: Literal["out", "in", "both"] = "both",
     after: LinkPosition | None = None,
     at: datetime | None = None,
     valid_at: datetime | None = None,
 ) -> dict[SeedRef, NodeLinks]:
-    """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per
-    key, each past the furthest row the key's page before returned, until the seed holds
-    more than `want` whole links, of which it keeps the first `want + 1` in key order, or
-    its keys end. Each page reads the keys of every seed still reading in one `end_rows`
-    call, a key for the first seed that holds it, and resolves their whole links in one
-    `resolve`. A link's rows are checked once it is whole (`_Read.page`), every row of it
-    at hand, its other end resolved from the items asserting it alone, so no link is
-    served or dropped by the size of a page. An address names one item: among a seed's
-    links kept, the first live one a link toward it finds in key order, else the first
-    deleted one (`_one_item_per_address`). From the start, or after a position in the
-    sorted block (rank 0 or 1), the links come in `hub_order` with each position up to
-    `after` dropped; after a rank-2 position they come in key order past it. With `at`,
-    the rows live then, with `valid_at` the links that hold then (`store.end_rows`)."""
-    per_end = max(want, settings.knowledge_links_hub_degree) + 1
+    """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per key
+    (`hub_degree` as the read's `WalkLimits` holds it), each past the furthest row the
+    key's page before returned, until the seed holds more than `want` whole links, of
+    which it keeps the first `want + 1` in key order, or its keys end. Each page reads
+    the keys of every seed still reading in one `end_rows` call, a key for the first
+    seed that holds it, and resolves their whole links in one `resolve`. A link's rows
+    are checked once it is whole (`_Read.page`), every row of it at hand, its other end
+    resolved from the items asserting it alone, so no link is served or dropped by the
+    size of a page. An address names one item: among a seed's links kept, the first live
+    one a link toward it finds in key order, else the first deleted one
+    (`_one_item_per_address`). From the start, or after a position in the sorted block
+    (rank 0 or 1), the links come in `hub_order` with each position up to `after`
+    dropped; after a rank-2 position they come in key order past it. With `at`, the rows
+    live then, with `valid_at` the links that hold then (`store.end_rows`)."""
+    per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
     seed_of = {k: s for s in reversed(seeds) for k in s.keys}
     reads = [_Read(s, [k for k in s.keys if seed_of[k] is s]) for s in seeds]
@@ -1213,9 +1221,10 @@ async def _with_kinds(org: str, nodes: Iterable[tuple[GraphNode, Address, Sequen
 
 def _proofs(nl: NodeLinks, link: LogicalLink) -> tuple[Admitted, ...]:
     """The admissions of the mirrored copies `link`, served from the node `nl` read, rests
-    on: those its other end rests on (`Resolved.copies`) and each copy asserting it."""
+    on: those that node rests on (`NodeLinks.copies`), those its other end rests on
+    (`Resolved.copies`) and each copy asserting it."""
     owned = (nl.owners.get(owner) for owner in link.owners)
-    return (*nl.resolved[link.link].copies, *(a for a in owned if a is not None))
+    return (*nl.copies, *nl.resolved[link.link].copies, *(a for a in owned if a is not None))
 
 
 def _finding(
@@ -1276,6 +1285,7 @@ class _Walk:
             self.pairs,
             self.terms,
             want,
+            hub_degree=self.lim.hub_degree,
             direction=self.req.direction,
             after=after,
             at=self.as_of,
@@ -1366,7 +1376,10 @@ class _Walk:
             if e.namespace and e.state != "gone"
         ]
         refs = [ref for ref in await with_keys(self.scope.org, reached) if ref.keys]
-        reads = await self.read(refs, self.lim.hub_degree)
+        reads = {
+            ref: replace(nl, copies=ends[ref.address].copies)
+            for ref, nl in (await self.read(refs, self.lim.hub_degree)).items()
+        }
         frontier: list[SeedRef] = []
         expand: dict[SeedRef, list[LogicalLink]] = {}
         updates: dict[str, dict[str, Any]] = {}
@@ -1377,12 +1390,17 @@ class _Walk:
                 frontier.append(ref)
         return frontier, reads, expand, updates
 
-    async def run(self, seeds: Sequence[SeedRef], after: WalkPoint | None) -> LinkWalk:
-        """The page past `after`: every item read at hop 0, then the links of each hop's
-        frontier in walk order, each node reached listed with the link that reaches it
-        first. Before a hop's links are planned, the nodes the hop before reached are read,
-        which decides which are hubs; a page stops when one more node would pass the node
-        cap, cut with reason `nodes`. `seeds` hold one item a node (`_seeds`)."""
+    async def items_read(
+        self, seeds: Sequence[SeedRef]
+    ) -> tuple[
+        list[SeedRef],
+        dict[SeedRef, NodeLinks],
+        list[GraphNode],
+        dict[SeedRef, list[LogicalLink]],
+    ]:
+        """Read the items a walk starts from: the first hop's frontier (each item an
+        address a link can name, by address key), its reads, each item's node with its
+        degree and cut, in the order of `seeds`, and the links each one serves."""
         frontier = sorted((s for s in seeds if s.keys), key=lambda r: r.node_key)
         reads = await self.read(frontier, SEED_ORDER_MAX)
         nodes = [_seed_node(seed) for seed in seeds]
@@ -1391,6 +1409,41 @@ class _Walk:
             if seed.keys:
                 expand[seed], update = self.expansion(seed, reads[seed], seed=True, hop=0)
                 nodes[i] = nodes[i].model_copy(update=update)
+        return frontier, reads, nodes, expand
+
+    def own_page(
+        self,
+        items: Sequence[SeedRef],
+        reads: Mapping[SeedRef, NodeLinks],
+        expand: Mapping[SeedRef, Sequence[LogicalLink]],
+        after: WalkPoint | None,
+    ) -> tuple[SeedRef, WalkCursor] | None:
+        """The item read, and the `limit` cursor that serves its own links past `after`,
+        when `after` stands past the links a walk serves of it before its `limit` cut: a
+        point a build that reads at depth 1 alone names on a page of the item's own
+        `next` that the node cap or the reply budget stopped. A walk names none such, and
+        a replay would serve that item's first `limit` links alone. None for any other
+        point."""
+        if after is None or after[0] != 1:
+            return None
+        ref = next((r for r in items if r.node_key == after[1]), None)
+        if ref is None or not (links := expand[ref]) or len(links) == len(reads[ref].links):
+            return None
+        if after[2] <= position_of(links[-1], sorted_block=True):
+            return None
+        return ref, WalkCursor("limit", 1, node_name(ref.node_key), after[2], self.as_of)
+
+    async def run(self, seeds: Sequence[SeedRef], after: WalkPoint | None) -> LinkWalk:
+        """The page past `after`: every item read at hop 0, then the links of each hop's
+        frontier in walk order, each node reached listed with the link that reaches it
+        first. Before a hop's links are planned, the nodes the hop before reached are read,
+        which decides which are hubs; a page stops when one more node would pass the node
+        cap, cut with reason `nodes`. `seeds` hold one item a node (`_seeds`). A point
+        past the links an item read serves before its `limit` cut serves that item's own
+        page (`own_page`)."""
+        frontier, reads, nodes, expand = await self.items_read(seeds)
+        if (own := self.own_page(frontier, reads, expand, after)) is not None:
+            return await self.node_page(*own)
         kinds = [(node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)]
         reached: set[str] = {seed.address for seed in seeds}
         seen: set[tuple[str, str, str]] = set()
@@ -1466,7 +1519,9 @@ class _Walk:
         depth 1, as a read that stopped at a `limit`, or at the end of an item's sorted
         block, continues on either build. `limit` at most (unset: up to the node cap),
         with a node cut and its `next` when `limit` left links over, else, or when the
-        node cap stopped the page, a graph cut."""
+        node cap stopped the page, a graph cut. With `limit` every cursor it names is a
+        `limit` one, which serves this node's links again: a replay of the walk serves
+        an item's first `limit` links alone."""
         if not seed.keys or cursor.hop != 1 or cursor.node != node_name(seed.node_key):
             raise CursorInvalidError(_NOT_THIS_READ)
         after = cursor.after
@@ -1482,12 +1537,12 @@ class _Walk:
         node = _seed_node(seed)
         if nl.degree is not None:  # a key-order page counts from its position, not the node's
             node.degree, node.degree_bounded = nl.degree, nl.degree_bounded or None
-        mode: CursorMode = "limit" if self.req.limit and stop != "nodes" else "nodes"
+        mode: CursorMode = "limit" if self.req.limit else "nodes"
         cut: GraphCut | None = None
         if last is not None:
             again = WalkCursor(mode, 1, cursor.node, last, self.as_of)
             nxt = self.call.next(self.req, again, graph_only=False)
-            if mode == "limit":
+            if mode == "limit" and stop != "nodes":
                 remaining = None if nl.degree_bounded else len(nl.links) - len(page)
                 node.cut = NodeCut(reason="limit", remaining=remaining, next=nxt)
                 node.truncated = True

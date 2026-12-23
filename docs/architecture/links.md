@@ -801,10 +801,12 @@ never a copy's suffix, and the kind of source that wrote it, read once for the s
 the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
-as the item asserting a served link, keeps the admission its check returned. The answer
-retains their proof (`source_publication`), which checks each copy again before the
-answer is sent, so access that ends between the read and the answer refuses it, as for
-every other read that serves a copy.
+as the item asserting a served link, keeps the admission its check returned. A link
+served from a node past the items read also keeps what that node rests on, so a page
+that serves a copy's links without the link that reached the copy still holds its
+proof. The answer retains their proof (`source_publication`), which checks each copy
+again before the answer is sent, so access that ends between the read and the answer
+refuses it, as for every other read that serves a copy.
 
 ### Joining, order and cursors
 
@@ -857,10 +859,17 @@ position at the node (`WalkPoint`). A page that stops at the node cap names a `n
 cursor at its last link; a graph cut to the reply budget names a `reply` cursor at the
 last link that fits, and asks for the graph alone. Either replays the walk from the
 items read, at the first page's time, skipping every link up to the cursor's point while
-still marking what it reached, so each node and link is served once across the pages
-and a replay costs at most the reads of the pages before it. A `limit` cursor, or one
-whose position is in a node's key-order tail, serves that one node's links past its
-position at depth 1, as a read of one item at depth 1 always has.
+still marking what it reached, so each node and link is served once across the pages. A
+replay reads every hop before its cursor's again, and the look-ahead of each reads every
+node that hop reached, `knowledge_links_hub_degree` + 1 rows a key. So a page reads
+again the nodes the pages before it listed, beside its own, and its cost grows with how
+far into the walk it is, not with the node cap alone; the `walk_last` arm of
+`bench/link_reads.py` times the last page of a walk the node cap cut. A `limit` cursor,
+or one whose position is in a node's key-order tail, serves that one node's links past
+its position at depth 1, as a read of one item at depth 1 always has. With `limit` set,
+every cursor of such a page is a `limit` one, since a replay serves an item's first
+`limit` links alone; a `nodes` or `reply` cursor past those, which a build that reads at
+depth 1 alone names, serves that item's own page the same way (`_Walk.own_page`).
 
 The graph is fitted in what the reply budget leaves (`answer_graph`, `Room`), so the
 transport never cuts the answer again, which would drop the page's own `next`. A read

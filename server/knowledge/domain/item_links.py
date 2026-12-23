@@ -1146,7 +1146,8 @@ _KEY_MAX: Final = (1 << 64) - 1
 class WalkCursor:
     """Where a links read stopped: the node whose links continue (its address key in
     hex), the hop it is at, the last whole link served there and the time of the first
-    page. `limit` continues a node cut by its limit, `nodes` a read cut by the node cap;
+    page. `limit` continues one node's own links, of a node cut by its limit or of a page
+    of them with a `limit` that a cap stopped, `nodes` a read cut by the node cap;
     `reply`, which a read cut by its reply budget issues, continues as `nodes`."""
 
     mode: CursorMode

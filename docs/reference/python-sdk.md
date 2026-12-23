@@ -391,8 +391,13 @@ process.
   draft comes in an answer with `found: False`
   ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
   shows one of the three was not applied raises `NotAppliedError`.
-- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `limit`,
-  `cursor`): the answer's `graph` holds the document's links
+- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `authority`,
+  `depth`, `limit`, `as_of`, `cursor`): the answer's `graph` holds the items a walk of
+  `depth` hops reaches from the document and the links between them, as they stood at
+  `as_of` when given. A node with more links than the walk goes through is listed with
+  `hub: True` and a `cut` whose `next` walks on from it, and a graph cut at the node cap
+  or the reply budget names the `next` that serves the rest.
+  `knowledge.get_many(items, links={...})` walks one graph from every item
   ([reading an item's links](../features/knowledge.md#reading-an-items-links)). An answer
   that names `links` in `ignored_args` raises `NotAppliedError`.
 

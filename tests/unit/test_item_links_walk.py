@@ -336,6 +336,36 @@ async def test_a_withheld_node_is_not_walked_through(world: LinkWorld) -> None:
     assert nodes(graph) == {"seed.md": 0}
 
 
+async def test_a_page_past_a_mirrored_node_keeps_its_proof_with_its_links(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page that replays the walk past the hop that reached a mirrored copy
+    serves the links walked from it without the copy's proof: access to the copy that
+    ends before that page is sent would still send the links it asserts."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "team"
+    mid = f"drive/mid#{sid}"
+    for uri in (mid, *(f"drive/t{i}#{sid}" for i in range(4))):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+        world.admitted.add(("acl-1", uri))
+    world.doc("seed.md")
+    world.link(mid, "drive/mid", "seed.md", ns="acl-1")
+    for i in range(4):
+        world.link(mid, "drive/mid", f"drive/t{i}", ns="acl-1")
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 3)
+    proved: list[set[str]] = []
+
+    def proofs(_plan: Any, items: Any) -> None:
+        proved.append({item.candidate["source_uri"] for item in items})
+
+    monkeypatch.setattr(item_links_read, "Proofs", proofs)
+
+    pages = await world.follow("seed.md", depth=2)
+
+    assert [[e["hop"] for e in p["edges"]] for p in pages] == [[1, 2], [2, 2], [2]]
+    assert len(proved) == 3 and all(mid in p for p in proved)
+
+
 # --- many items ---------------------------------------------------------------------------
 
 
@@ -811,6 +841,57 @@ async def test_a_reached_node_past_its_limit_names_a_next_that_serves_the_rest(
         page = await world.call(more["arguments"])
     hop2 = [e["to"] for e in graph["edges"] if e["hop"] == 2]
     assert sorted([*hop2, *rest]) == sorted([*targets, "seed.md"])
+
+
+async def test_an_item_s_own_pages_stopped_by_the_node_cap_serve_each_link_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page of an item's own `next` that the node cap stops names a cursor
+    that replays the walk: the replay serves the item's first `limit` links alone, so the
+    page past them comes back empty and points back to the page before it."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
+    world.doc("seed.md")
+    targets = world.hub("seed.md", 300)
+
+    pages = await world.follow("seed.md", limit=120)
+
+    # The first 120 links in two pages, then the item's own `next` past them in two.
+    assert [len(p["edges"]) for p in pages] == [99, 21, 99, 81]
+    assert pages[2]["cut"]["reason"] == "nodes"
+    assert [e["to"] for p in pages for e in p["edges"]] == targets[::-1]
+
+
+@pytest.mark.parametrize("mode", ["nodes", "reply"])
+async def test_a_cursor_of_a_depth_one_build_past_an_item_s_limit_serves_its_rest(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A build that reads at depth 1 alone cuts a page of an item's own `next` at the node
+    cap, or at the reply budget, with a `nodes` or `reply` cursor past the item's first
+    `limit` links. Fails when this build replays the walk for it, which serves those
+    first links alone: the page would come back empty and the item's `limit` cut would
+    serve the links before the cursor again."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
+    world.doc("seed.md")
+    targets = world.hub("seed.md", 300)
+    pages = (await world.follow("seed.md", limit=120))[:3]
+    digest = walk_digest(
+        ["pub\nseed.md"], relations=None, authority="strong", direction="both", depth=1, limit=120
+    )
+    scope = ("knowledge.get", ORG, "pub", "ana")
+    nxt = pages[-1]["cut"]["next"]["arguments"]
+    packed = cursors.decode_bound_key(nxt["links"]["cursor"], scope)
+    fields = cursor_envelope.unpack(
+        packed, CHECKS, digest, CURSOR_CHARS_MAX, position="hop, node, after"
+    )
+    issued = cursor_envelope.pack({**fields, "mode": mode}, digest)
+    sent = {**nxt, "links": {**nxt["links"], "cursor": cursors.encode_bound_key(scope, issued)}}
+
+    pages.append(await world.call(sent))
+    while (more := next_call(pages[-1])) is not None:
+        pages.append(await world.call(more["arguments"]))
+
+    assert [len(p["edges"]) for p in pages] == [99, 21, 99, 81]
+    assert [e["to"] for p in pages for e in p["edges"]] == targets[::-1]
 
 
 # --- cursors of a build that reads at depth 1 alone --------------------------------------
