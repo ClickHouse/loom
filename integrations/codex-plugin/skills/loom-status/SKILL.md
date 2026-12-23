@@ -30,18 +30,15 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
 
 1. **Local runtime.** `sh "<root>/skills/loom-status/scripts/ensure-node.sh" --check`
    prints the Node 18+ the hooks run under (Claude Code: the `node` on PATH;
-   Codex: the launcher's pick), or one line saying none was found or the one
-   found is too old. A second line names a launch that finds none, with its
-   fix: relay it. On a failure, tell the user the hooks cannot run and offer
-   the fix: for Claude Code, set `PATH` in the `env` block of its settings to
-   the whole search path with Node 18+'s directory first (that `PATH`
-   replaces every session's); under Codex `LOOM_NODE=/path/to/node` reaches
-   the hooks, and the MCP header helper needs that Node on PATH. Else the same
-   script without `--check` installs Node (root or passwordless sudo, then
-   apt/dnf/yum, apk or Homebrew). Run it only when the user says yes; if it
-   exits 2, report its blocker line, do not retry. After an install the user
-   restarts the session: SessionStart hooks cannot rerun in this one.
-   An MCP-only client has no hooks and skips this step.
+   Codex: the launcher's pick), or one line saying it found none or one too
+   old. A second line names a launch that finds none, with its fix: relay it.
+   On a failure, tell the user the hooks cannot run and offer the fix: for a
+   Node 18+ the check missed, the setting in the first row of reference.md;
+   else the same script without `--check`, which installs Node (root or
+   passwordless sudo, then apt/dnf/yum, apk or Homebrew). Run it only when
+   the user says yes; if it exits 2, report its blocker line, do not retry.
+   After an install the user restarts the session: SessionStart hooks cannot
+   rerun in this one. An MCP-only client has no hooks and skips this step.
 2. **Server, token, auth, grant.** `sh "<root>/bin/loom-node" "<root>/bin/loom-client-status.mjs"`
    prints JSON `checks` in this order, each where it applies: `server`,
    `server version`, `session search`, `token`, `source`, `auth`,
@@ -51,11 +48,10 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    `native memory`, `decisions block offers` (`ok` is false when `server`,
    `token`, `auth` or `namespace` fails).
    `source` names where the token was found (in Codex, only the lookup).
-   It checks the MCP entry's server in Claude Code, the hooks' in Codex
-   (reference.md, `server`).
-   It ships with the plugin: no Loom checkout or Python CLI is needed. It
-   sends no test write: a listed grant is permission, not a landed write. If
-   `loom` is on PATH, `loom doctor --client --json` adds deeper checks.
+   `server` is the MCP entry's in Claude Code, the hooks' in Codex.
+   The check needs no Loom checkout or Python CLI and sends no test write: a
+   listed grant is permission, not a landed write. If `loom` is on PATH,
+   `loom doctor --client --json` adds deeper checks.
 3. **Plugin registration.** `claude plugin list` (or `codex plugin list`)
    shows `clickhouse-loom` enabled (Codex: `loom`); `/mcp` (or `codex mcp list`)
    shows the `loom` server connected. A missing entry is the cause even when
