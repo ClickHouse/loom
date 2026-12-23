@@ -10,7 +10,7 @@ row, while a reader who holds `n` is still served it; the row stays where it is 
 removal, and no vector is written again. Narrowing a default label lapses the removals of
 the namespaces it no longer names the same way. A revoke dry run lists `t`, leaves no
 trace of a place its caller does not read and changes nothing. A revision and a copy keep
-the removal, so the change hides them too.
+the removal, so the change hides them too, and a copy carries the source's default label.
 
 A grant to the public, and so a revoke of one, is written by no op, and nothing here drives
 a failed summary read: the unit tests cover those (`tests/unit/test_label_lapse.py`).
@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import shadow_of
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
@@ -366,3 +367,44 @@ def test_a_revision_and_a_copy_keep_the_removal(
         description="the revised row and its copy hidden",
     )
     assert w.listed(w.holding)
+
+
+def test_a_copy_carries_its_source_s_default_label(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A copy out of `s`, whose default label names `k`, is labelled with `k`: stored in
+    the destination's shadow and served only to a reader of the destination who reads
+    `k`. Fails when the copy lands unlabelled in `d`, served to every reader of `d`."""
+    needs_sign_in(control_plane_url)
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-copy-default"), uuid.uuid4().hex[:6]
+    s, k, d = f"s-{tag}", f"k-{tag}", f"d-{tag}"
+    copier = mint_test_token(org=org, namespaces=[s, k, d], roles=["writer"], subject=f"c-{tag}")
+    reader_s = mint_test_token(org=org, namespaces=[s], roles=["viewer"], subject=f"rs-{tag}")
+    lacking = mint_test_token(org=org, namespaces=[d], roles=["viewer"], subject=f"rd-{tag}")
+    holding = mint_test_token(org=org, namespaces=[d, k], roles=["viewer"], subject=f"hd-{tag}")
+    source = {**_at(org, s), "memory_key": _KEY, "value": _TEXT, "labels": []}
+    ok(control_plane_url, copier, "memory.set", source)
+    _label(ch_client, org, s, [k])
+    wait_until(
+        lambda: post(control_plane_url, reader_s, "memory.list", _at(org, s)).status_code == 403,
+        max_wait=_ADOPTED_S,
+        description="the default label adopted",
+    )
+
+    copy = {"from_org": org, "from_namespace": s, "memory_key": _KEY, "to_namespace": d}
+    ok(control_plane_url, copier, "memory.copy_to", copy)
+    rows = ch_client.query(
+        "SELECT input_namespaces FROM loom.memory FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_key = {key:String} AND tombstoned_at IS NULL",
+        parameters={"org": org, "ns": shadow_of(d), "key": _KEY},
+    ).result_rows
+    assert len(rows) == 1 and any(e.startswith(f"{k}#") for e in rows[0][0]), rows
+    assert not any(e.startswith(f"{s}#") for e in rows[0][0]), rows
+
+    def listed(token: str) -> bool:
+        r = post(control_plane_url, token, "memory.list", _at(org, d))
+        assert r.status_code == 200, r.text[:300]
+        return any(e.get("memory_key") == _KEY for e in r.json().get("entries", []))
+
+    assert listed(holding) and not listed(lacking)
