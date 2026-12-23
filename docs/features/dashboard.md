@@ -2368,7 +2368,10 @@ a depth the server walked short of the one asked. When a page clears the cut who
 **Show more** was pressed, the focus goes to the first row it added.
 **Include derived** reads the links again with `links.derived`, the other controls
 unchanged: the links the namespace's [derived rules](knowledge.md#derived-links) compute
-at read are listed apart under **Derived**, never among the hops. Each names its rule,
+at read are listed apart under **Derived**, never among the hops. **Depth** and
+**Direction** narrow the stored links alone, since a rule follows each step of its path
+in the direction the step names: a read with no stored link to list then says there are
+no stored links, while its derived links list below. Each names its rule,
 the linked document, the documents its path passed (**via**) and the rule's facet values
 of the linked document, with no **Lead** badge. A line under them says why a rule
 answered fewer links than it could, such as a relation of its path that was retired.

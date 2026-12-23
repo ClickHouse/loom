@@ -153,4 +153,20 @@ describe("DerivedLinks", () => {
     await userEvent.click(screen.getByRole("button", { name: "Show 10 more" }));
     expect(rows()).toHaveLength(60);
   });
+
+  it("draws a row for each link to one address that two namespaces hold, and gives a page's first row the focus", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const first = Array.from({ length: 50 }, (_, i) => derived(`changes/${100 + i}.md`, []));
+    // Past the first fifty: the rule reaching the first row's address in a second namespace,
+    // then another item.
+    const edges = [...first, derived("changes/100.md", []), derived("changes/200.md", [])];
+    render(<DerivedLinks state={{ kind: "read", edges, warnings: [], filtered: false }} nodes={NODES} pageNs="team" />);
+    await userEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+    const items = within(screen.getByRole("region", { name: "Derived" })).getAllByRole("listitem");
+    expect(items).toHaveLength(52);
+    expect(new Set(items.map((li) => li.getAttribute("data-derived"))).size).toBe(52);
+    expect(items[50]).toHaveFocus();
+    expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
+    errors.mockRestore();
+  });
 });

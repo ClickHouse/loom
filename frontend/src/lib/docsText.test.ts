@@ -140,6 +140,8 @@ const ITEM_LINKS: Record<string, string> = {
   "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
   "ui.item_links.empty_strong": "No strong links.",
   "ui.item_links.empty_all": "No links.",
+  "ui.item_links.empty_stored_strong": "No strong stored links.",
+  "ui.item_links.empty_stored_all": "No stored links.",
   "ui.item_links.missing": "This document is not available.",
   "ui.item_links.retry": "Retry",
   "ui.item_links.derived.label": "Include derived",

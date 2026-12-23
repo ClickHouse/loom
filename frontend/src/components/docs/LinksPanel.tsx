@@ -213,6 +213,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           graph={read.graph}
           applied={read.applied}
           leads={controls.leads}
+          derived={read.derived !== undefined}
           pageNs={place.namespace}
           onOpen={onOpen}
           busy={paging.busy}
@@ -359,17 +360,26 @@ function NodeCut({ node, of, busy, onMore }: { node: LinkNode; of?: string; busy
   );
 }
 
+/** The line of a read with no stored link to list. */
+function emptyLine(leads: boolean, derived: boolean): string {
+  if (derived) return docsText(leads ? "ui.item_links.empty_stored_all" : "ui.item_links.empty_stored_strong");
+  return docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong");
+}
+
 interface LinkListProps {
   graph: LinkGraph;
   applied: readonly AppliedOption[];
   leads: boolean;
+  /** The derived links list below: Depth and Direction narrow the stored links alone, so an
+   *  empty read says it is the stored links there are none of. */
+  derived: boolean;
   pageNs: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
 }
 
-function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkListProps) {
+function LinkList({ graph, applied, leads, derived, pageNs, onOpen, busy, onMore }: LinkListProps) {
   const cutId = useId();
   // With the graph, so a row keeps its props while a page is read.
   const groups = useMemo(() => hopGroups(graph, pageNs), [graph, pageNs]);
@@ -383,9 +393,7 @@ function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkL
         .map((n) => (
           <NodeCut key={n.address} node={n} busy={busy} onMore={onMore} />
         ))}
-      {groups.length === 0 && (
-        <p className={muted}>{docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong")}</p>
-      )}
+      {groups.length === 0 && <p className={muted}>{emptyLine(leads, derived)}</p>}
       {groups.map(({ hop, rows }) => (
         <HopList key={hop} hop={hop} rows={rows} onOpen={onOpen} busy={busy} onMore={onMore} />
       ))}

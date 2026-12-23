@@ -90,6 +90,18 @@ const rows = (root: HTMLElement = document.body) =>
     .queryAllByRole("listitem")
     .map((li) => li.textContent ?? "");
 
+/** Picks `value` in Direction. Click UI's Select items carry no option role; they are
+ *  addressed by value. */
+async function pickDirection(value: "out" | "in") {
+  await userEvent.click(screen.getByRole("button", { name: /^Direction/ }));
+  const item = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+    expect(found).not.toBeNull();
+    return found as HTMLElement;
+  });
+  await userEvent.click(item);
+}
+
 /** The row that names `name`. */
 const rowOf = (name: string) =>
   screen.getAllByRole("listitem").find((li) => li.textContent?.startsWith(name)) as HTMLElement;
@@ -329,14 +341,7 @@ describe("LinksPanel", () => {
     render(<LinksPanel place={PLACE} sourceUri={URI} />);
     await openLinks();
     await screen.findByText("Cart spec");
-    await userEvent.click(screen.getByRole("button", { name: /^Direction/ }));
-    // Click UI's Select items carry no option role; they are addressed by value.
-    const outgoing = await vi.waitFor(() => {
-      const item = document.querySelector<HTMLElement>('[cui-select-item][data-value="out"]');
-      expect(item).not.toBeNull();
-      return item as HTMLElement;
-    });
-    await userEvent.click(outgoing);
+    await pickDirection("out");
     await vi.waitFor(() => expect(linkReads(fetchMock).at(-1)?.links).toEqual({ direction: "out" }));
   });
 
@@ -482,6 +487,30 @@ describe("LinksPanel", () => {
         // The page removed the Show more that held the focus: a stored row takes it, never a derived one.
         expect(screen.getByRole("button", { name: focused })).toHaveFocus();
         expect(document.activeElement?.closest("li")).toHaveAttribute("data-link");
+      },
+    );
+
+    it.each([
+      ["the strong links", false, "No strong stored links."],
+      ["the leads too", true, "No stored links."],
+    ])(
+      "reading %s in a direction no stored link takes, says there are no stored links beside the derived ones",
+      async (_, leads, line) => {
+        // A rule follows the direction each step of its path names: Direction narrows the stored links alone.
+        const fetchMock = stubGet((body) =>
+          body.links?.direction === "in" ? answer({ ...WITH_DERIVED, edges: [FIX, BACKPORT] }) : byDerived(body),
+        );
+        render(<LinksPanel place={PLACE} sourceUri={URI} />);
+        await openLinks();
+        await screen.findByText("Cart spec");
+        if (leads) await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
+        await includeDerived();
+        await derivedRegion();
+        await pickDirection("in");
+        expect(await screen.findByText(line)).toBeInTheDocument();
+        expect(screen.queryByText(leads ? "No links." : "No strong links.")).toBeNull();
+        expect(rows(screen.getByRole("region", { name: "Derived" }))).toHaveLength(2);
+        expect(linkReads(fetchMock).at(-1)?.links).toMatchObject({ direction: "in", derived: true });
       },
     );
 

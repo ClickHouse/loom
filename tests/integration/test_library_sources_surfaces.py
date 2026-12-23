@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.transport import lean_results
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
@@ -166,8 +167,10 @@ def _derived(graph: dict[str, Any]) -> list[dict[str, Any]]:
 SHOWN = ("from", "to", "relation", "authority", "hop", "via", "projected")
 
 
-def _shown(graph: dict[str, Any]) -> list[tuple[Any, ...]]:
-    return [tuple(e.get(field) for field in SHOWN) for e in _derived(graph)]
+def _shown(graph: dict[str, Any]) -> tuple[list[tuple[Any, ...]], Any]:
+    """The derived links of `graph` and its rule warnings."""
+    links = [tuple(e.get(field) for field in SHOWN) for e in _derived(graph)]
+    return links, graph.get("derived_warnings")
 
 
 def _names_ops(graph: dict[str, Any]) -> bool:
@@ -196,13 +199,15 @@ async def test_links_section_derived_request_answers_the_edges_loom_fetch_answer
             for reader, token in linked.tokens.items():
                 dashboard = await _section_read(c, token, {"org": linked.org, **at})
                 assert not dashboard.get("ignored_args"), (name, reader, dashboard["ignored_args"])
+                graph = dashboard["graph"]
+                assert graph["derived_warnings"] == [], (name, reader)
                 agent = await _tool(c, token, "context", "loom_fetch", at)
-                graph, fetched = dashboard["graph"], agent["graph"]
-                assert _shown(graph) == _shown(fetched), (name, reader)
-                assert graph["derived_warnings"] == fetched["derived_warnings"] == [], (
-                    name,
-                    reader,
+                fetched = agent["graph"]
+                # MCP answers the lean shape, which leaves out each empty list and object.
+                lean = lean_results.mcp_op_result(
+                    "knowledge.get", dashboard, at, None, toolset="context"
                 )
+                assert _shown(lean["graph"]) == _shown(fetched), (name, reader)
                 if reader == "reader":
                     assert not _names_ops(graph) and not _names_ops(fetched), name
                 ends[name, reader] = {e["to"] for e in _derived(graph)}
@@ -270,7 +275,8 @@ async def test_an_agent_on_the_coding_and_context_listing_finds_the_fix_and_its_
                 {**at, "links": {"derived": True, "authority": "all"}},
             )
             graph = lines["graph"]
-            assert graph["derived_warnings"] == []
+            # No rule answered fewer links: MCP leaves the empty list out.
+            assert graph.get("derived_warnings", []) == []
             carried = {
                 e["to"]: e["projected"]["target_branch"]
                 for e in _derived(graph)

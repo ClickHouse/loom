@@ -22,11 +22,18 @@ const NOT_APPLIED = notAppliedLine(["links.derived"], {
 
 const muted = "m-0 text-xs text-text-muted";
 
-/** A derived link's key: a rule reaches each item once. */
-const edgeKey = (e: DerivedEdge) => `${e.relation}|${e.to}`;
+/** A derived link as its row draws it: the node at its far end, and a key that adds the
+ *  link's place in the read. The server keys a rule's ends by namespace and address, but the
+ *  link carries only the address, so two namespaces that hold one address answer two links
+ *  otherwise alike. */
+interface DerivedRow {
+  edge: DerivedEdge;
+  node: LinkNode | undefined;
+  key: string;
+}
 
 // Marked apart from the stored rows (`data-link`), so their pages never focus a derived one.
-const DERIVED_ROWS: ShowMoreRows<DerivedEdge> = { key: edgeKey, rows: (list) => drawnRows(list, "data-derived") };
+const DERIVED_ROWS: ShowMoreRows<DerivedRow> = { key: (r) => r.key, rows: (list) => drawnRows(list, "data-derived") };
 
 /** The derived links of a Links read, below the stored ones: each under its rule's name,
  *  with the items its path passed and the rule's facet values of the linked item, then why
@@ -59,7 +66,14 @@ function DerivedRead({
   onOpen,
 }: Omit<DerivedLinksProps, "state"> & { read: Extract<DerivedState, { kind: "read" }> }) {
   const byAddress = useMemo(() => new Map(nodes.map((n) => [n.address, n])), [nodes]);
-  const { shown, list, moreLabel, showMore } = useShowMore(edges, MORE_SHOWN, DERIVED_ROWS);
+  const rows = useMemo(
+    () =>
+      edges.map(
+        (edge, at): DerivedRow => ({ edge, node: byAddress.get(edge.to), key: `${edge.relation}|${edge.to}|${at}` }),
+      ),
+    [edges, byAddress],
+  );
+  const { shown, list, moreLabel, showMore } = useShowMore(rows, MORE_SHOWN, DERIVED_ROWS);
   const nameOf = (address: string) => {
     const node = byAddress.get(address);
     return node ? nodeName(node, pageNs) : address;
@@ -72,15 +86,8 @@ function DerivedRead({
     <>
       {edges.length > 0 && (
         <ul ref={list} className="m-0 list-none p-0">
-          {shown.map((edge) => (
-            <DerivedItem
-              key={edgeKey(edge)}
-              edge={edge}
-              node={byAddress.get(edge.to)}
-              pageNs={pageNs}
-              nameOf={nameOf}
-              onOpen={onOpen}
-            />
+          {shown.map((row) => (
+            <DerivedItem key={row.key} row={row} nameOf={nameOf} onOpen={onOpen} />
           ))}
         </ul>
       )}
@@ -103,25 +110,20 @@ function DerivedRead({
 }
 
 /** One derived link: its rule, the linked item (which opens in the Library when it is
- *  current or revised), the items its path passed and the rule's facet values of it.
- *  `node` is the linked item's, named here; `nameOf` names the items passed. */
+ *  current or revised), the items its path passed and the rule's facet values of it. */
 function DerivedItem({
-  edge,
-  node,
-  pageNs,
+  row: { edge, node, key },
   nameOf,
   onOpen,
 }: {
-  edge: DerivedEdge;
-  node: LinkNode | undefined;
-  pageNs: string;
+  row: DerivedRow;
   nameOf: (address: string) => string;
   onOpen?: OpenDocument;
 }) {
-  const name = node ? nodeName(node, pageNs) : edge.to;
+  const name = nameOf(edge.to);
   const facets = Object.entries(edge.projected ?? {}).filter(([, values]) => values.length > 0);
   return (
-    <li data-derived={edgeKey(edge)} tabIndex={-1} className="space-y-1 py-1">
+    <li data-derived={key} tabIndex={-1} className="space-y-1 py-1">
       <div className="flex flex-wrap items-center gap-2">
         <code>{edge.relation}</code>
         <span aria-hidden="true">→</span>
