@@ -36,6 +36,7 @@ from typing import Any
 from server.cli import absorb_objects
 from server.cli._apply import add_apply_flags
 from server.core import absorbs_here
+from server.core.datetimes import as_aware_utc
 from server.core.lite_command import lite_flags
 from server.identity.domain import deployment_versions as rules
 from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES
@@ -161,12 +162,12 @@ def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
     again, as a worker runs the transfer again."""
     from server.cli._ch import run_control_connected, writes
     from server.core import leases
-    from server.core.shielded import stopped_at_exit
+    from server.core.shielded import in_thread, stopped_at_exit
 
     async def go(ch: Any) -> T:
         async with alone(ch):
             stop = threading.Event()
-            step = asyncio.ensure_future(asyncio.to_thread(work, stop.is_set))
+            step = asyncio.ensure_future(in_thread(work, stop.is_set))
             async with stopped_at_exit(step, stop):
                 await asyncio.wait({step})
                 return step.result()
@@ -1063,12 +1064,19 @@ class _Landing:
             catalog=self.side is None,
             committed=committed,
         )
-        if (side := self.side) is not None:
-            # Every last pass: a copy recorded already is checked against the source again.
-            a.commit = lambda: side.copy(a, reseal)
+        side = self.side
+        if side is not None:
             a.after_copy = frozenset(absorb_objects.CH_TABLES)
-        else:
-            a.commit = lambda: self._revocations(say, a.held)
+
+        def commit() -> None:
+            self.refuse_taken_meanwhile()
+            if side is not None:
+                # Every last pass: a copy recorded already is checked against the source again.
+                side.copy(a, reseal)
+            else:
+                self._revocations(say, a.held)
+
+        a.commit = commit
         if not request.live:
             self._settle(say, stop)
         # The claim of the orgs, their check and their record first: a pass the check
@@ -1094,10 +1102,25 @@ class _Landing:
             )
             say(f"  {held} wait for the last run, with the source stopped")
             return Outcome(orgs, rows=report.rows, owed=owed)
+        self.refuse_taken_meanwhile()
         landed = {**row, "state": "moved", "updated_at": datetime.now(UTC)}
         _record_move(dst, target.database, landed, say)
         self.fence.write(landed, orgs)
         return Outcome(orgs, rows=report.rows, landed=True)
+
+    def refuse_taken_meanwhile(self) -> None:
+        """Refuse the pass when, since its checks, an absorb into another deployment fenced
+        the source or took these orgs: last passes of two deployments over one stopped
+        source both copy, and only the first to land may serve the orgs. It runs before
+        the identity tables and the Postgres copy, from whose commit the orgs are served
+        here under that authority, and again just before the record that lands them; the
+        fence judges the source's row once more (`_Fence.write`)."""
+        (src, source), (dst, target) = self.there, self.here
+        try:
+            _refuse_moved_away(src, source.database, dst, target.database)
+            _refuse_absorbed_elsewhere(self.checked, self.orgs)
+        except AbsorbRefused as e:
+            raise AbsorbRefused(f"{e}{_abandon_hint(self.checked, self.absorb_id)}") from None
 
     def _revocations(self, say: Say, held: list[str]) -> None:
         """With ClickHouse alone, copy the orgs' token revocations before the identity
@@ -1898,18 +1921,31 @@ class _Fence:
         source was recorded `copied` judges the absorbed orgs as well, so one reactivated
         there keeps it serving, and fences it whole once no org is left, unless it was
         released since; a source this absorb fenced whole, or released since, stays as it
-        is. Every deployment keys an absorb of a source alike: another deployment's row
-        under the key, written before this absorb landed, is fenced over, and one written
-        after it, that deployment's fence, stays."""
+        is. Every deployment keys an absorb of a source alike. Another deployment's row
+        under the key written after this absorb landed, that deployment's own, stays and is
+        named. One written before it is fenced over when it reads `released` or `copied`; a
+        `moved` one is another deployment's fence written while this absorb copied, which
+        `_Landing.refuse_taken_meanwhile` checks just before the landing, and is refused.
+        The two times are stamped by the hosts of two deployments, so their order holds
+        while their clocks agree to within the time between the two writes."""
         from server.cli import consolidate_ch as cc
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
         written = _move_row(src, database, landed["move_id"], "source")
         if written is not None and not _same_absorb(written, landed):
-            if written["updated_at"] >= landed["updated_at"]:
-                # Another deployment fenced the source after this absorb landed: its row
-                # stays, and this rerun leaves the source as that fence left it.
+            where, at = written["target"], written["updated_at"]
+            if as_aware_utc(at) >= as_aware_utc(landed["updated_at"]):
+                say(
+                    f"  the source's row of this absorb is {where}'s, recorded "
+                    f"{written['state']} at {at}, after this absorb landed: it is left as it is"
+                )
                 return
+            if written["state"] == "moved":
+                raise AbsorbRefused(
+                    f"an absorb into {where} fenced the source at {at}, while this one copied: "
+                    f"both deployments hold {', '.join(orgs)}. Keep them on one, and delete "
+                    "them on the other with org.delete"
+                )
             # Another deployment's absorb under this key, recorded before this one landed:
             # released since, or `copied` with orgs that deployment no longer holds. This
             # absorb fences the source for itself.
@@ -1955,10 +1991,11 @@ class _Fence:
 def _same_absorb(source_row: dict[str, Any], landed: dict[str, Any]) -> bool:
     """Whether the source's row is this absorb's: the fence writes it from the row that
     landed here, so it names the same target and start. Every deployment keys an absorb of
-    a source alike, so the key alone does not tell."""
-    return (source_row["target"], source_row["started_at"]) == (
+    a source alike, so the key alone does not tell. ClickHouse answers a time naive and
+    a first run's record holds an aware one, so both are compared as aware UTC."""
+    return (source_row["target"], as_aware_utc(source_row["started_at"])) == (
         landed["target"],
-        landed["started_at"],
+        as_aware_utc(landed["started_at"]),
     )
 
 

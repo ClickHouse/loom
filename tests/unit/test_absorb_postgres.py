@@ -428,6 +428,8 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     seen: list[Any] = []
     monkeypatch.setattr(ia, "_record_move", lambda client, db, row, say: None)
     monkeypatch.setattr(ia._Landing, "_track_orgs", lambda self, done, committed, say: None)
+    # The check of the source before the commit and the landing has a case of its own.
+    monkeypatch.setattr(ia._Landing, "refuse_taken_meanwhile", lambda self: None)
     monkeypatch.setattr(absorb_objects, "here", lambda: None)
     monkeypatch.setattr(cc, "absorb_all", lambda a: seen.append(a) or cc.AbsorbReport())
     monkeypatch.setattr(

@@ -1768,6 +1768,54 @@ def test_a_cli_run_that_applies_holds_the_absorb_lease_while_it_works(
     assert held == []
 
 
+def test_a_pass_whose_step_is_cancelled_holds_the_lease_until_its_thread_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loop's shutdown cancels every task, the pass's thread step included. The step
+    outlasts that cancel until its thread, told to stop, ends, so the lease is let go
+    only then. Fails when the step is a task over `asyncio.to_thread`, which the cancel
+    ends while its thread still copies."""
+    from server.cli import _ch
+    from server.core import leases
+
+    held: list[bool] = []
+    started = threading.Event()
+    ended_holding: list[bool] = []
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, *, ttl_s: float, ch: Any) -> Any:
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    async def shut_down(go: Any) -> None:
+        task = asyncio.ensure_future(go("stores"))
+        await asyncio.to_thread(started.wait)
+        for other in asyncio.all_tasks():
+            if other is not asyncio.current_task():
+                other.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    def work(stop: Any) -> str:
+        started.set()
+        while not stop():
+            time.sleep(0.01)
+        time.sleep(0.05)  # it takes a moment to stop
+        ended_holding.append(bool(held))
+        return "done"
+
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    monkeypatch.setattr(
+        _ch, "run_control_connected", lambda go, *, org_free: asyncio.run(shut_down(go))
+    )
+    ia._run_alone(work, why="copies")
+    assert ended_holding == [True]
+    assert held == []
+
+
 class _HeldSide:
     """This deployment's Postgres, holding rows of `held`."""
 

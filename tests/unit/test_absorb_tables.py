@@ -19,6 +19,7 @@ from server.cli import absorb_objects, instance_absorb, move_ch
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
 from server.core import absorbs_here
+from server.core.datetimes import as_aware_utc
 from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
@@ -463,7 +464,8 @@ def test_an_absorb_joins_two_deployments_of_one_authority(
 
 class _Source:
     """A source ClickHouse: its deployment_moves rows, its org directory and its orgs,
-    answering the reads the fence makes and keeping what it inserts."""
+    answering the reads the fence makes as ClickHouse does, a time naive UTC, and keeping
+    what it inserts."""
 
     def __init__(
         self,
@@ -495,13 +497,13 @@ class _Source:
         from server.auth.local_orgs import COLUMNS
 
         if "deployment_moves" in sql and "'released'" in sql:
-            since = (parameters or {})["since"]
+            since = as_aware_utc((parameters or {})["since"])
             found = [(int(self.released_at is not None and self.released_at >= since),)]
         elif "deployment_moves" in sql:
             row = {**_LANDED, "state": self.moved, "updated_at": self.recorded_at}
             if self.target is not None:
                 row |= {"target": self.target, "started_at": _RECORDED - timedelta(days=2)}
-            found = [tuple(row[c] for c in MOVE_COLUMNS)] if self.moved else []
+            found = [tuple(_naive(row)[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
             found = [tuple(r[c] for c in COLUMNS) for r in self.rows.values()]
         else:
@@ -515,6 +517,11 @@ class _Source:
         self.inserts.setdefault(name, []).extend(
             dict(zip(column_names, r, strict=True)) for r in rows
         )
+
+
+def _naive(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as ClickHouse answers it: each time naive UTC."""
+    return {k: v.replace(tzinfo=None) if isinstance(v, datetime) else v for k, v in row.items()}
 
 
 # When the absorb's source row was written.
@@ -548,10 +555,20 @@ class _Here:
 
 
 def _fence(
-    src: _Source, orgs: list[str], here: tuple[str, ...] = (), postgres: bool = False
+    src: _Source,
+    orgs: list[str],
+    here: tuple[str, ...] = (),
+    postgres: bool = False,
+    said: list[str] | None = None,
 ) -> None:
+    """The fence a first run writes, from the record it landed here, whose times are
+    aware."""
     fence = instance_absorb._Fence(
-        (src, "loom"), (_Here(list(here)), "loom"), src.orgs, directory=not postgres
+        (src, "loom"),
+        (_Here(list(here)), "loom"),
+        src.orgs,
+        directory=not postgres,
+        say=said.append if said is not None else print,
     )
     fence.write(_LANDED, orgs)
 
@@ -587,12 +604,12 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
 def test_a_source_fenced_or_released_once_is_not_fenced_again(state: str) -> None:
     src = _Source(["initech"], {}, moved=state)
     row = instance_absorb._move_row(src, "loom", _LANDED["move_id"], "source")
-    assert row == {**_LANDED, "state": state, "updated_at": _RECORDED}
+    assert row == _naive({**_LANDED, "state": state, "updated_at": _RECORDED})
     _fence(src, ["initech"])
     assert src.inserts == {}
 
 
-@pytest.mark.parametrize("state", ["released", "copied", "moved"])
+@pytest.mark.parametrize("state", ["released", "copied"])
 def test_a_source_another_deployment_absorbed_under_the_key_is_fenced_by_this_absorb(
     state: str,
 ) -> None:
@@ -600,8 +617,9 @@ def test_a_source_another_deployment_absorbed_under_the_key_is_fenced_by_this_ab
     of this source, recorded the source's row before this absorb landed: released since,
     or `copied` with orgs that deployment took deleted there since. This absorb took every
     org the source holds, so it fences the source whole, under its own target and start.
-    Fails when the other deployment's row stops this fence: the source then serves these
-    orgs too."""
+    The row is read naive, as ClickHouse answers it, and the first run's record is aware.
+    Fails when the other deployment's row stops this fence, as the source then serves
+    these orgs too, or when the two times are compared as they come."""
     src = _Source(["initech"], {}, moved=state, target="b")
     _fence(src, ["initech"])
     (moved,) = src.inserts["deployment_moves"]
@@ -611,6 +629,20 @@ def test_a_source_another_deployment_absorbed_under_the_key_is_fenced_by_this_ab
         _LANDED["target"],
         _LANDED["started_at"],
     )
+
+
+def test_another_deployments_fence_written_while_this_absorb_copied_is_refused() -> None:
+    """Another deployment's absorb fenced the source whole after this absorb's last checks
+    and before it landed: both deployments hold the orgs. The fence refuses, naming that
+    deployment, and writes nothing. Fails when it fences over that row, which would print
+    that the source is fenced for this deployment alone."""
+    src = _Source(["initech"], {}, moved="moved", target="b")
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match="an absorb into b fenced the source at .*: both deployments hold initech",
+    ):
+        _fence(src, ["initech"])
+    assert src.inserts == {}
 
 
 @pytest.mark.parametrize("state", ["released", "copied", "moved"])
@@ -624,8 +656,82 @@ def test_a_rerun_leaves_the_fence_another_deployment_wrote_after_this_absorb_lan
     deployment, which holds a copy from before that release."""
     later = _LANDED["updated_at"] + timedelta(days=1)
     src = _Source(["initech"], {}, moved=state, target="b", recorded_at=later)
-    _fence(src, ["initech"])
+    said: list[str] = []
+    _fence(src, ["initech"], said=said)
     assert src.inserts == {}
+    assert said == [
+        f"  the source's row of this absorb is b's, recorded {state} at "
+        f"{later.replace(tzinfo=None)}, after this absorb landed: it is left as it is"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fenced", "done"),
+    [
+        (None, ["copying", "revocations", "moved", "fence"]),
+        ("while it copies", ["copying"]),
+        ("after its commit", ["copying", "revocations"]),
+    ],
+)
+def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, fenced: str | None, done: list[str]
+) -> None:
+    """Last passes of two deployments over one stopped source both copy. When the other
+    deployment's absorb fences the source while this pass copies, the pass is refused
+    before its commit step (the revocations here, the Postgres copy under that
+    authority), from which the orgs are served here; when it fences after that step, the
+    pass is refused before the record that lands the orgs. Either refusal names how to
+    let the absorb go. Fails when the pass checks the source only before it copies: it
+    then lands orgs another deployment serves."""
+    source = argparse.Namespace(describe="the ClickHouse at team-a", database="loom")
+    here = argparse.Namespace(describe="the ClickHouse here", database="loom")
+    checked = instance_absorb._Checked(
+        (None, source), (None, here), None, "d1", ["acme"], instance_absorb._Telemetry(None, None)
+    )
+    events: list[str] = []
+    taken = {"now": False}
+
+    class Fence:
+        def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
+            events.append("fence")
+
+    def refuse_moved_away(*_: Any) -> None:
+        if taken["now"]:
+            raise instance_absorb.AbsorbRefused("an absorb into b took every org of the source")
+
+    def absorb_all(a: Any) -> Any:
+        taken["now"] = fenced == "while it copies"
+        a.commit()
+        taken["now"] = taken["now"] or fenced == "after its commit"
+        return argparse.Namespace(rows=1, tables=[])
+
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", refuse_moved_away)
+    monkeypatch.setattr(instance_absorb, "_refuse_absorbed_elsewhere", lambda *_: None)
+    monkeypatch.setattr(instance_absorb, "_abandon_hint", lambda checked, key: f"; abandon {key}")
+    monkeypatch.setattr(
+        instance_absorb, "_record_move", lambda client, db, row, say: events.append(row["state"])
+    )
+    monkeypatch.setattr(instance_absorb._Landing, "_settle", lambda self, say, stop: None)
+    monkeypatch.setattr(instance_absorb._Landing, "_track_orgs", lambda *_: None)
+    monkeypatch.setattr(
+        instance_absorb._Landing,
+        "_revocations",
+        lambda self, say, held: events.append("revocations"),
+    )
+    monkeypatch.setattr(absorb_objects, "here", lambda: None)
+    monkeypatch.setattr(cc, "absorb_telemetry", lambda a, pair: None)
+    monkeypatch.setattr(cc, "absorb_all", absorb_all)
+    landing = instance_absorb._Landing(checked, ["acme"], "absorb:d1:acme", None, Fence())  # type: ignore[arg-type]
+    request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
+    if fenced is None:
+        assert landing.run(request, {}, {}, lambda line: None, lambda: False).landed
+    else:
+        with pytest.raises(
+            instance_absorb.AbsorbRefused,
+            match="took every org of the source; abandon absorb:d1:acme",
+        ):
+            landing.run(request, {}, {}, lambda line: None, lambda: False)
+    assert events == done
 
 
 def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> None:

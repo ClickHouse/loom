@@ -53,13 +53,15 @@ async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
 async def stopped_at_exit(step: asyncio.Future[Any], stop: threading.Event) -> AsyncIterator[None]:
     """However the block ends, `stop` turns true and the thread step `step` is waited for,
     shielded, so what the caller holds (a lease, a claim) is held until the thread is done.
+    `step` is a task over `in_thread`, whose wait outlasts a cancel, so a cancelled step's
+    thread is done too.
     The step's error is retrieved, since a block cut off (a lease or claim lost) leaves it
     no caller; a step a loop's shutdown cancelled has none to retrieve."""
     try:
         yield
     finally:
+        stop.set()
         if not step.done():
-            stop.set()
             with anyio.CancelScope(shield=True):
                 await asyncio.wait({step})
         if not step.cancelled():
