@@ -506,38 +506,60 @@ def test_a_renamed_files_old_path_is_judged_on_the_index_until_its_new_text_is_s
 
 
 @pytest.mark.parametrize(
-    ("path", "text", "name", "line", "start"),
+    ("path", "text", "name", "line", "one_id"),
     [
         (
             "src/foo.c",
             "typedef int readAll_t;\n\nstatic readAll_t\nreadAll(void)\n{\n    return 1;\n}\n",
             "src/foo.c::readAll",
             4,
-            3,
+            False,
         ),
         (
             "src/foo.cpp",
             "namespace DB\n{\nnamespace\n{\nint readAll()\n{\n    return 1;\n}\n}\n}\n",
             "DB::$anonymous_namespace_src/foo.cpp::readAll",
             5,
-            5,
+            False,
         ),
         (
             "src/box.h",
             "namespace DB\n{\ntemplate <typename T>\nint Box<T>::readAll()\n{\n    return 1;\n}\n}\n",
             "DB::Box::readAll",
             4,
+            False,
+        ),
+        (
+            "src/box.cpp",
+            "namespace DB\n{\nint\nBox::readAll()\n{\n    return 1;\n}\n}\n",
+            "DB::Box::readAll",
             4,
+            False,
+        ),
+        (
+            "pkg/box.py",
+            "import functools\n\n\n@functools.cache\ndef readAll():\n    return 1\n",
+            "pkg.box::readAll",
+            5,
+            True,
         ),
     ],
-    ids=["static", "anonymous", "template"],
+    ids=["static", "anonymous", "template", "same_name", "same_id"],
 )
-def test_a_cited_definition_is_followed_in_the_compiler_tiers_spelling(
-    monkeypatch: pytest.MonkeyPatch, path: str, text: str, name: str, line: int, start: int
+def test_a_cited_definition_is_followed_from_the_line_its_index_row_gives(
+    monkeypatch: pytest.MonkeyPatch, path: str, text: str, name: str, line: int, one_id: bool
 ) -> None:
-    """Its row starts at the line of the name, and names the file or no template argument."""
-    row = {"qualified_name": name, "name": "readAll", "kind": "function", "path": path}
-    row |= {"tier": "scip", "start_line": line, "end_line": line}
+    """The compiler tier spells some names its own way and starts at the line of the name.
+    Its row keeps that line, unless both tiers have one id: then it has the parser's start.
+    A move by one line puts the one where the other was."""
+    from server.code.store.index.symbol_rank import _prefer_scip
+
+    [parser] = [r for r in _Index({path: text}, []).symbols if r["name"] == "readAll"]
+    compiler = {**parser, "tier": "scip", "qualified_name": name, "start_line": line}
+    compiler |= {"end_line": line} | ({} if one_id else {"symbol_id": "c", "signature": "(scip:c)"})
+    [row] = _prefer_scip([compiler, parser])
+    was = row["start_line"]
+    assert parser["start_line"] <= was == (parser["start_line"] if one_id else line)
     repo = _CitedRepo(names={"readAll": [row]})
 
     def changes(now: str) -> Any:
@@ -545,8 +567,41 @@ def test_a_cited_definition_is_followed_in_the_compiler_tiers_spelling(
         assert out["overlay_changes_known"] is True
         return _changes(out)
 
-    assert changes(text + "// the end\n") == []
-    assert changes("\n\n" + text) == [("moved", path, line, start + 2, "readAll")]
+    assert changes(text + "// the end\n" if path.startswith("src/") else text + "\n") == []
+    for lines in (1, 2):
+        moved = ("moved", path, was, was + lines, "readAll")
+        assert changes("\n" * lines + text) == [moved]
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "moved"),
+    [
+        (
+            "DB::readAll",
+            "namespace DB\n{\n\nint readAll()\n{\n    return 1;\n}\n}\n",
+            [("moved", "src/b.cpp", 3, 4, "src/a.cpp:4")],
+        ),
+        (
+            "DB::$anonymous_namespace_src/a.cpp::readAll",
+            "namespace DB\n{\nnamespace\n{\nint readAll()\n{\n    return 1;\n}\n}\n}\n",
+            [],
+        ),
+        ("src/a.cpp::readAll", "static int readAll()\n{\n    return 1;\n}\n", []),
+    ],
+    ids=["shared", "anonymous", "static"],
+)
+def test_a_file_local_definition_is_not_followed_to_another_file(
+    monkeypatch: pytest.MonkeyPatch, name: str, text: str, moved: list[Any]
+) -> None:
+    """The edits delete the cited one: a function of its name in another file is not it."""
+    path = "src/a.cpp"
+    row = {"qualified_name": name, "name": "readAll", "kind": "function", "path": path}
+    row |= {"tier": "scip", "start_line": 3, "end_line": 6}
+    files = {path: {"lang": "cpp", "loc": 9, "indexed_commit": "abc"}}
+    repo = _CitedRepo(files=files, spans=[row])
+    sent = {path: "\n" * 9, "src/b.cpp": text}
+    out = _cited(monkeypatch, f"{path}:4", lambda: repo, working_files=sent)
+    assert out["overlay_changes_known"] is True and _changes(out) == moved
 
 
 def test_unread_error_codes_leave_the_changes_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -567,7 +622,8 @@ def test_unread_error_codes_leave_the_changes_unknown(monkeypatch: pytest.Monkey
 
 def test_the_edits_that_decide_a_registration_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
     """A name no symbol has is looked for as a registration string: in the sent files as
-    sent, in every other file at the indexed commit."""
+    sent, in every other file at the indexed commit. A name that was not looked for leaves
+    the changes unknown, and the rows of the others stand."""
     old, new, kept = (f"src/Functions/{n}.cpp" for n in ("old", "new", "kept"))
     at_head = {"dictGone": [old], "dictMoved": [old], "dictKept": [kept], "dictTwice": [kept, old]}
 
@@ -577,19 +633,26 @@ def test_the_edits_that_decide_a_registration_are_named(monkeypatch: pytest.Monk
     async def failed(*a: Any, **kw: Any) -> list[str]:
         raise gitrepo.GitError("timed out")
 
-    def ask() -> dict[str, Any]:
-        text = " ".join(f"`{n}`" for n in [*at_head, "dictFresh", "dictNowhere"])
+    def ask(*more: str, git_dir: str = "/mirror") -> dict[str, Any]:
+        text = " ".join(f"`{n}`" for n in [*at_head, "dictFresh", "dictNowhere", *more])
         files = {old: "\n", new: 'f("dictMoved");\nf("dictFresh");\n'}
-        return _cited(monkeypatch, text, _CitedRepo, "/mirror", working_files=files)
+        return _cited(monkeypatch, text, _CitedRepo, git_dir, working_files=files)
 
     monkeypatch.setattr(gitrepo, "grep_paths", grep)
-    out = ask()
-    assert _changes(out) == [
+    changed = [
         ("unresolved", old, 0, 0, "dictGone"),
         ("moved", new, 0, 0, "dictMoved"),
         ("added", new, 0, 0, "dictFresh"),
     ]
-    assert out["overlay_changes_known"] is True
+    out = ask("dictSeventh", "dictEighth")
+    assert _changes(out) == changed and out["overlay_changes_known"] is True
+    out = ask("dictSeventh", "dictEighth", "dictNinth")  # past the names one request looks for
+    assert _changes(out) == changed and "overlay_changes_known" not in out
+    assert "overlay_changes_known" not in ask(git_dir="")
+    with monkeypatch.context() as spent:
+        spent.setattr(settings, "code_citations_git_call_cap", 2)
+        out = ask()
+    assert _changes(out) == changed[:2] and "overlay_changes_known" not in out
     monkeypatch.setattr(gitrepo, "grep_paths", failed)
     assert "overlay_changes_known" not in ask()
 
