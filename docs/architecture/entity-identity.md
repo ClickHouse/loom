@@ -293,12 +293,12 @@ Each link then resolves in this order:
    record: it is `suggested` when an open suggestion names it in a readable namespace, else
    `unresolved`. Suggestions are stored for a namespace admin, and no answer names their records.
 
-A resolution names at most 10 records, by strength, namespace and address; a tie past that is
-cut there and the answer carries `entity_targets_capped`. Every link counts once in
+A resolution names at most 10 records, by strength, namespace and address; a tie past that is cut
+there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
-resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state for the
-same link (`entity_read.node_state`). A links read carries the resolution on each entity edge
-(`entity`).
+resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
+for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
+edge (`entity`).
 
 `describe` serves one record and the records joined to it, the others of its namespace and kind
 that hold one of its match keys (at most 8, one hop). `joined` answers the same for a list of
@@ -329,14 +329,14 @@ behind one already read (a slow insert, a replica behind); they wait for a later
 windows read with sequential consistency:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
-   watermark, at most 2,000 a pass. An address that an alias row or a record key of the
-   namespace answers is skipped. Each other address is a name-only mention: its blocking read
-   (`by_name_keys`) serves up to 500 records, one statement per 200 mentions, and the scorer
-   keeps the best `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` (default 4) at or above the kind's
-   `suggest_min_score`, passing over each record whose pair with the mention a decision or a
-   decided or dropped suggestion holds, so such a pair takes none of the mention's places; the
-   pairs so held are read by the mentions' addresses, one statement per 200 mentions. A record
-   files each name under its blocking keys and its words, and the read takes the mention's
+   watermark, at most 2,000 a pass. An address that an alias row or a record key of the namespace
+   answers is skipped. Each other address is a name-only mention: its blocking read (`by_name_keys`)
+   serves up to 500 records, one statement per 200 mentions, and the scorer keeps the best
+   `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` (default 4) at or above the kind's
+   `suggest_min_score`, passing over each record whose pair with the mention a decision or a decided
+   or dropped suggestion holds, so such a pair takes none of the mention's places; the pairs so held
+   are read by the addresses of the mentions with a candidate, one statement per 200 mentions. A
+   record files each name under its blocking keys and its words, and the read takes the mention's
    alike, a word being a run of letters and digits as the scorer splits names, so "Lovelace,Ada"
    finds "Ada Lovelace".
 2. **Records.** The records written since the watermark, at most 2,000 a pass. A record pairs
@@ -363,14 +363,17 @@ Each pool is scored off the event loop, a batch of 200 at a time, each record's 
 worked out once a batch, and all of it let go before the next batch is read.
 
 A mention keeps its best open suggestions among those no decision or drop holds; one a better
-candidate outranks, or whose new evidence ranks it out, is dropped. The open suggestions of a namespace are capped at
-`LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000): past it the oldest are dropped and
-counted, at most 2,000 a pass, so a lowered cap drains over passes. A dropped suggestion keeps its
-pair from opening again for 90 days; then the pass deletes every version of it, and new evidence
-may open it again. Decisions are never aged. The watermark is written last and only when it
-moved, so a pass cut before it plans the same window again and writes the same rows. A namespace
-that fails is noted and passed, after three tries on a transient store error, so one cannot stop
-the walk; it waits for the next walk.
+candidate outranks, or whose new evidence ranks it out, is dropped. When a mention is planned again,
+an open suggestion its new plan leaves out ranks past the planned ones, since its record no longer
+scores at the floor or has left the pool; it keeps its stored score only when the mention's pool
+read came back full, where a record past the 500 read may still be a candidate. The open suggestions
+of a namespace are capped at `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000): past it the
+oldest are dropped and counted, at most 2,000 a pass, so a lowered cap drains over passes. A dropped
+suggestion keeps its pair from opening again for 90 days; then the pass deletes every version of it,
+and new evidence may open it again. Decisions are never aged. The watermark is written last and only
+when it moved, so a pass cut before it plans the same window again and writes the same rows. A
+namespace that fails is noted and passed, after three tries on a transient store error, so one
+cannot stop the walk; it waits for the next walk.
 
 `loom.entity_pairs` is a `ReplacingMergeTree(version)` keyed `(org, namespace, kind,
 left_address, right_address, decision_id)`. Its two ends are canonical addresses, the lesser on the

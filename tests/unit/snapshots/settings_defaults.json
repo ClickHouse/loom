@@ -739,7 +739,7 @@
  "knowledge_entity_catalog_history_days": 180,
  "knowledge_entity_name_candidates_max": 4,
  "knowledge_entity_resolution_behind_interval_seconds": 15,
- "knowledge_entity_resolution_interval_s": 300,
+ "knowledge_entity_resolution_interval_seconds": 300,
  "knowledge_entity_suggestions_max": 10000,
  "knowledge_extractor_matches_per_item_max": 500,
  "knowledge_extractors_per_source_max": 64,

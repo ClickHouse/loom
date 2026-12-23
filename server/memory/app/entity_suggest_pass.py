@@ -44,7 +44,7 @@ from server.memory.domain.entity_score import FormCache
 from server.memory.domain.entity_suggest import (
     ACTOR,
     DROPPED_KEEP_DAYS,
-    OPEN_PER_END_MAX,
+    PAIRS_PER_END_PAGE,
     PAIRS_PER_PASS_MAX,
     POOL_MAX,
     SETTLE_SECONDS,
@@ -188,6 +188,8 @@ class _Plan:
     planned: list[PairEvidence] = field(default_factory=list)
     # the window's changed records of the kind: address -> person keys
     window: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # the planned mentions whose pool read came back full (`keep_open`)
+    full_pools: set[str] = field(default_factory=set)
 
 
 async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOutcome:
@@ -242,14 +244,20 @@ def _plan_mentions(
     shut: Collection[tuple[str, str]],
     limit: int,
 ) -> list[PairEvidence]:
-    """The pairs of a batch of `mentions`, each with its own pool, past the `shut` pairs;
-    the compared names of the batch's records are worked out once and let go with the
-    batch."""
+    """The pairs of a batch of canonical `mentions`, each with its own pool, past the
+    `shut` pairs, indexed once by end; the compared names of the batch's records are
+    worked out once and let go with the batch."""
+    closed: dict[str, set[str]] = defaultdict(set)
+    for left, right in shut:
+        closed[left].add(right)
+        closed[right].add(left)
     forms = FormCache()
     return [
         e
-        for a, pool in zip(mentions, pools, strict=True)
-        for e in plan_mention(a, kind, spec, pool, limit=limit, shut=shut, forms=forms)
+        for m, pool in zip(mentions, pools, strict=True)
+        for e in plan_mention(
+            m, kind, spec, pool, limit=limit, closed=closed.get(m, ()), forms=forms
+        )
     ]
 
 
@@ -263,9 +271,9 @@ async def _mention_plans(
     """kind -> the pairs of the name-only mentions among `addresses`: those of a kind of
     the namespace that no alias row and no record key there answers. One alias read,
     then per kind one key read, and per NAME_QUERIES_MAX mentions one pool read and one
-    read of the pairs naming them that are held shut, which the scoring passes over so
-    they take none of a mention's places; each batch scored off the event loop and let
-    go."""
+    read of the pairs naming those with a candidate that are held shut, which the scoring
+    passes over so they take none of a mention's places; each batch scored off the event
+    loop and let go."""
     refs = {}
     for a in addresses:
         ref = parse_address(a)
@@ -296,7 +304,7 @@ async def _mention_plans(
         names = [a for a in mentions if refs[a].key not in keyed]
         if not names:
             continue
-        planned: list[PairEvidence] = []
+        plan = _Plan(kind)
         for batch in batched(names, records.NAME_QUERIES_MAX):
             pools = await records.by_name_keys(
                 org,
@@ -307,14 +315,18 @@ async def _mention_plans(
                 pool=POOL_MAX,
                 ch=ch,
             )
+            ends = [canonical(a) for a in batch]
+            scored = [(m, pool) for m, pool in zip(ends, pools, strict=True) if pool]
+            # a mention with no candidate has no place a shut pair could take
             shut = await entity_pairs.shut_naming(
-                org, namespace, kind, [canonical(a) for a in batch], per_end=OPEN_PER_END_MAX, ch=ch
+                org, namespace, kind, [m for m, _ in scored], per_end=PAIRS_PER_END_PAGE, ch=ch
             )
-            planned += await asyncio.to_thread(
-                _plan_mentions, batch, kind, kinds[kind], pools, shut, limit
+            plan.full_pools |= {m for m, pool in scored if len(pool) >= POOL_MAX}
+            plan.planned += await asyncio.to_thread(
+                _plan_mentions, ends, kind, kinds[kind], pools, shut, limit
             )
             pass_context.check_stop()  # the scoring ran on past a lost lease
-        out[kind] = _Plan(kind, planned)
+        out[kind] = plan
     return out
 
 
@@ -401,11 +413,11 @@ async def _rows(
     out: NamespaceOutcome,
 ) -> list[dict[str, Any]]:
     """The rows to insert for `plans`, counting in `out` the suggestions they open,
-    refresh and outrank. A pair planned twice is one pair with all its evidence. A pair
-    no decision or kept drop holds is ranked in its mention's open set (`keep_open`), and
-    one in it is written with its co-mentions unless an open row has the same evidence;
-    the open rows it outranks are dropped. The open rows of the window's records whose
-    person keys moved are restated."""
+    refresh and outrank. A pair planned twice is written once. A pair no decision or kept
+    drop holds is ranked in its mention's open set (`keep_open`), and one in it is written
+    with its co-mentions unless an open row has the same evidence; the open rows it
+    outranks are dropped. The open rows of the window's records whose person keys moved
+    are restated."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
     limit = settings.knowledge_entity_name_candidates_max
     rows: list[dict[str, Any]] = []
@@ -426,10 +438,10 @@ async def _rows(
             namespace,
             plan.kind,
             sorted({e.mention for e in free if e.mention}),
-            per_end=OPEN_PER_END_MAX,
+            per_end=PAIRS_PER_END_PAGE,
             ch=ch,
         )
-        wanted, outranked = keep_open(existing, free, limit=limit)
+        wanted, outranked = keep_open(existing, free, limit=limit, full_pools=plan.full_pools)
         counts = await _co_mentions(ch, org, namespace, wanted)
         for e, n in zip(wanted, counts, strict=True):
             row = suggestions.get(e.ends)
@@ -488,7 +500,7 @@ async def _person_keys_moved(
     if not plan.window:
         return []
     naming = await entity_pairs.open_naming(
-        org, namespace, plan.kind, list(plan.window), per_end=OPEN_PER_END_MAX, ch=ch
+        org, namespace, plan.kind, list(plan.window), per_end=PAIRS_PER_END_PAGE, ch=ch
     )
     stale = [r for r in naming if r.ends not in written]
     known = dict(plan.window)

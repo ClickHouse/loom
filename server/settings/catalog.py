@@ -4066,7 +4066,7 @@ class KnowledgeSettings(BaseModel):
     # Suggestions a name-only entity mention gets at most, 1 to 10, best name score first.
     knowledge_entity_name_candidates_max: Annotated[int, LIVE] = Field(default=4, ge=1, le=10)
     # Seconds between entity suggestion passes, 60 to 86,400.
-    knowledge_entity_resolution_interval_s: int = Field(default=300, ge=60, le=86_400)
+    knowledge_entity_resolution_interval_seconds: int = Field(default=300, ge=60, le=86_400)
     # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
     # left a namespace a full window or stopped at its deadline (1 to 300).
     knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)

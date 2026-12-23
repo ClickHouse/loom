@@ -1,14 +1,14 @@
-"""The entity suggestion pass and its worker: a pass writes each planned pair once with
-its evidence, under the pass's own actor, a pair naming the same keys whichever of its
-records changed; a rerun of the same window writes nothing; a decided or dropped pair stays
-shut until its drop ages out, every version of it then deleted, and takes no place in its
-mention's open set, the next candidates planned instead; the open suggestions are capped;
-the watermark is written last and only when it
-moved, at the last row a window read, so rows that share one version are all read; the
-walk leaves out refused orgs, resumes past the last namespace it finished, stops behind
-at its deadline, passes a namespace that fails and starts again once done; nothing is
-written before the fleet holds the table; and a window of changed records takes a few
-statements per kind, never one per record."""
+"""The entity suggestion pass and its worker: a pass writes each planned pair once with its
+evidence, under the pass's own actor, a pair naming the same keys whichever of its records
+changed; a rerun of the same window writes nothing; a decided or dropped pair stays shut until
+its drop ages out, every version of it then deleted, and takes no place in its mention's open
+set, the next candidates planned instead; an open pair a mention planned again leaves out gives
+up its place unless the pool came back full; the open suggestions are capped; the watermark is
+written last and only when it moved, at the last row a window read, so rows that share one
+version are all read; the walk leaves out refused orgs, resumes past the last namespace it
+finished, stops behind at its deadline, passes a namespace that fails and starts again once
+done; nothing is written before the fleet holds the table; and a window of changed records
+takes a few statements per kind, never one per record."""
 
 from __future__ import annotations
 
@@ -503,6 +503,36 @@ async def test_a_mention_whose_best_pairs_are_shut_opens_the_next_best(world: Wo
         "entity:service/billing-b": "dropped",
         **{f"entity:service/billing-{c}": "open" for c in "cdef"},
     }
+
+
+@pytest.mark.parametrize("full", [False, True])
+async def test_an_open_pair_a_mention_planned_again_leaves_out_gives_up_its_place(
+    world: World, monkeypatch: pytest.MonkeyPatch, full: bool
+) -> None:
+    """A record renamed out of a mention's candidates gives its open pair's place to the next
+    best when the mention is planned again, the pair dropped as outranked; past a full pool,
+    where a record left out may lie beyond the read, the open pair keeps its stored score."""
+    monkeypatch.setattr(sp, "plan_record", lambda *_, **__: [])
+    mention = "entity:service/billing api"
+    world.records += [_record(f"billing-{c}", "Billing API", version=1) for c in "abcd"]
+    world.mentions.append(("eng", mention, 5))
+    assert (await _pass(world)).opened == 4
+    world.records[0] = dataclasses.replace(world.records[0], names=("Ledger",), version=6)
+    world.records.append(_record("billing-e", "Billing API", version=6))
+    world.mentions.append(("eng", mention, 7))
+    if full:
+        monkeypatch.setattr(sp, "POOL_MAX", len(world.records))
+    done = await _pass(world)
+    states = {r.right: r.state for r in world.suggestions().values()}
+    if full:
+        assert (done.opened, done.outranked) == (0, 0)
+        assert states == {f"entity:service/billing-{c}": "open" for c in "abcd"}
+    else:
+        assert (done.opened, done.outranked) == (1, 1)
+        assert states == {
+            "entity:service/billing-a": "dropped",
+            **{f"entity:service/billing-{c}": "open" for c in "bcde"},
+        }
 
 
 async def test_a_pair_names_the_same_keys_whichever_of_its_records_changed(

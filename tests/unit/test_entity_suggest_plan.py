@@ -2,8 +2,9 @@
 past those a decision or a drop holds; records that share a name without a key pair once,
 holders of a key that are one identity pair never while a reused or crowded key pairs its
 holders, same origin first; a pair names the same keys whichever of its records plans it,
-and is kept once; nothing chains; the open set of a mention keeps its best, and drops an
-open pair its new evidence ranks out; the cap drops the excess."""
+and is kept once; nothing chains; the open set of a mention keeps its best, ranks an open
+pair its new plan leaves out past the planned ones unless the pool came back full, and
+drops an open pair its new evidence ranks out; the cap drops the excess."""
 
 from __future__ import annotations
 
@@ -88,8 +89,8 @@ def test_a_mention_plans_past_its_shut_pairs() -> None:
     mention's places: the next best are planned in its stead."""
     mention = "entity:service/billing api"
     pool = [_record(f"billing-{c}", "Billing API") for c in "abcdef"]
-    shut = {pair_ends(mention, r.address) for r in pool[:2]}
-    pairs = plan_mention(mention, "service", SPEC, pool, limit=4, shut=shut)
+    closed = {r.address for r in pool[:2]}
+    pairs = plan_mention(mention, "service", SPEC, pool, limit=4, closed=closed)
     assert [p.other(p.mention) for p in pairs] == [f"entity:service/billing-{c}" for c in "cdef"]
 
 
@@ -223,19 +224,35 @@ def test_the_open_set_of_a_mention_keeps_its_best() -> None:
     assert write == planned and drop == []
 
 
-def test_an_open_pair_planned_again_past_the_set_is_dropped() -> None:
-    """A pair planned again ranks by its new evidence: past the mention's open set, its
-    open row is dropped, so the mention never holds more than `limit` open."""
+def _planned(mention: str, record: str, score: float) -> PairEvidence:
+    ends = pair_ends(mention, record)
+    return PairEvidence("service", *ends, "mention_record", score, mention=mention)
+
+
+def test_an_open_pair_its_plan_leaves_out_ranks_past_the_planned() -> None:
+    """An open pair a mention's new plan leaves out, its record renamed or retired since,
+    ranks past every planned pair whatever its stored score: it is dropped and the
+    planned pairs keep their places."""
     mention = "entity:service/billing api"
-    stale = _open(mention, "entity:service/x", 0.95)  # its record out of the pool since
+    stale = _open(mention, "entity:service/x", 0.95)
     held = _open(mention, "entity:service/p", 0.8)
-
-    def planned(record: str, score: float) -> PairEvidence:
-        ends = pair_ends(mention, record)
-        return PairEvidence("service", *ends, "mention_record", score, mention=mention)
-
-    q, p = planned("entity:service/q", 0.85), planned("entity:service/p", 0.8)
+    q, p = _planned(mention, "entity:service/q", 0.85), _planned(mention, "entity:service/p", 0.8)
     write, drop = keep_open([stale, held], [q, p], limit=2)
+    assert write == [q, p] and drop == [stale]
+    write, drop = keep_open([stale, held], [q, p], limit=3)
+    assert write == [q, p] and drop == []
+
+
+def test_an_open_pair_planned_again_past_the_set_is_dropped() -> None:
+    """Past a full pool, an open pair the plan leaves out keeps its stored score, its
+    record perhaps past the pool; a pair planned again ranks by its new evidence and,
+    past the mention's open set, its open row is dropped, so the mention never holds more
+    than `limit` open."""
+    mention = "entity:service/billing api"
+    unread = _open(mention, "entity:service/x", 0.95)
+    held = _open(mention, "entity:service/p", 0.8)
+    q, p = _planned(mention, "entity:service/q", 0.85), _planned(mention, "entity:service/p", 0.8)
+    write, drop = keep_open([unread, held], [q, p], limit=2, full_pools={mention})
     assert write == [q] and drop == [held]
 
 

@@ -3,14 +3,16 @@ a declared alias resolve strongly while a name-only mention gets at most its bes
 suggestions and no record; holders of one verified key from two origins join while
 display-name twins stay apart with one suggestion; a tied alias resolves by the
 mentioning item's facet; the blocking read of many names serves each name what a read
-of it alone does, and the windows prune on `idx_version`; an aged-out suggestion leaves
-no version behind under FINAL, merges stopped; and a user erasure leaves no pair row in
-the user's census.
+of it alone does, and the windows prune on `idx_version`; a mention's shut pairs are read
+once each and its next best candidates open in their places; an aged-out suggestion
+leaves no version behind under FINAL, merges stopped; and a user erasure leaves no pair
+row in the user's census.
 
 A defect these fail on: a statement the server refuses or answers differently from the
 unit tests' fakes (`LIMIT BY`, the composite window position, the tuple key read, the
-age-out's `transform`), a name that resolves, a verified join that does not, a pool cut
-per batch, a full window scan, and a pair row an erasure leaves.
+shut read's enum and nullable tests and its `DISTINCT`, the age-out's `transform`), a
+name that resolves, a verified join that does not, a pool cut per batch, a full window
+scan, and a pair row an erasure leaves.
 
 Skips without LOOM_CH_HOST.
 """
@@ -35,7 +37,13 @@ from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAs
 from server.knowledge.store import document_facets
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_read, entity_records, entity_suggest_pass
-from server.memory.domain.entity_kinds import EntitySpec, MatchKeySpec, TieRule, record_input
+from server.memory.domain.entity_kinds import (
+    EntitySpec,
+    MatchKeySpec,
+    TieRule,
+    pair_ends,
+    record_input,
+)
 from server.memory.domain.entity_suggest import PairEvidence, PairRow, name_query_keys
 from server.memory.domain.provenance import cli_actor
 from server.memory.store import entity_pairs
@@ -309,6 +317,69 @@ async def test_a_batched_pool_read_serves_each_name_what_a_read_of_it_alone_does
     assert "idx_version" in plan, plan
     plan = explain(link_store.MENTION_FORMS_SINCE, **window, address="")
     assert "idx_version" in plan, plan
+
+
+@pytest.mark.usefixtures("writable")
+async def test_a_mentions_shut_pairs_are_read_once_each_and_the_next_best_open(
+    ch_client: Any,
+) -> None:
+    """Of a mention's pairs, the shut read serves a dropped suggestion under a decision, a
+    decided suggestion and a decision with no suggestion, each once, and leaves out an open
+    suggestion and a revoked decision; a pass then opens the next best records in the
+    places the shut pairs would have taken."""
+    org, ns = unique_org("entity-resolution"), "eng"
+    register_kind(ch_client, org, ns)
+    name, now = "entity:service/billing api", naive_utc_now_ms()
+
+    def ends(c: str) -> tuple[str, str]:
+        return pair_ends(name, f"entity:service/billing-{c}")
+
+    def row(c: str, state: str, decision: str = "", **fields: Any) -> dict[str, Any]:
+        e = PairEvidence("service", *ends(c), "mention_record", 1.0)
+        return entity_pairs.pair_row(
+            org,
+            ns,
+            e,
+            co_mentions=0,
+            opened_at=now,
+            version=time.time_ns(),
+            actor="process:entity-resolution",
+            source_class="derived",
+            state=state,
+        ) | {"decision_id": decision, **fields}
+
+    async with _in_process.stores() as ch:
+        await put(
+            org, ns, *(service(org, f"billing-{c}", names=["Billing API"]) for c in "abcdefg")
+        )
+        await entity_pairs.insert(
+            [
+                row("a", "dropped", reason="outranked"),
+                row("a", "different", "d1"),
+                row("b", "decided"),
+                row("c", "different", "d2"),
+                row("d", "open"),
+                row("e", "same", "d3", revoked_at=now, revoked_by="human:dana@example.com"),
+            ]
+        )
+        served = await entity_pairs._by_ends(
+            entity_pairs.SHUT_NAMING, org, ns, "service", [name], 50, ch
+        )
+        paged = await entity_pairs.shut_naming(org, ns, "service", [name], per_end=1, ch=ch)
+        await mention(org, ns, "kb://docs/d.md", name)
+        await entity_suggest_pass.namespace_pass(ch, org, ns)
+    shut = [ends(c) for c in "abc"]
+    assert sorted((str(r["left_address"]), str(r["right_address"])) for r in served) == shut
+    assert paged == set(shut)
+    assert {
+        r["right_address"]: r["state"]
+        for r in suggestions(ch_client, org)
+        if r["pair_kind"] == "mention_record"
+    } == {
+        "entity:service/billing-a": "dropped",
+        "entity:service/billing-b": "decided",
+        **{f"entity:service/billing-{c}": "open" for c in "defg"},
+    }
 
 
 @pytest.mark.usefixtures("writable")

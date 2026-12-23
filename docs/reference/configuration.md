@@ -1390,7 +1390,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
 | `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` | `int` | `10000` | live | Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest open suggestion is dropped and counted. |
 | `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` | `int` | `4` | live | Suggestions a name-only entity mention gets at most, 1 to 10, best name score first. |
-| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S` | `int` | `300` |  | Seconds between entity suggestion passes, 60 to 86,400. |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between entity suggestion passes, 60 to 86,400. |
 | `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` | `int` | `15` |  | Seconds the entity suggestion pass waits, instead of its interval, after a pass that left a namespace a full window or stopped at its deadline (1 to 300). |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_HOPS` | `int` | `3` | live | The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_SEEDS` | `int` | `50` | live | The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. |

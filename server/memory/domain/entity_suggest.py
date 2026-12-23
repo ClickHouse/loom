@@ -35,9 +35,9 @@ from server.memory.domain.entity_score import FormCache, candidates
 
 POOL_MAX: Final = 500  # not a setting: the records read to score one mention or record
 PAIRS_PER_PASS_MAX: Final = 2_000  # not a setting: one namespace's window of a pass
-# not a setting: the open suggestions a page of a read by ends serves per end; a mention
-# holds at most `knowledge_entity_name_candidates_max` of them
-OPEN_PER_END_MAX: Final = 50
+# not a setting: the rows per end a page of a read by ends serves, of open and shut pairs
+# alike; a read pages on past a full page, so it cuts no row
+PAIRS_PER_END_PAGE: Final = 50
 # not a setting: how long a dropped suggestion keeps its pair from opening again; past it
 # the pair may open again from new evidence
 DROPPED_KEEP_DAYS: Final = 90
@@ -156,29 +156,30 @@ def plan_mention(
     pool: Sequence[EntityRecord],
     *,
     limit: int,
-    shut: Collection[tuple[str, str]] = (),
+    closed: Collection[str] = (),
     forms: FormCache | None = None,
 ) -> list[PairEvidence]:
     """The pairs of the name-only `mention` (`entity:<kind>/<value>`): the records of
     `pool` whose names score at least the kind's floor against the value, best first, at
-    most `limit`. A record whose pair with the mention is in `shut` (`pair_ends` keys a
-    decision or a decided or dropped suggestion holds) is passed over before the cut, so
-    it takes none of the places. The mention end is the mention's own address."""
+    most `limit`. A record of `closed`, the addresses whose pair with the mention a
+    decision or a decided or dropped suggestion holds shut, is passed over before the
+    cut, so it takes none of the places. The mention end is the mention's own address."""
     ref = parse_address(mention)
     if ref is None:
         return []
-    if shut:
-        pool = [r for r in pool if pair_ends(mention, r.address) not in shut]
+    if closed:
+        pool = [r for r in pool if r.address not in closed]
     found = candidates([ref.key], pool, limit=limit, floor=spec.suggest_min_score, forms=forms)
+    own = canonical(mention)
     return [
         _pair(
             kind,
-            mention,
+            own,
             c.record,
             "mention_record",
             c.score,
             person_keys=c.record.person_keys,
-            mention=canonical(mention),
+            mention=own,
         )
         for c in found
     ]
@@ -259,8 +260,8 @@ def plan_record(
 
 def merged(planned: Iterable[PairEvidence]) -> list[PairEvidence]:
     """`planned` with each pair once, as first planned: both records of a pair in one
-    window can plan it, with the same evidence, since it is a function of the two
-    records."""
+    window can plan it, with the same evidence, since it is a function of the two records
+    and the holders of the keys they share."""
     out: dict[tuple[str, str], PairEvidence] = {}
     for e in planned:
         out.setdefault(e.ends, e)
@@ -268,13 +269,19 @@ def merged(planned: Iterable[PairEvidence]) -> list[PairEvidence]:
 
 
 def keep_open(
-    existing_open: Sequence[PairRow], planned: Sequence[PairEvidence], *, limit: int
+    existing_open: Sequence[PairRow],
+    planned: Sequence[PairEvidence],
+    *,
+    limit: int,
+    full_pools: Collection[str] = (),
 ) -> tuple[list[PairEvidence], list[PairRow]]:
     """For each mention of `planned`, the open set is its best `limit` pairs of those
     planned and those already open, by name score and then the record's address, a
-    planned pair ranked by its new evidence. Returns the planned pairs in it, and the
-    open rows out of it, to drop: an open row is outranked, or its pair planned again
-    ranks past the set."""
+    planned pair ranked by its new evidence. An open pair the plan leaves out ranks past
+    the planned ones, since its record no longer scores at the floor or has left the pool,
+    unless the mention is in `full_pools`: its pool read came back full, so a record it
+    left out may still be a candidate and its open pair keeps its stored score. Returns
+    the planned pairs in the set, and the open rows out of it, to drop as outranked."""
     by_mention: dict[str, list[PairEvidence]] = defaultdict(list)
     for e in planned:
         if e.pair_kind == "mention_record" and e.mention:
@@ -287,14 +294,15 @@ def keep_open(
     drop: list[PairRow] = []
     for mention, plans in by_mention.items():
         held = {r.right if r.left == mention else r.left: r for r in open_by_end.get(mention, ())}
-        # the record end -> (score, the planned evidence, the open row)
-        ranked: dict[str, tuple[float, PairEvidence | None, PairRow | None]] = {
-            other: (row.name_score, None, row) for other, row in held.items()
+        unplanned = 0 if mention in full_pools else 1
+        # the record end -> ((past the planned, -score), the planned evidence, the open row)
+        ranked: dict[str, tuple[tuple[int, float], PairEvidence | None, PairRow | None]] = {
+            other: ((unplanned, -row.name_score), None, row) for other, row in held.items()
         }
         for e in plans:
             other = e.other(mention)
-            ranked[other] = (e.name_score, e, held.get(other))
-        order = sorted(ranked.items(), key=lambda kv: (-kv[1][0], kv[0]))
+            ranked[other] = ((0, -e.name_score), e, held.get(other))
+        order = sorted(ranked.items(), key=lambda kv: (kv[1][0], kv[0]))
         for i, (_, (_, evidence, open_row)) in enumerate(order):
             if i < limit:
                 if evidence is not None:

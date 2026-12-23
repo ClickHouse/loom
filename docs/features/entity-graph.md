@@ -844,7 +844,7 @@ deterministic, and a pair is never derived from two other pairs
 | ---------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
 | `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`                | 4       | Suggestions one name-only mention keeps open, best name score first.                      |
 | `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`                    | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.                       |
-| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S`              | 300     | Seconds between suggestion passes.                                                        |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_SECONDS`        | 300     | Seconds between suggestion passes.                                                        |
 | `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` | 15      | Seconds before the next pass when one left a namespace a full window, or ran out of time. |
 
 Limits:
