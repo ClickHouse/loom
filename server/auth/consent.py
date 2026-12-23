@@ -15,11 +15,11 @@ and the authorization code an approval answers.
 3. Approve runs `approve`, the one path for both: the link fresh, the person not revoked
    and the one the link was made for, then under the bot's claim
    (`grant_claims.bot_change`) the bot read again, active, consented and still registering
-   the link's return URL, the namespaces shown cut to those it still holds a role on, for
-   a link that names audiences the revocation of the person's group-consent tokens for
-   the bot (`_end_group_tokens`), the nonce spent once, the consent row (`record`), and a
-   redirect to the bot with an authorization code and its state. Deny (`deny`) spends the
-   nonce too, so a link gets one answer.
+   the link's return URL, the namespaces shown cut to those it still holds a role on, the
+   revocation of the person's group-consent tokens for the bot when the link names
+   audiences (`_end_group_tokens`), the nonce spent once and the consent row (`record`).
+   With the claim released, a redirect to the bot with an authorization code and its
+   state. Deny (`deny`) spends the nonce too, so a link gets one answer.
 4. The bot redeems the code at the token endpoint with a proof of its key, the PKCE
    verifier and the redirect URI (`redeem_code`), for an access token and a refresh grant.
 5. With the refresh grant and a fresh proof of its key each time, the bot exchanges for
@@ -907,9 +907,8 @@ async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> 
     lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
     # `_now()` is read under the change's claim, whose write lands at most 50 s after it: by
     # the claim's end, 40 s, plus a statement still committing, 10 s
-    # (`to_its_end_within_claims`). The claim's TTL, 60 s, adds 10 s beyond that bound as
-    # the margin for the verifier's clock against the store's, whose `now()` ends the
-    # revocation. The minting replica's clock may also run ahead (`CLOCK_SKEW_S`).
+    # (`to_its_end_within_claims`), within the claim's TTL. The minting replica's clock may
+    # also run ahead (`CLOCK_SKEW_S`).
     lands = CLAIM_TTL_S + revocation.CLOCK_SKEW_S
     until = _now() + timedelta(seconds=lifetime + lands)
     with unavailable("revoke the bot's tokens"):
@@ -2000,12 +1999,12 @@ async def exchange_for_member(
     asks for those audiences, before their groups are read: a group consent's token would
     read wider than they consented to, and the answer says nothing of their membership.
     Once their coverage is read, a member whose opt-out id this process's revocation list
-    holds gets the answer a person no group consent covers gets, since every request would
-    refuse a token minted then. That answer runs from the approval of a consent of theirs
-    that binds audiences (`approve`) until the revocation lapses, even after that consent
-    ends or binds none, and from an opt-out (`opt_out`) until its row lands, which the
-    coverage read then answers as an opt-out. `since` was taken before anything was read;
-    `jkt`, when given, the DPoP key the token is bound to."""
+    holds gets the answer a person no group consent covers gets, since requests refuse a
+    token minted then until the revocation lapses. That answer runs from the approval of a
+    consent of theirs that binds audiences (`approve`) until the revocation lapses, even
+    after that consent ends or binds none, and from an opt-out (`opt_out`) until its row
+    lands, which the coverage read then answers as an opt-out. `since` was taken before
+    anything was read; `jkt`, when given, the DPoP key the token is bound to."""
     from server.auth import login
     from server.auth.oauth_store import token_id
 

@@ -254,18 +254,20 @@ replica within the revocation list's refresh (`jwt_revocation_cache_ttl_seconds`
 default) rather than at its own expiry. The revocation holds for the longest a delegation
 token lives (900 s), the JWT leeway at its cap (300 s), which a replica whose leeway was
 raised during a roll verifies within, the time the consent's write may take to land after
-it (60 s, its claim's TTL: an exchange that read before the consent landed may still mint)
-and the replicas' clock skew (5 s): 1265 s, about 21 minutes. While a replica's revocation
-list holds it, the exchange answers the person `delegation_required`, as for a person no
-group consent covers, rather than issue a token that every request refuses: when their own
-consent ends that soon or is approved again without audiences, or when the approval does
-not land (a spend answered 503 that is not sent again, a link already spent, or a consent
-write that fails after the spend). It counts that refusal `audience_not_permitted` while
-their consent binds audiences, and after it `inactive` while a group consent still covers
-them. A replica whose list has not refreshed may still issue one, which every request
-refuses once the list holds the revocation. The bound audience is read from the token, not
-the consent row, so a consent the person approves again with other audiences binds the
-next token; one issued before lives out its few minutes.
+it, bounded by its claim's TTL (60 s: the write lands within 50 s, by the claim's end plus
+a statement still committing, and an exchange that read before the consent landed may
+still mint) and the replicas' clock skew (5 s): 1265 s, about 21 minutes. While a
+replica's revocation list holds it, the exchange answers the person `delegation_required`,
+as for a person no group consent covers, rather than issue a token that requests refuse
+until the revocation lapses: when their own consent ends that soon or is approved again
+without audiences, or when the approval does not land (a spend answered 503 that is not
+sent again, a link already spent, or a consent write that fails after the spend). It
+counts that refusal `audience_not_permitted` while their consent binds audiences, and
+after it `inactive` while a group consent still covers them. A replica whose list has not
+refreshed may still issue one, which every request refuses once the list holds the
+revocation. The bound audience is read from the token, not the consent row, so a consent
+the person approves again with other audiences binds the next token; one issued before
+lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
