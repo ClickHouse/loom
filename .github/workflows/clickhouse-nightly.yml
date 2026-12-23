@@ -7,8 +7,8 @@ name: ClickHouse nightly
 # every group into a second ClickHouse, under each storage authority. Each job's file is
 # the only evidence for what it covers, so a skipped case fails the job (tests/_no_skips.py).
 # It runs each night, and on a pull request that changes these tests, the backup, restore,
-# reconcile, upgrade and vector index build code they run, or the scripts that start their
-# stacks.
+# reconcile, journal, upgrade and vector index build code they run, or the scripts that
+# start their stacks.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -30,9 +30,16 @@ on:
       - server/core/backup_groups.py
       - server/core/backup_points.py
       - server/core/governance_journal*.py
+      - server/core/object_store.py
       - server/core/schema/preflight.py
       - server/core/vectors/index/**
       - server/knowledge/app/connected_restore.py
+      - server/knowledge/app/vector_index_build.py
+      - server/knowledge/domain/vector_index.py
+      - server/knowledge/store/vector_index.py
+      - server/memory/app/vector_index_build.py
+      - server/memory/domain/vector_index.py
+      - server/memory/store/vector_index.py
       - tests/_no_skips.py
       - tests/integration/_journal.py
       - tests/integration/_pg_database.py

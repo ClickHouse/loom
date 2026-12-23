@@ -1972,18 +1972,21 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
   and `vector_index_builds_in_flight` at production's. An index named `failed before the
   drill` or `held before the drill` was so before the restore, and one named `switched off`
   or `org takes no work` is one no worker would build; none of them fails a drill.
-- `every index is switched off on the drill deployment, and production built … of the reset
-  indexes`: the drill ran with `vector_index_memory_budget_bytes` at 0 while the restored
-  builds show production builds indexes, so it timed no rebuild. Set the drill
-  deployment's budget to production's and run the drill again.
+- `every index is switched off on the drill deployment, and production builds … of the
+  indexes left to build`: the drill ran with `vector_index_memory_budget_bytes` at 0 while
+  the restored builds show production builds indexes, so it timed no rebuild. Set the
+  drill deployment's budget to production's and run the drill again.
 - A step's error: `the restore exited …`, `the connection failed: …`, `the reconcile
   failed: …`, `the index rebuild failed: …`, `the <class> build pass failed: …` or
   `… noted failures: …`, or `the warm-up failed: …`. The step raised or noted a failure,
   and the reason names its error type and code, never a value; the drill's error output
-  holds the message. A restore that exits 1 left backups that do not restore: its output
-  names the group and the `RESTORE` error, or the migrate or the view that stopped it, and
-  a real restore would stop there too. Otherwise, once the store the error names is
-  reachable, run the drill again on a new drill deployment.
+  holds the message. After `the restore exited 1`, it names what stopped the restore: a
+  group's `RESTORE` error, which means backups that do not restore, or the migrate or the
+  view that failed. Each would stop a real restore too, unless the drill deployment caused
+  it, such as its ClickHouse or Keeper going away during the restore: then fix the drill
+  deployment, run the drill again on a new one and record that run. For another step's
+  error, once the store it names is reachable, run the drill again on a new drill
+  deployment.
 - `the warm-up stopped at the recovery time with ready indexes not loaded: …`: the steps
   before the warm-up spent the recovery time; the `total` reason names the slow step.
 - `a ready vector index did not load its graphs or reads past the rescoring bound`: the

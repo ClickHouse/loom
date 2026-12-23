@@ -38,7 +38,8 @@ before the restore writes there. Steps, each timed:
 The drill passes when the whole run, the rebuild included, fits the recovery time, the
 reconcile exits 0, the census finds nothing, every reset index a worker would build is built
 again, every ready index kept its graphs and no step failed. Backups that do not restore
-fail it too, and a restore that refuses stops it with no report. The report (owner-only)
+fail it too. A restore that refuses, or that cannot reach the drill's ClickHouse, stops it
+with no report. The report (owner-only)
 holds ids and timings only, and names each index that is not ready with why; `record`
 writes it, without the per-scope maps, as a `drill` row of production's
 `loom.backup_points`, which `loom doctor` and `LoomRestoreDrillFailed` read.
@@ -126,13 +127,13 @@ class DrillReport(StrictModel):
     points: dict[str, AwareDatetime] = Field(min_length=1)
     bound_s: float  # RECOVERY_TIME of the class
     timings: DrillTimings
-    reconcile_exit: int
+    reconcile_exit: int | None  # None when the drill stopped before the reconcile began
     recovery_target_met: bool
     removals_applied: int
     census_rows: int
     index_resets: int  # the vector indexes the reconcile reset, as it printed
     index_rebuild: dict[str, IndexRebuild]  # vector class -> its rebuild; {} with none reset
-    graphs_restored: bool
+    graphs_restored: bool | None  # None when the warm-up did not run to its end
     # `<class>:<org>/<namespace>` -> its graphs' load, in seconds
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=NAMED_SCOPES)
     # `<class>:<org>/<namespace>` -> why its index is not ready: `failed` or `not rebuilt`
@@ -170,7 +171,7 @@ def verdict(report: DrillReport) -> list[str]:
             f"the reconcile reset {report.index_resets} vector indexes, and the drill found "
             f"{found} to build again"
         )
-    if not report.graphs_restored:
+    if report.graphs_restored is False:
         reasons.append(
             "a ready vector index did not load its graphs or reads past the rescoring bound: "
             "its graph files did not restore with its parts"
@@ -182,17 +183,20 @@ def _seconds(s: float) -> timedelta:
     return timedelta(seconds=s)
 
 
+def _step_seconds(steps: Sequence[StepTime], name: str) -> float:
+    return round(sum(s.seconds for s in steps if s.step == name), 3)
+
+
 # -- the steps after the restore ------------------------------------------------------------
 
 
 @dataclass
 class Measured:
     """What the steps after the restore found, in one connection: filled as they run, so a
-    connection that fails keeps what was measured before. The reconcile's exit is 2 until
-    the steps begin, as `loom reconcile`'s is until it connects: a store was unreachable,
-    and no record was replayed."""
+    connection that fails keeps what was measured before. The reconcile's exit is None
+    until it begins, and `graphs_restored` until the warm-up ends."""
 
-    reconcile_exit: int = 2
+    reconcile_exit: int | None = None
     reconcile_steps: list[StepTime] = field(default_factory=list)
     reconcile_s: float = 0.0
     census_s: float = 0.0
@@ -201,7 +205,7 @@ class Measured:
     scopes_not_ready: dict[str, str] = field(default_factory=dict)
     scopes_warm_s: dict[str, float] = field(default_factory=dict)
     warm_up_s: float = 0.0
-    graphs_restored: bool = True
+    graphs_restored: bool | None = None
     errors: list[str] = field(default_factory=list)
 
 
@@ -320,9 +324,9 @@ async def rebuild(
     if production_built:
         _failure(
             errors,
-            f"every index is switched off on the drill deployment, and production built "
-            f"{production_built} of the reset indexes: set vector_index_memory_budget_bytes to "
-            "production's",
+            f"every index is switched off on the drill deployment, and production builds "
+            f"{production_built} of the indexes left to build: set "
+            "vector_index_memory_budget_bytes to production's",
         )
     start = time.monotonic()
 
@@ -493,7 +497,7 @@ async def measure(
         )
     except Exception as e:  # noqa: BLE001 — a reconcile that raises is the drill's finding, in its verdict
         _failure(out.errors, f"the reconcile failed: {error_with_code(e)}")
-    out.census_s = sum(s.seconds for s in out.reconcile_steps if s.step == "journal_census")
+    out.census_s = _step_seconds(out.reconcile_steps, "journal_census")
     out.reconcile_s = time.monotonic() - start - out.census_s
     start = time.monotonic()
     try:
@@ -506,18 +510,13 @@ async def measure(
         out.scopes_warm_s, out.graphs_restored = await warm_up(by_class, deadline, out.errors)
     except Exception as e:  # noqa: BLE001 — a warm-up that raises is the drill's finding, in its verdict
         _failure(out.errors, f"the warm-up failed: {error_with_code(e)}")
-        out.graphs_restored = False  # not seen restored
     out.warm_up_s = time.monotonic() - start
 
 
 # -- run ------------------------------------------------------------------------------------
 
 
-def _step_seconds(steps: Sequence[StepTime], name: str) -> float:
-    return round(sum(s.seconds for s in steps if s.step == name), 3)
-
-
-def _connected(journal: JournalRun, out: Measured, *, deadline: float) -> None:
+def _after_restore(journal: JournalRun, out: Measured, *, deadline: float) -> None:
     """`measure` on one connection, inside the bulk statements' deadline. A connection that
     fails is a finding of the drill, and `out` keeps what was measured before it."""
     from server.cli import restore
@@ -538,10 +537,11 @@ def _connected(journal: JournalRun, out: Measured, *, deadline: float) -> None:
 
 
 def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_path: Path) -> int:
-    """The drill; its exit code: 0 passed, 1 failed, 2 when the restore refused, with no
-    report written. Synchronous, as `restore_groups` is, which refuses a running event
-    loop: the restore runs with no event loop, and every step after it in one connection.
-    Backups that do not restore fail the drill, both reports written."""
+    """The drill; its exit code: 0 passed, 1 failed, 2 when the restore refused or could
+    not reach the drill's ClickHouse, with no report written. Synchronous, as
+    `restore_groups` is, which refuses a running event loop: the restore runs with no event
+    loop, and every step after it in one connection. Backups that do not restore fail the
+    drill, both reports written."""
     from server.cli import backup, journal_replay, restore
     from server.cli._paths import create_private
     from server.core import governance_journal_store as journal_store
@@ -551,12 +551,15 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
     start = time.monotonic()
     steps: list[StepTime] = []
     code = backup.restore_groups(pairs, apply=True, timings=steps)
-    if code == 2:
+    # The restore times each step from its first migrate on: an exit 1 with none timed is
+    # its connect to the drill's ClickHouse failing, which says nothing of the backups.
+    if code == 2 or (code and not steps):
+        why = "refused" if code == 2 else "could not reach the drill's ClickHouse"
         print(
-            "loom restore-drill: the restore refused: the drill stopped, no report written",
+            f"loom restore-drill: the restore {why}: the drill stopped, no report written",
             file=sys.stderr,
         )
-        return code
+        return 2
     points = {g: parse_path(p).replay_from.replace(tzinfo=UTC) for g, p in pairs}
     group_points = [journal_replay.GroupPoint(g, points[g]) for g in GROUPS]
     report = journal_replay.new_report(
@@ -571,13 +574,15 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
             journal = journal_replay.JournalRun(
                 group_points, report, journal_store.open_store(read_only=True), read_only=True
             )
-            _connected(journal, measured, deadline=start + bound.total_seconds())
+            _after_restore(journal, measured, deadline=start + bound.total_seconds())
     finally:
         restore.end_report(
             report,
             reconcile_report_path(report_path),
             measured.reconcile_steps,
-            measured.reconcile_exit,
+            # A reconcile that never began exits 2, as `loom reconcile` does until it
+            # connects: a store was unreachable, and no record was replayed.
+            2 if measured.reconcile_exit is None else measured.reconcile_exit,
         )
     total = time.monotonic() - start
     drill = DrillReport(

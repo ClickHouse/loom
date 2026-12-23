@@ -379,8 +379,9 @@ not ready with why (`scopes_not_ready`: `failed`, `not rebuilt`, `failed before 
 reason for each failed condition; it never holds a value. The command exits 0 when the
 drill passed, 1 when it failed, and 2 when it refused to start, with no report: a path or a
 report path it refuses, no journal store or bucket client, a Postgres that a running
-deployment may hold, or a refusal of the restore (a database that holds a table, KeeperMap
-paths that a running deployment heartbeats on). Tear the drill deployment down afterwards.
+deployment may hold, a drill ClickHouse the restore cannot reach, or a refusal of the
+restore (a database that holds a table, KeeperMap paths that a running deployment
+heartbeats on). Tear the drill deployment down afterwards.
 
 On production, record the report:
 

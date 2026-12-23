@@ -33,6 +33,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.observability import otel_probes
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit import clickhouse_local
 
@@ -359,8 +360,8 @@ def test_indexes_switched_off_on_the_drill_only_fail_it(
     out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), errors))
     assert fake.passes == {"documents": 0} and out["documents"].not_taken == 2
     assert errors == [
-        "every index is switched off on the drill deployment, and production built 1 of the "
-        "reset indexes: set vector_index_memory_budget_bytes to production's"
+        "every index is switched off on the drill deployment, and production builds 1 of the "
+        "indexes left to build: set vector_index_memory_budget_bytes to production's"
     ]
     report = _report(index_rebuild=out, index_resets=2, scopes_not_ready=not_ready, errors=errors)
     assert restore_drill.verdict(report) == errors
@@ -737,7 +738,8 @@ def test_a_warm_up_that_raises_is_a_finding_and_the_report_is_still_written(
         raise RuntimeError("no embedder configured")
 
     out = _measured(monkeypatch, _warm_planes(_Store(), model=no_embedder))
-    assert out.reconcile_exit == 0 and not out.graphs_restored
+    # A warm-up that did not end checked no graph: only its error fails the drill.
+    assert out.reconcile_exit == 0 and out.graphs_restored is None
     assert [e.split(":")[0] for e in out.errors] == ["the warm-up failed"]
     assert "RuntimeError" in out.errors[0] and "no embedder" not in out.errors[0]
     assert "the warm-up failed" in capsys.readouterr().err
@@ -978,7 +980,8 @@ def test_a_connection_that_fails_after_the_restore_still_writes_both_reports(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`run_connected` refuses with a SystemExit when it cannot connect: the drill still
-    writes both reports, the reconcile's exit 2, as no record was replayed."""
+    writes both reports, the reconcile's exit 2, as no record was replayed, and the drill's
+    none, as the reconcile never began."""
 
     def run_connected(go: Any, **_: Any) -> Any:
         drill_env["connections"] += 1
@@ -991,9 +994,9 @@ def test_a_connection_that_fails_after_the_restore_still_writes_both_reports(
     path = tmp_path / "drill.json"
     assert restore_drill.run("10m", PATHS, path) == 1
     report = DrillReport.model_validate_json(path.read_text())
-    assert report.verdict == "failed" and report.reconcile_exit == 2
+    assert report.verdict == "failed" and report.reconcile_exit is None
     assert report.errors == ["the connection failed: ClickHouseUnreachable"]
-    assert report.errors[0] in report.reasons
+    assert report.reasons == report.errors
     assert report.timings.migrate_s == 15.0 and report.timings.restore_s == 100.0
     reconciled = json.loads((tmp_path / "drill.json.reconcile.json").read_text())
     assert restore._UNMET[2] in reconciled["recovery_target_reasons"]
@@ -1017,17 +1020,21 @@ def test_backups_that_do_not_restore_fail_the_drill_with_both_reports(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A RESTORE that did not end restored, or a migrate that failed, exits 1: the drill
-    connects no further and writes a failed report that `record` takes, so the alert
-    fires."""
+    """A RESTORE that did not end restored, or a migrate that failed, exits 1 once the
+    restore timed a step: the drill connects no further and writes a failed report that
+    `record` takes, so the alert fires. The reason is the restore's alone: no reconcile
+    began and no graph was checked."""
     drill_env["restore_code"] = 1
     path = tmp_path / "drill.json"
     assert restore_drill.run("10m", PATHS, path) == 1
     assert drill_env["connections"] == 0 and "reconcile" not in drill_env
     report = DrillReport.model_validate_json(path.read_text())
-    assert (report.verdict, report.reconcile_exit) == ("failed", 2)
-    assert report.errors == ["the restore exited 1"]
-    assert report.reasons == ["the reconcile exited 2: its report names why", *report.errors]
+    assert (report.verdict, report.reconcile_exit, report.graphs_restored) == (
+        "failed",
+        None,
+        None,
+    )
+    assert report.errors == report.reasons == ["the restore exited 1"]
     assert report.timings.migrate_s == 15.0 and report.timings.restore_s == 100.0
     assert report.points == {g: POINT.replace(tzinfo=UTC) for g in GROUPS}
     assert report.index_rebuild == {}
@@ -1046,6 +1053,28 @@ def test_backups_that_do_not_restore_fail_the_drill_with_both_reports(
     assert restore_drill._cmd_record(argparse.Namespace(report=str(path))) == 0
     (row,) = written
     assert (row["table_group"], row["status"]) == ("drill", "failed")
+
+
+def test_a_drill_clickhouse_the_restore_cannot_reach_stops_the_drill_with_no_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The restore's connect to the drill's own ClickHouse fails before its first migrate,
+    which says nothing of the backups: the drill stops as for a refused restore, with no
+    report that `record` could take."""
+
+    class _Unreachable:
+        async def connect(self) -> None:
+            raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(settings, "backup_destination", "disk:backups")
+    monkeypatch.setattr("server.core.ch.get_client", _Unreachable)
+    monkeypatch.setattr(backup, "_migrate", lambda _head: pytest.fail("migrated"))
+    path = tmp_path / "drill.json"
+    assert restore_drill.run("10m", PATHS, path) == 2
+    assert not path.exists() and not (tmp_path / "drill.json.reconcile.json").exists()
+    err = capsys.readouterr().err
+    assert "could not connect to ClickHouse" in err
+    assert "the restore could not reach the drill's ClickHouse" in err
 
 
 def test_run_refuses_inside_an_event_loop(tmp_path: Path) -> None:
