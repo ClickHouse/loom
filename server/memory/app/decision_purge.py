@@ -2,20 +2,20 @@
 version and copy of the extractor's decisions, under every `memory_id` a key ever held,
 when the document they were mined from is removed for privacy or a speaker is erased.
 
-Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read
-first, and the names only the group's rows hold are pruned from the entity alias map
-(again once its rows are gone); then, inside the rule-256 fence a forget takes
-(`refusals.forget_fence`), the Postgres authority's rows (the memory heads, then the
-record heads and the record jobs' copies, each step waiting out the sends it scrubbed),
-under Postgres the wait for the namespace's content sends in flight, and then every other
+Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read first,
+and the names only the group's rows hold are pruned from the entity alias map (again once
+its rows are gone); then, inside the rule-256 fence a forget takes
+(`refusals.forget_fence`), the Postgres authority's rows (the memory heads, then the record
+heads and the record jobs' copies, each step waiting out the sends it scrubbed), under
+Postgres the wait for the namespace's content sends in flight, and then every other
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
-too. Once every group has run, and under Postgres once the org's content key partition is
-rewritten (`key_rewrite`), the lineage edges of the keys with nothing left are written
-`deleted`. A key whose rows are still readable (a running mutation, a fence that was
-busy, a delivery that landed during the deletes) keeps its edges and is answered
-unconfirmed, for the caller's next call, as is the group while a content send of its
-namespace may still land. No content refusal is recorded: a purged decision is not
-refused.
+too, and only for the keys with nothing left are the lineage edges written `deleted`. A key
+whose rows are still readable (a running mutation, a fence that was busy, a delivery that
+landed during the deletes) keeps its edges and is answered unconfirmed, for the caller's
+next call, as is the group while a content send of its namespace may still land. No content
+refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys
+go with their rows and mark the org owed a retirement: they are unreadable after its next
+one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -41,7 +41,6 @@ from server.core import (
     ch_params,
     content_deliveries,
     governance_journal,
-    key_rewrite,
     lease_writes,
     pg,
     rmt_carry,
@@ -142,40 +141,39 @@ async def purge_decisions(
     pass_id: str,
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
+    saga: str = "",
 ) -> int:
     """Remove these extractor decisions with every version, under every `memory_id` the
     key ever held, and every derived copy. Another identity's key raises ValueError.
     Takes the rule-256 fence itself, per group, around its deletes only; a caller holds
     no fence (it would wait on itself). `vectors`: `window` joins the memory index's purge
     window, closed no later than `due_by`; `now` asks for the rebuild at the next audit.
-    Idempotent. Answers the keys confirmed purged (edges written `deleted`); the caller
-    calls again with the rest."""
+    `saga`: the erasure whose receipt counts the content keys the purge deletes ('' for
+    none). Idempotent. Answers the keys confirmed purged (edges written `deleted`); the
+    caller calls again with the rest."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
-    clean: list[tuple[str, list[MemoryKey]]] = []
+    confirmed = 0
     for namespace, names in _groups(keys).items():
         for start in range(0, len(names), store.GROUP_KEYS):
             group = names[start : start + store.GROUP_KEYS]
             with governance_journal.not_journalled("decision.purge"):
                 ready = await _purge_group(
-                    org, namespace, store.EXTRACTOR, group, vectors=vectors, due_by=due_by
+                    org,
+                    namespace,
+                    store.EXTRACTOR,
+                    group,
+                    vectors=vectors,
+                    due_by=due_by,
+                    saga=saga,
                 )
-            if ready:
-                clean.append((namespace, [(namespace, *store.EXTRACTOR, k) for k in ready]))
-    if clean and pg.enabled():
-        # The keys' content keys went with their rows, in this call, an earlier one or an
-        # erasure page: no edge reads `deleted` before a rewrite of their partition has
-        # dropped them, so a rewrite that fails leaves the keys to the caller's next call.
-        # One rewrite serves every group, and none runs while the last one covered each key
-        # delete in the partition.
-        await key_rewrite.rewrite(org)
-    confirmed = 0
-    for namespace, read_clean in clean:
-        with governance_journal.not_journalled("decision.purge"):
-            done = await _confirm(org, read_clean, cause=cause, pass_id=pass_id)
-            if done:
-                await _focus_resting(org, namespace, done)
-        confirmed += len(done)
+                if not ready:
+                    continue
+                clean = [(namespace, *store.EXTRACTOR, k) for k in ready]
+                done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
+                if done:
+                    await _focus_resting(org, namespace, done)
+            confirmed += len(done)
     return confirmed
 
 
@@ -203,8 +201,7 @@ async def purge_derived(
     fails is logged and noted and left for the next pass; once the pass is asked to stop,
     neither the first statements nor a further group start. Answers the rows whose deletes
     ran and those with nothing left (`DerivedPurge`). No content refusal is recorded, and
-    no edge is written: the decision purge that follows rewrites the key partition under
-    Postgres before any edge reads `deleted`."""
+    no edge is written."""
     if not identities or pass_context.stop_requested():
         return DerivedPurge(set(), set())
     whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
@@ -293,13 +290,15 @@ async def _purge_group(
     vectors: Literal["now", "window"],
     due_by: datetime | None,
     mutations: dict[KeyInNamespace, set[str]] | None = None,
+    saga: str = "",
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
     and the tables only a derived row fills. `kept`: the rows at the keys that stay.
     `mutations`: the call's rows, each with every id it held, which the group's join once
     its deletes ran, for the call to send their mutations once (`_send_mutations`); without
-    it the group sends its own inside its fence."""
+    it the group sends its own inside its fence. `saga`: the erasure whose receipt counts
+    the content keys the deletes take ('' for none)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -336,7 +335,7 @@ async def _purge_group(
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
             pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
-            await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
+            await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows, saga=saga)
             every = {r for held in records.values() for r in held}
             gone = await pg_records.purge_writer_heads(
                 org, namespace, group, every, writer=identity, schemas=schemas

@@ -168,6 +168,33 @@ async def read_relation_verbs(
     return rows
 
 
+async def read_layers(
+    org: str,
+    namespace: str,
+    *,
+    keys: Sequence[tuple[str, str]],
+    chars: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """What a write checks, in one statement: the rows `read_snapshot` reads, every column,
+    an entity type's description cut to `chars` and another's left out, and the rows of
+    `keys` ((kind, name) pairs) at any status with their text whole."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
+        f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
+        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, description, "
+        "kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description "
+        f"FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (status = 'accepted' OR kind = 'relation_verb' "
+        "OR (kind, name) IN {keys:Array(Tuple(String, String))}) "
+        "ORDER BY kind, name",
+        params={"org": org, "ns": namespace, "keys": list(keys), "chars": chars},
+    )
+    return rows
+
+
 async def entity_kind_namespaces(
     org: str, kind: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:

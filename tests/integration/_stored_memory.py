@@ -1,7 +1,7 @@
-"""Memory rows as Postgres stores them, read in SQL by a test and opened with their
-content keys (storage-authority.md, "Content keys"), and the rows a test stores plain,
-sealed as the boot seals them. Every row holds its content sealed, so `row->>'value'`
-reads NULL."""
+"""Memory rows as Postgres stores them, read in SQL by a test and opened with their content
+keys (storage-authority.md, "Content keys"), a content key a test chooses stored wrapped,
+and the rows a test stores plain, sealed as the boot seals them. Every row holds its content
+sealed, so `row->>'value'` reads NULL."""
 
 from __future__ import annotations
 
@@ -31,6 +31,25 @@ async def stored_rows(
             found["row"] = open_row(found["row"], key)
         out.append(found)
     return out
+
+
+async def store_content_key(conn: Any, org: str, namespace: str, key_id: Any, key: bytes) -> None:
+    """Store `key` as the content key of (`org`, `namespace`, `key_id`) as Postgres stores
+    one: wrapped under the org's newest wrap, generation 1 made for an org with none. `conn`
+    has `execute`, as a connection and `server.core.pg` do."""
+    from server.core import content_keys
+    from server.core.seal import WRAP_MODE
+
+    await conn.execute(content_keys._FIRST_WRAPS, [org])
+    await conn.execute(
+        "INSERT INTO loom.content_keys (org, namespace, key_id, wrap, key) "
+        f"SELECT $1, $2, $3, w.generation, encrypt($4, w.key, '{WRAP_MODE}') "
+        "FROM loom.content_key_wraps w WHERE w.org = $1 ORDER BY w.generation DESC LIMIT 1",
+        org,
+        namespace,
+        key_id,
+        key,
+    )
 
 
 async def stored_row(conn: Any, table: str, where: str, *args: Any) -> dict[str, Any]:

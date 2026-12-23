@@ -200,8 +200,7 @@ server/knowledge/app/document_effects.py::_with_sources::1                      
 server/knowledge/app/document_effects.py::_write_effects::1                            write  # other documents' marks after a stored write (pages built from it, marks its replaces edges close): the write stands and the links leg repairs them
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
 server/knowledge/app/document_removals.py::_after_removals::1                          write  # the removal requests waiting on the records settle later; the removal stands
-server/knowledge/app/document_removals.py::record_org::1                               logged_only_nonanswer  # the purge passes' key rewrite of an org: none of the run's records is written, they stay removed for the next pass
-server/knowledge/app/document_removals.py::record_org::2                               logged_only_nonanswer  # one purged batch's record write: its records stay removed for the next pass
+server/knowledge/app/document_removals.py::record_org::1                               logged_only_nonanswer  # one purged batch's record write: its records stay removed for the next pass
 server/knowledge/app/drafts.py::_dry_run::1                                            write  # the draft is stored without its publish dry run; its publish closes no part and anchors at the tip
 server/knowledge/app/drafts.py::_token_creator::1                                      telemetry  # the decision's audit row names no token creator when the service-account registry is unread
 server/knowledge/app/extractors.py::answers.answered::timeout::1                       answer  # a service that does not answer its capabilities within timeout_s is down: False is what the outage check asks

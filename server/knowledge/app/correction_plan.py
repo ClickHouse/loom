@@ -172,7 +172,11 @@ async def exact_row(
 
     scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
     key = MemoryGetInput(
-        org=row["org"], namespace=row["namespace"], memory_key=target["memory_key"], **scope
+        org=row["org"],
+        namespace=row["namespace"],
+        memory_key=target["memory_key"],
+        fields=["value", "content_sha256"],  # none of the reads only a reader is served
+        **scope,
     )
     key._strong_read = strong
     out = await handle_memory_get(key)
