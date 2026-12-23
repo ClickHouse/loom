@@ -117,9 +117,15 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
         )
         memory_page = found
-    expanding = await links_expand.prepare(input.org, input.namespace, input.expand)
     listed_at = datetime.now(UTC)
     plan = await build_plan(input, parked=memory_page, served=served)
+    # Checked once the plan refused what it refuses, as knowledge.search checks it, and
+    # only when the knowledge section runs: no other section's hit carries linked items.
+    expanding = (
+        await links_expand.prepare(input.org, input.namespace, input.expand)
+        if plan.knowledge is not None
+        else None
+    )
     payload, cov = await search_sections(plan, BudgetDeadline())
     recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():

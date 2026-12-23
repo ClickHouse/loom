@@ -25,7 +25,7 @@ from typing import Any, Final
 from server.auth import reach
 from server.auth.machines import fleet_at_cached
 from server.core import request_work
-from server.core.background import gather_or_cancel
+from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
@@ -49,6 +49,8 @@ log = logging.getLogger(__name__)
 LEG: Final = "links_expand"
 # The request field that names the relations an expansion follows.
 RELATIONS_FIELD: Final = "expand.links.relations"
+# not a setting: one request's relation registry reads in flight, each cached a process
+_REGISTRY_READS_AT_ONCE: Final = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,9 +68,10 @@ class Expanding:
 async def prepare(org: str, namespace: str, expand: ExpandRequest | None) -> Expanding | None:
     """`expand` as this server serves it, None when it asks nothing: a `limit` past
     `knowledge_links_expand_max` is served at the setting and named in `applied`. Before
-    the search reads anything, a relation that no namespace the expansion reads registers
-    is refused (`_refuse_unknown`). A failed read of those registries refuses nothing: the
-    search runs, and `decorate` answers the leg `unavailable` with the hits as ranked."""
+    the search runs, a relation that no namespace the expansion reads registers is
+    refused, with the names the addressed namespace offers instead (`_unregistered`). A
+    failed read of those registries refuses nothing: the search runs, and `decorate`
+    answers the leg `unavailable` with the hits as ranked."""
     if expand is None or expand.links is None:
         return None
     req = expand.links
@@ -76,12 +79,16 @@ async def prepare(org: str, namespace: str, expand: ExpandRequest | None) -> Exp
     failed = None
     if cap and req.relations is not None:
         try:
-            split = await item_links_read.read_namespaces(org, namespace)
-            ixs = await _registries(org, {namespace, *split.read})
+            home, unknown = await _unregistered(org, namespace, req.relations)
         except Exception as e:  # noqa: BLE001 — a failed registry read fails the expansion, not the search
             failed = e
         else:
-            _refuse_unknown(ixs, namespace, req.relations)
+            if unknown:
+                raise ValidationError(
+                    f"{RELATIONS_FIELD}: " + relations.unknown_text(unknown[0], home),
+                    reason="relation_unknown",
+                    field=RELATIONS_FIELD,
+                )
     if req.limit is None or req.limit <= cap:
         return Expanding(req, cap if req.limit is None else req.limit, (), failed)
     clamp = Applied(
@@ -94,26 +101,32 @@ async def prepare(org: str, namespace: str, expand: ExpandRequest | None) -> Exp
 
 
 async def _registries(org: str, namespaces: Collection[str]) -> dict[str, RelationIndex]:
-    """The relation registry of each of `namespaces`, read at once, each cached a process
-    (`load_relations`)."""
+    """The relation registry of each of `namespaces`, `_REGISTRY_READS_AT_ONCE` read at
+    once, each cached a process (`load_relations`)."""
     order = tuple(namespaces)
-    found = await gather_or_cancel(*(load_relations(org, ns) for ns in order))
+    found = await bounded_gather(_REGISTRY_READS_AT_ONCE, (load_relations(org, ns) for ns in order))
     return dict(zip(order, found, strict=True))
 
 
-def _refuse_unknown(ixs: Mapping[str, RelationIndex], namespace: str, names: Sequence[str]) -> None:
-    """Refuse a relation name that no registry of `ixs` registers: the addressed
-    `namespace`'s and those of the caller's fan-out (`item_links_read.read_namespaces`,
-    which the expansion reads too), with the names the addressed namespace offers
-    instead. Whichever hits rank, a name one of these registers is served."""
-    for name in names:
-        fold = relations.fold(name)
-        if not any(fold in ix.spellings for ix in ixs.values()):
-            raise ValidationError(
-                f"{RELATIONS_FIELD}: " + relations.unknown_text(name, ixs[namespace]),
-                reason="relation_unknown",
-                field=RELATIONS_FIELD,
-            )
+async def _unregistered(
+    org: str, namespace: str, names: Sequence[str]
+) -> tuple[RelationIndex, list[str]]:
+    """The addressed `namespace`'s relation registry, and those of `names` that neither it
+    nor a namespace of the caller's fan-out registers (`item_links_read.read_namespaces`,
+    which the expansion reads too), so whichever hits rank, a name one of them registers
+    is served. Every registry holds the seed relations, so the fan-out's registries are
+    read only for a name the addressed one lacks."""
+    home = await load_relations(org, namespace)
+    missing = [name for name in names if relations.fold(name) not in home.spellings]
+    if missing:
+        split = await item_links_read.read_namespaces(org, namespace)
+        others = (await _registries(org, set(split.read) - {namespace})).values()
+        missing = [
+            name
+            for name in missing
+            if not any(relations.fold(name) in ix.spellings for ix in others)
+        ]
+    return home, missing
 
 
 def following(
@@ -178,8 +191,9 @@ async def decorate(
     at = [_hit_at(hit, namespace) for hit in hits]
     shown = {a.namespace for a in at}
     left = request_time_left_s(op)
+    budget = asyncio.timeout(None if math.isinf(left) else left)
     try:
-        async with asyncio.timeout(None if math.isinf(left) else left):
+        async with budget:
             with query_tag("knowledge.links.expand"), plain_reads():
                 follows = following(await _registries(org, shown), expanding.req.relations)
                 scope = await item_links_read.scope_for(org, namespace, also=shown)
@@ -187,9 +201,10 @@ async def decorate(
                     found = await item_links_read.expand(
                         scope, at, expanding.req, expanding.limit, follows
                     )
-    except TimeoutError:
-        return LegCoverage(leg=LEG, state="cut_off", reason="deadline", ms=ms_since(started))
     except Exception as e:  # noqa: BLE001 — a failed expansion leaves the hits as ranked, unexpanded
+        # Only the op's budget running out is a deadline: a read's own timeout failed it.
+        if isinstance(e, TimeoutError) and budget.expired():
+            return LegCoverage(leg=LEG, state="cut_off", reason="deadline", ms=ms_since(started))
         return _unavailable(e, ms_since(started))
     for hit, expansion in zip(hits, found, strict=True):
         if expansion.linked:

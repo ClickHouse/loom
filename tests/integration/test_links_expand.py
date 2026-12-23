@@ -1,7 +1,8 @@
 """`expand.links` against a running server and its ClickHouse: `knowledge.search` and
-`search.query` over HTTP and `loom_search` over MCP serve each knowledge hit's readable
-links under `linked`, the hits ranked as without it, and no transport names `expand` in
-`ignored_args`; the Python SDK's answers carry the same `linked` as HTTP's.
+`search.query` over HTTP and `loom_search` over MCP, on `core` and on `context`, whose
+listing hides `expand`, serve each knowledge hit's readable links under `linked`, the
+hits ranked as without it, and no transport names `expand` in `ignored_args`; the
+Python SDK's answers carry the same `linked` as HTTP's.
 
 A defect these fail on: an op or a transport that drops `expand` or `linked`, a
 transport whose ranking moves with the expansion, or an SDK path that loses the field.
@@ -47,7 +48,7 @@ def _query(base: str, token: str, w: LinkedWorld, **body: Any) -> dict[str, Any]
     return post(base, token, "search.query", {**request, **body})
 
 
-def _loom_search(base: str, token: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def _loom_search(base: str, token: str, toolset: str, arguments: dict[str, Any]) -> dict[str, Any]:
     call = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -55,7 +56,7 @@ def _loom_search(base: str, token: str, arguments: dict[str, Any]) -> dict[str, 
         "params": {"name": "loom_search", "arguments": arguments},
     }
     r = httpx.post(
-        f"{base}/mcp?toolset=core",
+        f"{base}/mcp?toolset={toolset}",
         json=call,
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         timeout=120.0,
@@ -88,12 +89,14 @@ def test_expand_over_search_query_and_knowledge_search(
     assert w.q in linked_to(hit_of(hits, w.p))
     assert "expand" not in sections.get("ignored_args", ())
 
-    # `loom_search` reads the caller's home namespace, `pub` for this reader.
+    # `loom_search` reads the caller's home namespace, `pub` for this reader; `context`
+    # serves `expand` although its listing hides it.
     arguments = {"query": w.word, "namespace_scope": "this", "expand": EXPAND}
-    over_mcp = _loom_search(base, reader, arguments)
-    served = hit_of(over_mcp["knowledge"]["results"], w.p)
-    assert linked_to(served) == linked_to(hit_of(hits, w.p))
-    assert "expand" not in over_mcp.get("ignored_args", ())
+    for toolset in ("core", "context"):
+        over_mcp = _loom_search(base, reader, toolset, arguments)
+        served = hit_of(over_mcp["knowledge"]["results"], w.p)
+        assert linked_to(served) == linked_to(hit_of(hits, w.p)), toolset
+        assert "expand" not in over_mcp.get("ignored_args", ()), toolset
 
 
 async def test_sdk_expand_equals_http(

@@ -6190,10 +6190,12 @@ does not register one of them carries no linked item. A name that neither the
 addressed namespace nor any namespace of your fan-out registers is refused before the
 search runs (422, `relation_unknown`), whichever hits rank; when those registries
 cannot be read, nothing is refused, the search runs and the leg below is
-`unavailable`. Each entry of `linked` holds an `edge` and a `node`, in the order
-`knowledge.get` with the same `relations` and `authority` serves them: strong first,
-then newest first. For a document with at most `knowledge_links_hub_degree` links,
-each is exactly as that fetch serves it.
+`unavailable`. A `search.query` whose knowledge section does not run (`sections`
+without `knowledge`, `reviewed_only`, or a `namespaces` list you read none of) checks
+no name, names no clamp and has no such leg. Each entry of `linked` holds an `edge`
+and a `node`, in the order `knowledge.get` with the same `relations` and `authority`
+serves them: strong first, then newest first. For a document with at most
+`knowledge_links_hub_degree` links, each is exactly as that fetch serves it.
 
 A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
 yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of

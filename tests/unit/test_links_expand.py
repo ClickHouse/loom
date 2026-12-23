@@ -6,6 +6,7 @@ expansion moves, adds and drops no hit."""
 from __future__ import annotations
 
 import asyncio
+import functools
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -30,6 +31,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
+from server.knowledge.api.models_links import ExpandRequest
 from server.knowledge.app import item_links_read, knowledge_search, links_expand
 from server.knowledge.app.item_links_read import _disjoint
 from server.memory.api.models_loom_search import SearchInput
@@ -89,32 +91,43 @@ async def _knowledge(
     return out.model_dump(mode="json")
 
 
+async def _plan(
+    _input: SearchInput, *, parked: Any = None, served: Any = None, knowledge: Any = ()
+) -> Any:
+    """A search.query plan of what is held now, by relevance, with no named set of
+    namespaces, whose knowledge section runs unless `knowledge` is None."""
+    return SimpleNamespace(
+        view="full",
+        order="relevance",
+        instants=None,
+        named=None,
+        repo_namespace="",
+        unread_count=None,
+        order_applied=None,
+        live_applied=None,
+        recheck_applied=None,
+        knowledge=knowledge,
+    )
+
+
 async def _query(
-    monkeypatch: pytest.MonkeyPatch, hits: list[dict[str, Any]], **fields: Any
+    monkeypatch: pytest.MonkeyPatch,
+    hits: list[dict[str, Any]],
+    *,
+    knowledge: Any = (),
+    **fields: Any,
 ) -> dict[str, Any]:
     """The search.query answer whose knowledge section serves `hits`, dumped as on the
-    wire."""
-
-    async def plan(_input: SearchInput, *, parked: Any = None, served: Any = None) -> Any:
-        # A plan of what is held now, by relevance, with no named set of namespaces.
-        return SimpleNamespace(
-            view="full",
-            order="relevance",
-            instants=None,
-            named=None,
-            repo_namespace="",
-            unread_count=None,
-            order_applied=None,
-            live_applied=None,
-            recheck_applied=None,
-        )
+    wire; with `knowledge` None the plan runs no knowledge section and serves none."""
 
     async def sections(_plan: Any, _deadline: Any) -> tuple[dict[str, Any], Coverage]:
         cov = Coverage(complete=True, summary="")
+        if knowledge is None:
+            return {}, cov
         coverage_add_leg(cov, LegCoverage(leg="knowledge", state="searched", hits=len(hits)))
         return {"knowledge": {"results": [dict(h) for h in hits]}}, cov
 
-    monkeypatch.setattr(handler, "build_plan", plan)
+    monkeypatch.setattr(handler, "build_plan", functools.partial(_plan, knowledge=knowledge))
     monkeypatch.setattr(handler, "search_sections", sections)
     monkeypatch.setattr(handler, "_record_gap_miss", lambda *_a: None)
     out = await handler.handle_search(SearchInput(org=ORG, namespace="pub", query="q", **fields))
@@ -463,6 +476,25 @@ async def test_an_expansion_past_the_op_budget_is_cut_off(
     assert leg is not None and (leg["state"], leg["reason"]) == ("cut_off", "deadline")
 
 
+async def test_a_reads_own_timeout_within_the_budget_is_unavailable(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the op's budget running out cuts the expansion off: a read that times out on
+    its own fails it, and the leg is unavailable."""
+
+    async def timed_out(*_a: Any, **_k: Any) -> Any:
+        raise TimeoutError("the end read timed out")
+
+    monkeypatch.setattr(item_links_read.store, "end_rows", timed_out)
+    monkeypatch.setattr(links_expand, "request_time_left_s", lambda _op: 60.0)
+
+    answer = await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND)
+
+    assert "linked" not in answer["results"][0]
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["reason"]) == ("unavailable", "INTERNAL_ERROR")
+
+
 async def test_two_items_of_one_address_are_each_expanded(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -742,8 +774,9 @@ async def test_failed_expansion_leaves_hits_and_marks_leg_unavailable(
 async def test_a_failed_relation_check_runs_the_search_and_expands_no_hit(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The relation check reads the fan-out's registries before the search: one that
-    fails refuses nothing, and the leg is unavailable with the hits as ranked."""
+    """The relation check reads the fan-out's registries before the search for a name
+    the addressed namespace lacks: one that fails refuses nothing, and the leg is
+    unavailable with the hits as ranked."""
     world.doc(Q)
     world.link(P, P, Q, relation="fixes")
     world.reach.add("team")
@@ -758,7 +791,7 @@ async def test_a_failed_relation_check_runs_the_search_and_expands_no_hit(
         return await load(org, namespace)
 
     monkeypatch.setattr(links_expand, "load_relations", failing)
-    expand = {"links": {"relations": ["fixes"]}}
+    expand = {"links": {"relations": ["tracks"]}}  # a name `pub` does not register
     answer = await _knowledge(monkeypatch, [_hit(P)], expand=expand)
     query = await _query(monkeypatch, hits, expand=expand)
 
@@ -808,12 +841,13 @@ async def test_a_relation_no_namespace_of_the_scope_registers_is_refused_before_
         searched.append("knowledge.search")
         return KnowledgeSearchOutput(results=[_hit(P)], embedding_model="m")
 
-    async def plan(_input: SearchInput, *, parked: Any = None, served: Any = None) -> Any:
+    async def sections(_plan: Any, _deadline: Any) -> Any:
         searched.append("search.query")
         raise AssertionError("the search ran")
 
     monkeypatch.setattr(knowledge_search, "_ordinary_search", ranked)
-    monkeypatch.setattr(handler, "build_plan", plan)
+    monkeypatch.setattr(handler, "build_plan", _plan)
+    monkeypatch.setattr(handler, "search_sections", sections)
     unknown = {"links": {"relations": ["shuts"]}}
     refusals = []
     for call in (
@@ -834,6 +868,74 @@ async def test_a_relation_no_namespace_of_the_scope_registers_is_refused_before_
     assert "linked" not in served["results"][0]  # `pub` registers no `tracks`
     leg = _leg(served)
     assert leg is not None and (leg["state"], leg["hits"]) == ("searched", 0)
+
+
+async def test_a_relation_the_addressed_namespace_registers_reads_no_other_registry(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every registry holds the seed relations, so a name the addressed namespace
+    registers is checked against its registry alone, however wide the fan-out."""
+    world.doc(Q)
+    world.link(P, P, Q, relation="fixes")
+    world.reach.update(f"team-{i}" for i in range(30))
+    read: list[str] = []
+    load = world.load_relations
+
+    async def recorded(org: str, namespace: str) -> relations.RelationIndex:
+        read.append(namespace)
+        return await load(org, namespace)
+
+    monkeypatch.setattr(links_expand, "load_relations", recorded)
+    answer = await _knowledge(monkeypatch, [_hit(P)], expand={"links": {"relations": ["fixes"]}})
+
+    assert set(read) == {"pub"}
+    assert _others(answer["results"][0]) == [Q]
+
+
+async def test_the_fan_out_registries_are_read_a_bounded_few_at_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name the addressed namespace lacks is looked up in the fan-out's registries, at
+    most `_REGISTRY_READS_AT_ONCE` of them read at once."""
+    world.reach.update(f"team-{i}" for i in range(30))
+    world.registries["team-29"] = relations.index((relations.RelationDef("tracks"),))
+    load = world.load_relations
+    reading, most = 0, 0
+
+    async def slow(org: str, namespace: str) -> relations.RelationIndex:
+        nonlocal reading, most
+        reading += 1
+        most = max(most, reading)
+        await asyncio.sleep(0.001)
+        reading -= 1
+        return await load(org, namespace)
+
+    monkeypatch.setattr(links_expand, "load_relations", slow)
+    expand = ExpandRequest.model_validate({"links": {"relations": ["tracks"]}})
+    expanding = await links_expand.prepare(ORG, "pub", expand)
+
+    assert expanding is not None and expanding.failed is None
+    assert 1 < most <= links_expand._REGISTRY_READS_AT_ONCE
+
+
+async def test_a_search_without_a_knowledge_section_checks_and_names_nothing(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No other section's hit carries linked items: a plan whose knowledge section does
+    not run reads no registry, refuses no name, names no clamp and adds no leg."""
+    read: list[str] = []
+
+    async def recorded(org: str, namespace: str) -> relations.RelationIndex:
+        read.append(namespace)
+        return relations.index(())
+
+    monkeypatch.setattr(links_expand, "load_relations", recorded)
+    expand = {"links": {"relations": ["shuts"], "limit": 50}}
+    answer = await _query(monkeypatch, [], knowledge=None, expand=expand)
+
+    assert read == []
+    assert not any(a["field"].startswith("expand") for a in answer.get("applied", ()))
+    assert _leg(answer) is None
 
 
 async def test_the_reads_after_a_scope_that_marks_the_request_run_as_private_work(
@@ -897,11 +999,23 @@ async def test_a_reply_without_linked_items_is_cut_without_a_shed_pass(
     assert cut["cut"]["dropped"] > 0
 
 
-async def test_a_search_at_a_past_time_refuses_expand() -> None:
+async def test_a_search_at_a_past_time_refuses_expand(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both ops refuse `expand` at a past time before they check its relations, so a name
+    no namespace registers is refused as a past-time read, with no registry read."""
+    read: list[str] = []
+
+    async def recorded(org: str, namespace: str) -> relations.RelationIndex:
+        read.append(namespace)
+        return relations.index(())
+
+    monkeypatch.setattr(links_expand, "load_relations", recorded)
+    unknown = {"links": {"relations": ["shuts"]}}
     with pytest.raises(PastTimeUnsupportedError, match="expand"):
         await handler.handle_search(
             SearchInput(
-                org=ORG, namespace="pub", query="q", as_of="2026-01-01T00:00:00Z", expand=EXPAND
+                org=ORG, namespace="pub", query="q", as_of="2026-01-01T00:00:00Z", expand=unknown
             )
         )
     with pytest.raises(PastTimeUnsupportedError, match="expand"):
@@ -911,9 +1025,10 @@ async def test_a_search_at_a_past_time_refuses_expand() -> None:
                 namespace="pub",
                 query="q",
                 known_as_of="2026-01-01T00:00:00Z",
-                expand=EXPAND,
+                expand=unknown,
             )
         )
+    assert read == []
 
 
 @pytest.mark.parametrize("model", [SearchInput, KnowledgeSearchInput])

@@ -100,22 +100,28 @@ def test_an_unknown_op_renders_nothing() -> None:
 
 
 def test_continuations_sit_where_the_output_models_declare_them() -> None:
-    """Fails when an op whose output model types a field as a `NextCall` (a document hit's
-    `next` and its linked items' cuts, a cut's `next` and `next_live`, a document page's
-    cut, a catalogue page's `next`, the memory section's cut, a live call's cut, a source
-    page's `next`, each item's cut of a read of several documents) is not rendered there,
-    when `loom_search`'s knowledge section, whose answer is a `knowledge.search` answer, is
-    not, when its memory hits' typed dict is not walked to a decision quote's `next` and a
-    linked item's cut, when a catalogue hit's `next` is not, or when an answer that
-    declares none (a task's, a write's) is walked at all."""
-    linked = {"linked": {"node": {"cut": {"next": {}}}}, "linked_cut": {"next": {}}}
-    hit = {"results": {"next": {}, **linked}}
+    """Fails when an op whose output model types a field as a `NextCall` (a cut's `next`
+    and `next_live`, a document page's cut, a catalogue page's `next`, a live call's cut,
+    a source page's `next`, each item's cut of a read of several documents) is not
+    rendered there, or when an answer that declares none (a task's, a write's) is walked
+    at all."""
     cut = {"cut": {"next": {}, "next_live": {}}}
-    assert continuation_places("knowledge.search") == hit
     assert continuation_places("knowledge.get") == {**cut, "items": cut}
     assert continuation_places("knowledge.catalog") == {**cut, "next": {}}
     assert continuation_places("live.query") == {**cut, "calls": cut}
     assert continuation_places("knowledge.source.list_org") == {**cut, "next": {}}
+    assert continuation_places("task.pull") == continuation_places("memory.set") == {}
+
+
+def test_search_continuations_sit_on_each_hit_and_its_linked_items() -> None:
+    """Fails when a document hit's `next` or its linked items' cuts (each linked node's and
+    the hit's `linked_cut`) are not rendered, when `loom_search`'s knowledge section, whose
+    answer is a `knowledge.search` answer, is not, when its memory hits' typed dict is not
+    walked to a decision quote's `next` and a linked item's cut, when a catalogue hit's
+    `next` is not, or when the memory section's cut is not."""
+    linked = {"linked": {"node": {"cut": {"next": {}}}}, "linked_cut": {"next": {}}}
+    hit = {"results": {"next": {}, **linked}}
+    assert continuation_places("knowledge.search") == hit
     assert continuation_places("search.query") == {
         "memory": {
             "results": {"quote": {"next": {}}, **linked},
@@ -124,7 +130,6 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
         "knowledge": hit,
         "catalog": {"results": {"next": {}}},
     }
-    assert continuation_places("task.pull") == continuation_places("memory.set") == {}
 
 
 def test_every_ops_output_is_walked_and_only_these_hold_continuations() -> None:

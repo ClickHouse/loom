@@ -794,8 +794,9 @@ links than the limit carries `linked_cut` with the `knowledge.get` that reads th
 and `coverage` holds a `links_expand` leg
 ([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
 takes the linked items out before it leaves out any hit of any section. `loom_search`
-lists `expand` on every toolset but those with a `coding` or `tasks` part, whose
-listings sit at their token ceilings; a call that sends it is served there too.
+lists `expand` on every toolset but `context` alone, which hides it, and those with a
+`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
+it is served there too.
 
 ```bash
 loom call search.query query="rotate the signing key" expand.links.limit:=5

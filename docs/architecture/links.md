@@ -853,11 +853,14 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   renders each edge (`following`). A hit whose namespace lacks one of the names carries
   nothing, as the fetch there refuses it. A name that neither the addressed namespace
   nor any namespace of the caller's fan-out registers is refused before the search
-  reads anything (`prepare`, the registries read at once), so the refusal does not turn
-  on which hits ranked. When a registry read fails, `prepare` refuses nothing and keeps
-  the error, the search runs, and the leg is `unavailable` with no hit expanded. A
-  node's state is read over every link the read gathered to it, as the fetch's page
-  holds them.
+  runs (`prepare`), so the refusal does not turn on which hits ranked. Every registry
+  holds the seed relations, so the fan-out's registries are read, a few at once, only
+  for a name the addressed namespace lacks. `search.query` checks once its plan has
+  refused what it refuses, a past time among them, as `knowledge.search` does, and
+  only when its knowledge section runs. When a registry read fails, `prepare` refuses
+  nothing and keeps the error, the search runs, and the leg is `unavailable` with no
+  hit expanded. A node's state is read over every link the read gathered to it, as the
+  fetch's page holds them.
 - **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
   namespace added. `seed_keys` reads the owned aliases of every hit in one statement,
   and `node_links` reads the ends of every hit in one paged end read, a hit's own rows
@@ -869,10 +872,11 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   serves, and a busier item is cut without `remaining`.
 - **Bounded work.** The reads run within what is left of the op's latency budget; past
   it the leg is `cut_off` with `deadline` and no hit is expanded, so the outcome names
-  no hit. As in `knowledge.get`, no cap bounds the pages a read makes. Rows the reader
-  may not read fill no seed, so only an item whose rows are mostly out of reach reads
-  past its first page, and a cap on pages would answer differently for just those
-  items, telling the reader that rows it cannot read exist. A deadline cut follows the
+  no hit. A read that times out on its own before then fails the expansion instead. As
+  in `knowledge.get`, no cap bounds the pages a read makes. Rows the reader may not
+  read fill no seed, so only an item whose rows are mostly out of reach reads past its
+  first page, and a cap on pages would answer differently for just those items,
+  telling the reader that rows it cannot read exist. A deadline cut follows the
   load as much as the rows read, as the fetch's own time does.
 - **Private work.** The scope's source plan may be the first read to mark the request
   mirrored, so the reads after it, and the note of a failure, run as private work
