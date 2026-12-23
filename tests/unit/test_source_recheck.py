@@ -476,9 +476,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> _Upstream:
     monkeypatch.setattr(
         permission_recheck.broker,
         "request_reach",
-        lambda auth: SimpleNamespace(
-            audience=fake.audience, list_reader=lambda: (ANN.subject, "")
-        ),
+        lambda auth: SimpleNamespace(audience=fake.audience, list_reader=lambda: (ANN.subject, "")),
     )
     return fake
 
