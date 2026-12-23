@@ -1876,6 +1876,11 @@ in.
   `code_state=unlinked` lines left, the prompt is not told what a link's
   state was compared with. Each plane's block opens with its own sentences,
   so each part is printed once per prompt, in the first plane that keeps it.
+  The server can say before a record's text, behind its label, that the record
+  "names `REDIS_URL`; a decision about Redis was replaced on 3 December
+  (acme/session-store)." These are Loom's words, not the record's: a cut never
+  shortens them, a record given whole behind them counts as given with all of
+  its text, and **loom-error-recall** matches a failure against the text alone.
 - **loom-prompt-recall, pointers.** With `LOOM_PROMPT_RECALL_FORMAT=pointers`
   the same records come in the same order, each as one line of at most 160
   characters: its citation, its other labels, and the first sentence of its
@@ -1884,10 +1889,10 @@ in.
   outcome where the line marks it (`→`, `Decided`, `Proposed`), a question
   runs on to what follows it, and the number that opens a list ends no
   sentence. A stored string is printed as text, not as JSON. No label is cut
-  or left out, and the `(disputed: …)` that ends a definition's line stands
-  before its text: labels that leave under 20 characters for the text stand
-  alone, however long. The sentences that explain labels are left out, so the
-  reader's own write says `by=you`; so is the note after a `code_state` or on
+  or left out, nor is the sentence on a replaced decision, and the
+  `(disputed: …)` that ends a definition's line stands before its text: labels
+  that leave under 20 characters for the text stand alone, however long. The
+  sentences that explain labels are left out, so the reader's own write says `by=you`; so is the note after a `code_state` or on
   code that moved, and so are the lines after a record's first, such as a
   meeting decision's words to check, which the full record has. A
   procedure's line carries its citation in place of its name. A key that the
