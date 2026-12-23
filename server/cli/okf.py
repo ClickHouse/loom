@@ -118,7 +118,8 @@ _LIVE_FIELDS = [
     "version",
     # a row no import wrote that changed after the export is not written over
     "updated_at",
-    # a pending proposal is named among the keys that wait for a review
+    # a pending proposal is named among the keys that wait for a review, and a changed
+    # concept is written to it as a proposal (`_set_body`)
     "status",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
