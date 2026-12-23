@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `erasure.export`
 
-Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`.
+Export the rows about a user, a namespace, a list of namespaces or a person from a preview, at most `section_limit` rows a section a page; a section's `next` reads its next page.
 
 `POST /v1/erasure.export` · MCP `loom_erasure_export` · role `admin` · idempotent · audited · stable
 
