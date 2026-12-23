@@ -10,7 +10,8 @@ that did not write the code labels the sample.
              paragraphs, drawn with a fixed --seed, of the messages of the last --commits
              first-parent commits of --rev, each a note of its commit's time. Only a
              paragraph counts that names something in a file its commit changed, tests left
-             out, and those are the note's files.
+             out, and those are the note's files. Give `replay` the same --rev and no more
+             --commits than `notes`, or a note may be written before its own commit.
     replay   One repository. Takes the last --commits first-parent commits of --rev, indexes
              the oldest whole, brings the index forward --every commits at a time and at each
              of these steps writes the notes of --export last written since the step before
