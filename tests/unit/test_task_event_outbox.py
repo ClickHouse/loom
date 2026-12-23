@@ -590,7 +590,7 @@ async def test_clickhouse_only_reads_send_nothing_to_postgres(
     )
     assert [r["seq"] for r in got] == [3, 3]  # as before: no dedup, no bound
     assert "{end:UInt64}" not in ch.calls[0].sql
-    history = await repo.task_history(ORG, str(uuid.UUID(int=3)), ch=ch)
+    history = await repo.task_history(ORG, str(uuid.UUID(int=3)), inbox="work", ch=ch)
     assert [r["seq"] for r in history] == [3, 3]
 
 
@@ -611,7 +611,7 @@ async def test_history_serves_an_unsent_event_once(monkeypatch: pytest.MonkeyPat
         return [_event(2, task_id=task, event="created"), _event(5, task_id=task)]
 
     ch.on("FROM loom.task_events", landed)
-    got = await repo.task_history(ORG, task, limit=3, ch=ch)
+    got = await repo.task_history(ORG, task, inbox="work", limit=3, ch=ch)
     assert [r["seq"] for r in got] == [2, 5, 7]
     assert order == ["outbox", "clickhouse"]  # one deleted after the first read landed
 
@@ -636,10 +636,12 @@ async def test_history_merges_up_to_where_a_full_read_ends(
     monkeypatch.setattr(pg_task_outbox, "history", history)
     ch = RecordingCH()
     ch.on("FROM loom.task_events", landed)
-    first = await repo.task_history(ORG, task, limit=2, ch=ch)
+    first = await repo.task_history(ORG, task, inbox="work", limit=2, ch=ch)
     assert [r["seq"] for r in first] == [3, 5]
     assert [s.params["since"] for s in ch.statements("FROM loom.task_events")] == [0, 3]
-    rest = await repo.task_history(ORG, task, since_seq=first[-1]["seq"], limit=2, ch=ch)
+    rest = await repo.task_history(
+        ORG, task, inbox="work", since_seq=first[-1]["seq"], limit=2, ch=ch
+    )
     assert [r["seq"] for r in rest] == [7]
 
 

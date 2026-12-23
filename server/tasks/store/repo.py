@@ -812,13 +812,14 @@ def _first_copies(rows: list[TaskEventRow]) -> list[TaskEventRow]:
     return out
 
 
-async def _created_by(org: str, task_id: str, seq: int, *, ch: _CHClient) -> bool:
+async def _created_by(org: str, inbox: str, task_id: str, seq: int, *, ch: _CHClient) -> bool:
     """Whether the task has a created event at or before `seq`. Only ClickHouse-only
     backfills a created event, so a task with two has both in ClickHouse."""
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.task_events WHERE org = {org:String} "
-        "AND task_id = {tid:UUID} AND event = 'created' AND seq <= {seq:UInt64}",
-        params={"org": org, "tid": task_id, "seq": int(seq)},
+        "AND inbox = {inbox:String} AND task_id = {tid:UUID} AND event = 'created' "
+        "AND seq <= {seq:UInt64}",
+        params={"org": org, "inbox": inbox, "tid": task_id, "seq": int(seq)},
     )
     return bool(row and int(row["n"]))
 
@@ -858,6 +859,7 @@ async def task_history(
     org: str,
     task_id: str,
     *,
+    inbox: str,
     since_seq: int = 0,
     limit: int = 500,
     consistent: bool = False,
@@ -866,15 +868,17 @@ async def task_history(
     """At most `limit` of the task's events after `since_seq`, in seq order, without a
     created event after the task's first: past the dedup window, a create's own event and
     its backfill can both be stored. It reads on until it keeps `limit` events or none is
-    left, so fewer than `limit` means the task has no more. `consistent` reads every
-    acknowledged insert, for a caller that writes an event only when the read finds none."""
+    left, so fewer than `limit` means the task has no more. `inbox` is the task's: every
+    event of a task is logged under the inbox it was posted to, and the read keeps to that
+    part of the table's key. `consistent` reads every acknowledged insert, for a caller
+    that writes an event only when the read finds none."""
     if not is_uuid(task_id):
         return []
     ch = ch or _default_client()
     sql = (
         f"SELECT {EVENT_COLS} FROM loom.task_events "
-        "WHERE org = {org:String} AND task_id = {tid:UUID} AND seq > {since:UInt64} "
-        "ORDER BY seq LIMIT {limit:UInt32}"
+        "WHERE org = {org:String} AND inbox = {inbox:String} AND task_id = {tid:UUID} "
+        "AND seq > {since:UInt64} ORDER BY seq LIMIT {limit:UInt32}"
     )
     if consistent:
         sql += " SETTINGS select_sequential_consistency = 1"
@@ -889,7 +893,7 @@ async def task_history(
         unsent = (
             await pg_task_outbox.history(org, task_id, since=since, limit=limit) if under_pg else []
         )
-        params = {"org": org, "tid": task_id, "since": since, "limit": int(limit)}
+        params = {"org": org, "inbox": inbox, "tid": task_id, "since": since, "limit": int(limit)}
         read = cast("list[TaskEventRow]", await ch.query_all(sql, params=params))
         rows = read
         if under_pg:
@@ -902,7 +906,7 @@ async def task_history(
                 break
             if r["event"] == "created":
                 if created is None:
-                    created = await _created_by(org, task_id, int(since_seq), ch=ch)
+                    created = await _created_by(org, inbox, task_id, int(since_seq), ch=ch)
                 if created:
                     continue
                 created = True

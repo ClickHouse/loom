@@ -16055,6 +16055,18 @@ in ClickHouse as before.
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
      check this rule.
 
+702. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
+     after `since_seq` and answers `truncated` when the task has more. N-1 does not know
+     either field: it answers a task's first events again and names `since_seq` in
+     `ignored_args`, and it sends no `truncated`, which a client reads as no more.
+     `APPLIED_FIELDS` names `since_seq`, so the SDKs raise `NotAppliedError` on such a
+     page, and `loom tasks show --history`, which reads every page, then prints the
+     not-applied line and nothing else. A first page sends no `since_seq`, so N-1 serves
+     it as before: the command prints the task's first 1000 events from N-1. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_sdk_not_applied.py` and
+     `tests/unit/test_cli_tasks.py` check N's side; the mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

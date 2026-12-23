@@ -253,7 +253,9 @@ A crash between the read and the save replays events, so `reconcile` must tolera
 3 s behind the newest events so a row still landing on another replica is not skipped.
 
 `task.history` reads one task's events, oldest first, at most 1000 a call. `truncated` says the task has more:
-`since_seq` set to the last event's `seq` reads the events after it.
+`since_seq` set to the last event's `seq` reads the events after it. A page holds the events stored when it is read,
+with no lag, so the next page can pass over an event of a running task that was still landing: follow a task that is
+still moving with `task.updates`.
 
 ### Operations
 

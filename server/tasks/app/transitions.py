@@ -154,7 +154,9 @@ async def _backfill_created_event(
     a late first create's event shares its dedup token, and readers keep only the
     first. `patch` and `source_class` are those of a task Loom itself posts; a caller's
     task names the mode it landed in."""
-    events = await repo.task_history(prior["org"], str(prior["task_id"]), consistent=True)
+    events = await repo.task_history(
+        prior["org"], str(prior["task_id"]), inbox=prior["inbox"], consistent=True
+    )
     if any(e["event"] == "created" for e in events):
         return False
     if events:

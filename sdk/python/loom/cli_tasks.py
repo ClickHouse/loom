@@ -598,7 +598,9 @@ async def _read(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The `task.get` answer and, with `--history`, the `task.history` answers of a task
     that was found, in one session: each reads on from the last seq of the one before
-    while that one says the task has more."""
+    while that one says the task has more. A later page whose last seq is not past the
+    one sent is a page already read, and is dropped; a server that ignored `since_seq`
+    raises `NotAppliedError`."""
     async with _session(args, base_url) as agent:
         got: dict[str, Any] = await agent.call(GET_OP, {"task_id": args.task_id})
         if not args.history or _found(got) is None:
@@ -607,12 +609,13 @@ async def _read(
         pages: list[dict[str, Any]] = []
         while True:
             page: dict[str, Any] = await agent.call(HISTORY_OP, asked)
-            pages.append(page)
             listed = _events(page)
             last = listed[-1].get("seq") if listed and isinstance(listed[-1], Mapping) else None
-            # Only a seq past the one sent reads on: another would read the same page again.
-            more = page.get("truncated") is True and isinstance(last, int)
-            if not more or last <= asked.get("since_seq", 0):
+            past = isinstance(last, int) and last > asked.get("since_seq", 0)
+            if pages and not past:
+                return got, pages
+            pages.append(page)
+            if page.get("truncated") is not True or not past:
                 return got, pages
             asked = {**asked, "since_seq": last}
 

@@ -408,5 +408,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
+    # A server a release behind answers a task's first events again for `since_seq`, and
+    # names it in `ignored_args`.
+    "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
 }

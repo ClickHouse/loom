@@ -726,12 +726,44 @@ def test_show_history_reads_on_from_the_last_seq_while_the_answer_says_there_is_
     server.events = beats[:limit]
     code, out, err = _run(capsys, "show", TID, "--history")
     assert (code, err) == (0, "") and server.ops() == [GET, HISTORY]
-    # An answer that says there is more but lists nothing past the seq sent ends the read.
+    # An answer that says there is more but lists nothing past the seq sent ends the read,
+    # and a page already read is not printed again.
     for listed in ([], beats[:2]):
         server.calls.clear()
         server.extra = {HISTORY: {"truncated": True, "events": listed}}
         code, out, err = _run(capsys, "show", TID, "--history")
-        assert code == 0 and server.ops() == [GET, HISTORY, *[HISTORY] * bool(listed)]
+        assert (code, err) == (0, "") and server.ops() == [GET, HISTORY, *[HISTORY] * bool(listed)]
+        printed = [*cli_tasks._history_lines(listed), ""]
+        assert out.split("\n")[-len(printed) :] == printed
+        code, out, err = _run(capsys, "show", TID, "--history", "--json")
+        assert (code, err) == (0, "") and json.loads(out)["events"] == listed
+
+
+def test_show_history_from_a_server_that_ignored_since_seq_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a later page from a server a release behind, which answers a task's
+    first events again for `since_seq` and names it in `ignored_args`, is printed as the
+    rest of the history."""
+    limit = cli_tasks.HISTORY_LIMIT
+    first = [_event(n, "heartbeat", AT) for n in range(1, limit + 1)]
+    server = _wired(monkeypatch, tmp_path, _Server([_task()]))
+    older = {"truncated": True, "events": first}
+    server.extra = {HISTORY: older}
+    real = server._answer
+
+    def answer(op: str, body: dict[str, Any]) -> Any:
+        server.extra = {
+            HISTORY: {**older, "ignored_args": ["since_seq"]} if "since_seq" in body else older
+        }
+        return real(op, body)
+
+    monkeypatch.setattr(server, "_answer", answer)
+    code, out, err = _run(capsys, "show", TID, "--history")
+    assert (code, out) == (1, "")
+    assert err == "loom tasks: not applied by this server: since_seq; try again after the upgrade\n"
+    asked = {**SCOPE, "task_id": TID, "limit": limit}
+    assert server.calls[1:] == [(HISTORY, asked), (HISTORY, {**asked, "since_seq": limit})]
 
 
 def test_show_of_an_id_that_is_not_found_exits_1(

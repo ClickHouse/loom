@@ -18,8 +18,8 @@ once that time is the insert bound ago.
 
 A cursor page of a scope stops before the oldest event of that scope not yet sent
 (`page_end`), read before the page, so an event sent and deleted between the two reads
-is in the page. `history` is a task's events after a seq not yet sent. The row is the
-event as JSON text, which writes a NUL and a lone surrogate as ASCII escapes, so no event
+is in the page. `history` is a task's unsent events after a seq. The row is the event
+as JSON text, which writes a NUL and a lone surrogate as ASCII escapes, so no event
 refuses its transition's commit.
 """
 

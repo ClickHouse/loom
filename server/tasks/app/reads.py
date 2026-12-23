@@ -150,7 +150,11 @@ async def handle_task_history(input: TaskHistoryInput) -> TaskHistoryOutput:
         return TaskHistoryOutput(found=False, events=[])
     # One event past the limit says whether the task has more.
     rows = await repo.task_history(
-        input.org, input.task_id, since_seq=input.since_seq, limit=input.limit + 1
+        input.org,
+        input.task_id,
+        inbox=str(task["inbox"]),
+        since_seq=input.since_seq,
+        limit=input.limit + 1,
     )
     return TaskHistoryOutput(
         found=True,

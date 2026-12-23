@@ -297,7 +297,7 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task whose events to read. |
-| `since_seq` | `int` | `0` | Return the events after this seq: pass the last seq of the previous page; 0 starts at the task's first event. |
+| `since_seq` | `int` | `0` | Return the events stored after this seq: pass the last seq of the previous page (0 starts at the task's first event), and follow a running task with `task.updates`, since a page can pass over an event still landing. |
 | `limit` | `int` | `200` | At most this many events, 1-1000, oldest first. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 

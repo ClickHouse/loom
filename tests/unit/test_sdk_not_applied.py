@@ -752,6 +752,38 @@ async def test_a_term_read_sends_the_term_and_an_older_servers_answer_raises(
     assert (err.fields, err.stored, err.code) == (("term_kind", "term_name"), False, "NOT_APPLIED")
 
 
+async def test_a_history_page_an_older_server_answered_from_the_start_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `agent.tasks.history` takes a page whose `ignored_args` names the
+    `since_seq` it sent as the events after that seq: that server answered the task's
+    first events again. A first page, which sends no `since_seq`, is returned."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["since_seq"] if "since_seq" in body else []
+        answer = {"found": True, "events": [], "truncated": False, "ignored_args": ignored}
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "support", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        first = await a.tasks.history("t1", limit=1000)
+        with pytest.raises(NotAppliedError) as raised:
+            await a.tasks.history("t1", since_seq=1000, limit=1000)
+    assert first["found"] is True
+    assert "since_seq" not in sent[0] and sent[1]["since_seq"] == 1000
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("since_seq",), False, "NOT_APPLIED")
+
+
 def _call_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, answer: dict[str, Any]) -> None:
     """Make `loom call` reach a server that answers every op with `answer`, signed in with
     a key and with no stored session."""
