@@ -2187,7 +2187,7 @@ def test_a_clickhouse_only_reconcile_leaves_its_restore_record_with_the_journal_
     monkeypatch.setattr(pg, "enabled", lambda: False)
     rows = _outbox(monkeypatch)
 
-    async def cleanup(ch: Any, *, apply: bool, restored: Any) -> None:
+    async def cleanup(ch: Any, *, apply: bool, restored: Any, revoke: bool) -> None:
         if cleanup_fails:
             raise RuntimeError("provider unreachable")
 
