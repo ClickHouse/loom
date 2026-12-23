@@ -187,7 +187,8 @@ class PrOverlay:
     # The ids of the definitions the PR removes, which calls from other files still name
     gone: frozenset[str] = frozenset()
     changes: tuple[OverlayChange, ...] = ()  # of the calls in `replaced`, by path and line
-    changes_known: bool = False  # the replaced files were compared with their index rows
+    # The merge with the index rows ran; `note` counts a deleted file it raised for
+    changes_known: bool = False
     # replaced path -> its calls that the extractor or the index declined
     misses: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
