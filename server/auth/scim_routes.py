@@ -81,17 +81,33 @@ async def _authorized(request: Request) -> str:
     try:
         matched = scim.authorized(token)
     except AuthUnavailable as e:
-        raise ScimError(503, "SCIM tokens cannot be checked yet; retry") from e
+        raise unchecked(e) from e
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
-    org = "" if matched else await org_scim_tokens.org_of(token)  # a store failure: 503
+    org = "" if matched else await org_of_token(token)
     if org is None:
         record_auth_refusal(TokenError(reason="invalid"), transport="scim")
         raise ScimError(401, message)
     if header_names_audience(request.headers):
         raise audience_refused()
     return org
+
+
+def unchecked(e: AuthUnavailable) -> ScimError:
+    """The 503 for a SCIM token this process cannot check yet (`scim.authorized`)."""
+    record_auth_refusal(e, transport="scim")
+    return ScimError(503, "SCIM tokens cannot be checked yet; retry")
+
+
+async def org_of_token(token: str) -> str | None:
+    """`org_scim_tokens.org_of`. A failure, the store unread among them, leaves the token
+    unchecked: counted as `unavailable` and re-raised for `ScimRoute` to answer 503."""
+    try:
+        return await org_scim_tokens.org_of(token)
+    except Exception:  # re-raised: whatever failed, the token was not checked
+        record_auth_refusal(AuthUnavailable(), transport="scim")
+        raise
 
 
 def audience_refused() -> ScimError:
