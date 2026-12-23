@@ -11258,6 +11258,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub searched: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub namespace: Option<String>,
     #[serde(
         default,
@@ -12363,6 +12369,8 @@ pub struct MemorySearchOutput {
     pub taken_up_results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_private_results")]
     pub private_results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_searched")]
+    pub searched: String,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
@@ -88195,6 +88203,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub searched: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub namespace: Option<String>,
     #[serde(
         default,
@@ -131508,6 +131522,8 @@ pub struct SearchOutput {
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
     pub live: Option<LiveSearchResults>,
+    #[serde(default = "default_search_output_searched")]
+    pub searched: String,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_abstain_code")]
@@ -146934,6 +146950,9 @@ fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
 }
 fn default_memory_search_output_private_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_search_output_searched() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -164907,6 +164926,9 @@ fn default_live_search_results_constants() -> Option<std::collections::HashMap<S
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_searched() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")

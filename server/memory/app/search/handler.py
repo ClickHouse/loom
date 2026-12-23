@@ -16,7 +16,7 @@ from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import private_notes, scan_ceiling, serve_line
+from server.memory.app import private_notes, scan_ceiling, searched, serve_line
 from server.memory.app.search import (
     audience_count,
     date_window,
@@ -98,6 +98,7 @@ from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_aft
 from server.memory.app.served_reads import served_hits
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.observability import degradations, metrics
+from server.observability.invocation import call_transport
 
 
 async def _run_retrieval_stages(
@@ -209,7 +210,8 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     kept hits and reads no vectors. The filters are judged as the read settles them: a
     `-` or empty user or session names none. A session or branch hit off the request's
     line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
-    The caller's own private notes about the namespace come beside its hits (`private`)."""
+    The caller's own private notes about the namespace come beside its hits (`private`), and
+    an answer that found nothing says where it looked (`_where`)."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
@@ -225,26 +227,54 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     if out.coverage is None:  # an answer for another time carries its own
         out.coverage = _coverage(input, out, tally)
         metrics.record_coverage("memory.search", out.coverage)
-    out._team_part = _without_notes(out, input.namespace)
+    where = await _where(input, out)
+    out.searched = where.own
+    out._team_part = _without_notes(out, input.namespace, where.team)
     return out
 
 
-def _without_notes(out: MemorySearchOutput, namespace: str) -> MemorySearchOutput | None:
+def _without_notes(out: MemorySearchOutput, namespace: str, said: str) -> MemorySearchOutput | None:
     """What the team's ledger row counts of `out` (`private_notes.team_part`): all but the
-    private notes, those an `all_mine` search ranked among its results or past them included.
-    None when there is none."""
+    private notes, those an `all_mine` search ranked among its results or past them included,
+    and `said`, where it looked. None when `out` has no note and says the same."""
     rows = private_notes.team_rows(out.results, namespace)
     ranked = len(rows) < len(out.results)
-    if not (ranked or out._counted_notes or out.private_results):
+    if not (ranked or out._counted_notes or out.private_results or out.searched != said):
         return None
     total = max(out.candidates_total - len(out._counted_notes), len(rows))
     part = out.model_copy(
-        update={"results": rows, "private_results": [], "candidates_total": total}
+        update={
+            "results": rows,
+            "private_results": [],
+            "candidates_total": total,
+            "searched": said,
+        }
     )
     if ranked:
         part._reader_rows = tuple(private_notes.team_rows(out._reader_rows, namespace))
         render_reader_block_again(part)
     return part
+
+
+async def _where(input: MemorySearchInput, out: MemorySearchOutput) -> searched.Told:
+    """Where the search looked, when the namespaces it read answered nothing: no hit, or
+    over MCP only the nearest memories of a search that abstained. Beside a private note of
+    theirs the caller reads nothing, which the team's ledger does not say. Nothing for a
+    later page, whose first page answered."""
+    ranked = [] if out.abstain and call_transport() == "mcp" else out.results
+    found = out.taken_up_results or private_notes.team_rows(ranked, input.namespace)
+    if found or input.page:
+        return searched.Told()
+    looked = out._looked
+    told = await searched.told(
+        "memory.search",
+        input.org,
+        input.namespace,
+        looked.read(out.namespaces_searched),
+        unread=looked.failed,
+        notes=looked.notes,
+    )
+    return told._replace(own="") if ranked or out.private_results else told
 
 
 def _coverage(

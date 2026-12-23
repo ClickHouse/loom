@@ -117,6 +117,7 @@ from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
+from server.memory.domain.search_types import Looked
 from server.observability import degradations, metrics
 from server.observability.assistant_call import assistant_call
 
@@ -352,8 +353,9 @@ class _Knowledge(NamedTuple):
     coverage leg names (`knowledge_leg`), and the coverage notes, the options served
     otherwise than sent and the archived hits left out of the search whose hits it
     serves, with those that held no creation date under `date: "created"`, why the
-    reranker did not run and the passages `collapse_documents` folded into each of its
-    hits, by ref; the section carries none of them."""
+    reranker did not run, the passages `collapse_documents` folded into each of its
+    hits, by ref, and the namespaces the search ended before (`_unreached`); the section
+    carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -365,6 +367,7 @@ class _Knowledge(NamedTuple):
     rerank: RerankLeg | None = None
     documents_folded: Mapping[str, int] = MappingProxyType({})
     tier: str | None = None
+    unreached: tuple[str, ...] = ()
 
 
 async def _filtered_knowledge(
@@ -426,6 +429,7 @@ async def _filtered_knowledge(
         rerank,
         documents,
         tier,
+        served._unreached,
     )
 
 
@@ -786,6 +790,7 @@ class _MemorySection:
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
         result.withheld = tally.counts()
+        result.looked = found._looked
         # Only a first page of the fan-out counts what the audience cost it.
         if plan.namespace_scope == "all_mine" and not page:
             result.audience_lost = tally.audience_uncounted
@@ -844,9 +849,19 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal, uncreated, rerank, documents, tier = (
-        knowledge
-    )
+    (
+        section,
+        lexical,
+        notes,
+        applied,
+        archived,
+        literal,
+        uncreated,
+        rerank,
+        documents,
+        tier,
+        unreached,
+    ) = knowledge
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
@@ -861,6 +876,7 @@ async def _knowledge_result(
         applied=list(applied),
         literal=literal,
         documents_folded=documents,
+        looked=Looked(unreached),
     )
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
@@ -1301,6 +1317,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_PAST] = [
             r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
         ]
+        payload[SERVED_LOOKED] = {r.name: r.looked for r in results.values()}
         if knowledge is not None:
             # The rechecks are named for the hits the answer serves, after every step
             # above that leaves hits out.
@@ -1522,6 +1539,9 @@ SERVED_APPLIED = "_applied"
 # The payload key of the past-time blocks of the sections served at the request's time,
 # which the answer's coverage merges (`past_time.merged_coverage`).
 SERVED_PAST = "_past"
+# The payload key of what each section did not read (`SectionResult.looked`), by its name,
+# for the sentence of an answer that found nothing.
+SERVED_LOOKED = "_looked"
 
 
 def _served_models(

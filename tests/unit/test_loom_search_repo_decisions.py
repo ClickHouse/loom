@@ -28,7 +28,8 @@ from server.memory.app.search.scoring import per_key_fetch
 from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import Looked, SearchHit
+from server.observability import degradations
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -361,8 +362,21 @@ async def test_a_failing_slow_or_abstaining_decision_search_leaves_the_base(
     )
     assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
     # the decision search abstains: its hits are not an answer
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search({}, []))
+    empty = _search({}, [])
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", empty)
+    degradations.begin()
     assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert not degradations.happened("repo_decisions_dropped")
+
+    # its vector leg failed open: that it found none says nothing
+    async def fails_open(inp: MemorySearchInput) -> MemorySearchOutput:
+        out = await empty(inp)
+        out._looked = Looked(failed=[TRUNK])
+        return out
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", fails_open)
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert degradations.happened("repo_decisions_dropped")
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@ server/memory/api/models_loom_search.py; the legs and assembly in memory/app/loo
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import merged_coverage
 from server.core.read_envelope import (
+    SERVED_STATES,
     UNREAD_REASONS,
     Coverage,
     CoverageView,
@@ -23,20 +25,23 @@ from server.core.read_envelope import (
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import links_expand
+from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS, SearchInput, SearchOutput
-from server.memory.app import private_notes
+from server.memory.app import private_notes, searched
 from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
     ANSWER_MATCHES,
     SERVED_APPLIED,
     SERVED_LIVE_LEGS,
+    SERVED_LOOKED,
     SERVED_MEMORY_HITS,
     SERVED_PAST,
     SERVED_PRIVATE_HITS,
     SERVED_TEAM_BLOCK,
     clears_floor,
+    memory_home,
     memory_section,
     search_sections,
 )
@@ -50,8 +55,9 @@ from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
 from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION
-from server.memory.domain.search_types import RecentNote
-from server.observability import metrics
+from server.memory.domain.search_types import Looked, NotesRead, RecentNote
+from server.observability import degradations, metrics
+from server.observability.invocation import call_transport
 from server.operations import read_projection
 
 
@@ -77,7 +83,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     (`BudgetDeadline`), with the coverage of every section's leg; with `expand`, each
     knowledge hit served carries its linked items (`links_expand`). At another time the
     sections that read then answer, and the coverage adds their merged past-time block
-    (`_at_a_time`)."""
+    (`_at_a_time`). An answer with no hit says where it looked (`_where`)."""
     _refuse_unsearchable(input)
     # A page continues the call that parked it in the order that call was served in, and
     # does not run the order rule: the build that served it may have taken a query with
@@ -107,7 +113,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             return _page_expired(input)
         if version == parked.PAGE_VERSION_REFS:
             page = await parked.search_query_page(input, found)
-            return _with_team_part(page, input) if page is not None else _page_expired(input)
+            if page is None:
+                return _page_expired(input)
+            return _with_team_part(page, input, searched.Told())
         if version == parked.PAGE_VERSION_RECENT:
             page = await parked.search_query_recent_page(input, found)
             return page if page is not None else _page_expired(input)
@@ -132,6 +140,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         team_block = payload.pop(SERVED_TEAM_BLOCK, None)
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
+        looked = defaultdict(Looked, payload.pop(SERVED_LOOKED, {}))  # none from a stand-in
         # Last of all, so no linked item moves, adds or drops a hit.
         hits = (payload.get("knowledge") or {}).get("results") or []
         expanded = await links_expand.decorate(
@@ -162,22 +171,84 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._named = plan.named
         out._recent = recent
         out._private_hits = private_hits
-        return _with_team_part(out, input, team_block)
+        return _with_team_part(out, input, await _where(plan, cov, looked, out), team_block)
 
 
 def _with_team_part(
-    out: SearchOutput, input: SearchInput, block: dict[str, str] | None = None
+    out: SearchOutput,
+    input: SearchInput,
+    where: searched.Told,
+    block: dict[str, str] | None = None,
 ) -> SearchOutput:
-    """`out`, with what the team's ledger row counts of it (`private_notes.team_part`) when it
-    serves private notes: its memory section without them, those an `all_mine` search ranked
-    among its results included, whose reader fields are then `block`."""
+    """`out`, saying `where` it looked, with what the team's ledger row counts of it
+    (`private_notes.team_part`) when it serves private notes or says otherwise to the team:
+    its memory section without them, those an `all_mine` search ranked among its results
+    included, whose reader fields are then `block`."""
+    out.searched = where.own
     ranked = out.memory.get("results") or []
     rows = private_notes.team_rows(ranked, input.namespace)
-    if len(rows) < len(ranked) or out.memory.get("private_results"):
+    if len(rows) < len(ranked) or out.memory.get("private_results") or where.own != where.team:
         memory = {k: v for k, v in out.memory.items() if k != "private_results"}
         team = {**memory, "results": rows, **(block or {})}
-        out._team_part = out.model_copy(update={"memory": team})
+        out._team_part = out.model_copy(update={"memory": team, "searched": where.team})
     return out
+
+
+async def _where(
+    plan: SearchPlan, cov: Coverage, looked: Mapping[str, Looked], out: SearchOutput
+) -> searched.Told:
+    """Where the search looked, when no section holds a hit, or over MCP only the nearest
+    memories of a memory section that abstained: the namespaces its memory and knowledge
+    sections read (`_reads`), less what each that answered left unread (`looked`). Beside a
+    private note of theirs the caller reads nothing, which the team's ledger does not say.
+    Nothing for a later page, whose first page answered, nor when neither of the two ran."""
+    ran = {leg.leg for leg in cov.legs if leg.state != "skipped"}
+    answered = {leg.leg for leg in cov.legs if leg.state in SERVED_STATES}
+    nearest = bool(out.memory.get("abstain")) and call_transport() == "mcp"
+    ranked = [] if nearest else out.memory.get("results") or []
+    others = any(leg.hits for leg in cov.legs if leg.leg != "memory")
+    found = others or private_notes.team_rows(ranked, plan.namespace)
+    if found or plan.input.page.strip() or ran.isdisjoint(("memory", "knowledge")):
+        return searched.Told()
+    read: list[str] = []
+    unread: list[str] = []
+    for leg, namespaces, dropped in _reads(plan):
+        if leg in answered and not dropped:
+            read.extend(looked[leg].read(namespaces))
+            unread.extend(looked[leg].failed)
+        elif leg in ran:
+            unread.extend(namespaces)
+    notes: NotesRead = ""
+    if "memory" in answered:
+        notes = looked["memory"].notes
+    elif "memory" in ran and plan.instants is None:
+        notes = "cut"
+    told = await searched.told(
+        "search.query", plan.org, memory_home(plan), read, unread=unread, notes=notes
+    )
+    return told._replace(own="") if ranked or out._private_hits else told
+
+
+def _reads(plan: SearchPlan) -> list[tuple[str, Sequence[str], bool]]:
+    """The reads of `plan`'s memory and knowledge sections: the section, the namespaces, and
+    whether it was dropped without failing the section, as the reads of a code scope's
+    repository can be."""
+    repo = [plan.repo_namespace] if plan.repo_namespace else []
+    no_decisions = degradations.happened("repo_decisions_dropped")
+    no_documents = degradations.happened("repo_docs_dropped")
+    own: Sequence[str] = plan.namespaces
+    joined = repo
+    request = plan.knowledge[0] if plan.knowledge is not None else None
+    if isinstance(request, RepoSearchRequest):
+        own = request.base.namespaces
+        # None join a search filtered by source or link, nor one ordered by date.
+        joined = repo if request.extra is not None or no_documents else []
+    return [
+        ("memory", plan.namespaces, False),
+        ("memory", repo, no_decisions),
+        ("knowledge", own, False),
+        ("knowledge", joined, no_documents),
+    ]
 
 
 def _refuse_unsearchable(input: SearchInput) -> None:
@@ -255,7 +326,6 @@ async def _listing(
     serves its page: an older build answers it as expired. The page of a query with no
     word sends that empty `query`, which an older build refuses at validation instead."""
     from server.knowledge.app import parked_reads
-    from server.knowledge.app.repo_docs import RepoSearchRequest
 
     knowledge = payload.get("knowledge")
     prepared = plan.knowledge[0] if plan.knowledge is not None else None

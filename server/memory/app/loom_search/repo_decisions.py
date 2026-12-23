@@ -104,6 +104,8 @@ async def search_repo_decisions(
     decisions = one_per_key(decisions, repo_namespace, mem_input.top_k)
     settled = out._settled_input
     if out.abstain or not decisions or settled is None:
+        if out._looked.failed:  # its vector leg failed open: not an answer of no decision
+            degradations.partial("loom_search", "repo_decisions_dropped", "vector_leg_empty")
         return None
     for h in decisions:
         if not h.namespace:

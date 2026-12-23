@@ -16771,6 +16771,7 @@ export interface MemoryGetOutput {
   withheld?: "refused" | null;
   found: boolean;
   next?: string;
+  searched?: string;
   namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
@@ -20031,6 +20032,7 @@ export interface MemorySearchOutput {
   results: MemorySearchHit[];
   taken_up_results?: MemorySearchHit[];
   private_results?: MemorySearchHit[];
+  searched?: string;
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;
@@ -24978,6 +24980,7 @@ export interface SearchQueryOutput {
   namespaces_unread_count?: number | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
+  searched?: string;
   applied?: Applied[];
   abstain_code?: string | null;
   set_changed?: boolean | null;
