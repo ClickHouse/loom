@@ -199,6 +199,7 @@ SERVED: dict[str, dict[str, Served]] = {
                     "when the\n  session primer says your checkout is behind, report them",
                     "when your\n  checkout is at another commit, report them",
                 ),
+                (" A\n  `Loom:` line after an answer names files you changed.", ""),
                 (
                     "(Claude Code needs no `run_id`; under Codex pass the run id from the "
                     "session's context)",

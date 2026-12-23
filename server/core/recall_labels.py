@@ -20,8 +20,7 @@ RECALL_TRIGGERS: Final = (
 # The characters a stored cause keeps: a program and its subcommand, or the end of a path.
 CAUSE_CHARS: Final = 80
 # A longer declared cause is dropped unread.
-# not a setting: cost-and-usage.md states the number for every client's hook
-_CAUSE_READ_MAX: Final = 1024
+_CAUSE_READ_MAX: Final = 1024  # not a setting: the wire contract
 
 
 def trigger_word(value: Any) -> str:

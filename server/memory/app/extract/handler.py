@@ -325,6 +325,7 @@ async def _set_record_from_messages(
             )
         ],
     )
+    bulk_input._states_scope = True
     from server.memory.app.pipeline import drop_deleted_values
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})

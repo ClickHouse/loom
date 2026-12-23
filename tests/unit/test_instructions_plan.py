@@ -32,12 +32,13 @@ from server.memory.app import event_ref_reads, instructions, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
 from server.memory.app.event_ref_reads import Marked
+from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12, marker_for
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store.instructions import Located, LocateTooBroad, RefRow
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import ZERO_UUID, MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -89,6 +90,10 @@ class World:
     calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
     served_reads: list[list[str]] = field(default_factory=list)
+    # memory_key -> its folded score and the memory it was folded for, and the keys each
+    # read of the scores asked for
+    folded: dict[str, tuple[int, str]] = field(default_factory=dict)
+    folded_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     # The repository the refs belong to.
     tag: str = TAG
@@ -111,6 +116,7 @@ class World:
         tags: tuple[str, ...] = USER,
         status: str = "active",
         user_id: str = "-",
+        session_id: str = "-",
         key: str = "",
         memory_id: str = "",
         located: bool = True,
@@ -127,7 +133,7 @@ class World:
             namespace=ns,
             agent="a",
             user_id=user_id,
-            session_id="-",
+            session_id=session_id,
             memory_key=key,
             memory_type=head.pop("memory_type", "preference"),
             value=value,
@@ -141,19 +147,20 @@ class World:
             content_sha256=sha(value) if isinstance(value, str) else "",
             **head,
         )
-        self.heads[(ORG, ns, "a", user_id, "-", key)] = row
+        self.heads[(ORG, ns, "a", user_id, session_id, key)] = row
         if located:
             self.located.append(
                 Located(
                     namespace=ns,
                     agent="a",
                     user_id=user_id,
-                    session_id="-",
+                    session_id=session_id,
                     memory_key=key,
                     memory_id=memory_id,
                     tags=tags,
                     status=status,
                     live=status != "tombstoned",
+                    pinned=row.pinned,
                     reinforcement_count=reinforcement,
                     updated_at=datetime(2026, 12, 10) - timedelta(days=updated_days_ago),
                 )
@@ -252,6 +259,17 @@ class World:
         self.served_reads.append(list(ids))
         return {i: self.served[i] for i in ids if i in self.served}
 
+    async def fetch_reinforcement(
+        self, ch: Any, *, org: str, namespace: str, memory_keys: list[str]
+    ) -> dict[FoldKey, Folded]:
+        self.folded_reads.append(memory_keys)
+        clock = datetime(2026, 12, 9)
+        return {
+            ("a", "-", k): Folded(score, clock, memory_id)
+            for k, (score, memory_id) in self.folded.items()
+            if k in memory_keys
+        }
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.embedded.append(list(texts))
         if self.embed_error is not None:
@@ -292,6 +310,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
     monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
+    monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
+    monkeypatch.setattr(plan_module, "get_client", lambda: None)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
     monkeypatch.setattr(plan_module, "no_semantic_embedder", lambda: w.fake_embedder)
     monkeypatch.setattr(plan_module, "get_embedder", lambda: w)
@@ -667,18 +687,50 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.served = {mid(4): 3}
+    world.folded = {"rules/k4": (10, mid(4))}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
-    assert out.added[0].served_days == 3
 
 
-async def test_pre_rank_bounds_served_days(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_days_served_label_a_rule_and_rank_none(world: World) -> None:
+    world.memory(1, "Rule one is here.", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", updated_days_ago=1)
+    world.served = {mid(1): 14}
+    out = await plan(limit=2)
+    assert [(e.memory_id, e.served_days) for e in out.added] == [(mid(2), 0), (mid(1), 14)]
+
+
+async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
+    """Its folded score moves it neither up nor down, and is not read."""
+    world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
+    world.memory(2, "Rule two is here.", reinforcement=1)
+    world.memory(3, "Rule three is here.", reinforcement=1)
+    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
+    out = await plan()
+    assert added_ids(out) == [mid(2), mid(1), mid(3)]
+    assert world.folded_reads == [["rules/k2", "rules/k3"]]
+
+
+async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
+    """A key written in two sessions is two memories and one folded row, and a row of an
+    older release names none."""
+    world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
+    world.memory(3, "Rule three is here.", updated_days_ago=3)
+    world.memory(4, "Rule four is here.", updated_days_ago=4)
+    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    out = await plan()
+    assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
+
+
+async def test_pre_rank_bounds_the_folded_scores_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(instructions_plan, "PRE_RANK", 2)
     for i in range(1, 6):
         world.memory(i, f"Rule number {i} holds.", reinforcement=i)
     await plan()
-    assert world.served_reads == [[mid(5), mid(4)]]
+    assert world.folded_reads == [["rules/k5", "rules/k4"]]
 
 
 async def test_limit_default_and_cap(world: World) -> None:
@@ -1127,7 +1179,8 @@ async def test_count_only_skips_embed(world: World) -> None:
     world.memory(2, "Keep migrations additive.")
     out = await plan({"AGENTS.md": "- Something else entirely here.\n"}, count_only=True)
     assert (out.scanned.addable, out.added, out.edits, out.new_text) == (2, [], [], None)
-    assert (world.embedded, world.served_reads, out.reason) == ([], [], "")
+    assert (world.embedded, world.served_reads, world.folded_reads) == ([], [], [])
+    assert out.reason == ""
     assert world.outcomes == ["counted"]
 
 
