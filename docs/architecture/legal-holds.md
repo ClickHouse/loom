@@ -488,8 +488,9 @@ The record writes its `waiting` row with the holds that cover it, none
 when no hold does. Where ClickHouse stores the head's version, restored or published
 again by the reconcile, the release leg erases the document on its first pass that finds
 no active hold on it. A head whose text was written after that second is none of them.
-A head of the scope committed inside the second the erasure completed in, in an org with
-such a hold, is one of them: it gets its `waiting` row, and the release leg erases it.
+A head of the scope committed after the erasure's last count of its heads and up to the end
+of the second it completed in, in an org with such a hold, is one of them: it gets its
+`waiting` row, and the release leg erases it.
 After a ClickHouse restore the replay runs the step `erasure_hold_waits.record` last, and its
 completed row names the step. Every head committed since the restore point is owed to
 ClickHouse again by then, so of the held heads a delivery still owes the step takes

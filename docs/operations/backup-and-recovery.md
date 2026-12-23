@@ -773,9 +773,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   only those the erasable documents name go. Where ClickHouse stores the head's version,
   restored or published again by this run, the release leg erases the document on its
   first pass after the workers start
-  that finds no active hold on it. A head of the scope committed inside the second the
-  erasure completed in, in an org with such a hold, is read the same way: it gets its
-  `waiting` row, and the release leg erases it. These rules compare times two clocks
+  that finds no active hold on it. A head of the scope committed after the erasure's last
+  count of its heads and up to the end of the second it completed in, in an org with such
+  a hold, is read the same way: it gets its `waiting` row, and the release leg erases it.
+  These rules compare times two clocks
   stamp, a head's commit times by Postgres and the erasure's completion and a row's text
   and name times by the servers, and assume the two agree within the second: with the
   Postgres clock behind, the replay records a head committed after the erasure, and with
