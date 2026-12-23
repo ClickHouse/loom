@@ -47,6 +47,7 @@ from typing import Any, Final
 from bench._gate import Verdict, WithheldResult, paired_score_gate
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
+from server.settings.catalog import parse_fusion_weights
 
 # The nDCG@10 non-inferiority margin of a ranking change, in percentage points.
 MARGIN_PP: Final = -3.0
@@ -147,11 +148,10 @@ def served_default_reranker(value: str) -> str:
 
 
 def served_fusion_weights(value: str) -> dict[str, float]:
-    """The weights a recorded `FUSION_WEIGHTS_SETTING` serves, by leg, without the legs it
-    weighs 1, as it weighs a leg it does not name: {} when blank. The server refused any
-    other value when it was set."""
-    named = json.loads(value) if value.strip() else {}
-    return {leg: float(weight) for leg, weight in named.items() if weight != 1}
+    """The weights a recorded `FUSION_WEIGHTS_SETTING` serves, by leg, as the server parses
+    them (`parse_fusion_weights`), without the legs it weighs 1, as it weighs a leg it does
+    not name: {} when blank."""
+    return {leg: w for leg, w in parse_fusion_weights(value).items() if w != 1}
 
 
 def _as_served(value: Any, arm: str | None = None) -> Any:
