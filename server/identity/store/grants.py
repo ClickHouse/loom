@@ -339,14 +339,16 @@ ORDER BY granted_at DESC, subject DESC
 # holds it as a verified alias that ties them (`{held}`, a table of `address` and `holder`
 # that `held_table` binds), the least such handle when several are. An account comes first,
 # as in `aliases.verified_ties`. A spelling it leaves out is its own person. `stranded` is 1
-# when a verified alias alone ties the spelling: the gate's grant map ties accounts alone
-# (`server.core.grant_cache`), so it admits nobody by a row stored under that spelling
-# (`gate`). `shared` is 1 when two persons hold the spelling, of the accounts when one does.
-# `grants.list`, its member count and `grants.resolve` fold by this one map.
+# when a verified alias alone ties the spelling and the spelling holds a letter beyond
+# ASCII: the gate's grant map holds a person's verified aliases but no such address
+# (`server.core.grant_cache.GrantMap`), so it admits nobody by a row stored under that
+# spelling (`gate`). `shared` is 1 when two persons hold the spelling, of the accounts when
+# one does. `grants.list`, its member count and `grants.resolve` fold by this one map.
 _PERSON_OF = """
-            SELECT spelling, min(via_alias) AS stranded,
-                   if(stranded = 0, minIf(handle, via_alias = 0), min(handle)) AS person,
-                   if(stranded = 0, uniqExactIf(handle, via_alias = 0), uniqExact(handle)) > 1
+            SELECT spelling, min(via_alias) AS alias_only,
+                   alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
+                   if(alias_only = 0, minIf(handle, via_alias = 0), min(handle)) AS person,
+                   if(alias_only = 0, uniqExactIf(handle, via_alias = 0), uniqExact(handle)) > 1
                        AS shared
             FROM (
                 SELECT lowerUTF8(owner_email) AS handle,
@@ -478,8 +480,8 @@ async def people_page(
     Fold all live spellings before the keyset so no page splits a person: a spelling an
     account ties, or an address of `held` (`held_table`), folds into its person. The rows
     the gate reads name the person and set the role and status; a row stored under an
-    address only a verified alias ties is listed in `also`, and a person with no other row
-    is listed by it.
+    address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
+    is listed in `also`, and a person with no other row is listed by it.
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
@@ -582,8 +584,9 @@ WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_
 @dataclass(frozen=True, slots=True)
 class _Tie:
     """Whom a spelling folds onto, as `_PERSON_OF` answers it: `person`, the least handle
-    tying it; `stranded`, whether a verified alias alone ties it, so the gate reads no row
-    stored under it; `shared`, whether two persons hold it."""
+    tying it; `stranded`, whether a verified alias alone ties it at an address beyond
+    ASCII, which the gate's grant map does not hold, so the gate reads no row stored under
+    it; `shared`, whether two persons hold it."""
 
     person: str
     stranded: bool = False
@@ -595,14 +598,15 @@ async def _persons(
 ) -> tuple[list[str], tuple[list[str], list[bool]]]:
     """Every subject ever granted on `namespaces`, and `_folds` of them: the person each
     folds into, as `_PEOPLE_PAGE`'s map folds it (its account's or its alias holder's
-    handle, or the subject lowered), and whether the gate reads no row under it."""
+    handle, or the subject lowered), and whether the gate reads no row under it
+    (`_Tie.stranded`)."""
     subjects = await _granted_subjects(org, namespaces)
     return subjects, _folds(subjects, await _person_of(org, subjects, held))
 
 
 def _folds(subjects: list[str], ties: dict[str, _Tie]) -> tuple[list[str], list[bool]]:
-    """`_pg_people`'s `$4` and `$5` for the subjects `$3`: each one's person, and whether a
-    verified alias alone ties it."""
+    """`_pg_people`'s `$4` and `$5` for the subjects `$3`: each one's person, and whether the
+    gate reads no row under it (`_Tie.stranded`)."""
     return [_person(s, ties) for s in subjects], [_tie(s, ties).stranded for s in subjects]
 
 
@@ -623,7 +627,8 @@ async def _person_of(
     """Whom each of `spellings` an account ties, or `held` names, folds onto, by the
     spelling lowered, as `_PERSON_OF` folds it: the least lower-cased handle of the accounts
     `_PG_PERSON_ROWS` reads for it, else of the alias holder `held` maps it to, whether only
-    `held` ties it, and whether two persons do."""
+    `held` ties it at an address beyond ASCII (`_Tie.stranded`), and whether two persons
+    do."""
     lowered = {s.lower() for s in spellings if has_aliases(s)}
     accounts: dict[str, set[str]] = {}
     holders: dict[str, set[str]] = {}
@@ -641,7 +646,8 @@ async def _person_of(
     for spelling in accounts.keys() | holders.keys():
         # An account comes first: an alias holder names the person only where none does.
         handles = accounts.get(spelling) or holders[spelling]
-        ties[spelling] = _Tie(min(handles), spelling not in accounts, len(handles) > 1)
+        stranded = spelling not in accounts and not spelling.isascii()
+        ties[spelling] = _Tie(min(handles), stranded, len(handles) > 1)
     return ties
 
 
@@ -660,10 +666,10 @@ def _person(spelling: str, ties: dict[str, _Tie]) -> str:
 def _pg_people(having: str) -> str:
     """`_PEOPLE_PAGE`'s fold on the Postgres head, `having` filtering the folded people:
     the live rows of `$2`'s namespaces in `$1`, each subject of `$3` folded into the person
-    `$4` pairs it with, which each folded row names (`person`); `$5` marks a subject a
-    verified alias alone ties, whose rows the gate does not read. The rows the gate reads
-    name the person and set the role and status, the others too for a person with none of
-    those (`counts`); `gate_reads` says whether the person has one."""
+    `$4` pairs it with, which each folded row names (`person`); `$5` marks a subject whose
+    rows the gate does not read (`_Tie.stranded`). The rows the gate reads name the person
+    and set the role and status, the others too for a person with none of those
+    (`counts`); `gate_reads` says whether the person has one."""
     head = "ORDER BY gate DESC, granted_at DESC, subject DESC"
     newest = "ORDER BY granted_at DESC, subject DESC"
     asked = f"ORDER BY {pg_grants.rank_sql('asked')} DESC, granted_at DESC, subject DESC"

@@ -92,6 +92,7 @@ from server.core.vectors.index.domain import (
     build_targets,
     index_state,
     slot_value,
+    writable_slot,
 )
 from server.core.vectors.index.domain import (
     indexed_namespaces as indexed_in,
@@ -147,6 +148,21 @@ def write_layered_sql(t: str, slot: str) -> str:
         f"FROM {t} FINAL "
         f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{slot}')"
     )
+
+
+def read_slots_sql(t: str) -> str:
+    """The rows of the bound slots of the state table `t` (`<of>` stands for a narrower
+    scope), with their age on ClickHouse's clock."""
+    return (
+        "SELECT org, namespace, slot, value, detail, "
+        "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
+        f"FROM {t} FINAL WHERE slot IN {{slots:Array(String)}}<of>"
+    )
+
+
+@functools.cache
+def _write_slot_sql(t: str, slot: str) -> str:
+    return write_layered_sql(t, writable_slot(slot))
 
 
 def fill_wait_sql(table: str, *, slot: str, limit_s: int) -> str:
@@ -528,6 +544,103 @@ async def write_method(
         params={"org": org, "ns": namespace, "value": value, "actor": actor},
         settings=STATE_WRITE_SETTINGS,
     )
+
+
+async def read_slots(
+    spec: IndexSpec,
+    slots: Sequence[str],
+    *,
+    org: str | None = None,
+    namespace: str | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The rows of `slots`, of the deployment, of one org or of one of its namespaces,
+    read now: each one's org, namespace, slot, value, detail (a dict) and age in
+    milliseconds on the store's clock."""
+    if in_postgres(spec):
+        held, now_ms = await pg_state.read_slots(slots, org=org, namespace=namespace)
+        return [
+            {**r, "detail": _detail_of(r["detail"]), "age_ms": now_ms - int(r["written_ms"])}
+            for r in held
+        ]
+    read = read_slots_sql(spec.state_table)
+    params: dict[str, Any] = {"slots": list(slots)}
+    of = ""
+    if org is not None:
+        of, params["org"] = " AND org = {org:String}", org
+    if namespace is not None:
+        of, params["ns"] = of + " AND namespace = {ns:String}", namespace
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(read.replace("<of>", of), params=params)
+    return [{**r, "detail": _detail_of(r["detail"]), "age_ms": int(r["age_ms"])} for r in rows]
+
+
+def _detail_of(raw: Any) -> dict[str, Any]:
+    """A row's detail as a dict, whichever store gave it; `{}` for one that is not an
+    object."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+async def write_slot(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    slot: str,
+    value: str,
+    *,
+    detail: str,
+    keep: Sequence[str] = (),
+    stamp: Sequence[str] = (),
+    actor: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """The namespace's `slot` row, newer than the one it holds, in the layers of
+    `write_build`: an `ivf` build's `generation`, `copy` and `table` rows. A slot of
+    the index's own (`vi.SLOTS`) has its own writer, and is refused here."""
+    if in_postgres(spec):
+        await pg_state.write_slot(
+            org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor
+        )
+        return
+    await (ch or _default_client()).execute(
+        _write_slot_sql(spec.state_table, slot),
+        params={
+            "org": org,
+            "ns": namespace,
+            "value": value,
+            "detail": detail,
+            "keep": list(keep),
+            "stamp": list(stamp),
+            "actor": actor,
+        },
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
+async def clear_slots(
+    spec: IndexSpec, slots: Sequence[str], *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """Empty every row of `slots` across the deployment, one newer row each (value ''
+    and detail `{}`): each reads as no row."""
+    with own_write_reads():
+        held = await read_slots(spec, slots, ch=ch)
+    for row in held:
+        if row["value"] or row["detail"]:
+            await write_slot(
+                spec,
+                str(row["org"]),
+                str(row["namespace"]),
+                str(row["slot"]),
+                "",
+                detail="{}",
+                actor=actor,
+                ch=ch,
+            )
 
 
 # --- The cached state of an org ---

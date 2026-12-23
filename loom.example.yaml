@@ -3786,18 +3786,19 @@ settings:
   # Of those, builds of one org at once, 1 to 32. [live]
   # vector_index_builds_in_flight_per_org: 1
 
-  # Active parts one vector index table may take, 10 to 10,000, as the part counts check
-  # it; on a managed service, whose part limit counts every table, the service's active
-  # parts within 4 times this. No build of this release reads it. [live]
+  # Active parts one vector index or coded copy table may take, 10 to 10,000; on a
+  # managed service, whose part limit counts every table, the service's active parts
+  # within 4 times this. A clustered copy gets partitions of its own only within it.
+  # [live]
   # vector_index_part_budget: 2500
 
   # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
 
-  # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
-  # Reported only: a search reads the namespace's `method` row, brute force with none.
-  # [live]
+  # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
+  # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
+  # namespace's `method` row, brute force with none, and no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a
@@ -3825,6 +3826,47 @@ settings:
   # The default vector search method of categories, query nodes and events: `exact` or
   # `codes_first` (exact on a table without a codec). No search reads it. [live]
   # vector_method_default_other: "codes_first"
+
+  # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
+  # recall check raises it for the namespace. [live]
+  # vector_ivf_probes: 64
+
+  # Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows /
+  # this, at most 32,768. [live]
+  # vector_ivf_target_cluster_rows: 10000
+
+  # Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a
+  # build's recall check raises it for the namespace. [live]
+  # vector_ivf_codes_multiplier: 50
+
+  # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
+  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
+  # [live]
+  # vector_method_threshold_documents: 2200000
+
+  # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
+  # yet. [live]
+  # vector_method_threshold_memory: 1070000
+
+  # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
+  # 50,000,000. Reserved: nothing reads it yet. [live]
+  # vector_method_threshold_code: 1070000
+
+  # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
+  # Reserved: nothing reads it yet. [live]
+  # vector_method_threshold_conversations: 1070000
+
+  # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
+  # yet. [live]
+  # vector_method_threshold_entities: 1070000
+
+  # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
+  # it yet. [live]
+  # vector_method_threshold_tracker: 1070000
+
+  # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+  # Reserved: nothing reads it yet. [live]
+  # vector_method_threshold_other: 1070000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
@@ -6734,8 +6776,8 @@ settings:
   # namespace_autoregister_skip_prefixes: "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
 
   # Comma-separated name prefixes of throwaway harness namespaces: stamped `kind =
-  # 'bench'` by `namespace.register` (when no kind is given) and a token's first write,
-  # and scanned by `namespaces-gc`. [restart]
+  # 'bench'` on a new name by `namespace.register` (when no kind is given) and by a
+  # token's first write, and scanned by `namespaces-gc`. [restart]
   # namespace_bench_prefixes: "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-"
 
   # namespace_gc: `kind = 'bench'` namespaces with live memory and no write for

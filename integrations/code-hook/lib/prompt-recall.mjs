@@ -6,7 +6,8 @@
 // mid-session (memories, decisions, procedures — the session primer already
 // carried working memory, profile and the memory stack), gated on memory's
 // own abstain and confidence, whole records chosen under a character cap, and
-// never the same citation twice in a session. A record is cut only when it is
+// never a citation this agent context was already shown since the session's
+// last compaction (lib/shown-records.mjs). A record is cut only when it is
 // the one record there is to give: a block's only record that the server cut,
 // or the first record when none fits the cap. It then ends at a sentence, with
 // a mark that it is cut and the key to read it whole by (cutRecord). Per
@@ -676,8 +677,8 @@ function givenToEnd({ text, cite }) {
 
 /** The past-session turns of the pack's `conversations` block as one part of the
  *  recall: the block's header line, then its turn lines in the pack's order, each
- *  whole, while `fits(part)` holds. A turn whose ref the session has seen is left
- *  out. null when no turn line fits; otherwise the part and the refs it shows. */
+ *  whole, while `fits(part)` holds. A turn whose ref is in `seen` is left out.
+ *  null when no turn line fits; otherwise the part and the refs it shows. */
 function turnsPart(block, seen, fits) {
   const { lead, items } = blockItems(block);
   // The header is the part's first line, not its lead, so it prints as the server wrote it.
@@ -695,7 +696,7 @@ function turnsPart(block, seen, fits) {
 }
 
 /**
- * Render the recall records the session has not seen, in pack order (the
+ * Render the recall records that are not in `seen`, in pack order (the
  * taken-up namespaces' rows after the home planes, under their own tag), inside the
  * recalled-data block under one header line: each plane under its plane
  * label unless memories answer alone, the memories under what a

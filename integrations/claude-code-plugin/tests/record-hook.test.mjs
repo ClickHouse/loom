@@ -31,6 +31,7 @@ import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { addShown, shown } from "../lib/shown-records.mjs";
 import { agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
@@ -2241,9 +2242,10 @@ test("an off prompt's copy replayed after the session is back on journals nothin
   }
 });
 
-test("an off PreCompact runs nothing", async () => {
+test("a compaction off the record clears shown records and sends nothing", async () => {
   const box = sandbox();
   offRecord(box);
+  withTmpdir(box.tmp, () => addShown(SESSION, "", ["memory:n/k"]));
   const loom = await heldLoom();
   loom.release();
   try {
@@ -2252,6 +2254,10 @@ test("an off PreCompact runs nothing", async () => {
     await quiet(box);
     assert.deepEqual(loom.ops, []);
     assert.equal(fs.existsSync(sessionStatePath("wm", SESSION, { tmp: box.tmp })), false);
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => shown(SESSION)),
+      [],
+    );
   } finally {
     await loom.close();
     await removeSandbox(box);

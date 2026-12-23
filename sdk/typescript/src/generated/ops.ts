@@ -15046,6 +15046,19 @@ export interface VectorClassDefault {
   exact_tables?: string[];
 }
 
+export interface VectorIvfStatus {
+  generation?: number;
+  clusters?: number | null;
+  clusters_capped_by?: string;
+  probes?: number;
+  codes_multiplier?: number;
+  fresh_rows?: number;
+  checked_recall?: number | null;
+  checked_recall_strict?: number | null;
+  phase?: string;
+  detail?: string;
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -15070,6 +15083,7 @@ export interface KnowledgeVectorSearchSetOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  ivf?: VectorIvfStatus | null;
   changed?: boolean;
 }
 
@@ -15106,6 +15120,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  ivf?: VectorIvfStatus | null;
 }
 
 export interface LearningsListInput {
@@ -27630,7 +27645,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": ""} },
-  { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false, appliedFields: {"audience": "audience"} },
+  { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },

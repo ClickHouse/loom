@@ -8797,7 +8797,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.verify_citations": {"reply_offset": "", "audience": "audience"},
     "code.why": {"reply_offset": "", "audience": "audience"},
     "collection.list": {"reply_offset": "", "audience": "audience"},
-    "compliance.export": {"audience": "audience"},
     "conflicts.allowlist_list": {"reply_offset": "", "audience": "audience"},
     "conflicts.list": {"reply_offset": "", "audience": "audience"},
     "conflicts.propose_revision": {"reply_offset": "", "audience": "audience"},
@@ -29145,6 +29144,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
     changed: NotRequired[bool]
 
 
@@ -29175,6 +29175,21 @@ class VectorClassDefault(TypedDict, total=False):
     ]
     method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     exact_tables: NotRequired[list[str]]
+
+
+class VectorIvfStatus(TypedDict, total=False):
+    "The clusters of a namespace whose method is `ivf`, read through its coded copy."
+
+    generation: NotRequired[int]
+    clusters: NotRequired[Optional[int]]
+    clusters_capped_by: NotRequired[str]
+    probes: NotRequired[int]
+    codes_multiplier: NotRequired[int]
+    fresh_rows: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    checked_recall_strict: NotRequired[Optional[float]]
+    phase: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -29238,6 +29253,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
 
 
 class LearningsListInput(TypedDict, total=False):

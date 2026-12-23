@@ -342,8 +342,9 @@ either: neither comes from a grant.
   statement per (org, subject) into a per-process cache (`server/core/grant_cache.py`) kept
   for `grant_cache_ttl_seconds` (10 s). A grant write in this process drops at once the
   entries whose read covered the spelling it wrote, and any read in flight; a write to the
-  accounts that tie a person's spellings, or to the links that verify an account's email
-  (`loom.sso_links`), drops the org's.
+  accounts that tie a person's spellings, to the links that verify an account's email
+  (`loom.sso_links`), or to a person's email aliases (`alias_rows.write`, and a user
+  erasure's deletion of them), drops the org's.
 - Every other process, on this server or another, drops the org's entries within
   `acl_watermark_poll_seconds` (1 s). The write adds one change for its org to
   `loom.acl_versions` (a `SummingMergeTree`, counted per org and kind of change), and each
@@ -2084,11 +2085,10 @@ or attested and no token is minted. The alias is verified only when the provider
 verified email is its address and the claim check passes again. A verified alias names the
 person as a verified email does (`aliases.verified_tie`, `reader_identity.resolve_reader`),
 so an access list naming it admits the person, and a grant made to it is written under the
-person's login name, even one that is itself an email (`aliases.canonical_subject`). Every
-read that admits by a grant ties the accounts alone, as the gate's grant map does
-(`aliases.subject_aliases`, `aliases.verified_spellings`), so a grant stored under the
-address before the proof admits the person nowhere, and the spellings an erasure or a
-sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
+person's login name, even one that is itself an email (`aliases.canonical_subject`). The
+gate's grant map holds it too, so a grant stored under the address before the proof admits
+the person at the namespace gate (an alias at the gate, below). The spellings an erasure or
+a sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
 claim check runs under the org's one alias lease and refuses an address
 that two persons claim, that another person holds as an alias not removed, or that is
 another account's login name, in any state, or verified email (`alias_taken`); it fails
@@ -2100,6 +2100,51 @@ at a mailbox the identity provider reassigned, is never read as the person. Writ
 proofs wait for every live process to run the build that reads aliases
 (`rollout_incomplete`), so an older replica never takes an `alias_confirm` callback for a
 sign-in.
+
+**An alias at the gate.** The proof page tells the person that Loom now reads the address
+as theirs wherever a list or a grant names it, so the namespace gate admits them by a grant
+stored under the address, one made before the proof included. The gate's grant read for a
+subject (`server/core/grant_cache.py`) holds the verified aliases of the person of each
+active account of the subject whose email is verified, beside that account's handle and
+email, and folds the rows stored under them into the namespace ranks as it folds the
+account's own: a live one admits, any row caps a claim, an acted-for check reaches the
+address, and the gate's uncached read of one namespace (`authz.grant_role_for`) takes the
+same spellings, so neither read admits by a row the other refuses. A ClickHouse-only
+deployment's per-request read of the namespaces a caller's grants add
+(`context.resolve_my_namespaces`) takes its spellings from the same map, so the caller's
+namespace list names what the gate admits, and `grants.list`, its member count and
+`grants.resolve` let such a row set the person's role exactly where the gate reads it
+(`server/identity/store/grants.py`, `stranded`).
+
+- Only an alias that `alias_rows.admitted` would admit counts: `verified`, never `pending`
+  or `removed`; of a person whose account is active with a verified email; at an address no
+  other account holds as its login name, in any state, or as its verified email. The
+  statement applies that rule itself, so an alias the claim check or a later account change
+  ended admits by nothing.
+- The aliases are read in the statement that reads the person's accounts and grants, from
+  the store the accounts come from (`loom.person_aliases` beside `loom.namespaces` in
+  ClickHouse, the aliases' head beside the registry's under the Postgres memory authority),
+  so no decision joins rows of two stores. The read is one statement per (org, subject),
+  kept with the grant map, so a request reads no alias: the alias rows are read on their
+  primary key, at most 50 per person (the alias setting's upper bound) and 8 persons, and
+  the org's registry rows, in one pass for the accounts that hold one of the addresses,
+  only when the person has one. That pass reads every row of the org, as the claim check's
+  holder read does: the Kelvin fold below has no index.
+- An address with a letter beyond ASCII ties nobody at the gate. Neither store folds such
+  text as the claim check's `str.lower()` does, so the read could not show that no other
+  account holds the address. An ASCII address is held by a name or email equal to it in
+  any case, the Kelvin sign (U+212A) read as the `k` it lowers to: it is the one character
+  beyond ASCII that `str.lower()` lowers into ASCII.
+- Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
+  proof, a removal, in the write's own transaction under Postgres), and so does a user
+  erasure's deletion of a person's aliases. A deactivation or registration of an account
+  and a link or unlink of an email, which can end an alias's admission, move it as every
+  such registry and link write does. So no cached grant map outlives one of these changes
+  past `acl_watermark_poll_seconds`, as none outlives a revoked grant.
+- A grant read that fails, the aliases' part included, refuses as any failed grant read
+  does: a cached map stands in only while it is younger than
+  `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
+  uncached read answers no grant. A missing alias row admits less, never more.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential

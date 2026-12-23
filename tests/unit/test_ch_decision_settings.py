@@ -43,6 +43,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
+from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
@@ -646,12 +647,14 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
                 git_remote="https://github.com/o/x",
                 provider="github",
                 branch="main",
-                classification="standard",
-                join_policy="open",
-                github_token="",
-                path_prefixes=[],
-                exclude=[],
                 remote_head="abc",
+                entry=repo_admin.EntryKeywords(
+                    classification="standard",
+                    join_policy="open",
+                    github_token="",
+                    path_prefixes=[],
+                    exclude=[],
+                ),
             )
 
 
@@ -1420,6 +1423,30 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
     assert [sql.split()[0] for sql, _ in client.sent] == ["SELECT", "INSERT"]
 
 
+async def _branch_entry_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row of the entry a branch is added from, read for the access the
+    branch takes; the classification snapshot answers with no statement, and the entry's
+    registry row is the caller's to read (none here)."""
+
+    async def unrestricted(org: str, namespace: str) -> bool:
+        return False
+
+    entry = repo_registry.row_to_config({"org": "acme", "namespace": "code-app", "repo": "o/x"})
+    asked = CodeRepoAddBranchInput(
+        org="acme", namespace="code-app", branch="dev", inherits_trunk_access=False
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_classification, "is_restricted", unrestricted)
+        await repo_admin._taken_from(asked, entry, None)
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
+async def _repository_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row the repository handlers decide by."""
+    await repo_admin._directory_row(client, "acme", "code-app")
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
 # The registry's other reads that decide, each driven against the recording client, and
 # whether the function reads at sequential consistency itself.
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
@@ -1429,6 +1456,17 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
     "row an access change replaces and a branch add opens": (
         lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
+    # A registration takes a name back restricted by it, `code.repo.set_access` holds a
+    # write to it and finds a branch's access in it, and a retirement is refused by it.
+    # Each caller that decides access reads it in order, under its claims or its own
+    # `sequential_reads()`.
+    "directory row the repository handlers decide by": (_repository_directory_row, False),
+    # `code.repo.add_branch` registers the branch restricted or closed by it, and reads
+    # it in order itself: its first read holds no claim.
+    "directory row a branch takes its entry's access from": (
+        _branch_entry_directory_row,
         True,
     ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by

@@ -573,6 +573,15 @@ out:
 A census that finds residue reopens the step that owns its key and drops that step's
 `pg_steps` mark, as for the Postgres-only steps.
 
+The decision purge removes the names only a purged decision's rows held from the entity
+alias map, its blocking keys and `entity_degree`, before those rows go and again after,
+and fails while one is left ([decision lineage](decision-lineage.md#the-decision-purge)).
+`speaker.decisions` then fails, and the `decisions:<table>` keys count the recorded keys'
+rows it left. Two people erased at once whose decisions name each other lose those names
+with the later purge: its prune after the deletes finds neither set of rows holding them.
+Once the rows are gone, no count can tell their names from those of another row, so the
+census counts the names of none.
+
 Reads served for the person after the erasure was recorded keep adding receipts, ledger
 rows and spend rollup rows: a trusted caller that still answers them, or a bot that names
 them as its end user. The census counts the receipt and `events:` keys' rows stamped up

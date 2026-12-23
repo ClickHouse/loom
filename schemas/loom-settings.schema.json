@@ -7507,7 +7507,7 @@
         "namespace_bench_prefixes": {
           "default": "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-",
           "type": "string",
-          "description": "Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` by `namespace.register` (when no kind is given) and a token's first write, and scanned by `namespaces-gc`."
+          "description": "Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` on a new name by `namespace.register` (when no kind is given) and by a token's first write, and scanned by `namespaces-gc`."
         },
         "namespace_gc_batch": {
           "default": 200,
@@ -10035,7 +10035,28 @@
           "maximum": 10000,
           "minimum": 10,
           "type": "integer",
-          "description": "Active parts one vector index table may take, 10 to 10,000, as the part counts check it; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. No build of this release reads it."
+          "description": "Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it."
+        },
+        "vector_ivf_codes_multiplier": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace."
+        },
+        "vector_ivf_probes": {
+          "default": 64,
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace."
+        },
+        "vector_ivf_target_cluster_rows": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768."
         },
         "vector_method_default_code": {
           "default": "codes_first",
@@ -10060,10 +10081,11 @@
           "enum": [
             "exact",
             "codes_first",
-            "hnsw"
+            "hnsw",
+            "ivf"
           ],
           "type": "string",
-          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
+          "description": "The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). Reported only: a search reads the namespace's `method` row, brute force with none, and no build begins from it."
         },
         "vector_method_default_entities": {
           "default": "codes_first",
@@ -10100,6 +10122,55 @@
           ],
           "type": "string",
           "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_threshold_code": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_conversations": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_documents": {
+          "default": 2200000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it."
+        },
+        "vector_method_threshold_entities": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_memory": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_other": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_method_threshold_tracker": {
+          "default": 1070000,
+          "maximum": 50000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
         },
         "vector_search_quantized_codes": {
           "default": true,

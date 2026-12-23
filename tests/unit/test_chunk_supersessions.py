@@ -33,10 +33,13 @@ def test_liveness_is_decided_in_one_place() -> None:
     cannot select. So do the reads of a document's revisions, for the same reason: a retired
     ingestion is one of them unless an erasure stamped it. So does the select of the
     postings view: it leaves out only a chunk an erasure stamped, so an ingestion
-    retired later keeps its postings and a restore writes none."""
+    retired later keeps its postings and a restore writes none. So do the coded copy's
+    fill and the counts and samples of the chunks it copies: the copy holds a retired
+    ingestion's rows as the chunks do, and its reads leave them out."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
         "server/knowledge/store/vector_index.py",
+        "server/knowledge/store/vector_copy.py",
         "server/knowledge/store/past_time.py",
         "server/knowledge/domain/chunk_terms.py",
     }

@@ -405,10 +405,10 @@ in ClickHouse as before.
     `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
     raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
     `stored` reads true, as it does for every op that is not read-only, and the error is
-    not retryable, since `retryable` follows `not stored`. A re-run on N
-    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
-    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
-    rollback leaves nothing N-1 cannot read.
+    not retryable, since `retryable` follows `not stored`. A re-run on N answers such an
+    entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with the `valid_to`
+    ends it. Both builds write the column as `memory.set` does, so a rollback leaves
+    nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -15920,8 +15920,142 @@ in ClickHouse as before.
      behind. `tests/unit/test_memory_get_if_version.py` and
      `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
      check this rule.
+697. **A branch is registered from its entry as the entry reads under its account
+     claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
+     reads what the branch takes from its entry (classification, join rule, token, git
+     proxy identity and indexing rules) once the remote has answered, under the entry's
+     account claim, and registers the branch under that claim. It answers `NOT_A_REPO`
+     where the entry was removed or retired while the remote was asked. It answers 503
+     `GRANT_BUSY`, with nothing registered, where the entry's repository, remote, token
+     or git proxy identity changed meanwhile, where another instance took over its index
+     or the stem its branches are named with changed, and where the entry's account
+     claim is not free within the claim wait of 10 seconds. N's `code.repo.set_access`
+     reads the registry before it resolves the namespace and answers 503 `GRANT_BUSY`
+     where that read fails, or where a branch a trunk call lists resolves to no entry.
+     It decides an entry's access by its directory row and its registry row, and by the
+     replica's copy of the entry only for an operator entry with no registry row. On a
+     trunk it reads the registry again under the trunk's claims and answers 503
+     `GRANT_BUSY`, before it writes the trunk, where the trunk has a branch the call did
+     not find. A narrowing of a trunk that N serves tries every branch of the trunk and
+     writes each one that takes the trunk's readers by its two rows, read under its
+     claims: the classification snapshot and the replica's copy of the registry may be
+     older than a change another replica made. A restriction also restricts a branch
+     that holds the value yes and stands standard under a stricter join rule, which that
+     branch keeps. Before it writes the trunk it reads every branch's two rows again and
+     answers 503 `GRANT_BUSY` where one it reaches stands with another access than the
+     one written there. A branch the call would have to open is left as it is and opened
+     only by a call of its own, and one removed while the call ran is passed over. Every
+     write of an access change that N serves holds the trunk's account claim, with the
+     branch's own for a branch: each write of a trunk call, a call on a branch, which
+     decides whether it sets the branch apart by the trunk's rows read under that claim,
+     and a call that has a branch take its trunk's readers, which decides by both
+     entries' rows read under the two claims. A call that stops a branch taking them
+     holds the branch's claim alone. N's refresher decides an undecided branch's value
+     under the trunk's account claim and the branch's, by the two rows of each entry
+     read under them, as an access change reads them. Where the claims of a branch's
+     write stay busy for the claim wait, N answers 503 `GRANT_BUSY`. Where they cannot
+     be taken, or the branch's change does not finish in time, N answers 503
+     `BACKEND_UNAVAILABLE`, with `outcome_unknown` where the change was cut off at a
+     write. Each of these refusals of a trunk call names the trunk alone. An N-1 replica
+     makes none of these reads and gives none of these answers. Each of its writes holds
+     the account claim of the namespace it writes and no other. It reads an entry as
+     restricted where its copy of the entry or the directory row says so. Its narrowing
+     writes the branches its classification snapshot says take the trunk's readers. Its
+     refusal for a branch's claim names the branch, and so does its `NOT_A_REPO` for a
+     branch removed while the call ran. Its `code.repo.add_branch` reads what the branch
+     takes before it asks the remote and holds no claim of the entry: the branch it
+     registers keeps the access its entry had at that read, whatever change of the entry
+     either build served since, and a trunk change that N serves meanwhile does not find
+     it. So the order of a branch add with its entry's access changes and removal holds
+     for a branch added through a replica of build N, and for every branch once every
+     replica runs N. The order of a trunk's narrowing with a change of one of its
+     branches holds where N serves both, and for every change once every replica runs N:
+     a change of a branch that an N-1 replica serves holds no claim of the trunk, so a
+     narrowing does not wait for it. An N-1 replica that holds the decide lease decides
+     a branch's value under the branch's claim alone, so until every replica runs N a
+     yes can be decided beside a restriction of the trunk. The access change, the
+     removal and the registrar of either build hold the entry's account claim, so a
+     branch add N serves is ordered with each of them, whichever build serves it. A
+     branch add cut off at its write leaves every claim it holds to expire, the entry's
+     among them, since the insert may still land with the access it read: for up to 60
+     seconds after the add took the claim, an access change or a removal of that entry
+     by either build, and a branch add from it by N, answers 503 `GRANT_BUSY`. So does
+     an access change N serves on a branch of that entry, where the entry is the trunk,
+     except one that stops the branch taking the trunk's readers. An access change that
+     N serves writes its rows to their end within its claims and, cut off at that write,
+     leaves them to expire the same way, and so does a decision of N's refresher. One
+     that an N-1 replica serves or decides is cut off at its bound and releases its
+     claims while its statement can still land. A call is answered by the build of the
+     replica it reaches. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_set_access_inheritance.py` and
+     `tests/unit/test_inheritance_decide.py` check N's side; the mixed-version gate does
+     not check this rule.
 
-697. **A tracker source's changes take turns** (no migration; no stored form; wire
+698. **A coded copy is clustered only while every process runs the centroids'
+     migration** (`363_vector_centroids.sql`; `ivf.CENTROIDS_MIGRATION`): the migration
+     adds `loom.vector_centroids`, which no earlier build reads or writes. N-1 reads a
+     `method` row of `ivf` as a method it does not serve and scans the namespace,
+     stores its copy rows in the fresh tier (`cid` 0), which every clustered read
+     probes, and has no erasure step for the centroids. So N runs no `ivf` build while
+     a process below migration 363 is live (`instances.read_below`), and refuses a
+     `vector_method_default_documents` of `ivf` then (`setting_gates.FLEET_GATED`):
+     N-1's field holds no `ivf`, so N-1 would ignore the override and keep its own
+     default. A copy row N-1 stored in the fresh tier is read by every clustered read,
+     and the next build's rewrite moves it into its cluster. Before a rollback, stop
+     the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
+     does not check this rule.
+
+699. **The gate admits a person by a grant under their verified alias** (no migration; no
+     wire change). N's grant map holds the verified aliases that tie a person
+     (`grant_cache.GrantMap`), so a grant stored under such an address admits the person
+     on N, while N-1 admits by none of them, which is narrower: while both serve, a
+     request N-1 answers refuses what N admits. N moves the org's grants watermark with
+     every alias write, and N-1 does not, so a removal or a proof N-1 writes reaches N's
+     cached grant maps within `grant_cache_ttl_seconds` (10 s), the bound of a change whose
+     watermark row was never written, not within `acl_watermark_poll_seconds`. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
+700. **A decision purge prunes the names only its rows held** (no migration, no stored
+     form): N's decision purge, which a speaker erasure, a document's removal for privacy
+     and a provider's terms run, removes from `loom.entity_canonical_map`,
+     `loom.entity_name_keys`, `loom.entity_degree` and the one-time pass's entries in
+     `loom.entity_decisions` the names no row but the purged ones holds, before those
+     rows go and again after, and N's user erasure step `entity_names.prune` deletes
+     those names' degree rows too. N-1 does neither: a purge or a user erasure N-1 runs
+     while both builds serve leaves those names, as one did before this release, and
+     once the rows are gone no later run can read their names, so `loom erasure-re-verify`
+     reaches none of them; a namespace erasure deletes them. Both builds delete the same
+     decision rows and confirm a key by the same residue check, so a key either build
+     confirmed stays confirmed, and a rollback needs no step.
+     `tests/unit/test_decision_purge.py`, `tests/integration/test_decision_purge.py` and
+     `tests/integration/test_speaker_erasure.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+701. **An assistant connection's worklist answer that lists rows carries the other kinds
+     as counts on N** (no migration, no stored form; `?toolset=assistant` alone): where a
+     `namespace.worklist` answer lists rows, N's result keeps the listed kind's entry in
+     `kinds` whole and, for each kind it lists no row of, `kind`, `total`, `truncated`,
+     `capped` and each of `groups_total`, `open_conflicts` and `paused_reason` that is
+     set, without `reason`, `settle_op`, `settle_role` and `listing_role`. N-1 sends every
+     kind whole, so it drops more of the listed rows to fit the tool result bound. An
+     answer that lists no rows is the same on both builds, and so is the op over HTTP and
+     on every other toolset. The reader is a model: it reads why a kind waits and who
+     settles it from an answer that lists no rows, and N's listing of the tool says
+     which answer carries them; a client that N-1 listed keeps N-1's description until it
+     lists the tools again. On `?schema_profile=full` both builds declare a kind with no
+     required field, so a client that checks `structuredContent` against either build's
+     listing accepts either answer. The built-in assistant calls the tools of the replica
+     that runs the answer, in process (rule 654), so one answer reads one build's shape.
+     The op is read-only and keeps no replay, nothing is stored, and a rollback leaves
+     nothing behind. `tests/unit/test_native_assistant.py` and
+     `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+702. **A tracker source's changes take turns** (no migration; no stored form; wire
      change: two refusals on `tracker.source.add`, `tracker.source.set_mapping`,
      `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
      N writes a row of `loom.qa_sources` under a claim on the source
