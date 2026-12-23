@@ -104,6 +104,25 @@ ORDINARY = [
             "conversations": {"results": [{}]},
         },
     ),
+    # Abstentions that still handed back their evidence.
+    _row(
+        "search-abstained",
+        "memory.search",
+        result={"results": [{"key": "a"}, {"key": "b"}], "abstain": True},
+    ),
+    _row(
+        "sectioned-abstained",
+        "search.query",
+        result={
+            "memory": {"results": [{}], "abstain": True},
+            "knowledge": {"results": [{}, {}], "abstain": True},
+        },
+    ),
+    _row(
+        "docs-found",
+        "knowledge.get",
+        result={"items": [{"found": True}, {"found": True}, {"found": False}]},
+    ),
     _row("get-found", "memory.get", result={"found": True, "key": "a"}),
     _row("get-missed", "memory.get", result={"found": False, "key": "z"}),
     _row("search-empty", "memory.search", result={"results": [], "abstain": True}),
@@ -196,8 +215,12 @@ def test_a_read_counts_the_items_it_returned(events: clickhouse_local.KeptCH, vi
     returned: dict[str, int | None] = {
         "search-hits": 3,
         "bulk-found": 2,
-        # The sections that answered; the abstaining section's evidence is no answer.
-        "sectioned": 3,
+        # Every section's hits, an abstaining section's included.
+        "sectioned": 5,
+        "search-abstained": 2,
+        "sectioned-abstained": 3,
+        # The documents a read of several found.
+        "docs-found": 2,
         "get-found": 1,
     }
     assert {k: rows[k]["returned_items"] for k in returned} == returned
@@ -274,10 +297,13 @@ def test_a_marked_row_shows_its_mark_and_bot_and_no_outcome(
     found = _read(events, f"SELECT request_id FROM loom.{boundary.EVENTS_VIEW} WHERE {outcome}")
     assert sorted(r["request_id"] for r in found) == [
         "bulk-found",
+        "docs-found",
         "get-failed",
         "get-found",
+        "search-abstained",
         "search-hits",
         "sectioned",
+        "sectioned-abstained",
     ]
     uncounted = "returned_items IS NULL"
     found = _read(events, f"SELECT request_id FROM loom.{boundary.EVENTS_VIEW} WHERE {uncounted}")

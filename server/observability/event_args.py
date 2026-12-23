@@ -1131,8 +1131,9 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
     land as `success = 1`, so the ledger alone cannot show misses. `out_found` (true/false) rides a
     single-row read; `out_found_n` / `out_missing_n` ride a bulk read, so a
     found rate per operation per agent is one aggregate over the ledger;
-    `out_section_hits` rides a sectioned search, and `out_hits` an assistant op's
-    found list (`_hits_column`). Counts only — the keys themselves stay in the response."""
+    `out_section_hits` rides a sectioned search, `out_hits` an assistant op's found list
+    (`_hits_column`), and `out_served_n` what either handed back, abstained or not
+    (`_served_column`). Counts only — the keys themselves stay in the response."""
     out: dict[str, str] = {}
     found = result.get("found")
     if isinstance(found, bool):
@@ -1331,22 +1332,47 @@ def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
-    """`out_hits`: how many rows an assistant op's call found, the summed length of the
-    output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
-    assistant's support label uses it; other ops' rows carry none."""
+def _found_count(op_name: str, result: dict[str, Any]) -> int | None:
+    """The rows of the output lists `ASSISTANT_FOUND_FIELD` names for `op_name`, summed
+    (`_found_rows`); None for an op it names none for, or an answer that holds none."""
     fields = ASSISTANT_FOUND_FIELD.get(op_name)
     if not fields:
-        return {}
+        return None
     lists = [_at(result, f) for f in fields]
     if not any(isinstance(found, list) for found in lists):
-        return {}
-    hits = sum(
+        return None
+    return sum(
         _found_rows(f, found)
         for f, found in zip(fields, lists, strict=True)
         if isinstance(found, list)
     )
+
+
+def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
+    """`out_hits`: how many rows an assistant op's call found, the summed length of the
+    output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
+    assistant's support label uses it; other ops' rows carry none."""
+    hits = _found_count(op_name, result)
+    if hits is None:
+        return {}
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
+
+
+def _served_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
+    """`out_served_n`: how many items a read's answer handed back, whatever it abstained
+    on, where `out_hits` and `out_section_hits` read an abstention as no answer: every
+    section's hits of a sectioned search (`search.query`), the documents a `knowledge.get`
+    of several found, else the rows `_found_count` counts. A count only; nothing for an
+    answer that serves no such list."""
+    if op_name == "search.query":
+        lists = [sec.get("results") for sec in result.values() if isinstance(sec, dict)]
+        served = [len(hits) for hits in lists if isinstance(hits, list)]
+        return {RESULT_PREFIX + "served_n": str(sum(served))} if served else {}
+    if op_name == "knowledge.get" and isinstance(items := result.get("items"), list):
+        found = sum(1 for item in items if isinstance(item, dict) and item.get("found") is True)
+        return {RESULT_PREFIX + "served_n": str(found)}
+    count = _found_count(op_name, result)
+    return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
 
 def _graph_columns(graph: Any) -> dict[str, str]:
@@ -1422,6 +1448,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
+        out.update(_served_column(op_name, result))
         if op_name == "memory.for_file":
             out.update(_documents_columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.

@@ -166,12 +166,12 @@ _WRITER = (
 )
 
 # Metadata only: no memory value, document text, prompt, query or request
-# argument is granted; the event views derive a count and a class name from a
-# row's argument map (`_DERIVED`), never a value it holds. A question about
-# content goes through memory.search, memory.ask or knowledge.search, which apply
-# their own scope and sensitivity rules. Every table here is deleted from by the
-# erasure saga or listed in the census as holding no memory content
-# (tests/unit/test_analysis_boundary.py).
+# argument is granted. The event views derive two values from a row's argument map
+# (`_DERIVED`), never content: a count, and the exception class name the ledger
+# stores. A question about content goes through memory.search, memory.ask or
+# knowledge.search, which apply their own scope and sensitivity rules. Every table
+# here is deleted from by the erasure saga or listed in the census as holding no
+# memory content (tests/unit/test_analysis_boundary.py).
 _EVENT_COLUMNS = (
     _c("ts", "DateTime64(3)", "when the call ended"),
     *_IDENTITY,
@@ -198,15 +198,17 @@ _EVENT_COLUMNS = (
     _c(
         "returned_items",
         "Nullable(UInt32)",
-        "how many items a served read returned: keys found, hits or rows, 1 or 0 for a read "
-        "of one item, 0 only when it returned none; NULL when no count is recorded: a "
-        "failed call, a marked row, a call of a write or admin op",
+        "how many items a served read returned, an abstaining search's included: hits, "
+        "rows, keys or documents found, 1 or 0 for a read of one item; 0 only when it "
+        "returned none; NULL when no count is recorded: a failed call, a marked row, a call "
+        "of a write or admin op, a list read an older build recorded",
     ),
     _c(
         "error_class",
         "LowCardinality(String)",
-        "the exception class a failed call ended with, e.g. NotFoundError; '' on success "
-        "and on a marked row",
+        "the exception class a failed call ended with, e.g. NotFoundError; '' on success, "
+        "on a marked row, and for a failure recorded without its exception or of an op "
+        "whose row keeps no payload",
     ),
     _c("bot", "LowCardinality(String)", "the bot behind the call, by its name; '' for none"),
     _c(
@@ -224,17 +226,17 @@ READ_SLO_CLASSES = ("read", "search", "code")
 # row's `args` as empty and its `success` as false.
 _DERIVED: dict[str, str] = {
     # What `event_args.project_result` records of a served read's answer, first match
-    # wins: a bulk read's found keys, a sectioned search's hits in the sections that
-    # answered, the found lists of an op `toolsets.ASSISTANT_FOUND_FIELD` names, else
-    # whether a read of one item found it. NULL wherever no count is recorded, so 0 only
-    # ever says that a read returned nothing.
+    # wins: the items a list-serving read handed back whatever it abstained on
+    # (`out_served_n`), a bulk read's found keys, else whether a read of one item found
+    # it. `out_hits` and `out_section_hits` are not read: they say 0 for an abstention
+    # that served hits. NULL wherever no count is recorded, so 0 only ever says that a
+    # read returned nothing.
     "returned_items": (
         "CAST(if(mirror_marked = 0 AND success AND slo_class IN ("
         + ", ".join(sql_string(c) for c in READ_SLO_CLASSES)
         + "), multiIf("
+        "mapContains(args, 'out_served_n'), toUInt32OrNull(args['out_served_n']), "
         "mapContains(args, 'out_found_n'), toUInt32OrNull(args['out_found_n']), "
-        "mapContains(args, 'out_section_hits'), toUInt32OrNull(args['out_section_hits']), "
-        "mapContains(args, 'out_hits'), toUInt32OrNull(args['out_hits']), "
         "mapContains(args, 'out_found'), toUInt32(args['out_found'] = 'true'), NULL), "
         "NULL), 'Nullable(UInt32)')"
     ),

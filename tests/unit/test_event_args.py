@@ -393,6 +393,43 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.observability.event_args import project_result
+    from tests.unit._search_plan import SEARCHED
+
+    # An abstention keeps its hits in the answer: none found, two served.
+    abstained = project_result(
+        {"abstain": True, "results": [{"memory_key": "a"}, {"memory_key": "b"}]},
+        op_name="memory.search",
+    )
+    assert (abstained["out_hits"], abstained["out_served_n"]) == ("0", "2")
+    for op in ("memory.ask", "knowledge.search", "code.search"):
+        served = project_result({"abstain": True, "results": [{}, {}, {}]}, op_name=op)
+        assert served["out_served_n"] == "3", op
+    listed = project_result({"entries": []}, op_name="memory.list")
+    assert listed["out_served_n"] == "0"
+    # A sectioned search serves every section's hits, each abstaining or not.
+    sectioned = SearchOutput(
+        memory={"abstain": True, "results": [{"memory_key": "a"}]},
+        knowledge={"abstain": True, "results": [{"source_uri": "doc.md"}]},
+        profile={"results": [{"label": "role"}]},
+        conversations={"results": []},
+        coverage=SEARCHED,
+    )
+    projected = project_result(sectioned, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "3")
+    # A read of several documents serves those it found; one of a document keeps its flag.
+    items = [{"found": True}, {"found": False}, {"found": None, "deferred": True}]
+    several = project_result({"found": True, "items": items}, op_name="knowledge.get")
+    assert (several["out_found"], several["out_served_n"]) == ("true", "1")
+    assert "out_served_n" not in project_result({"found": True}, op_name="knowledge.get")
+    # A count only; an op that serves no such list, or a write's `found`, records none.
+    assert abstained["out_served_n"].isdigit()
+    assert "out_served_n" not in project_result({"found": True}, op_name="memory.delete")
+    assert "out_served_n" not in project_result({"results": [{}]}, op_name="memory.bulk_get")
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 
