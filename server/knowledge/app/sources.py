@@ -1726,6 +1726,11 @@ async def handle_knowledge_source_list(
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
     await _fill_profiles(input.org, input.namespace, found, entries, states, counted)
+    if any(e.extractors for e in entries) and await viewer.admin(found[0]):
+        # Imported here: the audit reads links, whose readers import this module.
+        from server.knowledge.app import link_audits
+
+        await link_audits.fill_serving(input.org, input.namespace, entries)
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)

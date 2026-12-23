@@ -45,6 +45,7 @@ from server.knowledge.domain.reference_rules import (
     Compiled,
     Match,
     MatchContext,
+    OutputHit,
     Prepared,
     Reads,
     ReferenceRule,
@@ -267,6 +268,15 @@ def mention_address(kind: str, value: str) -> tuple[str | None, str]:
         return None, "contact_dropped" if e.args == ("contact_in_clear",) else "address_invalid"
 
 
+def output_end(o: OutputHit, m: Match) -> tuple[str | None, str]:
+    """The end a link or mention output of an accepted match names, and '', or None and
+    why it names none: a link's address that holds a contact is dropped
+    (`contact_dropped`), and a mention's as `mention_address` drops it."""
+    if o.type == "link":
+        return (None, "contact_dropped") if holds_contact(m.address) else (m.address, "")
+    return mention_address(o.entity_kind, o.value)
+
+
 def _applies(rule: ReferenceRule, facts: ItemFacts) -> bool:
     """Whether the rule's kind and author filters admit the item."""
     applies = rule.applies_to
@@ -339,6 +349,34 @@ def key_matches(
                 dropped[KEY_READ_IN_PART] += 1
                 break
     return out, dropped
+
+
+def asserted_spans(
+    facts: ItemFacts, ce: CompiledExtractor, *, limit: int
+) -> dict[tuple[str, str], tuple[TextField, int, int]]:
+    """Where one extractor's accepted matches assert each (relation, end) in the item, as
+    `contribute` scans the item with this extractor alone: the first match of each, in
+    field and text order, as its field and its characters there. What an audit shows of
+    a link's evidence. Key outputs assert nothing and are skipped."""
+    rule = ce.spec.rule
+    out: dict[tuple[str, str], tuple[TextField, int, int]] = {}
+    if not _applies(rule, facts):
+        return out
+    budget = reference_rules.Budget.for_item(limit)
+    for fld in _FIELDS:
+        if fld not in rule.applies_to.fields:
+            continue
+        prepared = reference_rules.prepare(facts.title if fld == "title" else facts.body)
+        for within in _sections(rule.applies_to, fld, prepared):
+            ctx = MatchContext(
+                container=facts.container, highest_known=facts.highest_known, within=within
+            )
+            for m in reference_rules.match(ce.compiled, prepared, ctx, budget).matches:
+                for o in m.outputs:
+                    to, _ = (None, "") if o.type == "key" else output_end(o, m)
+                    if to is not None:
+                        out.setdefault((o.relation or MENTION_RELATION, to), (fld, *m.span))
+    return out
 
 
 def contribute(
@@ -545,10 +583,7 @@ class _Run:
         for o in m.outputs:
             if o.type == "key":
                 continue
-            if o.type == "link":
-                to, why = (None, "contact_dropped") if holds_contact(m.address) else (m.address, "")
-            else:
-                to, why = mention_address(o.entity_kind, o.value)
+            to, why = output_end(o, m)
             if to is not None and not self.people and is_person_address(to):
                 to, why = None, "person_edges_off"
             if to is None:

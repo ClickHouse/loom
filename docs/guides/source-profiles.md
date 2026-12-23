@@ -398,6 +398,45 @@ server that cannot read a row of the stored profile, which a later release wrote
 refuses both a dry run and an apply with `profile_unreadable` (409, naming the `row`):
 change the profile from a server of that release.
 
+## Auditing extractors
+
+An extractor's links are checked by people: a namespace administrator labels samples of
+one extractor version's links correct or incorrect, and the labels decide whether the
+version's links are read as strong or as leads.
+
+| Extractor          | Its links are strong                     | Its links are leads                     |
+| ------------------ | ---------------------------------------- | --------------------------------------- |
+| A rule Loom ships  | until its labels show it below the floor | once its labels show it below the floor |
+| A rule of your own | once its labels pass                     | until then, from its first version      |
+
+A version passes once it has `knowledge_extractor_audit_min_labels` labels (50 by
+default) and the lower bound of their 95% Wilson interval reaches
+`knowledge_extractor_precision_floor` (0.95). It is below the floor once it has as many
+labels and both that bound and its share of correct labels are under the floor. At the
+defaults, 73 correct labels and none incorrect pass a version. A new version, which you
+make by raising an inline rule's `version`, starts with no labels.
+
+Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
+shows the text that matched, with the item it was found in, the relation and both ends.
+**Skip** leaves a sample for later. The header shows the counts, the interval and how
+many more correct labels would pass the version. A sample whose item has changed since
+it was drawn shows no text; its ends and label still show. Only items you can read are
+sampled.
+
+Fix an extractor below the floor by narrowing its pattern or adding a validator, check
+the change with a dry run and apply it with a new `version`. The admins' worklist lists
+each version that serves leads (`loom worklist --kind extractor_audit_due`), and
+`knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
+`labels_to_pass` to an administrator. From a terminal:
+
+```bash
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
+  action=sample count=5
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
+  action=label sample_id=<id> label=correct
+```
+
 ## On the dashboard
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
@@ -408,7 +447,9 @@ rule; in **Extractors** it also offers each rule Loom ships that the profile doe
 name, added by its id, and in **Facets** a template of each rule kind. **Container**
 holds one rule, and removing it clears the key. **Content** also lists the extractors
 the stored profile runs, with what each matched, linked and dropped since its version
-first ran, and the items its scan read in part. **Dry run** sends only the keys you
+first ran and the items its scan read in part, and for an administrator how its links
+are read, its labels, its lower bound and the correct labels it still needs, with
+**Audit links** on each one whose links are leads. **Dry run** sends only the keys you
 changed, and its preview marks each match in its context with its outcome and lists each
 item's **Keys**, with "+N more" past the 20 listed, and says how many items the apply
 would re-derive; **Apply** is enabled once a dry run of exactly those changes succeeded,

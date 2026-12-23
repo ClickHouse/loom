@@ -1395,6 +1395,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` | `int` | `64` | live | The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`). |
 | `LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX` | `int` | `256` | live | The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`. |
 | `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` | `int` | `32` | live | The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties. |
+| `LOOM_KNOWLEDGE_EXTRACTOR_PRECISION_FLOOR` | `float` | `0.95` | live | The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below. |
+| `LOOM_KNOWLEDGE_EXTRACTOR_AUDIT_MIN_LABELS` | `int` | `50` | live | The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes. |
 
 ## Live
 

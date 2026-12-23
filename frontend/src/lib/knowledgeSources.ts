@@ -776,6 +776,14 @@ export interface SourceExtractor {
   /** The items its scan stopped short in, so the rest of each went unread; absent from an
    *  older server. */
   read_in_part?: number;
+  /** Its audit, to a namespace admin: how its links are read (strong or lead), its
+   *  correct and incorrect labels, the lower bound of their interval (null with no label)
+   *  and the further correct labels that would promote it (null when it passes or none
+   *  would). Absent for anyone else, from an older server, or while the audit is unread. */
+  serving?: string | null;
+  labels?: number | null;
+  lower_bound?: number | null;
+  labels_to_pass?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */

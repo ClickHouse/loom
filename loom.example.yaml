@@ -4710,6 +4710,16 @@ settings:
   # listed in its skipped properties. [live]
   # knowledge_frontmatter_properties_max: 32
 
+  # The Wilson lower bound an extractor version's audited precision must reach to serve
+  # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
+  # default one once its labels show it below. [live]
+  # knowledge_extractor_precision_floor: 0.95
+
+  # The labels an extractor version's audit needs before it gives any verdict, 20 to
+  # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
+  # A lead-serving version stays on the admins' worklist until it passes. [live]
+  # knowledge_extractor_audit_min_labels: 50
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its

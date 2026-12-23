@@ -1,0 +1,120 @@
+"""Wire models of `knowledge.links.audit`: a namespace admin's audit of one reference
+extractor version of a source (docs/architecture/links.md#extractor-audits)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from server.core.content_tag import CONTENT
+
+AuditAction = Literal["status", "sample", "label"]
+AuditLabel = Literal["correct", "incorrect"]
+
+
+class KnowledgeLinksAuditInput(BaseModel):
+    """Audit one extractor version of a source: read its label counts and Wilson interval
+    (status), draw samples of its live links with their source span and both ends (sample),
+    or label one sample (label). A namespace admin's, on the namespace the source is
+    registered in."""
+
+    org: str
+    namespace: str
+    action: AuditAction = Field(
+        "status",
+        description="status reads the counts; sample also answers samples to label; label"
+        " labels one sample.",
+    )
+    source: str = Field(..., min_length=1, max_length=128, description="The source's name.")
+    extractor: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$",
+        description="The extractor's id in the source's profile.",
+    )
+    version: int | None = Field(
+        None, ge=1, description="The extractor's version. Default: the one the profile runs now."
+    )
+    count: int = Field(20, ge=1, le=100, description="Samples to answer (sample).")
+    sample_id: str | None = Field(
+        None, pattern=r"^[0-9a-f]{16}$", description="The sample to label (label)."
+    )
+    label: AuditLabel | None = Field(None, description="The sample's label (label).")
+    context_chars: int = Field(
+        200, ge=0, le=1_000, description="Characters of text shown either side of a span."
+    )
+
+
+class LinkAuditEnd(BaseModel):
+    """An item a sample names: its owner, or one end of its link."""
+
+    address: str
+    # Its title, for an item the caller may read; null for an entity.
+    title: Annotated[str | None, CONTENT] = None
+    # The namespace to read it in; null for an entity.
+    namespace: str | None = None
+    # live; revised (changed since the link was written); gone (deleted); or unresolved
+    # (an entity no item stands for).
+    state: Literal["live", "revised", "gone", "unresolved"]
+
+
+class LinkAuditSpan(BaseModel):
+    """The match that asserted a sample's link, in the owner's text at the revision the
+    sample was drawn at."""
+
+    # Its characters in the text: start, end.
+    start: int
+    end: int
+    text: Annotated[str, CONTENT]
+    # Up to `context_chars` characters of the text before the match, and after it.
+    before: Annotated[str, CONTENT]
+    after: Annotated[str, CONTENT]
+
+
+class LinkAuditSample(BaseModel):
+    """One link of the extractor version, drawn for a person to label."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    sample_id: str
+    owner: LinkAuditEnd
+    # The owner's revision the sample was drawn at, which its span counts characters in.
+    owner_revision: int
+    relation: str
+    from_: LinkAuditEnd = Field(..., alias="from")
+    to: LinkAuditEnd
+    # null when the owner changed since the sample was drawn: `stale` is true, and no
+    # text of another revision is served.
+    span: LinkAuditSpan | None = None
+    stale: bool = False
+    label: Literal["unlabelled", "correct", "incorrect"]
+
+
+class KnowledgeLinksAuditOutput(BaseModel):
+    """The extractor version's labels, their Wilson 95% interval, the verdict against the
+    precision floor and the authority its links serve at; with sample, the samples drawn."""
+
+    source: str
+    extractor: str
+    version: int
+    # default: a rule Loom ships; deployment: one the profile holds inline.
+    origin: Literal["default", "deployment"]
+    # What its links are read as: strong, or lead wherever links are read.
+    serving: Literal["strong", "lead"]
+    verdict: Literal["passing", "undecided", "below_floor"]
+    labels: int
+    correct: int
+    incorrect: int
+    unlabelled: int
+    # The interval's bounds; null with no label yet.
+    lower_bound: float | None = None
+    upper_bound: float | None = None
+    floor: float
+    min_labels: int
+    # More correct labels after which the version passes; null when it passes or cannot
+    # pass (a floor of 1.0).
+    labels_to_pass: int | None = None
+    # The samples the caller may read: every owner and end readable.
+    samples: list[LinkAuditSample] = Field(default_factory=list)

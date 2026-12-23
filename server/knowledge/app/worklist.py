@@ -1,10 +1,10 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
 the regression suites whose draft cases wait, the Slack channels waiting for their
-notice (the one that names decision mining among them) and the ones a propose item
-offered, to its admins, the corrections that stopped
-or whose change plan waits for review and the agents' document drafts waiting for a
-person, to its writers, and the document sections that may be stale, to every reader,
-each with the open drafts of its document to a writer."""
+notice (the one that names decision mining among them), the ones a propose item offered
+and the source extractor versions whose links serve as leads, to its admins, the
+corrections that stopped or whose change plan waits for review and the agents' document
+drafts waiting for a person, to its writers, and the document sections that may be stale,
+to every reader, each with the open drafts of its document to a writer."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.datetimes import parse_iso_aware, to_naive_utc
+from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
 from server.knowledge.app import copy_freshness, drafts, slack_sources, suite_stores
 from server.knowledge.app.report_counts import open_report_counts
@@ -43,6 +43,7 @@ from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
     DOCUMENT_DRAFT,
+    EXTRACTOR_AUDIT_DUE,
     LISTING_ROLES,
     STALE_SECTION,
     Caller,
@@ -328,6 +329,46 @@ async def _channels(
         for at, source, cid, name, state in rows[:limit]
     ]
     return len(rows), False, entries
+
+
+async def extractors_due(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The current extractor versions of the namespace's active sources that serve their
+    links as leads, one entry a version, by source and extractor: the whole count, and at
+    most `limit` of them. The kind's listing role already asked the caller for admin, the
+    role that labels samples; every admin is answered the same, from the labels alone, so
+    a version leaves the list at the read after it passes. An entry names the version as
+    `<source>/<id>@<version>`, why it waits (`too_few_labels`, `below_floor` or
+    `undecided`) and the correct labels that would promote it, and waits since its
+    profile was last applied."""
+    # Imported here: the audit reads links, whose readers import the source handlers.
+    from server.knowledge.app import link_audits
+
+    due = await link_audits.due_versions(org, namespace)
+    listed = due[:limit]
+    since = (
+        await link_audits.applied_at(org, namespace, [d.audited.source for d in listed])
+        if listed
+        else {}
+    )
+    entries = [
+        Entry(
+            kind=EXTRACTOR_AUDIT_DUE,
+            target_kind="extractor",
+            target_key=d.audited.ref,
+            agent="-",
+            # What the audit op takes as source, extractor and version.
+            ref=d.audited.ref,
+            revision=d.audited.version,
+            state=d.state,
+            label=d.label[:LABEL_CHARS],
+            waiting_since=since.get(d.audited.source.source_id)
+            or to_naive_utc(d.audited.source.created_at or utc_now()),
+        )
+        for d in listed
+    ]
+    return len(due), False, entries
 
 
 # The stale sections one count reads; past it the count is capped.

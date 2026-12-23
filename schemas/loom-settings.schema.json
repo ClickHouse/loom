@@ -4278,12 +4278,26 @@
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
+        "knowledge_extractor_audit_min_labels": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 20,
+          "type": "integer",
+          "description": "The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes."
+        },
         "knowledge_extractor_matches_per_item_max": {
           "default": 500,
           "maximum": 10000,
           "minimum": 10,
           "type": "integer",
           "description": "The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its extractors with a link or mention output share one allowance, the rest counted per item and extractor (`capped`), and those with a key output share another, the rest giving no key and counted in a dry run's totals (`key_capped`)."
+        },
+        "knowledge_extractor_precision_floor": {
+          "default": 0.95,
+          "maximum": 1.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below."
         },
         "knowledge_extractors_per_source_max": {
           "default": 64,

@@ -190,7 +190,11 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
     """The scope of a links read addressed to `namespace`: it and the caller's fan-out,
     as a knowledge search reads them (an end user reads the namespace it names alone),
     with `also`, the namespaces of the items it starts from or a search served the
-    caller, each authorized already."""
+    caller, each authorized already, and the extractor versions whose rows it may serve
+    strong (`link_audits.downgrade_for` over its owner namespaces)."""
+    # Imported here: the audit reads links through this module.
+    from server.knowledge.app import link_audits
+
     split = await namespaces_to_search(
         org,
         namespace,
@@ -202,7 +206,8 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
     plan = await source_access.prepare(org, read)
     labels = await label_scope.scope(org, read)
     mirrors = tuple(sorted({mirror for mirror, _ in plan.sources}))
-    return LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels)
+    scope = LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels)
+    return replace(scope, downgraded=await link_audits.downgrade_for(org, scope.owner_namespaces()))
 
 
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"

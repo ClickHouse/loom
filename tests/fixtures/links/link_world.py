@@ -3,9 +3,10 @@
 `LinkWorld` stands in for the stores a links read calls: the rows of `item_link_ends`
 (one per end of each link, as its view writes them, the newest version of each key
 alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
-document heads, the reader's reach, the mirrored sources it is admitted to and the source
-kinds. `install` patches them in. `end_rows` keeps each key's order, its position and
-its `as_of` terms as the statement does (with `last_first`, it sends each page's rows
+document heads, the reader's reach, the mirrored sources it is admitted to, the source
+kinds and the extractor versions the reader's scope downgrades (none unless a test sets
+`downgraded`). `install` patches them in. `end_rows` keeps each key's order, its position
+and its `as_of` terms as the statement does (with `last_first`, it sends each page's rows
 last first, an order a `UNION ALL` may send them in), and records every page it answers;
 `head_columns` records the addresses of each read, and `source_kinds` the names and ids
 of each. The plan admits a copy for as long as it is in `admitted`, so a proof checked
@@ -26,7 +27,8 @@ from server.auth.fanout import Split
 from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import item_links_read
+from server.knowledge.app import item_links_read, link_audits
+from server.knowledge.app.item_links_read import Downgraded
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import (
@@ -114,6 +116,9 @@ class LinkWorld:
     alias_reads: int = 0
     # Each namespace's relation registry; one not named here reads the seed's.
     registries: dict[str, relations.RelationIndex] = field(default_factory=dict)
+    downgraded: Downgraded = None
+    # the owner namespaces each scope asked the extractors' serving state for
+    downgrade_reads: list[list[str]] = field(default_factory=list)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -327,8 +332,13 @@ class LinkWorld:
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
+        async def downgrade_for(org: str, namespaces: Iterable[str]) -> Downgraded:
+            self.downgrade_reads.append(list(namespaces))
+            return self.downgraded
+
         monkeypatch.setattr(read, "fleet_at_cached", every_replica)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
+        monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
         monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)

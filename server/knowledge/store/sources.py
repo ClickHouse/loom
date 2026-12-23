@@ -633,6 +633,19 @@ async def active_sources_in(
     return [_source(r) for r in rows]
 
 
+async def active_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """Every active source of the org, by namespace and name: one statement over the
+    table key's `org` prefix."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.rows("org = $1 AND active", org)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org},
+    )
+    return [_source(r) for r in rows]
+
+
 async def coverage_sources_in(
     org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:

@@ -284,6 +284,7 @@ OpName = Literal[
     "knowledge.legal_hold.place",
     "knowledge.legal_hold.release",
     "knowledge.legal_hold.update",
+    "knowledge.links.audit",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -879,6 +880,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.legal_hold.place",
     "knowledge.legal_hold.release",
     "knowledge.legal_hold.update",
+    "knowledge.links.audit",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -3973,6 +3975,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "knowledge.links.audit": OpSpec(
+        "knowledge.links.audit",
+        "KnowledgeLinksAuditInput",
+        "KnowledgeLinksAuditBody",
+        "KnowledgeLinksAuditOutput",
+        False,
+        "admin",
+        "experimental",
+        500,
         True,
         False,
     ),
@@ -8948,6 +8962,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.legal_hold.place": {"audience": "audience"},
     "knowledge.legal_hold.release": {"audience": "audience"},
     "knowledge.legal_hold.update": {"audience": "audience"},
+    "knowledge.links.audit": {"audience": "audience"},
     "knowledge.query": {"reply_offset": "", "audience": "audience"},
     "knowledge.reads": {"reply_offset": ""},
     "knowledge.reports.get": {"reply_offset": "", "audience": "audience"},
@@ -24712,6 +24727,93 @@ class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
     warnings: NotRequired[list[str]]
 
 
+class KnowledgeLinksAuditInput(TypedDict, total=False):
+    "Audit one extractor version of a source: read its label counts and Wilson interval"
+
+    org: Required[str]
+    namespace: Required[str]
+    action: NotRequired[Literal["status", "sample", "label"]]
+    source: Required[str]
+    extractor: Required[str]
+    version: NotRequired[Optional[int]]
+    count: NotRequired[int]
+    sample_id: NotRequired[Optional[str]]
+    label: NotRequired[Optional[Literal["correct", "incorrect"]]]
+    context_chars: NotRequired[int]
+
+
+class KnowledgeLinksAuditBody(TypedDict, total=False):
+    "Audit one extractor version of a source: read its label counts and Wilson interval"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    action: NotRequired[Literal["status", "sample", "label"]]
+    source: Required[str]
+    extractor: Required[str]
+    version: NotRequired[Optional[int]]
+    count: NotRequired[int]
+    sample_id: NotRequired[Optional[str]]
+    label: NotRequired[Optional[Literal["correct", "incorrect"]]]
+    context_chars: NotRequired[int]
+
+
+class KnowledgeLinksAuditOutput(TypedDict, total=False):
+    "The extractor version's labels, their Wilson 95% interval, the verdict against the"
+
+    source: Required[str]
+    extractor: Required[str]
+    version: Required[int]
+    origin: Required[Literal["default", "deployment"]]
+    serving: Required[Literal["strong", "lead"]]
+    verdict: Required[Literal["passing", "undecided", "below_floor"]]
+    labels: Required[int]
+    correct: Required[int]
+    incorrect: Required[int]
+    unlabelled: Required[int]
+    lower_bound: NotRequired[Optional[float]]
+    upper_bound: NotRequired[Optional[float]]
+    floor: Required[float]
+    min_labels: Required[int]
+    labels_to_pass: NotRequired[Optional[int]]
+    samples: NotRequired[list["LinkAuditSample"]]
+
+
+LinkAuditSample = TypedDict(
+    "LinkAuditSample",
+    {
+        "sample_id": Required[str],
+        "owner": Required["LinkAuditEnd"],
+        "owner_revision": Required[int],
+        "relation": Required[str],
+        "from": Required["LinkAuditEnd"],
+        "to": Required["LinkAuditEnd"],
+        "span": NotRequired[Optional["LinkAuditSpan"]],
+        "stale": NotRequired[bool],
+        "label": Required[Literal["unlabelled", "correct", "incorrect"]],
+    },
+    total=False,
+)
+
+
+class LinkAuditEnd(TypedDict, total=False):
+    "An item a sample names: its owner, or one end of its link."
+
+    address: Required[str]
+    title: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    state: Required[Literal["live", "revised", "gone", "unresolved"]]
+
+
+class LinkAuditSpan(TypedDict, total=False):
+    "The match that asserted a sample's link, in the owner's text at the revision the"
+
+    start: Required[int]
+    end: Required[int]
+    text: Required[str]
+    before: Required[str]
+    after: Required[str]
+
+
 class KnowledgeListInput(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
@@ -27508,6 +27610,10 @@ class SourceExtractor(TypedDict, total=False):
     linked: NotRequired[int]
     dropped: NotRequired[dict[str, int]]
     read_in_part: NotRequired[int]
+    serving: NotRequired[Optional[Literal["strong", "lead"]]]
+    labels: NotRequired[Optional[int]]
+    lower_bound: NotRequired[Optional[float]]
+    labels_to_pass: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):

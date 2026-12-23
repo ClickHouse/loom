@@ -622,3 +622,27 @@ def test_an_extractor_this_build_does_not_run_holds_every_version_of_its_links()
     )
     assert c.held == {"extractor:tickets/shipped_later@", "extractor:tickets/later@"}
     assert [a.asserter for a in c.links] == ["extractor:tickets/ticket_refs@1"]
+
+
+# ---- what an audit shows of a link ----
+
+
+def test_asserted_spans_name_each_link_at_its_first_match() -> None:
+    """Fails when an audit's span is taken from a later match, from the other field, or
+    from an output that asserts no link."""
+    p = _profile(TICKET, TEAM)
+    ticket, team = _compiled(p)
+    inp = _input(p, "See OPS-7, then OPS-9 and OPS-7 again; ask @infra now", title="OPS-9 fails")
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+
+    spans = extraction.asserted_spans(facts, ticket, limit=500)
+    assert spans == {
+        ("references", "https://tracker.example.com/OPS/9"): ("title", 0, 5),
+        ("references", "https://tracker.example.com/OPS/7"): ("body", 4, 9),
+    }
+    assert {to for (_, to) in extraction.asserted_spans(facts, team, limit=500)} == {
+        "entity:team/infra"
+    }
+    # The same ends as the derive asserts, under this extractor alone.
+    derived = {(r, to) for r, to, a in _ends(_run(inp)) if a.endswith("/ticket_refs@1")}
+    assert derived == set(spans)

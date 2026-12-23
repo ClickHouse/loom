@@ -161,6 +161,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
   "admin:review_queue": [
     "tab",
     "key",
@@ -173,6 +174,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "term",
     "check_state",
     "upstream",
+    "audit_source",
+    "audit_extractor",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:

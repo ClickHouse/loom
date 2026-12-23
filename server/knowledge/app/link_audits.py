@@ -1,0 +1,679 @@
+"""Extractor audits (docs/architecture/links.md#extractor-audits): a namespace admin
+draws samples of the live links of one reference extractor version of a source, each
+with the match that asserted it and both ends, and labels each correct or incorrect.
+The labels' Wilson interval decides the authority the version's links serve at, wherever
+links are read: every link read binds the versions that serve strong
+(`downgrade_for`, through `item_links_read.scope_for`), and any other extractor row reads
+as a lead.
+
+The serving index (`serving_index`) is every current extractor version of an org's active
+sources with its audit, read in three statements whatever the number of sources and kept
+30 s per replica: a label drops this replica's entry, and the others follow within that
+time. Namespace admins are listed the lead-serving versions in their worklist
+(`due_versions`) and in the source list (`fill_serving`), and the governance worker counts
+the versions below the floor across the deployment (`below_floor_count`).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from itertools import batched
+from typing import Any, Final
+
+from server.core.ch import query_tag, sequential_reads
+from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.ttl_cache import TtlCache
+from server.knowledge.api.models_link_audits import (
+    KnowledgeLinksAuditInput,
+    KnowledgeLinksAuditOutput,
+    LinkAuditEnd,
+    LinkAuditSample,
+    LinkAuditSpan,
+)
+from server.knowledge.api.models_sources import KnowledgeSourceEntry
+from server.knowledge.app import item_links_read, item_links_write, source_profile
+from server.knowledge.app.item_links_read import (
+    EVERY_EXTRACTOR,
+    Downgraded,
+    EndRef,
+    LinkScope,
+    StrongOnly,
+)
+from server.knowledge.domain import extraction, reference_rules
+from server.knowledge.domain import source_profile as profiles
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
+from server.knowledge.domain.extraction import CompiledExtractor, ExtractorSpec
+from server.knowledge.domain.item_links import (
+    DeriveInput,
+    ItemRef,
+    extractor_asserter,
+    stored_address,
+)
+from server.knowledge.domain.link_audits import Serving, Verdict, serving_of
+from server.knowledge.domain.source_profile import StoredProfile
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import documents as documents_store
+from server.knowledge.store import link_audits as store
+from server.knowledge.store import source_rules
+from server.knowledge.store import sources as sources_store
+from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import note_document
+from server.observability import degradations
+from server.settings import settings
+
+log = logging.getLogger("loom.knowledge.link_audits")
+
+# not a setting: the strong pairs one link read binds as a parameter; past it every
+# extractor row reads as a lead for that reader
+DOWNGRADED_PAIRS_MAX: Final = 4_096
+# not a setting: the item addresses a source's draws start from, spread over its items
+STARTS: Final = 100
+# not a setting: the candidates one start's arm keeps, for each sample asked, so the
+# visibility check can drop some
+PER_START: Final = 4
+# not a setting: the owners whose heads and text one read takes
+_TEXT_BATCH: Final = 50
+# A title and a body joined as the one text a sample's span counts characters in.
+_TITLE_GAP: Final = "\n\n"
+_EPOCH: Final = datetime(1970, 1, 1)
+_NOT_FOUND: Final = "the source's profile has no extractor of that id and version"
+
+_serving: TtlCache[str, ServingIndex] = TtlCache(
+    30, name="knowledge.extractor_serving", maxsize=1_024
+)
+# The orgs whose index read failed in the last minute: logged once.
+_failed: TtlCache[str, bool] = TtlCache(
+    60, name="knowledge.extractor_serving_failed", maxsize=1_024
+)
+# A source's draw starts by (org, owner namespace, source key), read once an hour: an item
+# added since is read by the arm of the start before it.
+_starts: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
+    3_600, name="knowledge.link_audit_starts", maxsize=1_024
+)
+
+
+# ---- the serving index ----
+
+
+@dataclass(frozen=True, slots=True)
+class Audited:
+    """One current extractor version of an active source, with its audit."""
+
+    source: KnowledgeSource
+    extractor: str
+    version: int
+    # Where the source's items, and so the version's links, are stored.
+    owner_namespace: str
+    asserter: str
+    serving: Serving
+
+    @property
+    def ref(self) -> str:
+        """`<source>/<extractor>@<version>`: what the worklist names it by."""
+        return f"{self.source.name}/{self.extractor}@{self.version}"
+
+
+@dataclass(frozen=True)
+class ServingIndex:
+    """Every current extractor version of an org's active sources, with its audit."""
+
+    versions: tuple[Audited, ...]
+    # (owner namespace, asserter) of the versions that serve strong links.
+    strong: frozenset[tuple[str, str]]
+
+
+def _audits(
+    sources: Iterable[KnowledgeSource],
+    stored: Mapping[str, StoredProfile],
+    labels: Mapping[tuple[str, str, str, int], tuple[int, int]],
+) -> ServingIndex:
+    """The index of `sources` from their profiles (by source id) and labels (by
+    registration namespace, source name, extractor id and version). A source whose
+    profile could not be decoded, or whose links are off, lists nothing."""
+    floor = settings.knowledge_extractor_precision_floor
+    min_labels = settings.knowledge_extractor_audit_min_labels
+    shipped = reference_rules.default_rules()
+    out: list[Audited] = []
+    for src in sources:
+        p = stored.get(src.source_id)
+        if p is None or not p.profile.link_edges:
+            continue
+        owner_namespace, _ = domain.home(src)
+        source_key = item_links_write.record_key(src)
+        for spec in extraction.effective(p.profile.extractors, shipped):
+            rule = spec.rule
+            correct, incorrect = labels.get(
+                (src.namespace, src.name, rule.id, rule.version), (0, 0)
+            )
+            out.append(
+                Audited(
+                    source=src,
+                    extractor=rule.id,
+                    version=rule.version,
+                    owner_namespace=owner_namespace,
+                    asserter=extractor_asserter(source_key, rule.id, rule.version),
+                    serving=serving_of(
+                        spec.origin, correct, incorrect, floor=floor, min_labels=min_labels
+                    ),
+                )
+            )
+    strong = frozenset(
+        (a.owner_namespace, a.asserter) for a in out if a.serving.serving == "strong"
+    )
+    return ServingIndex(tuple(out), strong)
+
+
+async def read_index(org: str) -> ServingIndex:
+    """`serving_index`, raising as its reads raise."""
+    if (hit := _serving.get(org)) is not None:
+        return hit
+    generation = _serving.generation
+    with query_tag("knowledge.extractor_serving"):
+        sources = [
+            s
+            for s in await sources_store.active_sources_of(org)
+            if not domain.is_worker_source(s) and domain.has_home(s)
+        ]
+        stored = await source_profile.read_org(org, sources)
+        labels = {
+            (
+                str(r["namespace"]),
+                str(r["source_name"]),
+                str(r["extractor_id"]),
+                int(r["extractor_version"]),
+            ): (int(r["correct"]), int(r["incorrect"]))
+            for r in await store.org_label_counts(org)
+        }
+    index = _audits(sources, stored, labels)
+    _serving.put(org, index, generation=generation)
+    return index
+
+
+async def serving_index(org: str) -> ServingIndex | None:
+    """Every current extractor version of the org's active sources and its audit: three
+    statements whatever the number of sources (the sources, their profiles, the labels).
+    None when it cannot be read, which a link read takes as every extractor row a lead."""
+    try:
+        return await read_index(org)
+    except Exception as e:  # noqa: BLE001 — an unread index serves every extractor as a lead
+        if org not in _failed:
+            _failed.put(org, True)
+            log.warning("extractor serving state of %s unread: %s", org, type(e).__name__)
+        return None
+
+
+async def downgrade_for(org: str, namespaces: Collection[str]) -> Downgraded:
+    """What a links read over `namespaces`, the namespaces its rows may be asserted in,
+    binds as the extractors' serving state: the strong-serving versions stored there,
+    when they fit DOWNGRADED_PAIRS_MAX, and every extractor row a lead past it or when
+    the index cannot be read."""
+    index = await serving_index(org)
+    if index is None:
+        return EVERY_EXTRACTOR
+    wanted = set(namespaces)
+    pairs = frozenset(p for p in index.strong if p[0] in wanted)
+    return StrongOnly(pairs) if len(pairs) <= DOWNGRADED_PAIRS_MAX else EVERY_EXTRACTOR
+
+
+def _due_word(s: Serving) -> str:
+    """Why a lead-serving version waits: too few labels, below the floor, or neither
+    passing nor below it."""
+    if s.verdict is Verdict.BELOW_FLOOR:
+        return "below_floor"
+    if s.labels < settings.knowledge_extractor_audit_min_labels:
+        return "too_few_labels"
+    return "undecided"
+
+
+def due_label(a: Audited) -> str:
+    """A lead-serving version as its worklist entry names it: with the correct labels that
+    would promote it, or that no number of them can."""
+    head = f"{a.source.name}: {a.extractor} v{a.version}"
+    k = a.serving.labels_to_pass
+    if k is None:
+        return f"{head}: below the floor; change the rule and apply a new version"
+    return f"{head}: {k} more correct label{'' if k == 1 else 's'} to promote"
+
+
+@dataclass(frozen=True, slots=True)
+class Due:
+    """A lead-serving version of a namespace's source, as its worklist entry lists it."""
+
+    audited: Audited
+    state: str
+    label: str
+
+
+async def due_versions(org: str, namespace: str) -> list[Due]:
+    """The current extractor versions of the namespace's sources that serve leads, by
+    source and extractor. Raises when the serving index cannot be read."""
+    index = await read_index(org)
+    due = sorted(
+        (
+            a
+            for a in index.versions
+            if a.source.namespace == namespace and a.serving.serving == "lead"
+        ),
+        key=lambda a: (a.source.name, a.extractor),
+    )
+    return [Due(a, _due_word(a.serving), due_label(a)) for a in due]
+
+
+async def applied_at(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource]
+) -> dict[str, datetime]:
+    """When each of `sources` last had its profile applied, by source id: the version of
+    its profile row (naive UTC); a source with none is left out."""
+    rows = await source_rules.profile_rows(
+        org, namespace, sorted({s.name for s in sources}), (profiles.PROFILE_KIND,)
+    )
+    ids = {s.name: s.source_id for s in sources}
+    return {
+        str(r["source_id"]): _EPOCH + timedelta(microseconds=int(r["version"]) // 1000)
+        for r in rows
+        if r.get("rule_id") == profiles.PROFILE_ROW_ID
+        and str(r.get("source_id") or "") == ids.get(str(r["source_name"]))
+    }
+
+
+async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSourceEntry]) -> None:
+    """Each listed extractor's serving state, labels, lower bound and labels to pass, from
+    the serving index, for a namespace admin. A version the index does not list keeps
+    them null, and so does every version when it cannot be read, which is noted."""
+    index = await serving_index(org)
+    if index is None:
+        degradations.partial("knowledge.source.list", "extractor_serving_unread")
+        return
+    audits = {
+        (a.source.name, a.extractor, a.version): a.serving
+        for a in index.versions
+        if a.source.namespace == namespace
+    }
+    for entry in entries:
+        for x in entry.extractors:
+            if (s := audits.get((entry.name, x.id, x.version))) is not None:
+                x.serving, x.labels = s.serving, s.labels
+                x.lower_bound, x.labels_to_pass = s.lower, s.labels_to_pass
+
+
+async def below_floor_count() -> int:
+    """The current extractor versions below the precision floor across the deployment,
+    whatever their origin, read through the serving index of each org that holds labels.
+    Raises as a read raises."""
+    n = 0
+    for org in await store.labelled_orgs():
+        index = await read_index(org)
+        n += sum(1 for a in index.versions if a.serving.verdict is Verdict.BELOW_FLOOR)
+    return n
+
+
+# ---- the op ----
+
+
+def _check_args(input: KnowledgeLinksAuditInput) -> None:
+    if input.action == "label":
+        if input.sample_id is None or input.label is None:
+            raise ValidationError("label needs sample_id and label", reason="audit_args")
+    elif input.sample_id is not None or input.label is not None:
+        raise ValidationError("sample_id and label belong to action label", reason="audit_args")
+
+
+def _extractor(
+    stored: StoredProfile, extractor: str, version: int | None
+) -> tuple[ExtractorSpec, int]:
+    """The profile's extractor of that id at the version the profile runs now, and the
+    version asked for: that one, or any earlier. NotFoundError for any other."""
+    specs = extraction.effective(stored.profile.extractors, reference_rules.default_rules())
+    spec = next((s for s in specs if s.rule.id == extractor), None)
+    if spec is None or (version is not None and version > spec.rule.version):
+        raise NotFoundError(_NOT_FOUND)
+    return spec, spec.rule.version if version is None else version
+
+
+async def handle_knowledge_links_audit(
+    input: KnowledgeLinksAuditInput,
+) -> KnowledgeLinksAuditOutput:
+    """`knowledge.links.audit`: the extractor version's labels and interval, with sample
+    the samples the caller may read, with label after labelling one. Only the version the
+    profile runs now is sampled or labelled; sample and label wait for every live replica
+    to run the link writers."""
+    _check_args(input)
+    org = input.org
+    src = await sources_store.get_source(org, input.namespace, input.source)
+    if src is None:
+        raise NotFoundError("no source of that name in the namespace")
+    if input.action != "status" and not await item_links_write.links_open():
+        raise item_links_write.not_ready()
+    stored = await source_profile.read(src)
+    spec, version = _extractor(stored, input.extractor, input.version)
+    current = version == spec.rule.version
+    if input.action != "status" and not current:
+        raise PreconditionFailedError(
+            "only the version the profile serves now can be sampled or labelled",
+            reason="extractor_version_not_current",
+        )
+    audit = (org, src.namespace, src.name, spec.rule.id, version)
+    shown: list[LinkAuditSample] = []
+    with query_tag("knowledge.links.audit"), sequential_reads():
+        if input.action == "sample":
+            shown = await _sample(src, stored, spec, input)
+        elif input.action == "label":
+            await _label(src, input, audit)
+        correct, incorrect, unlabelled = await store.label_counts(*audit)
+    floor = settings.knowledge_extractor_precision_floor
+    min_labels = settings.knowledge_extractor_audit_min_labels
+    s = serving_of(spec.origin, correct, incorrect, floor=floor, min_labels=min_labels)
+    return KnowledgeLinksAuditOutput(
+        source=src.name,
+        extractor=spec.rule.id,
+        version=version,
+        origin=spec.origin,
+        # An earlier version's rows read as leads until the backfill re-derives them.
+        serving=s.serving if current else "lead",
+        verdict=s.verdict.value,
+        labels=s.labels,
+        correct=correct,
+        incorrect=incorrect,
+        unlabelled=unlabelled,
+        lower_bound=s.lower,
+        upper_bound=s.upper,
+        floor=floor,
+        min_labels=min_labels,
+        labels_to_pass=s.labels_to_pass,
+        samples=shown,
+    )
+
+
+async def _label(
+    src: KnowledgeSource, input: KnowledgeLinksAuditInput, audit: tuple[str, str, str, str, int]
+) -> None:
+    """Label one sample the caller may read; a sample it may not read is answered as a
+    missing one."""
+    row = await store.sample(*audit, str(input.sample_id))
+    if row is not None:
+        scope = await item_links_read.scope_for(src.org, src.namespace)
+        heads, ends = await _readable(scope, str(row["owner_namespace"]), [row])
+        if not _shown(row, heads, ends):
+            row = None
+    if row is None:
+        raise NotFoundError("no such audit sample")
+    await store.insert_label(store.label_row(row, str(input.label), **_labeller()))
+    _serving.pop(src.org)
+
+
+def _labeller() -> dict[str, str]:
+    """Who labels: the caller's agent, its principal (which a user erasure of the person
+    finds), no session, and its actor."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
+    agent = auth.agent_principal.removeprefix("agent:") if auth is not None else ""
+    return {
+        "agent": agent or "-",
+        "user_id": subject or "-",
+        "session_id": "-",
+        "actor": writer_actor(),
+    }
+
+
+async def _sample(
+    src: KnowledgeSource,
+    stored: StoredProfile,
+    spec: ExtractorSpec,
+    input: KnowledgeLinksAuditInput,
+) -> list[LinkAuditSample]:
+    """Up to `count` unlabelled samples the caller may read: those already drawn first,
+    then new ones drawn from the version's live links."""
+    if not domain.has_home(src):
+        return []
+    audit = (src.org, src.namespace, src.name, spec.rule.id, spec.rule.version)
+    rows = await store.samples(*audit)
+    pending = [r for r in rows if r["label"] == "unlabelled"]
+    shown = (await _viewable(src, pending, input.context_chars))[: input.count]
+    if len(shown) < input.count:
+        drawn = [str(r["sample_id"]) for r in rows]
+        fresh = await _draw(src, stored, spec, drawn, input.count - len(shown))
+        await store.insert_samples(fresh)
+        shown += await _viewable(src, fresh, input.context_chars)
+    return shown[: input.count]
+
+
+async def _draw_starts(src: KnowledgeSource, owner_namespace: str, tag: str) -> tuple[str, ...]:
+    """The addresses a source's draws start from: a stable sample of its items in hash
+    order, read once an hour."""
+    cache_key = (src.org, owner_namespace, item_links_write.record_key(src))
+    if (hit := _starts.get(cache_key)) is not None:
+        return hit
+    starts = tuple(await sources_store.sample_source_uris(src.org, owner_namespace, tag, STARTS))
+    _starts.put(cache_key, starts)
+    return starts
+
+
+async def _draw(
+    src: KnowledgeSource,
+    stored: StoredProfile,
+    spec: ExtractorSpec,
+    drawn: Sequence[str],
+    want: int,
+) -> list[dict[str, Any]]:
+    """Rows of up to `want` new samples: live links of the version not yet drawn, from
+    the first `want` starts, each the caller may read and with the match that asserts it
+    in its owner's text now. A link whose match cannot be found there (its owner changed
+    and was not derived again yet) is left for a later draw."""
+    compiled = source_profile.compiled_extractors(stored, source=src.source_id)
+    ce = next((c for c in compiled if c.id == spec.rule.id), None)
+    if ce is None:  # a rule this build cannot compile writes no link
+        return []
+    owner_namespace, tag = domain.home(src)
+    starts = (await _draw_starts(src, owner_namespace, tag))[:want]
+    asserter = ce.asserter(item_links_write.record_key(src))
+    found = await store.candidates(src.org, owner_namespace, asserter, starts, drawn, per=PER_START)
+    links = list({str(r["sample_id"]): r for r in found}.values())
+    scope = await item_links_read.scope_for(src.org, src.namespace)
+    heads, ends = await _readable(scope, owner_namespace, links)
+    kept = [r for r in links if _shown(r, heads, ends)]
+    texts = await _texts(src.org, owner_namespace, [str(r["owner_uri"]) for r in kept])
+    # The numbers a range check reads, as the derive read them.
+    known = await source_profile.known_numbers(
+        src.org,
+        owner_namespace,
+        stored.profile,
+        sorted({item_links_write.owner_address(uri) for uri in texts}),
+    )
+    actor = writer_actor()
+    rows: list[dict[str, Any]] = []
+    for link in kept:
+        doc = texts.get(str(link["owner_uri"]))
+        span = _span_of(src, stored, ce, owner_namespace, doc, link, known) if doc else None
+        if doc is None or span is None:
+            continue
+        rows.append(
+            store.sample_row(
+                org=src.org,
+                namespace=src.namespace,
+                source=src.name,
+                extractor=ce.id,
+                version=ce.version,
+                owner_namespace=owner_namespace,
+                link={**link, "asserted_revision": doc.revision},
+                span=span,
+                actor=actor,
+            )
+        )
+        if len(rows) == want:
+            break
+    return rows
+
+
+def _span_of(
+    src: KnowledgeSource,
+    stored: StoredProfile,
+    ce: CompiledExtractor,
+    owner_namespace: str,
+    doc: documents_store.DocumentRow,
+    link: Mapping[str, Any],
+    known: Mapping[str, int],
+) -> tuple[int, int] | None:
+    """The characters, in the owner's title and body joined (`_TITLE_GAP`), of the first
+    match of `ce` whose output, in the form a link end is stored in, is the link's
+    relation and end; None when no match is."""
+    inp = DeriveInput(
+        item=ItemRef(
+            src.org,
+            owner_namespace,
+            doc.source_uri,
+            doc.revision,
+            item_links_write.record_key(src),
+            src.namespace,
+        ),
+        owner_address=item_links_write.owner_address(doc.source_uri),
+        title=doc.title,
+        text=doc.content,
+        tags=tuple(doc.tags),
+        metadata=domain.json_object(doc.metadata),
+        profile=stored,
+        writer_is_sync=True,
+        known_numbers=known,
+    )
+    facts = extraction.item_facts(inp, source_profile.container_spec(stored.profile))
+    spans = extraction.asserted_spans(
+        facts, ce, limit=settings.knowledge_extractor_matches_per_item_max
+    )
+    want = (str(link["relation"]), str(link["to_address"]))
+    for (relation, to), (fld, start, end) in spans.items():
+        try:
+            end_address, _ = stored_address(to)
+        except ValueError:
+            continue
+        if (relation, end_address) == want:
+            offset = 0 if fld == "title" else len(doc.title) + len(_TITLE_GAP)
+            return start + offset, end + offset
+    return None
+
+
+def _end_keys(org: str, rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """Each end address of `rows` by its address key; an address no key takes is left
+    out, which no read then admits."""
+    out: dict[str, int] = {}
+    for r in rows:
+        for address in (str(r["from_address"]), str(r["to_address"])):
+            try:
+                out.setdefault(address, key(org, address))
+            except ValueError:
+                continue
+    return out
+
+
+async def _readable(
+    scope: LinkScope, owner_namespace: str, rows: Sequence[Mapping[str, Any]]
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, item_links_read.Resolved]]:
+    """The live owners of `rows` the caller may read, as their heads by address, and the
+    ends it may read, resolved, by address."""
+    uris = sorted({str(r["owner_uri"]) for r in rows})
+    heads: dict[str, Mapping[str, Any]] = {}
+    for part in batched(uris, _TEXT_BATCH):
+        heads |= await documents_store.head_columns(
+            scope.org, owner_namespace, list(part), ("title", "tags", "revision"), deleted=False
+        )
+    seen = await item_links_read.visible(scope.org, scope, heads.values())
+    heads = {uri: h for uri, h in heads.items() if (owner_namespace, uri) in seen}
+    keys = _end_keys(scope.org, rows)
+    refs = {k: EndRef(address, owner_namespace, owner_namespace) for address, k in keys.items()}
+    resolved = await item_links_read.resolve(scope, refs) if refs else {}
+    return heads, {address: resolved[k] for address, k in keys.items() if k in resolved}
+
+
+def _shown(row: Mapping[str, Any], heads: Mapping[str, Any], ends: Mapping[str, Any]) -> bool:
+    return (
+        str(row["owner_uri"]) in heads
+        and str(row["from_address"]) in ends
+        and str(row["to_address"]) in ends
+    )
+
+
+async def _texts(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, documents_store.DocumentRow]:
+    """The live head of each of `uris`, its text included, by address."""
+    out: dict[str, documents_store.DocumentRow] = {}
+    for part in batched(sorted(set(uris)), _TEXT_BATCH):
+        out |= {
+            d.source_uri: d
+            for d in await documents_store.get_many_by_uris(org, namespace, list(part))
+        }
+    return out
+
+
+def _end(r: item_links_read.Resolved) -> LinkAuditEnd:
+    if parse_entity(r.address) is not None:
+        return LinkAuditEnd(address=r.address, state="unresolved")
+    return LinkAuditEnd(
+        address=r.address,
+        title=r.title,
+        namespace=r.shown_namespace or r.namespace,
+        state="live" if r.state == "live" else "gone",
+    )
+
+
+async def _viewable(
+    src: KnowledgeSource, rows: Sequence[Mapping[str, Any]], context_chars: int
+) -> list[LinkAuditSample]:
+    """The samples of `rows` the caller may read, the owner and both ends, each with its
+    span in context while the owner is still at the revision it was drawn at; every span
+    served is noted for the answer's read receipt."""
+    if not rows:
+        return []
+    owner_namespace = str(rows[0]["owner_namespace"])
+    scope = await item_links_read.scope_for(src.org, src.namespace)
+    heads, ends = await _readable(scope, owner_namespace, rows)
+    kept = [r for r in rows if _shown(r, heads, ends)]
+    # Text is read only for an owner still at the revision its sample was drawn at.
+    current = [
+        str(r["owner_uri"])
+        for r in kept
+        if int(heads[str(r["owner_uri"])].get("revision") or 0) == int(r["owner_revision"])
+    ]
+    texts = await _texts(src.org, owner_namespace, current)
+    out: list[LinkAuditSample] = []
+    for r in kept:
+        uri, revision = str(r["owner_uri"]), int(r["owner_revision"])
+        head = heads[uri]
+        doc = texts.get(uri)
+        span = None
+        if doc is not None and doc.revision == revision:
+            whole = doc.title + _TITLE_GAP + doc.content
+            start, end = int(r["span_start"]), int(r["span_end"])
+            span = LinkAuditSpan(
+                start=start,
+                end=end,
+                text=whole[start:end],
+                before=whole[max(0, start - context_chars) : start],
+                after=whole[end : end + context_chars],
+            )
+            note_document(owner_namespace, uri, revision=revision)
+        head_revision = int(head.get("revision") or 0)
+        owner = LinkAuditEnd(
+            address=strip_mirror(uri, list(head.get("tags") or ())),
+            title=str(head.get("title") or ""),
+            namespace=src.namespace,
+            state="live" if head_revision == revision else "revised",
+        )
+        # Through the wire name: mypy reads the alias as the only constructor keyword.
+        sample = {
+            "sample_id": str(r["sample_id"]),
+            "owner": owner,
+            "owner_revision": revision,
+            "relation": str(r["relation"]),
+            "from": _end(ends[str(r["from_address"])]),
+            "to": _end(ends[str(r["to_address"])]),
+            "span": span,
+            "stale": span is None,
+            "label": str(r["label"]),
+        }
+        out.append(LinkAuditSample.model_validate(sample))
+    return out

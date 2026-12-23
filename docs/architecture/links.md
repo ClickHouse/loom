@@ -465,7 +465,7 @@ live replica runs migration 324 ([rolling upgrade](#rolling-upgrade)).
 | `document_facets`      | typed field value of an item, keyed by field and value                                | the link writer           |
 | `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv` |
 | `item_derivations`     | item: the revision, digests and counts of its last derivation                         | the link writer           |
-| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | no writer yet             |
+| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | `knowledge.links.audit`   |
 
 `server/knowledge/store/item_links.py` builds the rows of `item_links` (`link_row`),
 `address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`), and holds the
@@ -1403,6 +1403,71 @@ of documents is bound across several parameters (`ch_params.one_of`, `none_of`),
 the pure document-set filter cannot import that module. Every statement of a request
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
+
+### Extractor audits
+
+A namespace admin audits one extractor version of a source with `knowledge.links.audit`
+(`server/knowledge/app/link_audits.py`), on Review queue → Link audits in the dashboard.
+`sample` draws live links of the version and answers each with its owner, both ends and
+the match that asserted it; `label` marks one `correct` or `incorrect`. The labels'
+Wilson score interval at 95% (`server/knowledge/domain/link_audits.py`) is compared with
+`knowledge_extractor_precision_floor` (default 0.95):
+
+| Verdict       | When                                                                                                       |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `passing`     | at least `knowledge_extractor_audit_min_labels` labels (default 50), and the lower bound reaches the floor |
+| `below_floor` | as many labels, and both the lower bound and the share of correct labels are under the floor               |
+| `undecided`   | any other count, no label included                                                                         |
+
+At the defaults, 73 correct labels and none incorrect pass a version. The answer's
+`labels_to_pass` is the number of further correct labels that would pass it, null when it
+passes or when no number does (a floor of 1.0).
+
+**Serving.** The verdict decides the authority the version's links are read at, wherever
+links are read, and is never stored: a changed floor, an erased label or a new version
+takes effect at the next read. A rule Loom ships (`default`) serves strong links until it
+is `below_floor`; an inline rule of the profile (`deployment`) serves them only while
+`passing`. A new version starts with no labels, so an inline rule's links are leads until
+it is audited. A link stored strong by a version that serves leads reads as a lead: a read
+with `strong` leaves it out, and `all` answers it as `lead`. An earlier version of a rule
+the profile no longer runs serves leads until the backfill derives its owners again.
+
+**Serving index.** `serving_index` reads every current extractor version of an org's
+active sources with its labels in three statements, whatever the number of sources: the
+sources, their profiles (`source_profile.read_org`) and the label counts. It is kept 30 s
+per replica, and a label drops the labelling replica's entry. A source whose links are
+off, a worker's source and a source with no home list nothing. `item_links_read.scope_for`
+binds the pairs of owner namespace and asserter that serve strong, within the reader's
+namespaces, as `StrongOnly`; past 4,096 pairs, or when the index cannot be read, it binds
+`EVERY_EXTRACTOR`, so an unread index serves every extractor row as a lead.
+
+**Samples.** A sample is a row of `link_audit_labels` keyed by the source's registration
+namespace and name, the extractor id and version, and the link's key hashed (16 hex
+digits). A draw starts from 100 of the source's item addresses in hash order, read once an
+hour per source, so the first draw of the hour reads them and is slower. As many starts as
+samples are wanted each read the version's links from that owner on, in key order, past
+the samples already drawn, in one `UNION ALL` statement sorted by start, then by key. A
+link is kept only when the caller may read its owner and both ends, and when the
+extractor's match that asserts it is found in the owner's live text. The sample records its characters in the title and body joined by a
+blank line, and the owner's revision. A sample is shown with its span only while its
+owner is at that revision; after an edit it answers `stale` and no text. Drawn rows carry
+version 1 and every label a later one, so a draw repeated by a concurrent call never
+undoes a label. Unlabelled samples are answered again before new ones are drawn. An
+answer that serves a span records a read receipt for the owner.
+
+**Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
+admin, each current version of the namespace's sources that serves leads, with the labels
+it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
+`knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
+`labels_to_pass` to a namespace admin. Each `knowledge_source_governance` pass counts the
+versions below the floor across the deployment, over the orgs that hold labels, into
+`loom.extractors.below_floor`
+([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
+
+**Gate.** `sample` and `label` wait for the link writers' gate (`links_open`, 503
+`rollout_incomplete` before it) and take only the version the profile runs now (409
+`extractor_version_not_current` for an earlier one); `status` reads any version up to the
+current one. A version above it, or an id the profile does not run, answers 404.
 
 ### Re-deriving after a profile change
 

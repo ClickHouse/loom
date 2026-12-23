@@ -660,6 +660,11 @@ _INSTEAD: dict[str, str] = {
         "the user which names and what you believe is wrong, such as 'not the same as …'. "
         f"{_NO_WORKAROUND}"
     ),
+    "knowledge.links.audit": person_decision(
+        "Review queue → Link audits in the dashboard, where a namespace admin labels an "
+        "extractor's samples",
+        "the CLI's `loom call` with this operation",
+    ),
 }
 
 

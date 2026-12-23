@@ -47,9 +47,10 @@ from server.identity.app import skills as skills_app
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.identity.store import skills as skills_store
-from server.knowledge.app import suite_stores
+from server.knowledge.app import link_audits, suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
+from server.knowledge.domain.link_audits import serving_of
 from server.knowledge.domain.reports import ReportPage
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import corrections as corrections_store
@@ -211,6 +212,7 @@ FIXED_ORDER = [
     "skill_draft",
     "document_draft",
     "suite_draft",
+    "extractor_audit_due",
     "channel_pending_notice",
     "channel_proposed",
     "question",
@@ -879,6 +881,30 @@ def slack_sources(monkeypatch: pytest.MonkeyPatch) -> _SlackSources:
     return found
 
 
+class _ExtractorAudits:
+    """The namespace's extractor versions whose links serve as leads, as the serving index
+    answers them, and when each source's profile was applied: none until a test adds one."""
+
+    def __init__(self) -> None:
+        self.due: list[link_audits.Due] = []
+        self.applied: dict[str, datetime] = {}
+
+    async def due_versions(self, org: str, namespace: str) -> list[link_audits.Due]:
+        assert (org, namespace) == ("o", "n")
+        return list(self.due)
+
+    async def applied_at(self, org: str, namespace: str, sources: Any) -> dict[str, datetime]:
+        return dict(self.applied)
+
+
+@pytest.fixture(autouse=True)
+def extractor_audits(monkeypatch: pytest.MonkeyPatch) -> _ExtractorAudits:
+    found = _ExtractorAudits()
+    monkeypatch.setattr(link_audits, "due_versions", found.due_versions)
+    monkeypatch.setattr(link_audits, "applied_at", found.applied_at)
+    return found
+
+
 class _StaleTerms:
     """The namespace's vocabulary entries that store code refs and its ref rows that read
     renamed, changed or missing, as the two reads answer them: none until a test flags
@@ -1102,6 +1128,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "skill_draft",
         "document_draft",
         "suite_draft",
+        "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
         "question",
@@ -1207,6 +1234,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
         ("question", 0),
@@ -1385,6 +1413,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
         ("question", 0),
@@ -1731,6 +1760,50 @@ def test_a_channel_a_propose_item_offered_is_listed_to_an_admin_alone(
 
 
 @pytest.mark.parametrize("role", ["viewer", "writer"])
+def test_an_extractor_audit_is_listed_to_an_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, extractor_audits: _ExtractorAudits, role: str
+) -> None:
+    """Fails when a caller below admin, the role that labels samples, is told of an
+    extractor whose links serve as leads, or when an entry does not name the source,
+    extractor and version the audit takes, why it waits and since when."""
+    src = KnowledgeSource("o", "n", "tickets", "linear", "11111111-2222-4333-8444-000000000001")
+    audited = link_audits.Audited(
+        source=src,
+        extractor="ticket_refs",
+        version=2,
+        owner_namespace="n",
+        asserter="extractor:tickets/ticket_refs@2",
+        serving=serving_of("deployment", 0, 0, floor=0.95, min_labels=50),
+    )
+    extractor_audits.due = [
+        link_audits.Due(audited, "too_few_labels", link_audits.due_label(audited))
+    ]
+    extractor_audits.applied = {src.source_id: AT + timedelta(hours=1)}
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, role)
+    out = _run(kinds=["extractor_audit_due"])
+    assert all(k.kind != "extractor_audit_due" for k in out.kinds) and out.entries == []
+    assert {"kind": "extractor_audit_due", "cause": "role", "listing_role": "admin"} in [
+        n.model_dump(exclude={"code"}) for n in out.not_listed
+    ]
+    assert "tickets" not in str(out)
+    _as(monkeypatch, "admin")
+    out = _run(kinds=["extractor_audit_due"])
+    assert {k.kind: k.total for k in out.kinds}["extractor_audit_due"] == 1
+    [e] = out.entries
+    assert (e.target_kind, e.target_key, e.ref, e.agent, e.revision, e.state) == (
+        "extractor",
+        "tickets/ticket_refs@2",
+        "tickets/ticket_refs@2",
+        "-",
+        2,
+        "too_few_labels",
+    )
+    assert e.label == "tickets: ticket_refs v2: 73 more correct labels to promote"
+    assert e.waiting_since == AT + timedelta(hours=1)
+
+
+@pytest.mark.parametrize("role", ["viewer", "writer"])
 def test_a_possibly_stale_term_is_listed_to_an_admin_alone(
     monkeypatch: pytest.MonkeyPatch, stale_terms: _StaleTerms, role: str
 ) -> None:
@@ -1800,6 +1873,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "document_draft", "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": "suite_draft", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "extractor_audit_due", "cause": "role", "listing_role": "admin", "code": ""},
             {
                 "kind": "channel_pending_notice",
                 "cause": "role",
@@ -1820,6 +1894,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "duplicate",
         "curator_draft",
         "suite_draft",
+        "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
     ]
@@ -1912,6 +1987,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A suite and its draft cases are its admins' to read, and a draft leaves the
         # wait when an admin publishes a case under its id.
         "suite_draft": ("admin", "knowledge.suites.publish", "admin", 1),
+        # An extractor version whose links serve as leads is its admins' to list and to
+        # audit.
+        "extractor_audit_due": ("admin", "knowledge.links.audit", "admin", 1),
         # A channel waiting for its notice is its admins' to list and to confirm.
         "channel_pending_notice": ("admin", "knowledge.source.update", "admin", 1),
         # A channel a propose item offered is its admins' to list and to confirm.
@@ -2390,6 +2468,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
+        "extractor_audit_due": 0,
         "report": 1,
         "review": 1,
         "skill_draft": 1,
@@ -2710,6 +2789,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
         ("question", 0),
@@ -2870,6 +2950,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "skill_draft",
         "document_draft",
         "suite_draft",
+        "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
         "question",

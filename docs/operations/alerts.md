@@ -735,6 +735,27 @@ catalogue's next pass, and the alert within five minutes more. A removed source 
 counting at once, and under the Postgres authority once its last contract row is two
 days old.
 
+## LoomExtractorBelowPrecisionFloor
+
+One or more source extractor versions have an audited precision whose Wilson lower bound
+is under `knowledge_extractor_precision_floor`, for 30 minutes (gauge
+`loom.extractors.below_floor`, counted by each `knowledge_source_governance` pass). Their
+links serve as leads: a `strong` read leaves them out, and `authority: "all"` shows them
+as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
+
+First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
+labels or is below the floor, with its source, id and version, for a namespace admin.
+`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+
+Causes and remedies:
+
+- **The pattern matches more than it should.** Open the samples on Review queue → Link
+  audits and read the incorrect ones. Narrow the rule's pattern or add a validator, then
+  apply the profile: the new version starts with no labels and serves as its origin's
+  default until it is audited.
+- **Too few labels for the bound.** An extractor with few labels and some incorrect ones
+  has a wide interval. Label more samples; each correct label raises the bound.
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across

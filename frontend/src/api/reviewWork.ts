@@ -29,6 +29,7 @@ export const REVIEW_KINDS = [
   "skill_draft",
   "document_draft",
   "suite_draft",
+  "extractor_audit_due",
   "channel_pending_notice",
   "question",
   "correction",

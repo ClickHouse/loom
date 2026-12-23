@@ -1312,11 +1312,13 @@ def _sources_leg(
     optout: Any = None,
     rolling: Any = None,
     revoked: Any = None,
+    floor: int | Exception = 0,
 ) -> None:
     """The revocation leg answers `revoked`, the sources leg `tally`, the rolling leg
     `rolling`, the catalogue leg `catalog`, the opt-out leg `optout` (empty tallies by
-    default) and the advice leg an empty tally; each records its stop time in `seen`, and
-    the sources, rolling and catalogue legs their pass reads in `shared`."""
+    default), the floor leg `floor` and the advice leg an empty tally; each leg but the
+    floor leg records its stop time in `seen`, and the sources, rolling and catalogue legs
+    their pass reads in `shared`."""
     purge = source_governance.revocation_purge
     revoked = revoked if revoked is not None else purge.Tally()
 
@@ -1356,6 +1358,13 @@ def _sources_leg(
         return answer
 
     monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
+
+    async def below_floor_count() -> int:
+        if isinstance(floor, Exception):
+            raise floor
+        return floor
+
+    monkeypatch.setattr(source_governance.link_audits, "below_floor_count", below_floor_count)
 
     async def advice_leg(_reads: Any, *, stop_at: float) -> Any:
         if seen is not None:
@@ -1592,6 +1601,33 @@ def test_a_failed_catalogue_leg_is_noted_and_the_other_legs_count(
         pass_context.clear()
     assert counts["released"] == 2 and counts["removed"] == 1 and counts["tags_pending"] == 0
     assert ctx.count == 1 and ctx.failures[0][:2] == ("catalog retag", "OverloadedError")
+
+
+def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the floor leg leaves the gauge unset, or when a failed count fails the
+    pass, takes the other legs' counts with it or overwrites the last published count."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    published: list[int] = []
+    monkeypatch.setattr(
+        source_governance.metrics_gauges, "set_extractors_below_floor", published.append
+    )
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    for floor in (3, OverloadedError("the label counts read failed")):
+        _sources_leg(monkeypatch, source_governance.source_governance.Tally(), floor=floor)
+        ctx = pass_context.begin(source_governance.WORKER)
+        try:
+            counts = asyncio.run(source_governance.run_pass())
+        finally:
+            pass_context.clear()
+        assert counts["released"] == 2
+    assert published == [3]
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("extractor floor", "OverloadedError")
 
 
 def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:

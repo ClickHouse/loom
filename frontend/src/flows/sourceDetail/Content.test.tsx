@@ -221,6 +221,47 @@ describe("Content", () => {
     expect(single).toContain("matched 1,204, linked 1,180; 1 item read in part");
   });
 
+  // Fails when an extractor's audit is left out or worded wrongly, when Audit links opens
+  // anything but the Link audits tab with this source's extractor picked, or when an entry
+  // the list answers no audit for shows one.
+  it("shows each extractor's audit with a link to label its samples", async () => {
+    const [source] = LIST.sources;
+    const [closing, tickets] = source.extractors ?? [];
+    vi.mocked(api.listKnowledgeSources).mockResolvedValue({
+      ...LIST,
+      sources: [
+        {
+          ...source,
+          extractors: [
+            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_pass: 61 },
+            { ...tickets, serving: "strong", labels: 1, lower_bound: 0.951 },
+          ],
+        },
+      ],
+    });
+    const { baseElement } = render(dialog(CALLERS.admin));
+    const list = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
+    const [lead, strong] = within(list).getAllByRole("listitem");
+    expect(lead).toHaveTextContent(
+      "links are leads, 12 labels, precision at least 73.5%, 61 more correct labels to promote",
+    );
+    expect(strong).toHaveTextContent("links are strong, 1 label, precision at least 95.1%");
+    expect(strong).not.toHaveTextContent("to promote");
+    const link = within(lead).getByRole("link", { name: "Audit links of closing_references" });
+    const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    expect(href.searchParams.get("tab")).toBe("link_audits");
+    expect(href.searchParams.get("audit_source")).toBe("tickets");
+    expect(href.searchParams.get("audit_extractor")).toBe("closing_references");
+    expect(await axeViolations(baseElement)).toEqual([]);
+    cleanup();
+    // The list answers no audit: no words and no link.
+    vi.mocked(api.listKnowledgeSources).mockResolvedValue(LIST);
+    render(dialog(CALLERS.admin));
+    const plain = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
+    expect(within(plain).queryByRole("link")).toBeNull();
+    expect(plain).not.toHaveTextContent("links are");
+  });
+
   it("lists no extractor for an older server, and says when the list could not be read", async () => {
     vi.mocked(api.listKnowledgeSources).mockResolvedValue({ sources: [DETAIL], enabled: true });
     render(dialog(CALLERS.admin));
