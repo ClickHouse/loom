@@ -11,6 +11,7 @@ from typing import Any
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.sensitivity import without_high
@@ -29,6 +30,9 @@ _SUMMARY_EXCERPT_CHARS = 1200  # not a setting: wire bound on a hit's excerpt
 # Extra candidates leave room for source-state exclusions and duplicate sessions.
 # Deduplication in Python keeps LIMIT BY out of the codes-first vector shortlist.
 _SESSION_SUMMARY_OVERFETCH = 4
+# A pack leaves out a digest for any one memory it would not serve, so its shortlist is this
+# many times as long; the sources of the further digests are read only when it is left short.
+_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one pack's digests
 
 
 def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, Any]]:
@@ -72,6 +76,7 @@ async def fetch_session_summaries(
     run_id: str | None = None,
     session_id: str | None = None,
     session_ids: list[str] | None = None,
+    rule: PackRule | None = None,
 ) -> list[SearchHit]:
     """Top-N session summaries by cosine.
 
@@ -80,7 +85,8 @@ async def fetch_session_summaries(
     run-scoped read does not fold other runs' digests into the pool.
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
-    them; None / empty = every session.
+    them; None / empty = every session. `rule` is a pack's: a digest of any memory the
+    pack would not serve is left out (`current_summary_sources`).
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -122,7 +128,8 @@ async def fetch_session_summaries(
     where_sql = " AND ".join(where)
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
-    lim = int(n) * _SESSION_SUMMARY_OVERFETCH
+    batch = int(n) * _SESSION_SUMMARY_OVERFETCH
+    lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
     params["lim"] = lim
     codes = vector_search_settings(
         limit=lim, table="loom.session_summaries", column="summary_embedding"
@@ -154,13 +161,19 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace)
+        served: list[dict[str, Any]] = []
+        for start in range(0, len(rows), batch):
+            served += await current_summary_sources(
+                ch, rows[start : start + batch], org=org, namespace=namespace, rule=rule
+            )
+            if len({r["session_id"] for r in served}) >= n:
+                break
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
         degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
         return []
     # A stored vector does not establish that the digest passes the sensitivity check.
-    rows = without_high(rows, lambda r: str(r.get("summary_text") or ""))
+    rows = without_high(served, lambda r: str(r.get("summary_text") or ""))
     rows = dedup_summary_rows(rows, n=int(n))
     out: list[SearchHit] = []
     for r in rows:

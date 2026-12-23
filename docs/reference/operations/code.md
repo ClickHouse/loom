@@ -2063,8 +2063,8 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `repo` | `str` | The repository's GitHub owner/name. |
-| `classification` | `str` | The classification as written (lower-cased). |
-| `join_policy` | `str` | The join policy as written (lower-cased). |
+| `classification` | `str` | The entry's classification after this call (lower-cased): as written by an access change, and as it stands by its two rows (with neither row, as configured) for a call that changes no access. |
+| `join_policy` | `str` | The entry's join policy after this call (lower-cased): as written by an access change, and the directory row's (with no directory row, the registry row's; with neither row, as configured) for a call that changes no access. |
 | `previous_classification` | `str` | The entry's classification before this call: `restricted` when its directory row or its registry row said so (an operator entry with no registry row: as configured). |
 | `previous_join_policy` | `str` | The join policy before this call: the directory row's, and with no directory row the registry row's, which can be `closed` (where none is stored: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |

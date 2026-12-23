@@ -8515,6 +8515,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.register_ontology": {
         "code_refs": "",
+        "if_match_sha256": "",
         "transitive": "",
         "usage_notes": "",
         "audience": "audience",
@@ -38262,6 +38263,7 @@ class OntologyEntry(TypedDict, total=False):
     rejected: NotRequired[bool]
     delivered: NotRequired[bool]
     entity: NotRequired[Optional["EntitySpec"]]
+    sha256: NotRequired[str]
 
 
 class RelationAttribute(TypedDict, total=False):
@@ -38527,6 +38529,7 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
+    if_match_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38559,6 +38562,7 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
+    if_match_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38572,6 +38576,8 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     status: Required[str]
     previous: NotRequired[Optional["OntologyEntry"]]
     entry: NotRequired[Optional["OntologyEntry"]]
+    sha256: NotRequired[str]
+    written: NotRequired[bool]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):

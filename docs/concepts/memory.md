@@ -464,7 +464,8 @@ A searchable `memory.set` runs these checks in order:
 4. **Restatement.** A value byte-identical to the live row writes a new version that
    carries the live row's `reinforcement_count + 1`. The bulk path (`memory.bulk_set`,
    used by `set_from_messages`) treats any live row with the same hash in
-   `(org, namespace, agent, user_id)` as the fact (`LOOM_MEMORY_BULK_DEDUP_SCOPE=identity`).
+   `(org, namespace, agent, user_id)` as the fact (`LOOM_MEMORY_BULK_DEDUP_SCOPE=identity`),
+   unless it is tagged with other repositories than the entry's.
 5. **Peer search and verdict.** Active rows of the same `memory_type` whose embedding is
    close to the new value are **peers**, compared closest first; a write that names its
    `user_id` takes them from that user's rows only

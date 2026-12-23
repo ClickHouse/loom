@@ -2256,8 +2256,9 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
-    # Store the functions C and C++ tables hold and the calls through them: at ingest, and for files
-    # indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row.
+    # Store where the code puts functions in tables, event emitters and lists, and the calls
+    # through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads
+    # and retires no `loom.code_registrations` row.
     code_registration_facts: bool = True
     # --- document anchors (the code_doc_anchors worker) -----------------------
     # Follow the code that documents' anchors name and mark the sections it changed. Off
@@ -10102,11 +10103,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import": 30000,
     # ~50 sections × per-section memory.set; embed-on-write dominates.
     "memory.import_curated": 30000,
-    # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
-    # that leave out what a previous deletion refuses, one for the chunks and one for the
-    # digests: a probe for each `(org, namespace, user_id)` group of the items when nothing
-    # is refused, about 2 * log2(n) more for each refused item of n, so a call with many
-    # refused items exceeds this budget.
+    # Before embedding up to 256 chunks and writing two batches, check chunks and digests
+    # per user. A group with several items and a match needs one more batched check.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,

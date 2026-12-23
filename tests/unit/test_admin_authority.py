@@ -26,7 +26,7 @@ from server.insights.app import admin_routes as admin
 from server.insights.app import provider_routes
 from server.settings import settings
 
-ORG_SCOPED = {"/v1/admin/token.mint", "/v1/admin/namespace.adopt"}
+ORG_SCOPED = {"/v1/admin/requests.alerts", "/v1/admin/token.mint", "/v1/admin/namespace.adopt"}
 
 CALLERS: dict[str, dict[str, Any]] = {
     "namespace-admin": {"roles": ["admin"]},
@@ -98,6 +98,7 @@ async def test_every_admin_route_admits_only_its_authority(
 @pytest.mark.parametrize(
     ("path", "body"),
     [
+        ("/v1/admin/requests.alerts", {"org": "globex"}),
         ("/v1/admin/token.mint", {"name": "s", "org": "globex", "namespaces": ["n"]}),
         ("/v1/admin/namespace.adopt", {"org": "globex", "namespace": "n", "new_admin": "eve"}),
         ("/v1/admin/claim_release", {"org": "globex", "namespace": "n"}),
@@ -289,3 +290,74 @@ def test_auth_off_leaves_the_gates_open(monkeypatch: pytest.MonkeyPatch) -> None
     request: Any = SimpleNamespace(headers={})
     assert asyncio.run(admin.require_admin(request)) is None
     assert asyncio.run(admin.require_org_admin(request)) is None
+
+
+def test_request_alerts_never_cross_an_admins_org_or_read_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import context
+    from server.observability.store import request_health
+
+    seen = []
+
+    async def scope(org):
+        assert context.current_auth().org == org
+        return context.OrgScopeFilter(True, " AND namespace = {ns:String}", {"ns": "same"})
+
+    async def read(org, where, params):
+        seen.append((org, where, params))
+        return (
+            [
+                dict(
+                    alert_namespace="same",
+                    requests=20,
+                    faults=6,
+                    ok=14,
+                    over_budget=0,
+                    failing=True,
+                    slow=False,
+                )
+            ]
+            if org == "a"
+            else []
+        )
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(context, "resolve_org_scope", scope)
+    monkeypatch.setattr(request_health, "org_alerts", read)
+    app = FastAPI()
+    app.include_router(admin.org_admin_router)
+    c = TestClient(app)
+
+    def poll(signed, requested, *, role="org_admin", machine=False, **claims):
+        token = mint_token(
+            subject="owner",
+            org=signed,
+            roles=[role],
+            namespaces=["*"],
+            is_service_account=machine,
+            ttl_seconds=60,
+            **claims,
+        )
+        return c.post(
+            "/v1/admin/requests.alerts",
+            json={"org": requested},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    a = poll("a", "a")
+    assert a.status_code == 200, a.text
+    assert a.headers["cache-control"] == "private, no-store"
+    assert a.json()["org"] == "a"
+    assert a.json()["alerts"][0]["alert_namespace"] == "same"
+    assert poll("b", "b").json() == {"org": "b", "alerts": [], "truncated": False}
+    assert poll("b", "a").status_code == 403
+    assert poll("b", "a", role="platform_admin").status_code == 403
+    assert poll("*", "*", role="platform_admin").status_code == 403
+    assert poll("a", "a", role="viewer").status_code == 403
+    assert poll("a", "a", machine=True).status_code == 403
+    assert poll("a", "a", read_scope="own_user").status_code == 403
+    assert poll("a", "a", session_id="third-party").status_code == 403
+    assert seen == [(org, " AND namespace = {ns:String}", {"ns": "same"}) for org in ("a", "b")]
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    assert c.post("/v1/admin/requests.alerts", json={"org": "a"}).status_code == 403

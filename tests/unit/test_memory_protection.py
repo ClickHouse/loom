@@ -236,6 +236,19 @@ async def test_a_persons_batch_vouches_for_its_text_and_an_extraction_for_none(
     assert row["content_sha256"] == sha256_value(OTHER)
 
 
+@pytest.fixture
+def guarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with sign-in, whose every namespace lets only people change what they
+    stand behind."""
+
+    async def people_only(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
+        return dict.fromkeys(namespaces, NamespaceRules("", p.PEOPLE))
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(review_gate, "read", people_only)
+
+
+@pytest.mark.usefixtures("guarded")
 @pytest.mark.parametrize(
     ("end", "sent", "stored"),
     [
@@ -249,13 +262,8 @@ async def test_a_persons_batch_vouches_for_its_text_and_an_extraction_for_none(
 async def test_an_agents_restatement_and_the_end_of_a_protected_memory(
     monkeypatch: pytest.MonkeyPatch, end: datetime, sent: datetime | None, stored: Any
 ) -> None:
-    async def people_only(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
-        return dict.fromkeys(namespaces, NamespaceRules("", p.PEOPLE))
-
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
-    monkeypatch.setattr(review_gate, "read", people_only)
 
     async def write(*, own: bool, **fields: Any) -> dict[str, Any]:
         monkeypatch.setattr(protection_gate, "_own_call", lambda: own)
@@ -275,6 +283,74 @@ async def test_an_agents_restatement_and_the_end_of_a_protected_memory(
     row = await write(own=False, valid_to=sent)
     assert row["version"] > held["version"] and row["valid_to"] == stored
     assert served_now(row) and (row["pinned"], row["pinned_by"]) == (1, "")
+
+
+@pytest.mark.usefixtures("guarded")
+@pytest.mark.parametrize(
+    ("own", "said", "stored", "told"),
+    [
+        (False, ["ci", "repo:web"], ["ci", "repo:shop"], ["repository_kept"]),
+        (False, ["ci"], ["ci", "repo:shop"], []),
+        (True, ["ci", "repo:web"], ["ci", "repo:web", "repo:shop"], []),
+    ],
+    ids=["agent-elsewhere", "agent-nowhere", "person-elsewhere"],
+)
+async def test_only_a_person_adds_a_repository_to_a_protected_memory(
+    monkeypatch: pytest.MonkeyPatch, own: bool, said: list[str], stored: list[str], told: list[str]
+) -> None:
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+
+    async def write(tags: list[str], **fields: Any) -> list[str]:
+        body = {"agent": "a", "memory_key": "refunds", "value": TEXT, "classify": False}
+        out = await handle_memory_set(
+            MemorySetInput(org="acme", namespace="team", **body, tags=tags, **fields)
+        )
+        return [line.split(":")[0] for line in out.advisories]
+
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: True)
+    await write(["repo:shop"], pinned=True)
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: own)
+    assert await write(said) == told
+    head = store.head(memory_key="refunds")
+    assert head is not None and sorted(head["tags"]) == sorted(stored)
+
+
+@pytest.mark.usefixtures("guarded")
+@pytest.mark.parametrize("extracted", [False, True])
+async def test_a_batch_leaves_a_protected_memory_in_its_repositories(
+    monkeypatch: pytest.MonkeyPatch, extracted: bool
+) -> None:
+    """A repeat from another repository would be refused at the commit, and the batch with it."""
+    held = PINNED | {
+        "memory_type": "semantic",
+        "value": f'"{TEXT}"',
+        "content_sha256": sha256_value(TEXT),
+        "tags": ["repo:shop"],
+        "expires_at": SOON,
+    }
+    ch = StubCH([held | {"memory_key": key} for key in ("refunds", "returns")])
+    no_delete_in_flight(monkeypatch)
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: False)
+    said = {"value": TEXT, "tags": ["repo:web"]}
+    batch = MemoryBulkSetInput(
+        org="test",
+        namespace="personal",
+        agent="cursor",
+        user_id="u",
+        session_id="s",
+        entries=[
+            {"memory_key": "new", "value": OTHER, "tags": ["repo:web"]},
+            said | {"memory_key": "refunds"},
+            said | {"memory_key": "returns", "ttl_seconds": 9 * 86_400},  # writes a row
+        ],
+    )
+    batch._states_scope = extracted
+    out = await bulk_set.handle_memory_bulk_set(batch)
+    assert [w.memory_key for w in out.written if not w.version] == ["refunds"]
+    rows = {r["memory_key"]: r["tags"] for r in ch.rows_for("loom.memory")}
+    assert rows == {"new": ["repo:web"], "returns": ["repo:shop"]}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

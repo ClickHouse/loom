@@ -11,7 +11,7 @@ import uuid as _uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fastapi import HTTPException
 
@@ -509,7 +509,7 @@ def _bulk_skip_gate(
     entry: Any,
     entry_sha: str,
     state: _BulkWriteState,
-    dup: tuple[str, str] | None,
+    dup: Keeper | None,
     holder: PinnedHolder | None = None,
 ) -> bool:
     """Phase 4a, per entry: True when the entry writes nothing — an unchanged
@@ -552,7 +552,7 @@ def _bulk_skip_gate(
     # Dedup only stops a new key from repeating a stored fact: a key that already has a row
     # here is being revised. A keeper the batch has built a row over may no longer hold the
     # bytes (a row of its key is a version of the keeper only in the keeper's own session).
-    keeper = state.built.get(dup[0]) if dup is not None else None
+    keeper = state.built.get(dup.memory_key) if dup is not None else None
     if (
         dup is not None
         # A row judged alone never folds into another row of its bytes: its key is its
@@ -560,11 +560,11 @@ def _bulk_skip_gate(
         and not judged_alone(entry)
         and entry.memory_key not in state.existing_sha
         and entry.memory_key not in state.built
-        and (keeper is None or keeper.row["memory_id"] != dup[1])
+        and (keeper is None or keeper.row["memory_id"] != dup.memory_id)
     ):
-        state.identity_duplicates[entry.memory_key] = dup[0]
-        if dup[1] not in state.identity_dup_ids:
-            state.identity_dup_ids.append(dup[1])
+        state.identity_duplicates[entry.memory_key] = dup.memory_key
+        if dup.memory_id not in state.identity_dup_ids:
+            state.identity_dup_ids.append(dup.memory_id)
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
     # Pin is a write-time invariant. The point path 409s on a conflicting
@@ -622,8 +622,10 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     """Whether an entry repeating the value its key holds (`held`), written in `session`,
     limits it to another scope or names a `stage` it does not hold. An entry that names no
     scope keeps the held one (`_row_tags`), but in a batch whose tags say it in full
-    (`states_scope`). A `decided` entry whose own tags read undecided (a rule only the
-    assistant said) says otherwise only by the `decision:proposed` it removes."""
+    (`states_scope`). One that names a repository the held row is not served in adds it, but
+    not to a row a person stands behind (`protection_gate.holds`). A `decided` entry whose
+    own tags read undecided (a rule only the assistant said) says otherwise only by the
+    `decision:proposed` it removes."""
     said = entry.tags or ()
     rescoped = (state.states_scope or fact_scope.is_scoped(said)) and (
         fact_scope.scope_key(said, session) != fact_scope.scope_key(held.tags, session)
@@ -635,16 +637,21 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
         )
     else:
         restaged = entry.stage == "undecided" and not held.undecided
-    return rescoped or restaged
+    return (
+        rescoped
+        or restaged
+        or (fact_scope.adds_repository(said, held.tags) and not protection_gate.holds(held.row))
+    )
 
 
 def _scoped_tags(state: _BulkWriteState, tags: list[str], entry_sha: str, held: _Held) -> list[str]:
     """`tags` of an entry with the scope its row takes: one that repeats the held bytes and
     names no scope keeps theirs (`fact_scope.restated_tags`), but in a batch whose tags say
-    it in full (`states_scope`)."""
-    if held.sha != entry_sha or state.states_scope:
+    it in full (`states_scope`), where it keeps their repositories alone."""
+    if held.sha != entry_sha:
         return tags
-    return fact_scope.restated_tags(tags, held.tags)
+    kept = fact_scope.joined_repositories if state.states_scope else fact_scope.restated_tags
+    return kept(tags, held.tags, protected=protection_gate.holds(held.row))
 
 
 def _pinned_holder(
@@ -1036,9 +1043,23 @@ def _row_id(state: _BulkWriteState, memory_key: str) -> str:
     )
 
 
-# content hash and scope key -> (keeper key, keeper memory_id): a keeper of an entry's
-# exact bytes holds them under the entry's scope key (`bulk_set._bulk_identity_dupes`).
-IdentityDupes = dict[tuple[str, tuple[str, ...]], tuple[str, str]]
+class Keeper(NamedTuple):
+    """A live row that holds an entry's exact bytes under another key or in another session."""
+
+    memory_key: str
+    memory_id: str
+    tags: tuple[str, ...]
+
+
+# content hash and scope key -> the keepers of those bytes in that scope
+# (`bulk_set._bulk_identity_dupes`). An entry folds into the first one that is served in
+# every repository the entry would be.
+IdentityDupes = dict[tuple[str, tuple[str, ...]], list[Keeper]]
+
+
+def _keeper_of(entry: Any, keepers: Sequence[Keeper]) -> Keeper | None:
+    said = entry.tags or ()
+    return next((k for k in keepers if fact_scope.covers_repositories(k.tags, said)), None)
 
 
 async def _bulk_build_rows(
@@ -1065,7 +1086,7 @@ async def _bulk_build_rows(
             entry,
             entry_sha,
             state,
-            identity_dupes.get((entry_sha, scope)),
+            _keeper_of(entry, identity_dupes.get((entry_sha, scope), ())),
             _pinned_holder(state, entry, entry_sha, input.session_id),
         ):
             continue

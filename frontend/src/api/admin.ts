@@ -1862,3 +1862,21 @@ export interface AuditReadsOutput {
 export async function auditReads(input: AuditReadsInput, opts: RequestOpts = {}): Promise<AuditReadsOutput> {
   return post("/v1/audit.reads", input, opts.signal);
 }
+
+export interface RequestAlertsResponse {
+  org: string;
+  alerts: Array<{
+    alert_namespace: string | null;
+    requests: number;
+    faults: number;
+    ok: number;
+    over_budget: number;
+    failing: boolean;
+    slow: boolean;
+  }>;
+  truncated: boolean;
+}
+
+export function getRequestAlerts(org: string, signal: AbortSignal): Promise<RequestAlertsResponse> {
+  return post("/v1/admin/requests.alerts", { org }, signal);
+}
