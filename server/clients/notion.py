@@ -13,6 +13,7 @@ at the store's published rate (`DOCUMENTED`) unless the source declares one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -44,6 +45,9 @@ _STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z")
 _ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Block types whose children are other pages or databases, never read into a page.
 _OTHER_PAGES = {"child_page", "child_database"}
+# A meeting block, and the sections it points to by id (`<name>_block_id`), in order.
+_MEETING = "meeting_notes"
+_MEETING_SECTIONS = ("summary", "notes", "transcript")
 
 
 def valid_id(value: str) -> bool:
@@ -274,7 +278,10 @@ async def page_blocks(
     token: Credential, page_id: str, *, max_requests: int
 ) -> list[dict[str, Any]]:
     """A page's blocks in order, each block with children carrying them under
-    `children`; child pages and databases are not read into it. A synced copy whose
+    `children`; child pages and databases are not read into it. A meeting block's
+    sections (its summary, notes and transcript, each a block it points to by id) are
+    read as containers and carried under `meeting_sections` by name; a section with no
+    pointer, or one the store answers 404 for, is left out. A synced copy whose
     original the integration cannot see (404, 403) is marked `unreadable` and read
     no further. TooLarge once the walk would take more than `max_requests`
     requests."""
@@ -301,6 +308,9 @@ async def page_blocks(
                 break
             params = {**params, "start_cursor": cursor}
         for block in out:
+            if block.get("type") == _MEETING:
+                block["meeting_sections"] = await sections(block)
+                continue
             # A synced copy's content lives under the block it was synced from.
             synced = (block.get("synced_block") or {}).get("synced_from") or {}
             if block.get("type") in _OTHER_PAGES or not (block.get("has_children") or synced):
@@ -316,6 +326,20 @@ async def page_blocks(
                     raise
                 block["unreadable"] = True
         return out
+
+    async def sections(block: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        body = block.get(_MEETING)
+        pointers = body.get("children") if isinstance(body, dict) else None
+        found: dict[str, list[dict[str, Any]]] = {}
+        if not isinstance(pointers, dict):
+            return found
+        for name in _MEETING_SECTIONS:
+            pointer = str(pointers.get(f"{name}_block_id") or "")
+            if not valid_id(pointer):
+                continue
+            with contextlib.suppress(NotFound):
+                found[name] = await children(pointer)
+        return found
 
     return await children(page_id)
 

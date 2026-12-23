@@ -24,7 +24,12 @@ from server.core.error_summary import error_summary
 from server.knowledge.app import attribution_optout, legal_holds, suppression
 from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.attribution_optout import OptOut, relabel
-from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
+from server.knowledge.domain.discussion import (
+    DiscussionItem,
+    TurnMap,
+    discussion_kind,
+    turn_mapped_doc,
+)
 from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import (
@@ -284,12 +289,13 @@ async def _record(pairs: list[tuple[DocumentRow, TurnMap]], *, strict: bool) -> 
 
 
 async def head_maps(heads: Sequence[DocumentRow]) -> dict[str, TurnMap]:
-    """source_uri -> the turn map of each discussion head's own revision, one read for
-    them all; none when no head is a discussion. A head without a map has no entry."""
+    """source_uri -> the turn map of each turn-mapped head's own revision (a discussion's,
+    or a page's map of its blocks' authors), one read for them all; none when no head is
+    turn-mapped. A head without a map has no entry."""
     keys = {
         h.source_uri: (h.namespace, h.source_uri, h.revision)
         for h in heads
-        if discussion_kind(json_object(h.metadata))
+        if turn_mapped_doc(json_object(h.metadata))
     }
     if not keys:
         return {}
@@ -304,9 +310,10 @@ async def carried_maps(
     writes: Sequence[tuple[DocumentRow | None, str, Mapping[str, Any]]],
 ) -> dict[str, TurnMap]:
     """source_uri -> the head's turn map, for each write of (head, content, metadata) that
-    stores its discussion head's own text again (a reindex, a rechunk, an unguarded rewrite
-    of the same text) under the same kind: the text is unchanged byte for byte, so the
-    turns still sit where they did, and the write's windows snap to them (`head_maps`)."""
+    stores its turn-mapped head's own text again (a reindex, a rechunk, an unguarded
+    rewrite of the same text) under the same kind: the text is unchanged byte for byte, so
+    the turns still sit where they did, and the write's windows snap to them
+    (`head_maps`)."""
     return await head_maps(
         [
             head

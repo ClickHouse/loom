@@ -2682,7 +2682,8 @@ async def source_revisions(
     """Each live document the sync wrote under `tag` (`domain.home`): its address, the
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
-    was written (`text_sha256`) and the archive import job that wrote it (`import_job`),
+    was written (`text_sha256`), the item type the write stamped (`source_item_type`) and
+    the archive import job that wrote it (`import_job`),
     and for a tracker copy its team or data set (`source_container`). A tag filter over
     the namespace's key prefix like `source_documents`, read in pages of addresses
     (`_revisions`), so no document is left out.
@@ -2888,6 +2889,8 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
+        # The upstream's item type the write stamped; '' for a copy stamped none.
+        "JSONExtractString(metadata, 'source_item_type') AS source_item_type, "
         # A Slack copy's figures (JSON numbers: JSONExtractString would answer '').
         "toString(JSONExtractInt(metadata, 'source_message_count')) AS message_count, "
         "toString(JSONExtractInt(metadata, 'source_reply_count')) AS reply_count, "
@@ -2936,6 +2939,7 @@ async def _with_liveness(
             "source_revision": str(r.get("source_revision") or ""),
             "read_at": str(r.get("read_at") or ""),
             "text_sha256": str(r.get("text_sha256") or ""),
+            "source_item_type": str(r.get("source_item_type") or ""),
             "message_count": str(r.get("message_count") or "0"),
             "reply_count": str(r.get("reply_count") or "0"),
             "last_message_ts": str(r.get("last_message_ts") or ""),

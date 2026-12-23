@@ -342,6 +342,24 @@ def test_a_generation_over_several_turns_reads_each_page_once_and_an_edit_once_m
     assert world.docs[world.uri(edited_page)]["input"].content.startswith("Edited.")
 
 
+def test_a_copy_that_names_no_item_type_is_read_again_by_the_next_generation(
+    world: Workspace,
+) -> None:
+    """Fails when the traversal skips a copy written with no turn map for its unchanged
+    revision: no other read maps its blocks' authors."""
+    _generation(world)
+    world.docs[world.uri(ROOT)]["metadata"].pop("source_item_type")
+    world.now += timedelta(minutes=10)
+    world.ledger.clear()
+    _generation(world, full=True)
+    assert world.block_reads(ROOT) == 1
+    assert world.docs[world.uri(ROOT)]["metadata"]["source_item_type"] == "other_document"
+    assert world.docs[world.uri(ROOT)]["turn_map"] is not None
+    world.ledger.clear()
+    _generation(world, full=True)
+    assert world.block_reads(ROOT) == 0
+
+
 def test_an_unshared_page_retires_after_the_generation(world: Workspace) -> None:
     gone = oid(9)
     world.add_page(gone, under_page(ROOT))

@@ -3473,20 +3473,67 @@ each unchanged window's stored vector, so a page read within 90 seconds of its r
 is written once more with no embedding, once in practice, since the next pass reads it
 past the margin. A turn handles the pages that changed (no stored copy, another revision or
 another address) before such re-reads, so a pass bound spent on them delays no edit. A
-changed page's blocks are read, nested blocks included, at most 300 requests a page, and
+stored copy with no `source_item_type`, written by a build that kept no
+[turn map](#who-wrote-each-part-of-a-page) of a page, is read and written again once at
+its unchanged revision, like a copy read too soon. A changed page's blocks are read,
+nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
 to-dos (`- [x]`), quotes and callouts as `>` quotes, code fenced with its language,
 tables as Markdown tables (the first row as the header row), equations as `$$` blocks,
 dividers as `---`, bookmarks, embeds and link previews as links, toggles, columns and
 synced blocks with their children inline, and a run of images or videos as
-`> [image-only: N pictures, rationale not extracted]` followed by their captions. Left
-out and counted by type in the document's metadata (`skipped_blocks`): a child database,
-a file, a PDF, a link that is not an https address, a synced copy whose original is not
-shared with the integration, and any type the converter does not map. `ingested_format`
+`> [image-only: N pictures, rationale not extracted]` followed by their captions. A
+meeting block is a `## <meeting title>` heading followed by its summary, notes and
+transcript, each under a `### Summary`, `### Notes` or `### Transcript` heading; the
+block points to each section by id, the turn reads them within the page's 300 requests,
+and a section the block does not point to, the store cannot find or that holds no text
+is left out with its heading. Left out and counted by type in the document's metadata
+(`skipped_blocks`): a child database (for a source of page and database items), a file,
+a PDF, a link that is not an https address, a synced copy whose original is not shared
+with the integration, and any type the converter does not map. The turn's sync state
+holds the sum of those counts over the pages it wrote (`skipped_blocks`), replaced by
+each turn, so the source's details show what its last turn left out. `ingested_format`
 is `blocks`, `read_at` is when the page was read, and `text_sha256` is an exact hash of
-its title, Markdown and left-out blocks. The [mining](#mining-decisions) step keys a
+its title, text and left-out blocks. The [mining](#mining-decisions) step keys a
 page by its revision and that hash, so a copy written again with the same text is not
 mined again, and one with other text at the same revision is.
+
+A page's properties, a database row's included, become tags and leading lines of its
+copy. Its first status property with a value is its `state:<value>` tag; with none, its
+first select with a value is. Each select value and each multi-select option is a
+`prop-<property>:<value>` tag, the property name as lower-case ASCII letters, digits and
+dashes (at most 25 characters, or `p` and 8 hex digits of its hash for a name with
+none). A value is lower-cased, each run of spaces, commas and control characters is one
+`-` and characters that render as nothing are dropped, cut to 100 characters; a value with
+nothing left is dropped. Each rich-text property with text leads the copy as one
+`<Property>: <text>` line (at most 1,000 characters), before the blocks' Markdown. A
+page keeps at most 20 such tags (its `state:` tag among them) and 20 leading lines; the
+properties are read in name order, so the same ones are kept each time. A title is the
+copy's title, and any other property type (a number, a date, a person, a relation) gives
+nothing. Only the `state:` and `prop-` prefixes are written, whatever a property is
+named, so no property sets a tag of the namespace's own vocabulary. An edit of a property
+alone is a new revision of the page, so its copy is written again with its new tags.
+
+##### Who wrote each part of a page
+
+Every page's copy is written with a turn map of who wrote it: one turn per run of
+consecutive blocks one person or integration created, at any depth. A block's turn
+holds its own text (a list item's marker and text, a quoted line with its `>`, a table
+row's line), never its children's, which have turns of their own; the leading property
+lines and the meeting section headings are in no turn. The map's participants are the
+page's creator and each block's creator and last editor, once each by their user id; no
+email is read or stored. One who last edited a block someone else created is marked as
+an editor the store credits to the block's creator, since it does not say what the edit
+changed. A page holding a meeting block is a meeting (`source_item_type`
+`meeting_transcript`, dated by the meeting's start): its summary is one turn of the
+platform's assistant, each `<speaker>: <text>` paragraph of its transcript a turn of the
+speaker named (a transcript with no such paragraph gives none), and its notes the turns
+of their blocks' creators; a search hit in it names its speakers as a meeting's do. Any
+other page is `other_document`, whose hits name no speaker. A
+[person erasure](../architecture/speaker-erasure.md) finds each page by the user ids of
+its map and removes the person's blocks whole, keeping everyone else's, and every later
+write of the page leaves out the blocks of a person the namespace keeps out. A page's
+windows are cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
 source's sync state, at most 200 per source (more are counted in their parent's
@@ -3976,7 +4023,7 @@ itself, each key only when the store names it:
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `source_created_at` | When the item was created at the store, in UTC: a file's `createdTime` (a Drive Meet export's too, which takes its meeting's start only when the listing names none), a page's `created_time`, a project document's `createdAt`, a GitHub issue's `created_at`, a recorded meeting's start, a Slack thread's parent message (kept or cut by retention) or a channel-day's first message. Never the epoch, and never a time with no offset. |
 | `source_author`     | Who created it, as the store names them: a file's first owner, a project document's creator, a GitHub issue's author by login, a thread's starter (an app's label for a message an app posted). Never an email address: a name holding one is left out. At most 256 characters. A page, a channel-day and a meeting transcript have none: a page listing names its creator by id alone.                                                    |
-| `source_item_type`  | `slack_thread`, `slack_channel_day`, `meeting_transcript` or `issue_thread`; none for a file, a page or a project document.                                                                                                                                                                                                                                                                                                                |
+| `source_item_type`  | `slack_thread`, `slack_channel_day`, `meeting_transcript` or `issue_thread`; for a page, `meeting_transcript` when it holds a meeting block, else `other_document`; none for a file or a project document.                                                                                                                                                                                                                                 |
 
 They are `source_*` keys, so on a synced document they stay the sync's. On a meeting or a
 chat, the author stays only while their turns or their participant entry do: when a

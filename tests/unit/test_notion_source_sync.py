@@ -136,6 +136,7 @@ class _Store:
                 "source_revision": d["metadata"]["source_revision"],
                 "read_at": d["metadata"].get("read_at", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
+                "source_item_type": d["metadata"].get("source_item_type", ""),
             }
             for uri, d in self.docs.items()
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
@@ -245,13 +246,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
 
     monkeypatch.setattr(documents, "get_one", _get_one)
 
-    async def _upsert(inp: Any, **_: Any) -> Any:
+    async def _upsert(inp: Any, *, turn_map: Any = None, **_: Any) -> Any:
         w.upserts += 1
         w.docs[inp.source_uri] = {
             "actor": pipeline_actor_var.get(),
             "tags": list(inp.tags),
             "metadata": dict(inp.metadata),
             "input": inp,
+            "turn_map": turn_map,
         }
 
     async def _delete(inp: Any, **_: Any) -> Any:
@@ -323,6 +325,9 @@ def test_a_first_turn_writes_every_listed_page_and_database_page(world: _Store) 
         "source_revision": "2026-01-01T00:00:00.000Z",
         "ingested_from": PAGE,
         "ingested_format": "blocks",
+        # A page holding no meeting block; a page in the trash is never written.
+        "source_item_type": "other_document",
+        "source_status": "current",
         "read_at": "2026-03-01T00:00:00.000Z",
         # Exactly what was written: title, Markdown and the blocks left out.
         "text_sha256": sha256_text("Design notes\nText of 1111.\n{}"),
@@ -694,6 +699,49 @@ def test_a_page_read_too_soon_is_read_again_at_the_bound(
     _run()
     assert world.docs[_uri(world, PAGE)]["input"].content == "Edited 20 s after the read."
     assert _detail(world)["error"] == ""
+
+
+def test_a_copy_that_names_no_item_type_is_read_again_once(world: _Store) -> None:
+    """Fails when a copy written with no turn map is skipped for its unchanged revision:
+    nothing else maps its blocks' authors, so a person erasure would never reach it."""
+    _only_the_page(world)
+    world.now = datetime(2026, 1, 1, 0, 5, tzinfo=UTC)  # past the settle margin
+    _run()
+    uri = _uri(world, PAGE)
+    # As a build that wrote pages with no turn map left the copy.
+    world.docs[uri]["metadata"].pop("source_item_type")
+    world.docs[uri]["turn_map"] = None
+    world.requests.clear()
+    _run()
+    assert f"/blocks/{PAGE}/children" in _paths(world) and world.upserts == 2
+    assert world.docs[uri]["metadata"]["source_item_type"] == "other_document"
+    assert world.docs[uri]["turn_map"] is not None
+    # Its copy names one now: skipped with no fetch.
+    world.requests.clear()
+    _run()
+    assert not [p for p in _paths(world) if p.startswith("/blocks/")]
+    assert world.upserts == 2
+
+
+def test_the_turn_counts_the_blocks_its_written_pages_left_out(world: _Store) -> None:
+    """Fails when the turn's count keeps another turn's blocks or a page's count holds
+    another page's: the document's count is its own, the turn's is replaced each turn."""
+    world.blocks[PAGE] = [_para("Own text."), {"type": "child_database", "child_database": {}}]
+    world.blocks[ROW1] = [
+        {"type": "child_database", "child_database": {}},
+        {"type": "audio", "audio": {}},
+        _para("Row text."),
+    ]
+    _run()
+    assert world.docs[_uri(world, PAGE)]["metadata"]["skipped_blocks"] == {"child_database": 1}
+    assert world.docs[_uri(world, ROW1)]["metadata"]["skipped_blocks"] == {
+        "audio": 1,
+        "child_database": 1,
+    }
+    assert "skipped_blocks" not in world.docs[_uri(world, ROW2)]["metadata"]
+    assert _detail(world)["skipped_blocks"] == {"audio": 1, "child_database": 2}
+    _run()  # nothing changed: nothing written, nothing counted
+    assert _detail(world)["skipped_blocks"] == {}
 
 
 def test_a_child_page_is_a_document_of_its_own(world: _Store) -> None:

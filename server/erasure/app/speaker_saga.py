@@ -114,8 +114,8 @@ from server.knowledge.domain.discussion import (
     DiscussionItem,
     ItemMeta,
     Turn,
-    discussion_kind,
     normalize_name,
+    turn_mapped_doc,
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
@@ -2505,21 +2505,22 @@ def _item(d: LoadedDoc) -> DiscussionItem:
 
 
 async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
-    """Whether the document's head is a live meeting or chat."""
+    """Whether the document's head is live and turn-mapped: a meeting, a chat, or a page
+    whose map names its blocks' authors."""
     facts = (await document_state.head_facts(org, namespace, [source_uri])).get(source_uri)
-    return facts is not None and not facts.deleted and bool(discussion_kind(facts.metadata))
+    return facts is not None and not facts.deleted and turn_mapped_doc(facts.metadata)
 
 
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
-    """The decisions just mined from a held discussion document that quote a person an
-    entry of the namespace keeps out: memory is not held, so they go now. Their keys are
-    written on the document's wait row first, and the keys that row names already, which
-    an earlier purge left unconfirmed and no read finds again, are purged with them.
+    """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
+    page whose map names its blocks' authors) that quote a person an entry of the
+    namespace keeps out: memory is not held, so they go now. Their keys are written on the
+    document's wait row first, and the keys that row names already, which an earlier purge
+    left unconfirmed and no read finds again, are purged with them.
     SpeakerPurgeIncomplete when a key is still unconfirmed: the mining try fails, and the
     next one, or the release, purges the row's keys again. 0, with one keyed read, in a
-    namespace with no entry; 0 for a head that is absent, deleted or no meeting or chat,
-    also when the entries cannot be read (SuppressionUnreadable only for a meeting or
-    chat)."""
+    namespace with no entry; 0 for a head that is absent, deleted or not turn-mapped, also
+    when the entries cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
     try:
         sup = await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:

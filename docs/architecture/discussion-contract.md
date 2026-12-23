@@ -15,13 +15,20 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                                     | Test                                                                                |
-| --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload         | `ingested_format` is `transcript`                                                   |
-| `chat`    | a Slack thread or channel-day, an issue with its comments, or an email thread | `source_kind` is `slack`, or `source_item_type` is `issue_thread` or `email_thread` |
+| Kind      | Documents                                                                                                          | Test                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload; a page store's page holding a meeting block | `ingested_format` is `transcript`, or `source_kind` is `notion` and `source_item_type` is `meeting_transcript` |
+| `chat`    | a Slack thread or channel-day, an issue with its comments, or an email thread                                      | `source_kind` is `slack`, or `source_item_type` is `issue_thread` or `email_thread`                            |
 
-`discussion_kind(metadata)` is the one test of whether a document is a discussion; any
-other document has no map and reads no `discussion` field.
+`discussion_kind(metadata)` is the one test of whether a document is a discussion, and
+`DISCUSSION_DOC_SQL` the same test on a stored row; any other document reads no
+`discussion` field. Every other page of a page store has a map too, with one turn per run
+of blocks that one person or integration created and no speaker labels. Its hits read no
+`discussion` field; only the speaker reads use its map, since they take every
+turn-mapped document (`turn_mapped_doc`, `TURN_MAPPED_DOC_SQL`). A meeting page's summary
+is one turn of the platform's assistant (`author_kind` `agent`), each labelled paragraph
+of its transcript a turn of the speaker named, and its notes their blocks' creators'
+turns, all at `section` precision.
 
 A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
 the issue's body is one turn, cited by the issue's link, and each comment is one more,
