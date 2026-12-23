@@ -1,5 +1,7 @@
 // How well lib/topic-shift.mjs tells a change of topic from a follow-up, over labelled
-// sessions ({paths, prompts: [{text, shift}]}, fixtures/topic-shift.json).
+// sessions ({paths, prompts: [{text, shift}]}, fixtures/topic-shift.json). `paths` are the
+// files the session read, all of them from its first prompt on: a follow-up that names
+// another one points the agent at a file it has not opened.
 
 import { askedTopic, newTopic, pathKeys, topicStep } from "../lib/topic-shift.mjs";
 

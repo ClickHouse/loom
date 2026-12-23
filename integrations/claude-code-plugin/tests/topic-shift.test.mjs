@@ -40,6 +40,9 @@ test("a change of topic is told from a follow-up", () => {
     ["add a test for the clock skew case with a frozen timer", "same_topic"],
     ["fix src/billing/export.py totals rounding", "path"],
     ["fix src/auth.py totals rounding", "same_topic"],
+    // Opened with, a file answers what was said before.
+    ["src/billing/export.py drops cents on refunds", "same_topic"],
+    ["`src/billing/export.py` drops cents on refunds", "same_topic"],
     // No file: a pair, a branch, a route, a script, a library.
     ["handle read/write timeouts with exponential backoff", "same_topic"],
     ["rebase onto origin/main and squash commits", "same_topic"],
@@ -62,7 +65,8 @@ test("rule `words` waits for two prompts after a recall", () => {
 
 test("a file the session read or edited is no new topic, whichever way it is named", () => {
   const seenPaths = () => pathKeys("/w/src/billing/export.py");
-  for (const named of ["src/billing/export.py", "billing/export.py", "export.py", "/w/src/billing/export.py"]) {
+  const names = ["src/billing/export.py", "billing/export.py", "export.py", "/w/src/billing/export.py"];
+  for (const named of [...names, "@billing/export.py"]) {
     assert.equal(why(`fix ${named} totals rounding`), "path", named);
     assert.equal(why(`fix ${named} totals rounding`, { seenPaths }), "same_topic", named);
   }
@@ -78,11 +82,19 @@ test("pasted text is not read as the person's words", () => {
     `> ${output}`,
     `FAILED tests/test_pool.py\n${output}`,
     `src/other/worker.py:12: warning\n${output}`,
+    '  File "src/other/worker.py", line 12, in drain\n    raise ConnectionPoolExhausted(partition)',
+    "    at moveToDlq (/w/src/queue/dlq.ts:19:31)",
+    "   at Shop.Cart.Remove(Item item) in C:\\w\\Cart.cs:line 77",
+    "3 failed, 12 passed in 1.2s",
   ]) {
     assert.deepEqual(topicStep(`still failing\n${paste}`, newTopic()).state.terms.length, 0, paste);
   }
   // Output ends at an empty line.
   assert.equal(topicStep(`ERROR: disk full\n\nrotate the archive`, newTopic()).state.terms.length, 2);
+  // A sentence that opens as output does is typed.
+  for (const said of ["at most two lines, then an ellipsis", "3 failed payments were charged twice"]) {
+    assert.notDeepEqual(topicStep(said, newTopic()).state.terms, [], said);
+  }
 });
 
 test("the caps end the recalls, and a compaction brings one whatever they say", () => {
@@ -111,6 +123,11 @@ test("the state keeps the newest terms and paths, as hashes", () => {
   assert.deepEqual([state.terms.length, state.paths.length, state.prompts], [TERMS_MAX, PATHS_MAX, 60]);
   assert.ok(JSON.stringify(state).length < 9 * 1024);
   for (const hash of [...state.terms, ...state.paths]) assert.match(hash, /^[0-9a-f]{8}$/);
+  // Named again, the oldest is the newest.
+  for (const kind of ["terms", "paths"]) {
+    const read = (...prompts) => prompts.reduce((had, prompt) => topicStep(prompt, had).state, newTopic())[kind];
+    assert.deepEqual(read("alpha a/a.py", "gamma b/b.py", "alpha a/a.py"), read("gamma b/b.py", "alpha a/a.py"));
+  }
 });
 
 test("the labelled sessions: enough of each kind, a third of them held out", () => {

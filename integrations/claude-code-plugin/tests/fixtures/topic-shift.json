@@ -2697,6 +2697,437 @@
           "shift": true
         }
       ]
+    },
+    {
+      "id": "s43",
+      "held_out": false,
+      "paths": ["/w/src/upload/multipart.ts"],
+      "prompts": [
+        {
+          "text": "Uploads above 5 GB stop at the last part with an EntityTooSmall error.",
+          "shift": false
+        },
+        {
+          "text": "the part size is computed in src/upload/multipart.ts",
+          "shift": false
+        },
+        {
+          "text": "round it up to the next 8 MB",
+          "shift": false
+        },
+        {
+          "text": "src/upload/limits.ts has the constants, read them from there",
+          "shift": false
+        },
+        {
+          "text": "packages/cli/src/push.ts splits big files by hand and needs the bigger size too",
+          "shift": false
+        },
+        {
+          "text": "Next: the progress bar jumps back to zero after a retry.",
+          "shift": true
+        },
+        {
+          "text": "only the failed part should count again",
+          "shift": false
+        },
+        {
+          "text": "web/components/ProgressBar.tsx smooths the value over two seconds, maybe the jump starts there",
+          "shift": false
+        },
+        {
+          "text": "Object names with a plus sign arrive as a space in the download link, see src/download/sign.ts.",
+          "shift": true
+        },
+        {
+          "text": "encode the key once, not twice",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s44",
+      "held_out": false,
+      "paths": ["/w/worker/consumer.py", "/w/worker/retry.py"],
+      "prompts": [
+        {
+          "text": "The consumer acknowledges a message before the handler has finished, so a crash loses it.",
+          "shift": false
+        },
+        {
+          "text": "worker/consumer.py, the loop at the bottom",
+          "shift": false
+        },
+        {
+          "text": "acknowledge after the handler returns",
+          "shift": false
+        },
+        {
+          "text": "retries live in worker/retry.py, check the backoff there",
+          "shift": false
+        },
+        {
+          "text": "tests/worker/conftest.py already has a fake broker with redelivery",
+          "shift": false
+        },
+        {
+          "text": "docs/runbooks/queues.md describes the old order, correct the paragraph about crashes",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: the metrics endpoint answers 500 while the exporter starts.",
+          "shift": true
+        },
+        {
+          "text": "return an empty body until the first scrape",
+          "shift": false
+        },
+        {
+          "text": "Since the base image was upgraded, deploy/entrypoint.sh no longer forwards SIGTERM to the child process.",
+          "shift": true
+        },
+        {
+          "text": "exec should be enough",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s45",
+      "held_out": true,
+      "paths": ["/w/lib/parser/lexer.rs", "/w/lib/parser/ast.rs"],
+      "prompts": [
+        {
+          "text": "String literals with an escaped quote end too early.",
+          "shift": false
+        },
+        {
+          "text": "lib/parser/lexer.rs reads them byte by byte",
+          "shift": false
+        },
+        {
+          "text": "handle the backslash before the quote check",
+          "shift": false
+        },
+        {
+          "text": "lib/parser/span.rs computes the columns, multi-byte characters may be off as well",
+          "shift": false
+        },
+        {
+          "text": "compare with examples/strings.toml, every literal in there should survive a round trip",
+          "shift": false
+        },
+        {
+          "text": "Next one: error messages print the whole source line, even at 10,000 characters.",
+          "shift": true
+        },
+        {
+          "text": "cut it around the caret",
+          "shift": false
+        },
+        {
+          "text": "cli/src/report.rs draws the caret, trim before that",
+          "shift": false
+        },
+        {
+          "text": "Comments between match arms disappear when the formatter runs.",
+          "shift": true
+        },
+        {
+          "text": "lib/format/arms.rs probably walks only the patterns",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s46",
+      "held_out": false,
+      "paths": ["/w/app/services/report_builder.rb"],
+      "prompts": [
+        {
+          "text": "The quarterly report takes 40 seconds to render for large accounts.",
+          "shift": false
+        },
+        {
+          "text": "most of the time goes into ReportBuilder#rows",
+          "shift": false
+        },
+        {
+          "text": "preload the line items",
+          "shift": false
+        },
+        {
+          "text": "app/models/account.rb loads the preferences one by one, worth a look",
+          "shift": false
+        },
+        {
+          "text": "could config/initializers/pool.rb cap the connections below what the report needs?",
+          "shift": false
+        },
+        {
+          "text": "down to 3 seconds, good",
+          "shift": false
+        },
+        {
+          "text": "Next task: customers want the report as a PDF by mail every quarter.",
+          "shift": true
+        },
+        {
+          "text": "borrow the layout from app/mailers/digest_mailer.rb",
+          "shift": false
+        },
+        {
+          "text": "send at seven in the morning, in the customer's time zone",
+          "shift": false
+        },
+        {
+          "text": "Impersonating a customer from the back office leaves the admin logged out afterwards. Fix app/controllers/impersonation_controller.rb.",
+          "shift": true
+        },
+        {
+          "text": "restore the old session on exit",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s47",
+      "held_out": false,
+      "paths": ["/w/terraform/network.tf", "/w/terraform/variables.tf"],
+      "prompts": [
+        {
+          "text": "The staging plan wants to destroy and recreate the subnets on every apply.",
+          "shift": false
+        },
+        {
+          "text": "terraform/network.tf uses count, so an added zone shifts the indexes",
+          "shift": false
+        },
+        {
+          "text": "key the subnets by zone with for_each",
+          "shift": false
+        },
+        {
+          "text": "modules/peering/main.tf has the same pattern with the route tables",
+          "shift": false
+        },
+        {
+          "text": "write the state moves to terraform/moved.tf, so that no subnet is destroyed",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: who can read the state bucket?",
+          "shift": true
+        },
+        {
+          "text": "restrict it to the deploy role",
+          "shift": false
+        },
+        {
+          "text": "policies/state-bucket.json was attached by hand, import it",
+          "shift": false
+        },
+        {
+          "text": "Nobody renews the certificate of the internal load balancer, and it runs out in five weeks.",
+          "shift": true
+        },
+        {
+          "text": "terraform/dns.tf already validates the public one",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s48",
+      "held_out": true,
+      "paths": ["/w/src/editor/history.ts"],
+      "prompts": [
+        {
+          "text": "Undo jumps two steps back after a paste.",
+          "shift": false
+        },
+        {
+          "text": "src/editor/history.ts groups by time, I think the paste and the cursor move land in one group",
+          "shift": false
+        },
+        {
+          "text": "start a new group on paste",
+          "shift": false
+        },
+        {
+          "text": "src/editor/clipboard.ts fires two transactions per paste, merge them",
+          "shift": false
+        },
+        {
+          "text": "look at src/editor/selection.ts as well, restoring the cursor happens there",
+          "shift": false
+        },
+        {
+          "text": "Next, the word count. It counts hyphenated words twice.",
+          "shift": true
+        },
+        {
+          "text": "share the splitter with src/editor/spellcheck.ts",
+          "shift": false
+        },
+        {
+          "text": "what about apostrophes?",
+          "shift": false
+        },
+        {
+          "text": "Right-to-left paragraphs lose their alignment in exported documents, probably in src/export/docx.ts.",
+          "shift": true
+        },
+        {
+          "text": "src/export/styles.ts maps the paragraph attributes",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s49",
+      "held_out": false,
+      "paths": ["/w/cmd/agent/main.go", "/w/internal/config/load.go"],
+      "prompts": [
+        {
+          "text": "The agent ignores the proxy setting when it runs as a service.",
+          "shift": false
+        },
+        {
+          "text": "the environment is read in internal/config/load.go",
+          "shift": false
+        },
+        {
+          "text": "services do not inherit the user's environment, fall back to the config file",
+          "shift": false
+        },
+        {
+          "text": "internal/httpclient/transport.go opens connections without any proxy",
+          "shift": false
+        },
+        {
+          "text": "packaging/unit.toml sets a few variables, add the proxy ones",
+          "shift": false
+        },
+        {
+          "text": "explain the order of precedence in docs/configuration.md",
+          "shift": false
+        },
+        {
+          "text": "Separate question: is there a way to cap the log directory at 200 MB?",
+          "shift": true
+        },
+        {
+          "text": "rotate by size, keep five",
+          "shift": false
+        },
+        {
+          "text": "Windows users get a security prompt because .github/workflows/release.yml signs the macOS installer only.",
+          "shift": true
+        },
+        {
+          "text": "scripts/notarize.sh shows how the credentials are fetched",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s50",
+      "held_out": false,
+      "paths": ["/w/src/pricing/discount.py", "/w/src/pricing/cart.py"],
+      "prompts": [
+        {
+          "text": "A percentage voucher also reduces the shipping fee, only the goods should get cheaper.",
+          "shift": false
+        },
+        {
+          "text": "src/pricing/discount.py takes the cart total",
+          "shift": false
+        },
+        {
+          "text": "pass the subtotal of the goods",
+          "shift": false
+        },
+        {
+          "text": "src/pricing/shipping.py subtracts vouchers a second time, remove the whole block",
+          "shift": false
+        },
+        {
+          "text": "run tests/pricing/test_vouchers.py first",
+          "shift": false
+        },
+        {
+          "text": "frontend/src/cart/Summary.tsx shows the old total until a reload",
+          "shift": false
+        },
+        {
+          "text": "Another problem: gift cards with a zero balance can be selected at checkout.",
+          "shift": true
+        },
+        {
+          "text": "grey them out with a hint",
+          "shift": false
+        },
+        {
+          "text": "src/pricing/giftcard.py has is_spendable for exactly that",
+          "shift": false
+        },
+        {
+          "text": "Sales tax for Canadian provinces is missing from src/pricing/regions.py, start with Ontario and Quebec.",
+          "shift": true
+        },
+        {
+          "text": "data/tax_rates.csv lists the percentages",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s51",
+      "held_out": true,
+      "paths": ["/w/server/ws/hub.py"],
+      "prompts": [
+        {
+          "text": "Clients that lose the connection miss the messages sent in between.",
+          "shift": false
+        },
+        {
+          "text": "server/ws/hub.py drops the queue on disconnect",
+          "shift": false
+        },
+        {
+          "text": "keep the queue for a minute and replay on reconnect",
+          "shift": false
+        },
+        {
+          "text": "web/src/socket.ts needs to send the last id it has seen",
+          "shift": false
+        },
+        {
+          "text": "server/ws/auth.py rejects the reconnect when the ticket is older than 30 seconds",
+          "shift": false
+        },
+        {
+          "text": "put the limit in server/settings.py",
+          "shift": false
+        },
+        {
+          "text": "Next up: presence shows people as online hours after they closed the laptop.",
+          "shift": true
+        },
+        {
+          "text": "send a ping every twenty seconds",
+          "shift": false
+        },
+        {
+          "text": "infra/nginx.conf closes idle sockets after sixty, enough room for two missed pings",
+          "shift": false
+        },
+        {
+          "text": "Emoji reactions arrive in the wrong order on slow networks, server/reactions/store.py sorts by client clock.",
+          "shift": true
+        }
+      ]
     }
   ]
 }

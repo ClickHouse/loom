@@ -82,6 +82,7 @@ import {
   codeLookup,
   historyCue,
   historyQuery,
+  hostNotice,
   memoryRequested,
   pickAsked,
   searchQuery,
@@ -366,8 +367,9 @@ async function answer(wait) {
   const prompt = stripSwitch(String(payload.prompt || ""));
   const session = payload.session_id;
   // Before the gate's answer: a prompt that asks for nothing is still on the record, and
-  // its follow-up is no new topic.
-  const step = MODE === "topic" && session && may.why !== "off_record" ? readTopic(session, prompt) : null;
+  // its follow-up is no new topic. A host's own notice holds no word of the person's.
+  const read = MODE === "topic" && session && may.why !== "off_record" && !hostNotice(prompt);
+  const step = read ? readTopic(session, prompt) : null;
   // No request, no vocabulary, and a first prompt's recall is not spent.
   if (!may.ok && !paused) return undefined;
   const agentKey = agentKeyOf(payload);

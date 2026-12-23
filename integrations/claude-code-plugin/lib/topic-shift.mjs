@@ -7,8 +7,9 @@
 //   cue    the prompt says so ("next: ...", "unrelated: ...") and half its specific terms are new
 //   path   it names a file the session did not name, read or edit, with two new terms
 //   words  English prose of seven words or more, 60% of its specific terms new, three at least
-// `path` and `words` never hold for a prompt that points back ("fix it") or steers ("use ...
-// instead"): a missed change costs one recall, a recall on a follow-up costs its context.
+// `path` and `words` never hold for a prompt that points back ("fix it"), steers ("use ...
+// instead") or opens with a file ("src/a.py has the loop"), as an answer does: a missed
+// change costs one recall, a recall on a follow-up costs its context.
 
 import { createHash } from "node:crypto";
 import { foldTokens } from "./vocabulary-fold.mjs";
@@ -65,8 +66,10 @@ const PATH =
 const hash8 = (text) => createHash("sha1").update(text).digest("hex").slice(0, 8);
 
 // A line a tool printed: a place in a file, a stack frame, a test runner's or a logger's mark.
+// A frame ends in its line and a summary's count is followed by another one or a time:
+// people open a line with "at most two" and "3 failed payments".
 const PRINTED =
-  /^[ \t]*(?:[\w./@-]+:\d+[:)]|at \S+|E {2,}\S|-->|\d+ (?:failing|failed|passing|passed)\b|(?:FAILED|FAIL|PASSED|ERROR|WARN|WARNING|INFO|Traceback|File ")[ :]).*(?:\n.*\S.*)*/gm;
+  /^[ \t]*(?:[\w./@-]+:\d+[:)]|at .*:(?:line )?\d+\)?[ \t]*$|File ".*", line \d|E {2,}\S|-->|\d+ (?:failing|failed|passing|passed)(?=[ \t]*(?:$|[,(][ \t]*\d|in \d))|(?:FAILED|FAIL|PASSED|ERROR|WARN|WARNING|INFO|Traceback)[ :]).*(?:\n.*\S.*)*/gm;
 /** What was typed: no fenced block, quoted line, link or output, which runs from a PRINTED
  *  line to the next empty one. */
 const typed = (text) =>
@@ -78,9 +81,11 @@ const typed = (text) =>
     .trim();
 
 /** A path's keys: its file name, then its last two parts, each hashed. A prompt's path is
- *  looked up by its last key, so `billing/export.py` is not the read `reports/export.py`. */
+ *  looked up by its last key, so `billing/export.py` is not the read `reports/export.py`.
+ *  An `@` before it is how a prompt mentions a file. */
 export function pathKeys(file) {
   const parts = file
+    .replace(/^@/, "")
     .replace(/\\/g, "/")
     .toLowerCase()
     .split("/")
@@ -112,7 +117,8 @@ export const newTopic = () => ({ terms: [], paths: [], prompts: 0, asked: 0, add
  *  for a prompt that names a file; `fresh`: a compaction took out what was recalled. */
 export function topicStep(prompt, state, { seenPaths = () => [], fresh = false } = {}) {
   const text = typed(String(prompt || "").slice(0, READ_CHARS));
-  const paths = [...new Set(text.match(PATH) || [])].map(pathKeys);
+  const files = [...text.matchAll(PATH)];
+  const paths = [...new Set(files.map(([file]) => file))].map(pathKeys);
   const bare = text.replace(PATH, " ");
   const terms = specificTerms(bare);
   const had = new Set(state.terms);
@@ -125,7 +131,8 @@ export function topicStep(prompt, state, { seenPaths = () => [], fresh = false }
   const common = said.filter((word) => ENGLISH.has(word.toLowerCase().replace(/[^a-z]/g, ""))).length;
   const latin = (text.match(/[a-z]/gi)?.length || 0) > 0.95 * (text.match(/\p{L}/gu)?.length || 0);
   const english = latin && common * 12 >= Math.min(said.length, 60);
-  const follows = BACK.test(bare) || STEER.test(text);
+  // A quote mark may stand before the file.
+  const follows = BACK.test(bare) || STEER.test(text) || files[0]?.index < 2;
 
   let rule = "";
   // The cue itself is the English.
@@ -140,6 +147,7 @@ export function topicStep(prompt, state, { seenPaths = () => [], fresh = false }
   else if (rule === "words" && state.prompts - state.at < SPACING) why = "too_soon";
 
   const now = new Set(terms);
+  const named = new Set(paths.flat());
   return {
     fire: fresh || (rule !== "" && why === rule),
     why,
@@ -147,7 +155,7 @@ export function topicStep(prompt, state, { seenPaths = () => [], fresh = false }
       ...state,
       prompts: state.prompts + 1,
       terms: [...state.terms.filter((term) => !now.has(term)), ...terms].slice(-TERMS_MAX),
-      paths: [...new Set([...state.paths, ...paths.flat()])].slice(-PATHS_MAX),
+      paths: [...state.paths.filter((key) => !named.has(key)), ...named].slice(-PATHS_MAX),
     },
   };
 }

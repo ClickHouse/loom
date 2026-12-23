@@ -17,7 +17,7 @@ import { changeCommit } from "../lib/session-memory.mjs";
 import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { shown } from "../lib/shown-records.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { writeVocabularyStub } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
@@ -216,9 +216,9 @@ test("unqualified prompts leave the first recall available", async (t) => {
   assert.equal(requests.length, 1);
 });
 
-for (const mode of ["first", "on"]) {
+for (const mode of ["first", "topic", "on"]) {
   test(`${mode} recall sends nothing for a host's notice that a background task ended`, async (t) => {
-    const { requests, run } = await fixture(t, PACK, mode);
+    const { requests, run, tmp } = await fixture(t, PACK, mode);
     const notice = (command) =>
       `<task-notification>\n<task-id>b7</task-id>\n<status>completed</status>\n` +
       `<summary>Background command "${command}" completed (exit code 0)</summary>\n</task-notification>`;
@@ -228,6 +228,11 @@ for (const mode of ["first", "on"]) {
     assert.equal(requests.length, 0);
     assert.match((await run("why did this test fail?")).out, /use the unit suite/);
     assert.equal(requests.length, 1);
+    // Only `topic` keeps a state, and a notice adds no term and no prompt to it.
+    const state = topicState(tmp);
+    assert.equal(state?.prompts, mode === "topic" ? 1 : undefined);
+    await run(notice("Rebuild the lessons index"));
+    assert.deepEqual(topicState(tmp), state);
   });
 }
 
@@ -1037,7 +1042,7 @@ const SUBJECTS = [
   "badges",
 ];
 const FOLLOW_UP = "yes, and run that test again please";
-const topicState = (tmp) => JSON.parse(fs.readFileSync(sessionStatePath("prompt-recall-topic", "session", { tmp })));
+const topicState = (tmp) => readJsonFile(sessionStatePath("prompt-recall-topic", "session", { tmp }), null);
 const triggersOf = (requests) => requests.map((r) => r.headers["x-loom-recall-trigger"]);
 
 test("topic recalls at a change and not at a follow-up", { skip: process.platform === "win32" }, async (t) => {

@@ -631,11 +631,13 @@ decides:
    specific terms at least, and two prompts have passed since the last recall.
 
 Rules 2 and 3 never hold for a prompt that points back ("fix it", "the last
-change") or opens as a step of the same task ("use", "add a test"). So a
-change of topic in another language is recalled only by rule 2. After the first
-recall a session gets at most four that add a record, of at most eight asked,
-and one more for the first qualifying prompt after each compaction. A question
-about past sessions asks for its turns as under `first`.
+change"), opens as a step of the same task ("use", "add a test"), or opens with
+"The", "Which", a question verb ("Is", "Does") or a file ("src/a.py has the
+loop"). Such a change of topic is recalled when it starts with "Next:" or
+"Unrelated:". A change of topic in another language is recalled only by rule 2.
+After the first recall a session gets at most four that add a record, of at most
+eight asked, and one more for the first qualifying prompt after each compaction.
+A question about past sessions asks for its turns as under `first`.
 
 `prompt-recall-topic` in `$TMPDIR` holds the last 300 terms and 400 file names
 of the session's prompts, each as eight hex digits of a hash, and the counts.
@@ -643,9 +645,12 @@ of the session's prompts, each as eight hex digits of a hash, and the counts.
 edited, a subagent's too, noted by `loom-record` and under Codex by
 `loom-capture`, with `LOOM_FILE_CONTEXT=off` too. Neither is sent, and off the
 record neither is written. A `loom: no-recall` prompt is read for its terms and
-asks for nothing, so its follow-up is no new topic. In a session that recalled
-before the mode was `topic`, the next prompt fills the state and is not
-recalled. A plugin older than 1.2.658 reads `topic` as `off`.
+asks for nothing, so its follow-up is no new topic. A change of topic that comes
+during a pause, or in a prompt with nothing to look up, is read into the state
+and not recalled later. A host's own notice that a background task ended is not
+read. In a session that recalled before the mode was `topic`, the next prompt
+fills the state and is not recalled. A plugin older than 1.2.658 reads `topic`
+as `off`.
 
 **What the run says of the recall.** `cost.record_turns` and the metadata of
 `run.begin` carry `plugin_version`, `recall_mode` (`first`, `topic`, `on` or
@@ -1717,7 +1722,7 @@ in.
   the subagent's recall does: the search inside the pack takes the run of its
   exposure rows from the header alone. While the session's recall is paused
   (**What a prompt gets**, above) the hook sends no request, and a first prompt
-  leaves the session's one recall for the next. A prompt whose recall was due
+  leaves the session's first recall for the next. A prompt whose recall was due
   and that got no record notes why in the gate's log: nothing to look up, not
   confident, nothing new to add, no usable answer (none in time, or an HTTP
   error), or the pause; under `topic` also the topic gate's: the same topic, a
@@ -1726,10 +1731,10 @@ in.
   (memories, decisions, procedures, the prompt as the query) on the first
   qualifying prompt of a session, with `namespace_scope: "taken_up"`, so the
   memories' search also reads the namespaces the user took up;
-  `LOOM_PROMPT_RECALL=topic` (or the install option `prompt_recall`) for each change of topic too (**The topic gate**,
-  above), `on` for every prompt, `off` for none, and
-  `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
-  the mode (**What a prompt gets**, above).
+  `LOOM_PROMPT_RECALL=topic` (or the install option `prompt_recall`) for each
+  change of topic too (**The topic gate**, above), `on` for every prompt, `off`
+  for none, and `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none
+  whatever the mode (**What a prompt gets**, above).
   A prompt with a history cue (`HISTORY_CUE_RE` in `lib/prompt-pack.mjs`: "why
   did we", "what did we decide about", "last time", "in a previous session",
   "have we tried" and their kin; "why did I" and "the last time" are none)
@@ -3993,7 +3998,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_NATIVE_MEMORY` (unset), the `native_memory` option / config key                                                                         | session-start, loom-client-status                                                                            | both: no session-start line about native memory, and its notice only once it is newly turned on or written while off; loom-status says so on its row                                                                                                                                                                                                                                 |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                                                                 | briefs, the primer line, a fixed key for the hooks and the loom-brief helper, the flusher's bound                                                                                                                                                                                                                                                                                    |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, subagent-recall, loom-record, session-start, loom-client-status     | off: the plugin adds nothing to a prompt or a subagent's start and notes no command conventions and no command cost                                                                                                                                                                                                                                                                  |
-| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall, subagent-recall, loom-client-status                                                           | first, topic, on or off; a value that names none is off; off leaves the memory search to the primer                                                                                                                                                                                                                                                                                  |
+| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall, subagent-recall, loom-record, capture, loom-client-status                                     | first, topic, on or off; a value that names none is off; off leaves the memory search to the primer                                                                                                                                                                                                                                                                                  |
 | `LOOM_NO_RECALL_AGENTS` (empty), the `no_recall_agents` option                                                                                | prompt-recall, prompt-rows, subagent-recall, file-context, pr-offer, loom-client-status                      | the subagent types, separated by commas, or `all`, that get no memory (**What a prompt gets**)                                                                                                                                                                                                                                                                                       |
 | `LOOM_RECALL_HOLDOUT` (0)                                                                                                                     | session-start, prompt-recall, prompt-rows, subagent-recall, file-context, pr-offer, run, usage               | the percent of sessions, 0 to 100, that get no memory from the hooks and still report (**What a prompt gets**)                                                                                                                                                                                                                                                                       |
 | `LOOM_VOCABULARY` (on), the `vocabulary` option / config key                                                                                  | prompt-recall, subagent-recall, file-context, session-start, loom-record                                     | off: no team vocabulary anywhere; `LOOM_PROMPT_CONTEXT=off` turns it off too                                                                                                                                                                                                                                                                                                         |

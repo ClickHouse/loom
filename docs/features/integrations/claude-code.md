@@ -2240,9 +2240,11 @@ these holds:
 - it is an English prompt of seven words or more, three of its specific terms and at least
   60% of them are new, and two prompts have passed since the last recall.
 
-The last two leave out a prompt that points back ("fix it") or opens as a step of the same
-task ("use ... instead", "add a test ..."). Some changes of topic are therefore missed, such
-as one in another language that names no new file: `on` recalls at every prompt.
+The last two leave out a prompt that points back ("fix it"), opens as a step of the same
+task ("use ... instead", "add a test ..."), or opens with "The", "Which", a question verb
+("Is", "Does") or a file ("src/billing/export.py drops cents"). To recall for such a prompt,
+start it with "Next:" or "Unrelated:". A change of topic in another language that names no
+new file is missed too: `on` recalls at every prompt.
 
 After its first recall a session gets at most four more that add something, of at most
 eight asked, and one for the first qualifying prompt after each compaction, which takes
