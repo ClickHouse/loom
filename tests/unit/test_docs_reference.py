@@ -199,7 +199,7 @@ def test_the_footprint_does_not_follow_the_process_it_is_rendered_in(
     set_tool_loading("on-demand")
     try:
         with monkeypatch.context() as spy:
-            spy.setattr(Settings, "__getattribute__", recording, raising=False)
+            spy.setattr(Settings, "__getattribute__", recording)
             rendered = gen.render_mcp_footprint()
         assert current_code_scope() == ("acme", "code-repo")
         assert loads_on_demand("plugin")
