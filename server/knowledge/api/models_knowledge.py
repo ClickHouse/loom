@@ -1483,6 +1483,12 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # strong links unless authority says otherwise. With `items`, one graph walks from
     # every item. The answer's `graph` holds them; unset reads none.
     links: LinksRequest | None = None
+    # `facets`: each of the item's facet values also names its rule and where it came
+    # from (a metadata path, the title or the text with its span, a map entry, a template
+    # generation or the facets it was derived from), in `facet_explain`. Unset explains
+    # nothing.
+    explain: Literal["facets"] | None = None
+
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
@@ -1492,6 +1498,37 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
                 "reply_unit continues a page: send it with reply_offset, as cut.next gives it"
             )
         return self
+
+
+class KnowledgeFacetExplain(BaseModel):
+    """Where one facet value of an item came from."""
+
+    field: str
+    value: Annotated[str, CONTENT]
+    # The value type: keyword, enum, number, version, datetime, duration, boolean, person
+    # or address.
+    type: str
+    # The source profile's facet rule that produced it.
+    rule_id: str
+    # What the rule read: metadata.<path>, title, text, or derived (other facets).
+    input: str
+    # The value's characters, start and end: in the title, or in the text this answer
+    # serves (before a page's cut, without the passages it leaves out). None unless the
+    # value was read from the revision this answer serves, and when such a passage
+    # overlaps the value.
+    span: tuple[int, int] | None = None
+    # Up to 160 characters of the served title or text at the span, sent with the span.
+    excerpt: Annotated[str | None, CONTENT] = None
+    # The map entry that gave the value, by its index in the rule.
+    entry: int | None = None
+    # The template generation the item matched.
+    generation: str | None = None
+    # The facet fields a derived value was computed from.
+    inputs: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), ("span", "excerpt", "entry", "generation", "inputs"))
 
 
 class HiddenPassageOut(BaseModel):
@@ -1760,9 +1797,13 @@ class DocumentAnswer(FetchEvidence):
             data.pop("bidi_controls", None)
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
-        # The hold fields ride only on an answer to a namespace admin, and the fresh ones
-        # only on an answer to a request that sent `fresh`.
-        omitted = omit_none(data, ("on_hold", "hold_ids", "fresh", "fresh_unavailable"))
+        # The hold fields ride only on an answer to a namespace admin, the fresh ones only
+        # on an answer to a request that sent `fresh`, and the facet ones only on an
+        # answer about an item that has facets.
+        omitted = omit_none(
+            data,
+            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+        )
         return self._shaped(project(omitted, self._projection))
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -1837,9 +1878,10 @@ class DocumentAnswer(FetchEvidence):
     # is at most and who uploaded it. Null for every other document, for a deleted one and
     # on a read with `known_as_of` or `revision`.
     synced_from: SyncedFrom | None = None
-    # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
-    # keys of 64 characters, values of up to 256. None for a copy of a source and on an
-    # `identified` answer, which returns no text.
+    # The scalar values of the document's YAML frontmatter, as text, by key: up to
+    # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
+    # of up to 256. None for a copy of a source and on an `identified` answer, which
+    # returns no text.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
@@ -1969,6 +2011,14 @@ class DocumentAnswer(FetchEvidence):
     # The holds that preserve it ("H-7"), lowest first.
     hold_ids: list[str] | None = None
 
+    # The item's current facet values by field, each list sorted: the values its source's
+    # profile read of it. Absent when it has none, and on a read with `known_as_of` or
+    # `revision`.
+    facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
+    # With `explain: "facets"`: one entry per facet value, naming its rule and where it
+    # came from. Absent otherwise.
+    facet_explain: list[KnowledgeFacetExplain] | None = None
+
 
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
@@ -2020,8 +2070,9 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # The `links` fields served otherwise than sent: a `depth` past
     # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
-    # The request fields this answer did not apply: `links` on a read at a past time or of
-    # a catalogue card, and `links.derived`, which this server does not serve.
+    # The request fields this answer did not apply: `links` and `explain` on a read at a
+    # past time, `links` on a read of a catalogue card, and `links.derived`, which this
+    # server does not serve.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
