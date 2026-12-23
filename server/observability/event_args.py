@@ -1544,6 +1544,8 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "edit_targets": "each name an edit context resolved, over the same definitions",
         "names_not_read": "the names the call did not answer",
         "read_sources": "the source an edit context read beside the definitions",
+        "overlay_unused": "the sent changed files the answer did not use, each with why",
+        "overlay_changes": "what the sent edits changed among the rows the answer read",
     },
     "insights.query": {
         "columns": "the columns of `rows`",

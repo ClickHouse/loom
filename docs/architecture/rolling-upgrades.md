@@ -17168,7 +17168,21 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
      gate does not check this rule.
 
-737. **A user erasure beside a legal hold waits at every held document that names an
+737. **An agent asks a person to change a memory it was refused on** (migration
+     `375_memory_change_requests.sql`; `server.memory.domain.change_requests`): N-1's
+     erasure has no step for `loom.memory_change_requests`. So until every live process
+     runs the migration (`CHANGE_REQUESTS_MIGRATION`), a refusal of N carries no `next`,
+     and `memory.suggest_change` and `memory.change_request_decide` answer 503
+     `rollout_incomplete`; `memory.change_requests` lists nothing. A `next` is therefore
+     never sent to a build that does not know the operation. N-1 answers the three
+     operations as unknown, 404, and names the `change_request` worklist kind in
+     `unknown_kinds`, which a client reads as nothing counted. After a rollback N-1 lists
+     and erases no stored request (rule 14), so run again on N an erasure N-1 completed.
+     `tests/unit/test_change_requests.py` checks N's gate and
+     `tests/unit/test_schema_baseline.py` the constant against the migration's file name;
+     the mixed-version gate does not check this rule.
+
+738. **A user erasure beside a legal hold waits at every held document that names an
      original of the user's upload records, and the release of a user's wait deletes the
      user's upload record of each original its documents name** (`steps_held.held_scope`
      and `steps_held.release_keys`; no migration, no stored form, no step name). N's

@@ -486,6 +486,27 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "memory.suggest_change",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "memory.change_requests",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "memory.change_request_decide",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.consolidate",
         false,
         false,
@@ -3873,6 +3894,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.bulk_set", &[("audience", "audience")]),
     ("memory.chain", &[("audience", "audience")]),
+    ("memory.change_requests", &[("audience", "audience")]),
     ("memory.changes", &[("reply_offset", "")]),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.copy_rule.list", &[("reply_offset", "")]),
@@ -89509,6 +89531,236 @@ impl MemoryChainInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestDecideOutput {
+    pub decided: bool,
+    #[serde(default = "default_change_request_decide_output_state")]
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChangeRequestDecideInputDecision {
+    #[serde(rename = "accept")]
+    Accept,
+    #[serde(rename = "reject")]
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ChangeRequestDecideInputIfVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for ChangeRequestDecideInputIfVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ChangeRequestDecideInputIfVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestDecideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_id: String,
+    pub fingerprint: String,
+    pub decision: ChangeRequestDecideInputDecision,
+    pub if_version: ChangeRequestDecideInputIfVersion,
+}
+impl ChangeRequestDecideInput {
+    pub fn new(
+        memory_id: impl Into<String>,
+        fingerprint: impl Into<String>,
+        decision: ChangeRequestDecideInputDecision,
+        if_version: ChangeRequestDecideInputIfVersion,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: memory_id.into(),
+            fingerprint: fingerprint.into(),
+            decision,
+            if_version,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ChangeRequestDecideOutput>, crate::CallFailure> {
+        client
+            .call("memory.change_request_decide", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CurrentMemory {
+    #[serde(default = "default_current_memory_value")]
+    pub value: Value,
+    #[serde(default = "default_current_memory_withheld")]
+    pub withheld: bool,
+    pub version: Integer,
+    pub version_text: String,
+    #[serde(default = "default_current_memory_changed_by")]
+    pub changed_by: String,
+    #[serde(default = "default_current_memory_changed_at")]
+    pub changed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeSuggestion {
+    pub fingerprint: String,
+    pub action: String,
+    #[serde(default = "default_change_suggestion_value")]
+    pub value: Value,
+    #[serde(default = "default_change_suggestion_reason")]
+    pub reason: String,
+    pub asked: Integer,
+    pub agents: Integer,
+    #[serde(default = "default_change_suggestion_asked_agent")]
+    pub asked_agent: String,
+    pub asked_at: String,
+    #[serde(default = "default_change_suggestion_changed_by")]
+    pub changed_by: String,
+    #[serde(default = "default_change_suggestion_changed_at")]
+    pub changed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestCard {
+    pub memory_id: String,
+    pub memory_key: String,
+    pub current: CurrentMemory,
+    pub suggestions: Vec<ChangeSuggestion>,
+    #[serde(default = "default_change_request_card_more_suggestions")]
+    pub more_suggestions: Integer,
+    #[serde(default = "default_change_request_card_may_decide")]
+    pub may_decide: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestsOutput {
+    #[serde(default = "default_change_requests_output_cards")]
+    pub cards: Vec<ChangeRequestCard>,
+    #[serde(default = "default_change_requests_output_total")]
+    pub total: Integer,
+    #[serde(default = "default_change_requests_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangeRequestsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for ChangeRequestsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ChangeRequestsInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            fresh: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ChangeRequestsOutput>, crate::CallFailure> {
+        client.call("memory.change_requests", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryChangeKind {
@@ -106752,6 +107004,210 @@ impl MemoryStatusesInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryStatusesOutput>, crate::CallFailure> {
         client.call("memory.statuses", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuggestChangeOutput {
+    pub recorded: bool,
+    #[serde(default = "default_suggest_change_output_asked")]
+    pub asked: Integer,
+    #[serde(default = "default_suggest_change_output_agents")]
+    pub agents: Integer,
+    #[serde(default = "default_suggest_change_output_rejected_on")]
+    pub rejected_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuggestChangeInputAction {
+    #[serde(rename = "text")]
+    Text,
+    #[serde(rename = "delete")]
+    Delete,
+    #[serde(rename = "retire")]
+    Retire,
+    #[serde(rename = "move")]
+    Move,
+    #[serde(rename = "unpin")]
+    Unpin,
+    #[serde(rename = "unverify")]
+    Unverify,
+    #[serde(rename = "lower")]
+    Lower,
+    #[serde(rename = "reject")]
+    Reject,
+    #[serde(rename = "expire")]
+    Expire,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SuggestChangeInputIfVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for SuggestChangeInputIfVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for SuggestChangeInputIfVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuggestChangeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub action: Option<SuggestChangeInputAction>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub value: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_version: Option<Option<SuggestChangeInputIfVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+}
+impl Default for SuggestChangeInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SuggestChangeInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: None,
+            memory_key: None,
+            action: None,
+            value: None,
+            reason: None,
+            if_version: None,
+            agent: None,
+            session_id: None,
+            run_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
+        self.memory_id = Some(memory_id.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(memory_key.into());
+        self
+    }
+    pub fn action(mut self, action: SuggestChangeInputAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+    pub fn value(mut self, value: impl Into<Value>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn if_version(mut self, if_version: SuggestChangeInputIfVersion) -> Self {
+        self.if_version = Some(Some(if_version));
+        self
+    }
+    pub fn if_version_null(mut self) -> Self {
+        self.if_version = Some(None);
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SuggestChangeOutput>, crate::CallFailure> {
+        client.call("memory.suggest_change", &self, options).await
     }
 }
 
@@ -158652,6 +159108,51 @@ fn default_memory_chain_output_not_shown() -> Integer {
 fn default_memory_chain_output_cut() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_change_request_decide_output_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_current_memory_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_current_memory_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_current_memory_changed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_current_memory_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_change_suggestion_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_change_suggestion_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_suggestion_asked_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_suggestion_changed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_change_suggestion_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_change_request_card_more_suggestions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_change_request_card_may_decide() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_change_requests_output_cards() -> Vec<ChangeRequestCard> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_change_requests_output_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_change_requests_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_change_version_before() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -161087,6 +161588,15 @@ fn default_memory_status_superseded_by() -> String {
 }
 fn default_memory_statuses_output_rows() -> Vec<MemoryStatus> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_suggest_change_output_asked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_suggest_change_output_agents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_suggest_change_output_rejected_on() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_suggestion_decided_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")

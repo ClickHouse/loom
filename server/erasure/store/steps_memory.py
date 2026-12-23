@@ -51,7 +51,14 @@ from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
-from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, MEMORY_PRINCIPALS, RESOLVER, WRITER
+from server.erasure.domain.scopes import (
+    ERASED,
+    MEMORY_ACTS,
+    MEMORY_PRINCIPALS,
+    RESOLVER,
+    WRITER,
+    session_columns,
+)
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
 from server.erasure.store import steps_held as held_steps
@@ -69,6 +76,8 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CHANGE_REQUEST_DECIDED,
+    CHANGE_REQUEST_PERSON,
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
     EVENT_AUDIENCE_USER,
@@ -108,6 +117,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain import spelling_rollup_sql
+from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS_TABLE
 from server.memory.domain.code_link_keys import (
     IDENTITY,
     LINK_KEY,
@@ -1729,6 +1739,53 @@ async def _delete_suggestion_versions(
                 ch=ch,
             )
     return n
+
+
+# Change requests: a row is one session's request, or one decision on them, so each version
+# of a row names the same memory and asker, and the rows go by predicate.
+async def delete_change_requests_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the requests on the user's memories and those the user made, then write
+    `<erased>` for the user where they decided a request on another's memory: the decision
+    stays, so what they rejected is not filed again. Returns rows reached."""
+    params = {"uid": user_id, "spellings": list(spellings)}
+    n = await delete_scoped(
+        CHANGE_REQUESTS_TABLE, org=org, scope_where=CHANGE_REQUEST_PERSON, params=params, ch=ch
+    )
+    where = f"org = {{org:String}} AND {CHANGE_REQUEST_DECIDED}"
+    return n + await count_then_mutate(
+        CHANGE_REQUESTS_TABLE,
+        count_where=where,
+        mutation=f"UPDATE decided_by = {_erased('decided_by')}",
+        mutation_where=where,
+        params={"org": org, **params},
+        final=False,
+        ch=ch,
+    )
+
+
+async def delete_change_requests_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete a namespace's change requests and decisions. Returns rows deleted."""
+    return await delete_scoped(
+        CHANGE_REQUESTS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_change_requests_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the requests on one session's memories and those the session made.
+    Returns rows deleted."""
+    return await delete_scoped(
+        CHANGE_REQUESTS_TABLE,
+        org=org,
+        scope_where=session_pred(*session_columns(CHANGE_REQUESTS_TABLE)),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
 
 
 async def delete_memory_chunks_by_user(

@@ -359,6 +359,24 @@ def test_fork_lookup_never_sends_a_crafted_slug_to_github() -> None:
     assert seen == ["someone/clickhouse"]
 
 
+def test_a_slug_with_a_final_newline_is_not_sent_to_github() -> None:
+    # `$` alone matches before a final newline; the slug lands in the request's URL.
+    import asyncio
+
+    from server.code.app.index import fork_upstream as fu
+
+    fu.reset()
+    seen: list[str] = []
+
+    async def fetch(slug: str) -> list[str]:
+        seen.append(slug)
+        return []
+
+    assert not fu.valid_slug("someone/clickhouse\n")
+    asyncio.run(fu.fork_upstreams(["someone/clickhouse\n"], fetch=fetch))
+    assert seen == []
+
+
 def test_fork_cache_is_bounded() -> None:
     from server.code.app.index import fork_upstream as fu
 
