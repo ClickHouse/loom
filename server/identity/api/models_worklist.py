@@ -58,7 +58,9 @@ class WorklistKind(BaseModel):
     # True when the kind holds more than `limit`, or, on an assistant connection, when rows
     # of it were dropped to fit the tool result bound.
     truncated: bool
-    # Why a row of this kind waits.
+    # Why a row of this kind waits. On an assistant connection, an answer that lists rows
+    # leaves this field, the three after it and each null field out of every kind it lists
+    # no row of.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
