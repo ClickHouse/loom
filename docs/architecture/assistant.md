@@ -992,6 +992,24 @@ event tables and the analyst holds column grants on the views. Both physical tab
 and their storage metadata are outside those grants. The projections, signed
 predicates and definer clauses are included in the entity version digest.
 
+Four event columns answer, per call, what it returned, why it failed, which bot made it
+and whether it was marked. The views compute the first two from the row's argument map,
+which they do not grant (`_DERIVED` in `server/insights/domain/analysis.py`):
+
+| Column           | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `returned_items` | How many items a served read returned, as the ledger records its answer (`event_args.project_result`), first match wins: a bulk read's found keys, a sectioned search's hits in the sections that answered, the rows of the found lists `ASSISTANT_FOUND_FIELD` names, else 1 or 0 for a read of one item. 0 only ever means that the read was served and returned nothing. NULL where no count is recorded: a failed call, a marked row, a served row whose answer the ledger did not record (an idempotent replay), and a call whose `slo_class` is `write` or `admin`, since such an op's `found` says that its target existed. |
+| `error_class`    | The class of the exception a failed call or worker pass ended with, such as `NotFoundError`; '' on success and on a marked row. The exception's message stays out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `bot`            | The bot behind the call, by its name, from the caller's token; '' for none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `mirror_marked`  | 1 for a call that ran a private source's leg, 0 otherwise; always 0 in `analysis_ordinary_agent_events`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+A marked row reads `returned_items` NULL and `error_class` '' with its other outcome
+fields, and `mirror_marked` tells it from a failed call. It keeps its `bot`, as it keeps
+its agent and subject: a call's bot comes from its token, never from what a mirror held.
+The mark says only that the call ran a private source's leg, which every such call is
+marked for whether or not anything was admitted
+([the mirror](document-sources.md#the-mirror)).
+
 ### The boundary is the database user
 
 The statement runs as a dedicated ClickHouse user, `loom_analyst`, never as Loom's own
@@ -1367,7 +1385,8 @@ one probe long.
 The allowlist covers metadata, not content: the identity tuple, keys, kinds, versions,
 timestamps, counts, statuses, op names and latencies, from the memory, conflict, usage,
 document and request-ledger tables. Memory values, document text, chunks, prompts,
-search queries and ledger arguments are left out; a question about content goes through
+search queries and ledger arguments are left out, a call's result count and exception
+class aside ([the event columns](#the-analysis-op)); a question about content goes through
 `memory.search`, `memory.ask` or `knowledge.search`, which apply their own scope and
 sensitivity rules. A document's row carries its `tags`, `source_link` and `dated_at`, so
 a statement counts a namespace's documents per tag, per source link or per month; its

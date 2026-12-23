@@ -37,7 +37,7 @@ from server.core.sql_literal import sql_string
 # entities only when its version is at least the stored one, so during a rolling
 # upgrade build N-1 never puts back its narrower grants or its event views over
 # N's (`needs_rewrite`).
-ENTITY_VERSION = 12
+ENTITY_VERSION = 13
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -166,10 +166,12 @@ _WRITER = (
 )
 
 # Metadata only: no memory value, document text, prompt, query or request
-# argument is granted. A question about content goes through memory.search,
-# memory.ask or knowledge.search, which apply their own scope and sensitivity
-# rules. Every table here is deleted from by the erasure saga or listed in the
-# census as holding no memory content (tests/unit/test_analysis_boundary.py).
+# argument is granted; the event views derive a count and a class name from a
+# row's argument map (`_DERIVED`), never a value it holds. A question about
+# content goes through memory.search, memory.ask or knowledge.search, which apply
+# their own scope and sensitivity rules. Every table here is deleted from by the
+# erasure saga or listed in the census as holding no memory content
+# (tests/unit/test_analysis_boundary.py).
 _EVENT_COLUMNS = (
     _c("ts", "DateTime64(3)", "when the call ended"),
     *_IDENTITY,
@@ -193,7 +195,52 @@ _EVENT_COLUMNS = (
     _c("subject", "LowCardinality(String)", "the token subject that called"),
     _c("transport", "LowCardinality(String)", "http or mcp"),
     _c("build_commit", "LowCardinality(String)", "the server build that served it"),
+    _c(
+        "returned_items",
+        "Nullable(UInt32)",
+        "how many items a served read returned: keys found, hits or rows, 1 or 0 for a read "
+        "of one item, 0 only when it returned none; NULL when no count is recorded: a "
+        "failed call, a marked row, a call of a write or admin op",
+    ),
+    _c(
+        "error_class",
+        "LowCardinality(String)",
+        "the exception class a failed call ended with, e.g. NotFoundError; '' on success "
+        "and on a marked row",
+    ),
+    _c("bot", "LowCardinality(String)", "the bot behind the call, by its name; '' for none"),
+    _c(
+        "mirror_marked",
+        "UInt8",
+        "1 when the call ran a private source's leg: its spend, work and outcome read neutral",
+    ),
 )
+
+# The SLO classes of a read (`sli.slo_class`). A call of a `write` or `admin` op can answer
+# `found` too, which says that its target existed, not that it returned an item.
+READ_SLO_CLASSES = ("read", "search", "code")
+
+# The event views' columns computed from the masked projection, which reads a marked
+# row's `args` as empty and its `success` as false.
+_DERIVED: dict[str, str] = {
+    # What `event_args.project_result` records of a served read's answer, first match
+    # wins: a bulk read's found keys, a sectioned search's hits in the sections that
+    # answered, the found lists of an op `toolsets.ASSISTANT_FOUND_FIELD` names, else
+    # whether a read of one item found it. NULL wherever no count is recorded, so 0 only
+    # ever says that a read returned nothing.
+    "returned_items": (
+        "CAST(if(mirror_marked = 0 AND success AND slo_class IN ("
+        + ", ".join(sql_string(c) for c in READ_SLO_CLASSES)
+        + "), multiIf("
+        "mapContains(args, 'out_found_n'), toUInt32OrNull(args['out_found_n']), "
+        "mapContains(args, 'out_section_hits'), toUInt32OrNull(args['out_section_hits']), "
+        "mapContains(args, 'out_hits'), toUInt32OrNull(args['out_hits']), "
+        "mapContains(args, 'out_found'), toUInt32(args['out_found'] = 'true'), NULL), "
+        "NULL), 'Nullable(UInt32)')"
+    ),
+    # The exception's type name (`ledger._error_args`); its message, `args['error']`, stays out.
+    "error_class": "CAST(if(success, '', args['error_class']), 'LowCardinality(String)')",
+}
 
 
 TABLES: tuple[Table, ...] = (
@@ -322,8 +369,9 @@ TABLES: tuple[Table, ...] = (
         EVENTS_VIEW,
         "the request ledger with protected marked fields withheld",
         "one row per call, append only: filter on ts; upstream_cost_usd is model spend in "
-        "USD for ordinary calls; marked spend, model work and outcomes are neutral; "
-        "an erased end user's rows read user_id '<erased>'",
+        "USD for ordinary calls; a marked row (mirror_marked 1) reads its spend, model work "
+        "and outcomes as neutral and returned_items as NULL; an erased end user's rows read "
+        "user_id '<erased>'",
         _EVENT_COLUMNS,
     ),
 )
@@ -565,7 +613,9 @@ def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, st
 
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
     """Project signed, masked events without giving the analyst a physical table grant."""
-    selected = ", ".join(c.name for c in _EVENT_COLUMNS)
+    selected = ", ".join(
+        f"{_DERIVED[c.name]} AS {c.name}" if c.name in _DERIVED else c.name for c in _EVENT_COLUMNS
+    )
     scope = policy_filter(names, key)
     public_namespace = not_reserved_sql()
     return [

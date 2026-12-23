@@ -124,6 +124,10 @@ def _output(
                 "--path",
                 data_path,
                 *binds,
+                # Custom settings under `SQL_`, as a server's default config takes them:
+                # the analysis views read their signed scope from such settings.
+                "--",
+                "--custom_settings_prefixes=SQL_",
             ],
             input=f"{script} FORMAT {fmt}",
             capture_output=True,

@@ -15910,6 +15910,22 @@ in ClickHouse as before.
      `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
      does not check this rule.
 
+696. **A call's result count, exception class, bot and mark in the analyst's event views**
+     (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
+     `mirror_marked` ([the event columns](assistant.md#the-analysis-op)). The views
+     compute them from the `args`, `success`, `slo_class`, `bot` and `mirror_marked` of a
+     row, which both builds write, so they read a row N-1 wrote as one N wrote. The views'
+     text changes, so the analyst entity version is 13, and N-1, at version 12, never puts
+     its own views back over N's (rule 108). Until the first N process has written the
+     entities, a statement that names one of the four columns fails on every replica
+     (422, ClickHouse's `UNKNOWN_IDENTIFIER`), and after it both builds run it; N-1's
+     `insights.catalog` lists the views without them until that replica is upgraded.
+     After a rollback the entities stay at version 13: N-1's probe checks its key canary
+     and leaves the views to the newer version. `tests/unit/test_analysis_boundary.py`
+     pins the version to the digest of the views, `tests/unit/test_analysis_event_views.py`
+     checks the columns on N's views, and the mixed-version gate checks that the stored
+     entities are at N's version while both builds answer `insights.query`.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

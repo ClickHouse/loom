@@ -2612,7 +2612,10 @@ the public fallback. No reranking provider receives the provisional pools.
   with agent and operation `-`. `sql_v1_agent_events` and the signed
   `analysis_agent_events` view mask every field that can depend on an admitted item
   before predicates run: model, tokens, cost, work, `llm_calls`, success, error code
-  and status class. Trusted budget and history-policy reads cover both streams too.
+  and status class, and the view's `returned_items` and `error_class`, which it computes
+  from the masked argument map and which read NULL and '' on a marked row; the view's
+  `mirror_marked` names the row as marked. Trusted budget and history-policy reads cover
+  both streams too.
   User erasure scrubs both stores under `agent_events.scrub`; the private store has
   the ordinary ledger's retention and tiering policy. The
   [storage cutover](rolling-upgrades.md#analyst-event-storage-cutover) preserves
