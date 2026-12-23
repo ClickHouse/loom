@@ -269,8 +269,8 @@ DIGESTS = {
     "conversation_window": "1341b4bb049a24d8",
     "count_thread_msgs": "394c2f7c6a9244a2",
     "embedding_state": "a29fd399524e7e52",
-    "export_conversations": "6335d0775065e261",
-    "export_conversations.user": "f5ee6db4d8c08461",
+    "export_conversations": "2db7f2654d8930ec",
+    "export_conversations.user": "111dcb0a0209e3fd",
     "instance_export._left_behind": "89c5eccf57ad9b50",
     "list_saved_messages": "23a81146a4118e9b",
     "list_thread.agent": "f845ced56e14280f",
@@ -714,10 +714,6 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
-    "server/memory/app/loom_search/parked.py": (
-        "a section's name and the user a parked list is stored under, no statement"
-    ),
-    "server/observability/event_args.py": "event arguments, no statement",
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",
