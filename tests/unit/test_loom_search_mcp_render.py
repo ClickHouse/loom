@@ -685,6 +685,42 @@ def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
 
 
+def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None:
+    """Fails when a client that reads the text alone gets no facet counts, or a value the
+    text does not list is left out of its `other`."""
+    from server.transport.mcp_tools import search_answer
+
+    many = [{"value": f"part-{i}", "count": 20 - i} for i in range(12)]
+    counted = {
+        "component": {"values": many, "other_count": 5, "distinct_values": 14, "missing": 2},
+        "severity": {
+            "values": [{"value": "high", "count": 3}],
+            "other_count": 0,
+            "distinct_values": 1,
+            "missing": 0,
+        },
+        "owner": {"values": [], "other_count": 0, "distinct_values": 0, "missing": 0},
+    }
+    payload = {
+        **{name: {"results": []} for name in ("memory", "knowledge", "profile", "conversations")},
+        "facet_counts": counted,
+    }
+    out = search_answer(payload, {"query": "q"}, "team")
+    text = str(out["content"][0]["text"]).splitlines()
+    at = text.index("Facet counts (every readable item that passes the filters):")
+    shown = ", ".join(f"part-{i} {20 - i}" for i in range(10))
+    # The two values past the first ten (10 and 9) join the answer's own other_count.
+    assert text[at + 1 : at + 4] == [
+        f"  - component: {shown}; other 24; no value 2",
+        "  - severity: high 3",
+        "  - owner: none",
+    ]
+    assert out["structuredContent"]["facet_counts"]["component"] == counted["component"]
+    # An answer without counts prints no block.
+    plain = search_answer({**payload, "facet_counts": None}, {"query": "q"}, "team")
+    assert "Facet counts" not in plain["content"][0]["text"]
+
+
 @pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
 @pytest.mark.parametrize(
     "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]

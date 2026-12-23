@@ -45,6 +45,7 @@ from server.core.read_envelope import (
     CoverageNotes,
     CoverageView,
     Cut,
+    LegCoverage,
     RerankLeg,
     SourceCoverage,
 )
@@ -100,6 +101,15 @@ from server.knowledge.api.models_docset import (
     clean_uri_prefixes,
     known_source_classes,
 )
+from server.knowledge.api.models_facets import (
+    FACET_COUNT_FIELDS_WIRE,
+    FACET_COUNTS_DESCRIPTION,
+    FACET_VALUES_DESCRIPTION,
+    FACETS_DESCRIPTION,
+    FacetField,
+    FacetFieldCounts,
+    FacetFilters,
+)
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
     ExpandRequest,
@@ -126,6 +136,7 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
+from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
@@ -924,6 +935,21 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # links of its document you may read under `linked`. Refused with `known_as_of`;
     # unset adds nothing.
     expand: ExpandRequest | None = None
+    # Facets: refused with `known_as_of`, which reads no facet. A field no source in scope
+    # declares refuses with `unknown_facet`, naming the declared ones.
+    facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
+    # At most knowledge_facet_count_max_fields; more refuses with `limit_exceeded`.
+    facet_counts: list[FacetField] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=FACET_COUNT_FIELDS_WIRE,
+        fail_fast=True,
+        description=FACET_COUNTS_DESCRIPTION,
+    )
+    # No wire maximum: past the setting it is served at the setting and named in `applied`.
+    facet_values: int | None = Field(
+        default=None, ge=1, json_schema_extra=MCP_HIDDEN, description=FACET_VALUES_DESCRIPTION
+    )
 
     # The options `search.query` does not take, each with why; the op reference lists them
     # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.
@@ -1088,6 +1114,20 @@ class KnowledgeSearchOutput(AudienceEcho):
     # With `format: "table"`: the columns present and equal on every hit, by name, left
     # out of `rows`; `{}` for a single hit.
     constants: Annotated[dict[str, Any] | None, CONTENT] = None
+    # With `facet_counts`: each field's values counted over every readable item that
+    # passes the request's filters and literal predicates, whatever the ranking (the count
+    # set); absent without `facet_counts`, or when the counts could not be read, which the
+    # coverage's `facet_counts` leg says.
+    facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
+    # Not on the wire: the coverage leg of counts that left items out, could not be read or
+    # ran past the caller's cut, and whether the request's mirror checks failed while they
+    # ran, which leaves the documents leg partly searched; the op's handler puts both in
+    # `coverage`.
+    _facet_leg: LegCoverage | None = PrivateAttr(default=None)
+    _facet_mirrors_unread: bool = PrivateAttr(default=False)
+    # Not on the wire: the request's resolved facet conditions, which the glossary's pass
+    # filters by without resolving them again.
+    _facet_filters: tuple[FacetPredicate, ...] = PrivateAttr(default=())
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -1165,6 +1205,8 @@ class KnowledgeSearchOutput(AudienceEcho):
             data.pop("dedupe_collapsed", None)
         if self.abstain_code is None:
             data.pop("abstain_code", None)
+        if self.facet_counts is None:
+            data.pop("facet_counts", None)
         return omit_none(data, TABLE_KEYS)  # set by the transport, for a table
 
 

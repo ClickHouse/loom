@@ -101,6 +101,7 @@ describe("passageFiltersSent", () => {
     whole: false,
     folder: "",
     sources: [],
+    facets: "",
   };
 
   // Fails when Whole identifier or a date basis is sent where it narrows nothing, Default

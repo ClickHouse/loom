@@ -42,6 +42,7 @@ from server.knowledge.api.models_contract import (
     ModesField,
     TermsField,
 )
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -2332,6 +2333,14 @@ class KnowledgeSourceListOutput(AudienceEcho):
         None,
         description="The reference extractors Loom ships, by id and version, sorted by id: "
         "a profile names one as {default: id}.",
+    )
+    # The facets the namespace's active sources declare, by field, each with the value
+    # types they declare it as; empty when none does, null when they could not be read.
+    facet_fields: list[FacetFieldDeclared] | None = Field(default_factory=list)
+    facet_count_fields_max: int | None = Field(
+        None,
+        description="The most fields one facet_counts request may count: the setting "
+        "knowledge_facet_count_max_fields.",
     )
 
 

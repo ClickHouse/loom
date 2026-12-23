@@ -1,6 +1,8 @@
 """`loom.document_facets`: an item's typed field values, one row per (item, field, value),
 keyed for filters and counts; `loom.document_facet_items` holds the same rows keyed by
 item, written by its materialized view only (docs/architecture/links.md#tables-and-keys).
+A search's facet counts read the field-keyed table, with the access-list groups of the
+mirrored copies its count set may hold.
 
 Every write goes to `document_facets`: a direct write to the item-keyed table would
 count its rows twice. The reads by item (a derive's owned-set diff, a fetch's facets)
@@ -16,9 +18,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.facet_counts import MIRROR_SID_SQL, item_key_sql
 from server.knowledge.domain.facets import FacetKey, FacetValue, LiveFacet, explain_text
 from server.knowledge.domain.item_links import (
     DERIVATION_TABLE,
@@ -263,3 +266,125 @@ async def context_facets(
             owner = (str(r["namespace"]), str(r["source_uri"]))
             out.setdefault(owner, {})[str(r["field"])] = str(r["only"])
     return out
+
+
+class MirrorGroup(NamedTuple):
+    """The copies of one mirrored source in a mirror that carry one access list, among
+    those a count set reads: the list as stored, how many copies carry it and how many
+    distinct lists share its hash (two never count as one)."""
+
+    namespace: str
+    source_id: str
+    list_hash: int
+    representative: str
+    items: int
+    lists: int
+    access_json: str
+
+
+async def mirror_groups(
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    mirrors: Sequence[str],
+    source_tags: Sequence[str],
+    coarse: Sequence[str] | None,
+    groups: int,
+    ch: _CHClient | None = None,
+) -> list[MirrorGroup]:
+    """The access-list groups of the copies in `mirrors` that the chunk terms `where`
+    (bound by `params`, `{nss}` the mirrors) keep, the largest first, at most `groups`:
+    one statement over `loom.documents`, a decision read, since the list each group
+    carries is the one its admission judges. `coarse`, outside the Postgres authority,
+    keeps the copies whose stored keys may admit the reader."""
+    terms = [
+        "org = {org:String}",
+        "namespace IN {mirrors:Array(String)}",
+        "superseded_at IS NULL",
+        "hasAny(tags, {source_tags:Array(String)})",
+    ]
+    bound = {**params, "mirrors": list(mirrors), "source_tags": list(source_tags), "groups": groups}
+    if coarse is not None:
+        terms.append("hasAny(access_keys, {acl_keys:Array(String)})")
+        bound["acl_keys"] = list(coarse)
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, {MIRROR_SID_SQL} AS sid, cityHash64(access_json) AS list_hash, "
+        "min(source_uri) AS representative, count() AS items, "
+        "uniqExact(access_json) AS lists, any(access_json) AS list_json "
+        "FROM loom.documents FINAL "
+        f"WHERE {' AND '.join(terms)} AND (namespace, source_uri) IN "
+        f"(SELECT DISTINCT namespace, source_uri FROM loom.chunks WHERE {' AND '.join(where)}) "
+        "GROUP BY namespace, sid, list_hash HAVING sid != '' "
+        "ORDER BY items DESC, namespace, sid, list_hash LIMIT {groups:UInt32}",
+        params=bound,
+        settings=decision_settings(),
+    )
+    return [
+        MirrorGroup(
+            str(r["namespace"]),
+            str(r["sid"]),
+            int(r["list_hash"]),
+            str(r["representative"]),
+            int(r["items"]),
+            int(r["lists"]),
+            str(r["list_json"]),
+        )
+        for r in rows
+    ]
+
+
+def admission_sql() -> str:
+    """The chunk term that keeps a mirror's copies only when their (mirror, source id,
+    list hash) is among `{admitted:Array(Tuple(String, String, UInt64))}`: an ordinary
+    namespace's rows pass."""
+    return (
+        "(NOT has({mirrors:Array(String)}, namespace) OR (namespace, source_uri) IN "
+        "(SELECT namespace, source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace IN {mirrors:Array(String)} AND superseded_at IS NULL "
+        f"AND (namespace, {MIRROR_SID_SQL}, cityHash64(access_json)) "
+        "IN {admitted:Array(Tuple(String, String, UInt64))}))"
+    )
+
+
+async def counts(
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    fields: Sequence[str],
+    values: int,
+    mirrors: bool,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The counts of `fields` over the count set the chunk terms `where` keep (bound by
+    `params`), in one statement (`facet_counts.fold_counts` reads its rows): each field's
+    `values` most frequent values, each with the field's value-count total, distinct
+    values and items holding one, read from one scan of the facet table, and a `t` row
+    of the count set's items. An item counts once whatever its stored revisions, a mirror
+    copy under its home's address (`item_key_sql`). With `mirrors`, the admission term of
+    `where` decides which mirrored copies count, so the statement is a decision read."""
+    key = item_key_sql(mirrors=mirrors)
+    csw = " AND ".join(where)
+    sql = (
+        "SELECT part, field, value, n, pairs, distinct_values, f FROM ("
+        "SELECT 'v' AS part, field, value, n, pairs, distinct_values, f FROM ("
+        "SELECT field, value, finalizeAggregation(st) AS n, "
+        "sum(n) OVER (PARTITION BY field) AS pairs, "
+        "count() OVER (PARTITION BY field) AS distinct_values, "
+        "uniqExactMerge(st) OVER (PARTITION BY field) AS f "
+        f"FROM (SELECT field, value, uniqExactState({key}) AS st "
+        f"FROM {FACET_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+        "AND field IN {fields:Array(String)} AND removed = 0 "
+        f"AND (namespace, source_uri) IN (SELECT DISTINCT namespace, source_uri "
+        f"FROM loom.chunks WHERE {csw}) "
+        "GROUP BY field, value)) "
+        "ORDER BY field, n DESC, value LIMIT {values:UInt32} BY field) "
+        "UNION ALL "
+        f"SELECT 't', '', '', uniqExact({key}), toUInt64(0), toUInt64(0), toUInt64(0) "
+        f"FROM loom.chunks WHERE {csw}"
+    )
+    bound = {**params, "fields": list(fields), "values": values}
+    rows = await (ch or _default_client()).query_all(
+        sql, params=bound, settings=decision_settings() if mirrors else None
+    )
+    return [dict(r) for r in rows]

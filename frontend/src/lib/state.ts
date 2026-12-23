@@ -193,8 +193,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row of its
-  // passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
+  // filters of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
@@ -219,6 +219,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_folder",
     "passage_source",
     "passage_date",
+    "passage_facets",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],

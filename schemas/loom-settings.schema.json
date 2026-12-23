@@ -4320,6 +4320,27 @@
           "type": "integer",
           "description": "The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`."
         },
+        "knowledge_facet_count_access_lists_max": {
+          "default": 1000,
+          "maximum": 20000,
+          "minimum": 64,
+          "type": "integer",
+          "description": "The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial."
+        },
+        "knowledge_facet_count_max_fields": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with 422 `limit_exceeded` naming this setting."
+        },
+        "knowledge_facet_count_max_values": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The values a search's facet counts list per field, most frequent first, 1 to 1,000; the rest sum in `other_count`. A larger `facet_values` is served at this value."
+        },
         "knowledge_facet_rules_per_source_max": {
           "default": 256,
           "maximum": 2048,

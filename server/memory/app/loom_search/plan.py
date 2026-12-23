@@ -83,6 +83,9 @@ PASSTHROUGH: Final = (
     "snippet_chars",
     "linked_to",
     "not_linked",
+    "facets",
+    "facet_counts",
+    "facet_values",
 )
 
 
@@ -548,7 +551,9 @@ async def _prepare_knowledge(
 ) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
     """The knowledge scope (with the repository's documents), over `scope` when the plan
     resolved it, and its source access, or the error resolving it raised with an empty
-    access, which the knowledge section reports."""
+    access, which the knowledge section reports. A refusal of the request is raised
+    instead: the handler refused its other fields already, so it is a refused `facets` or
+    `facet_counts`, which answers the call as on knowledge.search."""
     try:
         request = await repo_docs.resolve_repo_search(
             input, repo_namespace=repo_namespace, scope=scope
@@ -556,5 +561,7 @@ async def _prepare_knowledge(
         return request, await prepare(
             input.org, request.namespaces, keeps_stale=True, counts_left_out=True
         )
+    except ValidationError:
+        raise
     except Exception as error:  # noqa: BLE001 — a failed knowledge scope leaves other sections available
         return error, ReadPlan(input.org)

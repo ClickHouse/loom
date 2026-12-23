@@ -5124,6 +5124,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:constants"
     );
+    assert_eq!(
+        encoded["facet_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:facet_counts"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -6634,6 +6639,16 @@ fn knowledge_source_list() {
         encoded["extractor_defaults"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.list:extractor_defaults"
+    );
+    assert_eq!(
+        encoded["facet_fields"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.list:facet_fields"
+    );
+    assert_eq!(
+        encoded["facet_count_fields_max"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:facet_count_fields_max"
     );
 }
 #[test]
@@ -15717,6 +15732,11 @@ fn search_query() {
         encoded["searched"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "search.query:searched"
+    );
+    assert_eq!(
+        encoded["facet_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "search.query:facet_counts"
     );
     assert_eq!(
         encoded["applied"],

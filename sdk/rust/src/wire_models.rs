@@ -3272,6 +3272,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("exclude", ""),
             ("exclude_tags", ""),
             ("expand", ""),
+            ("facet_counts", ""),
+            ("facet_values", ""),
+            ("facets", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("kinds", ""),
@@ -3468,6 +3471,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("exclude", ""),
             ("exclude_tags", ""),
             ("expand", ""),
+            ("facet_counts", ""),
+            ("facet_values", ""),
+            ("facets", ""),
             ("formats", ""),
             ("include_turns", ""),
             ("kinds", ""),
@@ -9507,6 +9513,22 @@ pub struct GlossaryResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FacetValueCount {
+    pub value: String,
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FacetFieldCounts {
+    pub values: Vec<FacetValueCount>,
+    pub other_count: Integer,
+    pub distinct_values: Integer,
+    pub missing: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSearchOutput {
     #[serde(default = "default_knowledge_search_output_audience")]
     pub audience: Option<String>,
@@ -9548,6 +9570,8 @@ pub struct KnowledgeSearchOutput {
     pub rows: Option<Vec<Vec<Value>>>,
     #[serde(default = "default_knowledge_search_output_constants")]
     pub constants: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_knowledge_search_output_facet_counts")]
+    pub facet_counts: Option<std::collections::HashMap<String, FacetFieldCounts>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10250,6 +10274,24 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub facets: Option<Option<std::collections::HashMap<String, Value>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_counts: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_values: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSearchInput {
@@ -10311,6 +10353,9 @@ impl KnowledgeSearchInput {
             machine_authored: None,
             include_hidden: None,
             expand: None,
+            facets: None,
+            facet_counts: None,
+            facet_values: None,
             include_per_item: None,
         }
     }
@@ -10600,6 +10645,33 @@ impl KnowledgeSearchInput {
     }
     pub fn expand_null(mut self) -> Self {
         self.expand = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
+        self.facets = Some(Some(facets));
+        self
+    }
+    pub fn facets_null(mut self) -> Self {
+        self.facets = Some(None);
+        self
+    }
+    pub fn facet_counts(
+        mut self,
+        facet_counts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.facet_counts = Some(Some(facet_counts.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn facet_counts_null(mut self) -> Self {
+        self.facet_counts = Some(None);
+        self
+    }
+    pub fn facet_values(mut self, facet_values: impl Into<Integer>) -> Self {
+        self.facet_values = Some(Some(facet_values.into()));
+        self
+    }
+    pub fn facet_values_null(mut self) -> Self {
+        self.facet_values = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -63560,6 +63632,15 @@ pub struct KnowledgeQueryOutput {
     pub receipt: QueryReceipt,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QueryDatasetKind {
+    #[serde(rename = "dataset")]
+    Dataset,
+    #[serde(rename = "facets")]
+    Facets,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QueryDataset {
@@ -63569,19 +63650,106 @@ pub struct QueryDataset {
         deserialize_with = "present_value"
     )]
     pub alias: Option<String>,
-    pub source_uri: String,
-    pub dataset_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kind: Option<QueryDatasetKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_uri: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub dataset_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sources: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+}
+impl Default for QueryDataset {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl QueryDataset {
-    pub fn new(source_uri: impl Into<String>, dataset_id: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             alias: None,
-            source_uri: source_uri.into(),
-            dataset_id: dataset_id.into(),
+            kind: None,
+            source_uri: None,
+            dataset_id: None,
+            sources: None,
+            kinds: None,
+            fields: None,
         }
     }
     pub fn alias(mut self, alias: impl Into<String>) -> Self {
         self.alias = Some(alias.into());
+        self
+    }
+    pub fn kind(mut self, kind: QueryDatasetKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+    pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(Some(source_uri.into()));
+        self
+    }
+    pub fn source_uri_null(mut self) -> Self {
+        self.source_uri = Some(None);
+        self
+    }
+    pub fn dataset_id(mut self, dataset_id: impl Into<String>) -> Self {
+        self.dataset_id = Some(Some(dataset_id.into()));
+        self
+    }
+    pub fn dataset_id_null(mut self) -> Self {
+        self.dataset_id = Some(None);
+        self
+    }
+    pub fn sources(mut self, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sources = Some(Some(sources.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn sources_null(mut self) -> Self {
+        self.sources = Some(None);
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(Some(kinds.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
 }
@@ -72135,6 +72303,13 @@ pub struct ExtractorDefault {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FacetFieldDeclared {
+    pub field: String,
+    pub types: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceListOutput {
     #[serde(default = "default_knowledge_source_list_output_audience")]
     pub audience: Option<String>,
@@ -72154,6 +72329,10 @@ pub struct KnowledgeSourceListOutput {
     pub revoked_sources: Vec<KnowledgeSourceRevoked>,
     #[serde(default = "default_knowledge_source_list_output_extractor_defaults")]
     pub extractor_defaults: Option<Vec<ExtractorDefault>>,
+    #[serde(default = "default_knowledge_source_list_output_facet_fields")]
+    pub facet_fields: Option<Vec<FacetFieldDeclared>>,
+    #[serde(default = "default_knowledge_source_list_output_facet_count_fields_max")]
+    pub facet_count_fields_max: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132905,6 +133084,8 @@ pub struct SearchOutput {
     pub live: Option<LiveSearchResults>,
     #[serde(default = "default_search_output_searched")]
     pub searched: String,
+    #[serde(default = "default_search_output_facet_counts")]
+    pub facet_counts: Option<std::collections::HashMap<String, FacetFieldCounts>>,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_abstain_code")]
@@ -133455,6 +133636,24 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub facets: Option<Option<std::collections::HashMap<String, Value>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_counts: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_values: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SearchInput {
@@ -133522,6 +133721,9 @@ impl SearchInput {
             brute_force: None,
             rerank: None,
             expand: None,
+            facets: None,
+            facet_counts: None,
+            facet_values: None,
             include_per_item: None,
         }
     }
@@ -133853,6 +134055,33 @@ impl SearchInput {
     }
     pub fn expand_null(mut self) -> Self {
         self.expand = Some(None);
+        self
+    }
+    pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
+        self.facets = Some(Some(facets));
+        self
+    }
+    pub fn facets_null(mut self) -> Self {
+        self.facets = Some(None);
+        self
+    }
+    pub fn facet_counts(
+        mut self,
+        facet_counts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.facet_counts = Some(Some(facet_counts.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn facet_counts_null(mut self) -> Self {
+        self.facet_counts = Some(None);
+        self
+    }
+    pub fn facet_values(mut self, facet_values: impl Into<Integer>) -> Self {
+        self.facet_values = Some(Some(facet_values.into()));
+        self
+    }
+    pub fn facet_values_null(mut self) -> Self {
+        self.facet_values = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -148478,6 +148707,10 @@ fn default_knowledge_search_output_rows() -> Option<Vec<Vec<Value>>> {
 fn default_knowledge_search_output_constants() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_search_output_facet_counts(
+) -> Option<std::collections::HashMap<String, FacetFieldCounts>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -159083,6 +159316,12 @@ fn default_knowledge_source_list_output_revoked_sources() -> Vec<KnowledgeSource
 fn default_knowledge_source_list_output_extractor_defaults() -> Option<Vec<ExtractorDefault>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_list_output_facet_fields() -> Option<Vec<FacetFieldDeclared>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_list_output_facet_count_fields_max() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_source_list_org_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -166979,6 +167218,10 @@ fn default_search_output_live() -> Option<LiveSearchResults> {
 }
 fn default_search_output_searched() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_search_output_facet_counts(
+) -> Option<std::collections::HashMap<String, FacetFieldCounts>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")

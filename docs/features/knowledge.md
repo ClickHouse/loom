@@ -7431,6 +7431,80 @@ to a reader of their repository; the `automatic:` and `anchor_rows:` bounds go o
 caller who reads every repository of the scope, in the outline and in a `knowledge.list`
 count alike.
 
+## Facets
+
+A source profile's facet rules ([facets](../architecture/links.md#facets)) give each item
+of the source typed field values, such as a component, a severity or the time it was
+opened. `knowledge.search` and `search.query` filter by them and count their values.
+
+**Filters.** `facets` maps a field to a condition: a value, a list of values (any one
+matches) or a range `{"gte": ..., "lte": ...}` with inclusive bounds, either one alone.
+Every field it names must match. It takes at most 16 fields, and a list at most 100
+values. A value is parsed under each type the sources declare for the field and compared
+in its stored form, so a request need not know how a value was written at its source. An
+enum value matches without regard to case, in each spelling a source in scope lists it
+in, and a value no source lists refuses. A range reads a number, a duration in seconds,
+a datetime in ISO 8601 or a version in dotted digits. The filter is a term of every
+leg's statement and of the pass over [mirrored copies](#who-reads-a-sources-copies), so
+a filtered page fills from the items that match.
+
+**Counts.** `facet_counts` names the fields to count, at most
+`LOOM_KNOWLEDGE_FACET_COUNT_MAX_FIELDS` (8). The answer's `facet_counts` holds, for each
+field, its `values` with their `count`s, the most frequent first and ties by value, at
+most `LOOM_KNOWLEDGE_FACET_COUNT_MAX_VALUES` (50) or the request's `facet_values` when
+it asks fewer. It also holds `other_count`, the value counts not listed (an item with
+two unlisted values adds two), `distinct_values`, and `missing`, the items with no value
+for the field. The counts cover the count set: every readable item that passes the
+request's filters and exact-text predicates (`contains`, `match: "all"`), whatever the
+ranking, not only the page returned. An item is counted once, however many of its
+passages pass, and a mirrored item once, however many places hold its copy. The answer's
+`coverage.facet_counts_scope` is `filters` when it holds counts. The counts include the
+archived items `lifecycle: "exclude_archived"` leaves out of the hits, since archiving
+is judged as the hits are served. An item not yet embedded under the deployment's
+embedding model is not counted, as a search does not find it.
+
+A mirrored copy is counted only for a reader whose access plan admits its access list,
+as a search admits its passages. A count checks at most
+`LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` (1,000) distinct access lists, the largest
+first. The items of the lists past it are left out, and `coverage` names leg
+`facet_counts` `partial` with reason `access_lists`. A check whose source states could
+not be read leaves the copies out with reason `sources_unread`, and the hits' copies
+with them. An answer whose mirrored hits lose their access proof serves its other hits,
+and counts that held mirrored copies are withdrawn with leg `facet_counts` `unavailable`
+and reason `sources_unread`. Counts that cannot be read answer leg `facet_counts`
+`unavailable` with the error's code, and the hits are served as without `facet_counts`.
+Under `search.query`, counts still running as the call's latency budget runs out are
+stopped with leg `facet_counts` `cut_off` (`deadline`), and the hits are served; access
+lists not yet checked as it nears are left out with leg `facet_counts` `partial`
+(`deadline`). Under
+the Postgres authority the counts read the copies ClickHouse holds and check one copy of
+each access list against its committed head, so a copy deleted or given another list at
+its head can count until the change reaches ClickHouse; it is always a copy in a
+namespace the reader may search.
+
+**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the search
+runs: `unknown_facet` for a field no active source in scope declares, with `declared`
+(at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
+type parses or an enum value no source in scope lists; `facet_range_type` for a range
+over a field of another type; `facet_type_conflict` for a range over a field the sources
+declare as two types (narrowing `namespaces` to sources that declare it with one type
+clears it); `limit_exceeded` for more counted fields than the setting, naming it; and
+`facet_past_time` for either field beside `known_as_of` or `as_of`. A `live_sources`
+search refuses `facets`, which a live source cannot apply.
+
+`knowledge.source.list` answers `facet_fields`, each field the namespace's active
+sources declare with its declared `types` (null when they could not be read), and
+`facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
+passage** panel lists them beside its filters: each counted field's values with their
+counts, a value that filters by itself, "Other" and "No value" counts, and a control by
+type for a field it does not count.
+
+```bash
+loom call knowledge.search query="checkout outage" \
+  facets:='{"severity": ["high", "critical"], "opened": {"gte": "2026-03-01T00:00:00Z"}}' \
+  facet_counts:='["component", "severity"]'
+```
+
 ## Frontmatter properties
 
 Every top-level key of a document's frontmatter that the

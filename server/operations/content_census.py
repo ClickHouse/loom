@@ -838,6 +838,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_discussion:Turn.permalink": "address",
     "server.knowledge.api.models_discussion:_DiscussionFields.recording_link": "address",
     "server.knowledge.api.models_drafts:KnowledgeDraftDecideOutput.outdated_drafts": "id",
+    "server.knowledge.api.models_facets:FacetFieldDeclared.field": "config",
+    "server.knowledge.api.models_facets:FacetFieldDeclared.types": "enum",
     "server.knowledge.api.models_grep:GrepLine.hidden": "enum",
     "server.knowledge.api.models_inspect:AnchorStateCount.channel": "enum",
     "server.knowledge.api.models_inspect:CheckTextResult.indexed_commit": "hash",

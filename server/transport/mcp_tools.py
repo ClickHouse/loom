@@ -104,11 +104,13 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
+    FACET_COUNTS_SENTENCE,
     OP_POINTERS,
     READ_BY_ADDRESS,
     UNCONFIRMED_LEADS,
     coding_search_description,
     every_tag_to_document_search,
+    without_facet_counts,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
@@ -207,6 +209,8 @@ def _synthetic_tool_descriptors(
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
             if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
+            if "facet_counts" in unlisted:
+                d["description"] = without_facet_counts(d["description"])
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and context:
             # `context` lists its fixed set; a union, that set plus the other part's fields.
             # Either way the tool takes the `context` text.
@@ -246,6 +250,20 @@ _TAG_OPTIONS: dict[str, Any] = {
         "type": "array",
         "items": {"type": "string"},
         "description": "Leave out memory and documents carrying any of these.",
+    },
+}
+
+
+# loom_search's facet options: the filter on knowledge items' facets and the fields to count.
+_FACET_OPTIONS: dict[str, Any] = {
+    "facets": {
+        "type": "object",
+        "description": "Only items whose facet matches: a value, a list (any) or {gte, lte}.",
+    },
+    "facet_counts": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Facet fields to count over every readable item that passes the filters.",
     },
 }
 
@@ -321,12 +339,19 @@ _EXPAND_OPTION: dict[str, Any] = {
 
 # The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out loom_search's tag, section and shaping options, its live deadline and its linked
-# items, and the coding tier its date window and memory.set's `labels` too: there a bot's
-# write that declares nothing after reading nothing is stored unchecked, and the one
-# refusal that names `labels` answers a call that sent it.
+# out loom_search's tag, section, shaping and facet options, its live deadline and its
+# linked items, and the coding tier its date window and memory.set's `labels` too: there
+# a bot's write that declares nothing after reading nothing is stored unchecked, and the
+# one refusal that names `labels` answers a call that sent it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
-    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, *_EXPAND_OPTION, "live_deadline_ms"}
+    {
+        *_TAG_OPTIONS,
+        *_SECTION_OPTIONS,
+        *_SHAPING_OPTIONS,
+        *_EXPAND_OPTION,
+        *_FACET_OPTIONS,
+        "live_deadline_ms",
+    }
 )
 _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "coding": {
@@ -395,7 +420,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "knowledge, arithmetic, or code/syntax help. "
                 f"{READ_BY_ADDRESS} Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format or block "
-                "type: knowledge.search. " + UNCONFIRMED_LEADS
+                "type: knowledge.search. " + FACET_COUNTS_SENTENCE + UNCONFIRMED_LEADS
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -430,6 +455,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         ),
                     },
                     **_TAG_OPTIONS,
+                    **_FACET_OPTIONS,
                     "recipe": {
                         "type": "string",
                         # search.query's own values, so listing and validation agree.
@@ -1864,6 +1890,31 @@ def _live_without_bodies(live: dict[str, Any]) -> dict[str, Any]:
     return lean
 
 
+# The values of each counted facet field the text lists; the structured result holds all.
+_FACET_VALUES_SHOWN = 10
+
+
+def _facet_count_lines(counted: dict[str, Any] | None) -> list[str]:
+    """`loom_search`'s text of the answer's `facet_counts`: per field its most frequent
+    values with their counts, then the value counts not listed and the items with no
+    value; none without counts. What the counts left out is the coverage summary's."""
+    if not counted:
+        return []
+    lines = ["\nFacet counts (every readable item that passes the filters):"]
+    for field, found in counted.items():
+        values = found["values"]
+        shown = values[:_FACET_VALUES_SHOWN]
+        other = found["other_count"] + sum(v["count"] for v in values[len(shown) :])
+        missing = found["missing"]
+        parts = [
+            ", ".join(f"{v['value']} {v['count']}" for v in shown),
+            f"other {other}" if other else "",
+            f"no value {missing}" if missing else "",
+        ]
+        lines.append(f"  - {field}: " + ("; ".join(p for p in parts if p) or "none"))
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any],
     arguments: dict[str, Any],
@@ -1889,9 +1940,10 @@ def search_answer(
     its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
     answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
     The counts name only the sections that served a search, and a `reviewed_only`
-    answer names what it did not search (`_count_lines`). A page call's text shows every
-    hit the page served: the page serves its first call's `top_k`, which the page call's
-    own arguments do not hold."""
+    answer names what it did not search (`_count_lines`); facet counts follow the
+    knowledge hits (`_facet_count_lines`). A page call's text shows every hit the page
+    served: the page serves its first call's `top_k`, which the page call's own arguments
+    do not hold."""
     top_k = sys.maxsize if arguments.get("page") else int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
@@ -1952,6 +2004,7 @@ def search_answer(
             payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
         )
     )
+    lines.extend(_facet_count_lines(payload.get("facet_counts")))
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_lines = _live_lines(payload.get("live") or {}, top_k, arguments.get("bodies") != "none")
     lines.extend(live_lines)

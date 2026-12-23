@@ -1,6 +1,7 @@
 """`build_plan` settles what a `search.query` request reads before any section starts:
 the fan-out with its fallback, the tracker preparation and which sections run, capture
-consent over every namespace read, and the knowledge scope.
+consent over every namespace read, and the knowledge scope, whose refusal answers the
+call while a failed read is kept for its section.
 
 The plan's reads are stood in; each test records what they were asked.
 """
@@ -16,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError, ValidationError
+from server.knowledge.app import repo_docs
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
@@ -464,3 +467,43 @@ async def test_a_link_filter_is_refused_beside_a_time_field(
 
     with pytest.raises(PastTimeUnsupportedError, match=next(iter(sent))):
         await loom_plan.build_plan(_input(known_as_of=T, **sent))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValidationError("unknown facet 'nope'", reason="unknown_facet", field="nope"),
+        ScopeTooLargeError("facets read too many sources", field="facets"),
+    ],
+    ids=["unknown_facet", "scope_too_large"],
+)
+async def test_a_refused_knowledge_scope_answers_the_call(
+    monkeypatch: pytest.MonkeyPatch, error: ValidationError
+) -> None:
+    """Fails when a refused `facets` or `facet_counts` is kept for the knowledge section,
+    which serves it as an unavailable leg in an answer that drops its reason."""
+
+    async def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(repo_docs, "resolve_repo_search", refused)
+    asked = loom_plan.knowledge_input(_input(facets={"nope": "x"}), "this", order="relevance")
+    with pytest.raises(ValidationError) as got:
+        await loom_plan._prepare_knowledge(asked, "", None)
+    assert got.value is error
+
+
+async def test_a_knowledge_scope_that_cannot_be_read_is_kept_for_its_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a knowledge scope whose read failed fails the call instead of leaving
+    the other sections available."""
+    down = BackendUnavailableError("down")
+
+    async def failed(*_args: Any, **_kwargs: Any) -> Any:
+        raise down
+
+    monkeypatch.setattr(repo_docs, "resolve_repo_search", failed)
+    asked = loom_plan.knowledge_input(_input(), "this", order="relevance")
+    prepared, read = await loom_plan._prepare_knowledge(asked, "", None)
+    assert prepared is down and not read.marked

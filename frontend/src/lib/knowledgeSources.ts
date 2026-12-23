@@ -1177,6 +1177,11 @@ export interface KnowledgeSourceList {
   revoked_sources?: KnowledgeSourceRevoked[];
   /** The reference extractors Loom ships, sorted by id; absent from an older server. */
   extractor_defaults?: ExtractorDefault[] | null;
+  /** The facet fields the namespace's active sources declare, by name, each with its
+   *  declared value types; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[] }[] | null;
+  /** The most fields one search counts; absent from a server that counts none. */
+  facet_count_fields_max?: number | null;
 }
 
 export interface CopyCounts {

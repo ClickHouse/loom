@@ -984,6 +984,27 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
 ```
 
+### Facet filters and counts
+
+`facets`, `facet_counts` and `facet_values` filter and count the knowledge section as
+they do on `knowledge.search` ([facets](./knowledge.md#facets)). Only knowledge items
+carry facets, so under `facets` memory, profile, conversations, tracker, catalogue cards
+and live sources are not searched: each leg is `skipped` with `filtered_out`. `facet_counts`
+alone filters nothing and skips no section. The counts are the answer's top-level
+`facet_counts`, over every readable item that passes the filters and exact-text
+predicates, whatever the ranking; a count that left items out, could not be read or ran
+past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
+facet that `knowledge.search` would refuse fails the call with the same 422 and reason
+before any section runs, and a time field beside either is refused with 422
+`facet_past_time`. The coding and tasks tiers' `loom_search` schemas do not list the
+fields; a call that sends them is served.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "checkout outage", "facets": {"severity": "high"}, "facet_counts": ["component"]}'
+```
+
 ### Reviewed rows only
 
 `reviewed_only: true` makes `loom_search` and `search.query` answer only the memory rows

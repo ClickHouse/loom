@@ -29,6 +29,7 @@ from server.knowledge.app import search as search_app
 from server.knowledge.app.search import answered_before, recent_page
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import search_cursor
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.search_cursor import PageEdge, cut_page
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import pg_documents
@@ -224,6 +225,36 @@ async def test_a_cursor_from_other_filters_is_refused(monkeypatch: pytest.Monkey
         _input(namespaces=[], top_k=3, query="Pilot  HARBOUR", cursor=first.next_cursor, **same)
     )
     assert [h.source_uri for h in out.results] == ["doc-1", "doc-2", "doc-3"]
+
+
+async def test_a_cursor_from_other_facets_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cursor made under facet conditions holds for those conditions alone: sent with
+    another value, another field or none, it is refused before a read, and a value set
+    listed in another order is the same filter. Fails when a page continues from a
+    position read under other facets, which skips the items before it unsaid."""
+    ch, _corpus = _paged(monkeypatch, [_page_row(f"doc-{n}", 9 - n) for n in range(4)])
+
+    async def declared(org: str, namespaces: Any) -> dict[str, DeclaredField]:
+        return {"component": DeclaredField(frozenset({"keyword"}))}
+
+    monkeypatch.setattr(ks.facet_reads, "declared", declared)
+    first = await ks.handle_knowledge_search(
+        _input(namespaces=[], top_k=1, facets={"component": ["A", "B"]})
+    )
+    assert first.next_cursor
+    ch.calls.clear()
+    for facets in ({"component": ["A"]}, {"component": "B"}, {"severity": "high"}, None):
+        with pytest.raises(errors.CursorFiltersChangedError):
+            await ks.handle_knowledge_search(
+                _input(namespaces=[], top_k=1, facets=facets, cursor=first.next_cursor)
+            )
+    assert ch.calls == []
+    out = await ks.handle_knowledge_search(
+        _input(namespaces=[], top_k=1, facets={"component": ["B", "A"]}, cursor=first.next_cursor)
+    )
+    assert [h.source_uri for h in out.results] == ["doc-1"]
+    # A request without facets digests as a build without the field digests it.
+    assert ks._cursor_digest(_input(facets={})) == ks._cursor_digest(_input())
 
 
 async def test_a_cursor_without_recent_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -758,7 +789,7 @@ async def test_the_mirrored_pass_continues_after_the_position(
         return [Admitted("docs", row, {"version": 1}) for row in batch]
 
     monkeypatch.setattr(source_search.store, "candidates", candidates)
-    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    monkeypatch.setattr("server.core.pg.enabled", lambda: False)
     plan: Any = SimpleNamespace(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
@@ -857,7 +888,7 @@ def _mirrored(
     monkeypatch.setattr(source_search_passes, "SearchProofs", _Proofs)
     monkeypatch.setattr(source_search.store, "candidates", candidates)
     monkeypatch.setattr(source_search.store, "get_client", lambda: ch)  # the keyed read
-    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    monkeypatch.setattr("server.core.pg.enabled", lambda: False)
 
 
 def _copy_row(uri: str, day: int, *, version: int = 1) -> dict[str, Any]:
