@@ -103,6 +103,24 @@ void call(PA p) { p->go(); }
     ], "named by the first typedef that is no pointer"
 
 
+def test_a_struct_without_a_tag_is_named_by_using_as_by_a_typedef() -> None:
+    body = "struct { int (*proc)(int); }"
+    rest = """
+T table = { do_a };
+T named = { .proc = do_b };
+void call(T *x) { x->proc(1); }
+"""
+    using = _facts(f"using T = {body};{rest}".encode(), "src/a.cpp")
+    assert [(f.role, f.key) for f in using] == [
+        ("field", "T#0"),
+        ("field", "*.proc"),
+        ("table", "T#0"),
+        ("table", "T.proc"),
+        ("field_call", "T.proc"),
+    ]
+    assert using == _facts(f"typedef {body} T;{rest}".encode(), "src/a.cpp")
+
+
 def test_a_type_the_file_says_is_a_record_holds_no_function() -> None:
     source = b"""struct eventCallback { struct eventCallback *next; eventCallbackFn *fn; };
 typedef struct eventCallback eventCallback;
@@ -163,6 +181,63 @@ void run(int op) {
     # a static array is the file's own: another file's of the same name is another table
     private = _facts(source % b"static ")
     assert {f.receiver for f in private if f.key == "handlers[]"} == {"src/a.c"}
+
+
+@pytest.mark.parametrize("path", ["src/a.c", "src/a.cpp"])
+def test_an_array_inside_a_struct_meets_the_call_through_its_element(path: str) -> None:
+    source = b"""typedef int (*handler_t)(int);
+struct svc { const char *name; handler_t handlers[4]; int (*grid[2][2])(int); };
+static struct svc named = { .handlers = { on_a, [2] = &on_b }, .grid = { { g_a }, { g_b } } };
+struct svc placed = { "x", { on_c, WRAP(on_d) } };
+void run(struct svc *svc, int op) {
+    svc->handlers[op](1);
+    (*svc->handlers[op])(2);
+    (svc->handlers)[op](3);
+    svc->grid[0][op](4);
+}
+"""
+    found = _facts(source, path)
+    assert _keys(found, "field") == [
+        ("svc#1", "handlers"),
+        ("*.handlers", "handlers"),
+        ("svc#2", "grid"),
+        ("*.grid", "grid"),
+    ]
+    assert _keys(found, "table") == [
+        ("svc.handlers", "on_a"),
+        ("svc.handlers", "on_b"),
+        ("svc.grid", "g_a"),
+        ("svc.grid", "g_b"),
+        ("svc#1", "on_c"),
+        ("WRAP()", "on_d"),
+    ]
+    assert _keys(found, "field_call") == [("svc.handlers", "run")] * 3 + [("svc.grid", "run")]
+    assert {f.receiver for f in found} == {""}, "another file can reach a member of the type"
+
+
+@pytest.mark.parametrize("path", ["src/a.c", "src/a.cpp"])
+def test_an_array_inside_a_struct_of_another_file_is_read_from_its_list(path: str) -> None:
+    source = b"""struct svc s = { .handlers = { on_a }, .ops = { .read = do_read } };
+void run(svc *svc, int op) { svc->handlers[op](1); }
+"""
+    assert [(f.role, f.key, f.symbol) for f in _facts(source, path)] == [
+        ("table", "svc.handlers", "on_a"),
+        ("field_call", "svc.handlers", "run"),
+    ], "the type of `ops` is not in the file"
+
+
+def test_a_list_for_a_member_that_is_no_array_of_functions_states_nothing() -> None:
+    source = b"""struct dev {
+    struct ops ops;
+    ops_t typed;
+    int range[2];
+    struct { int (*q)(void); };
+};
+struct dev placed = { { do_open }, { do_close }, { low, high }, { do_q } };
+struct dev named = { .ops = { do_open }, .typed = { do_close }, .range = { low, high } };
+dev_t entries[] = { [0].open = do_open, [1].handlers[2] = on_a };
+"""
+    assert _keys(_facts(source), "table") == []
 
 
 def test_an_array_of_a_header_is_named_by_the_files_that_include_it() -> None:
@@ -330,7 +405,8 @@ static int timeout = 30, verbose;
 static void (*hook)(int) = on_hook;
 cmdProc declared;
 int prototype(void);
-struct opt o[] = { { &timeout }, { &verbose }, { &hook }, { declared }, { prototype } };
+char *text(void);
+struct opt o[] = { { &timeout }, { &verbose }, { &hook }, { declared }, { prototype }, { text } };
 void f(void) {
     static int calls;
     int other;
@@ -340,6 +416,7 @@ void f(void) {
     assert _keys(_facts(source), "table") == [
         ("opt#0", "declared"),
         ("opt#0", "prototype"),
+        ("opt#0", "text"),
         ("opt#0", "other"),
     ], "a table that outlives the call cannot name the local `other`, so it is a function"
 

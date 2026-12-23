@@ -10,9 +10,11 @@ What is left out, because it states no function: a constant (an ALL-CAPS name, a
 enumerator or a variable of the file), an element after a designator, a macro or a
 preprocessor line, whose position is not known, and in a table that a function builds on
 each call any name that is not a function of the file, since it may be a local variable.
-The entries of a table whose struct type has no name state nothing: they have no key. In a
-C++ file `x.f(...)` is a call of a method unless the file declares `f` as a function member
-or the call is written `(*x.f)(...)`."""
+The entries of a table whose struct type has no name state nothing: they have no key. Nor
+have those of a struct inside a struct, but a list inside a struct's is one of an array of
+functions unless the file says that the member is something else. In a C++ file `x.f(...)`
+is a call of a method unless the file declares `f` as a function member or the call is
+written `(*x.f)(...)` or `x.f[i](...)`."""
 
 from __future__ import annotations
 
@@ -50,6 +52,8 @@ _CAPS = re.compile(r"[A-Z][A-Z0-9_]*")
 _FUNCTION_TYPE = re.compile(r"(?:Proc|Func|Fn|Callback|Handler|_fn|_cb|_func|_handler)(?:_t)?$")
 _NAMES = frozenset({"identifier", "field_identifier", "type_identifier", "qualified_identifier"})
 _RECORDS = frozenset({"struct_specifier", "class_specifier", "union_specifier"})
+# what a call puts around the member or the array it goes through
+_AROUND = frozenset({"parenthesized_expression", "pointer_expression", "subscript_expression"})
 _CONDITIONALS = frozenset({
     "preproc_if", "preproc_ifdef", "preproc_else", "preproc_elif", "preproc_elifdef",
 })  # fmt: skip
@@ -107,9 +111,16 @@ class _Table(NamedTuple):
     struct: str  # the type of the variable or of its elements, '' when it is no struct
     functions: bool  # whether an element of the array can be a function
     local: bool  # whether an initialiser can name a local variable: a table of a function
+    key: str  # of a function that is an element of the array
 
 
-_NO_TABLE = _Table("", "", "", functions=False, local=False)
+_NO_TABLE = _Table("", "", "", functions=False, local=False, key="")
+
+
+def _may_hold(written: Any, declared: _Declared) -> bool:
+    """Whether an element of an array can be a function: one of a primitive or a `struct`
+    type is none."""
+    return declared.function or (written is not None and written.type in _NAMES)
 
 
 def _members(body: Any, known: bool) -> Iterator[tuple[Any, bool]]:
@@ -184,40 +195,36 @@ class _File:
         self._tables: list[tuple[Any, int, _Table]] = []  # (initialiser, dimensions, table)
         self._read_variables()
         self._function_fields: set[str] = set()
+        # a member's key -> its dimensions when it is an array that can hold functions, else 0
+        self._member_dims: dict[str, int] = {}
 
     def _read_types(self) -> None:
         for node in self._nodes["typedef"]:
-            written = node.child_by_field_name("type")
-            types = []
-            for declarator in node.children_by_field_name("declarator"):
-                declared = _declared(declarator, self._source)
-                if not declared.name:
-                    continue  # `uint8_t`: the grammar knows it as a primitive type
-                self._read_type(declared.name, written, declared)
-                if not declared.function:
-                    types.append(declared)
-            if types and written.type in _RECORDS and not written.child_by_field_name("name"):
-                # the struct's name is its first typedef, of no pointer when it has one
-                first = min(types, key=lambda t: t.pointer).name
-                self._typedef_of[written.id] = first
-                self._aliases.update((t.name, first) for t in types if t.name != first)
+            declarators = node.children_by_field_name("declarator")
+            named = [_declared(d, self._source) for d in declarators]
+            # `uint8_t` has no name: the grammar knows it as a primitive type
+            self._read_type(node.child_by_field_name("type"), [d for d in named if d.name])
         for node in self._nodes["alias"]:
             name = node_text(node.child_by_field_name("name"), self._source)
             written = node.child_by_field_name("type")
             declared = _declared(written.child_by_field_name("declarator"), self._source)
-            self._read_type(name, written.child_by_field_name("type"), declared)
+            self._read_type(written.child_by_field_name("type"), [declared._replace(name=name)])
         for name in self._aliases:
             target = self._folded(name)
             if target != name and name not in self._pointers:
                 self._other_names[target].append(name)
 
-    def _read_type(self, name: str, written: Any, declared: _Declared) -> None:
-        if declared.pointer:
-            self._pointers.add(name)
-        if declared.function:
-            self._function_types.add(name)
-        else:
-            self._aliases[name] = type_name_of(written, self._source)
+    def _read_type(self, written: Any, named: list[_Declared]) -> None:
+        """The names one `typedef` or `using` gives the type `written`."""
+        self._pointers.update(t.name for t in named if t.pointer)
+        self._function_types.update(t.name for t in named if t.function)
+        types = [t for t in named if not t.function]
+        self._aliases.update((t.name, type_name_of(written, self._source)) for t in types)
+        if types and written.type in _RECORDS and not written.child_by_field_name("name"):
+            # the struct's name is its first typedef, of no pointer when it has one
+            first = min(types, key=lambda t: t.pointer).name
+            self._typedef_of[written.id] = first
+            self._aliases.update((t.name, first) for t in types if t.name != first)
 
     def _read_variables(self) -> None:
         """Which declared names are variables, so no function, which of them no other file
@@ -260,9 +267,9 @@ class _File:
                         var.name,
                         self._path if private else "",
                         "" if struct.startswith("std::") else struct,
-                        # an element of a primitive or a `struct` type is no function
-                        functions=var.function or (written is not None and written.type in _NAMES),
+                        functions=_may_hold(written, var),
                         local=scope > 0 and not static,
+                        key=f"{var.name}[]",
                     )
                     self._tables.append((values, var.dims, table))
 
@@ -341,12 +348,18 @@ class _File:
             written = member.child_by_field_name("type")
             declarators = member.children_by_field_name("declarator")
             if not declarators and written is not None and written.type in _RECORDS:
-                position += written.child_by_field_name("name") is None  # an anonymous union
+                if written.child_by_field_name("name") is None:  # an anonymous union
+                    self._member_dims[f"{names[0]}#{position}"] = 0
+                    position += 1
             for declarator in declarators:
                 field = _declared(declarator, self._source)
                 name = field.name
                 if not name or (field.function and not field.pointer):
                     continue  # an unnamed bit-field, or a method
+                dims = field.dims if _may_hold(written, field) else 0
+                self._member_dims[f"{names[0]}.{name}"] = dims
+                if known:
+                    self._member_dims[f"{names[0]}#{position}"] = dims
                 if field.function or self._is_function_type(type_name_of(written, self._source)):
                     self._function_fields.add(name)
                     at = _line(declarator)
@@ -360,28 +373,30 @@ class _File:
 
     def tables(self) -> Iterator[Registration]:
         for values, dims, table in self._tables:
-            if dims:
-                yield from self._array(values, table, dims)
-            else:
-                yield from self._entry(values, table)
+            yield from self._list(values, table, dims)
+
+    def _list(self, values: Any, table: _Table, dims: int) -> Iterator[Registration]:
+        return self._array(values, table, dims) if dims else self._entry(values, table)
 
     def _array(self, values: Any, table: _Table, dims: int) -> Iterator[Registration]:
         for item in _items(values):
-            value = item.child_by_field_name("value") if item.type == "initializer_pair" else item
+            value = item
+            if item.type == "initializer_pair":
+                designators = item.children_by_field_name("designator")
+                if any(d.type == "field_designator" for d in designators):
+                    continue  # `[0].f = g`: `g` is no element but in a member of one
+                value = item.child_by_field_name("value")
             if value is not None and value.type == "compound_literal_expression":
                 value = value.child_by_field_name("value")  # also what follows `#ifdef NAME`
             if value is None:
                 continue
             if value.type == "initializer_list":
-                if dims > 1:
-                    yield from self._array(value, table, dims - 1)
-                else:
-                    yield from self._entry(value, table)
+                yield from self._list(value, table, dims - 1)
             elif macro := self._macro_of(value):
                 yield from self._arguments(value, macro, table)
             elif table.functions and (symbol := self._function(value, table.local)):
-                key = f"{table.name}[]"
-                yield Registration("table", key, _line(value), symbol, table.name, table.receiver)
+                at = _line(value)
+                yield Registration("table", table.key, at, symbol, table.name, table.receiver)
 
     def _entry(self, values: Any, table: _Table) -> Iterator[Registration]:
         """The functions one struct's initialiser puts in its members."""
@@ -406,7 +421,13 @@ class _File:
                 value, key = item, f"{table.struct}#{position}"
             else:
                 continue
-            if table.struct and (symbol := self._function(value, table.local)):
+            if not table.struct:
+                continue
+            if value is not None and value.type == "initializer_list":
+                # an array of functions, unless the file says that the member is none
+                member = table._replace(receiver="", struct="", functions=True, key=key)
+                yield from self._list(value, member, self._member_dims.get(key, 1))
+            elif symbol := self._function(value, table.local):
                 yield Registration("table", key, _line(value), symbol, table.name)
 
     # -- the macros --------------------------------------------------------------------
@@ -461,17 +482,16 @@ class _File:
             if caller is None:
                 continue
             target = call.child_by_field_name("function")
-            starred = target.type == "parenthesized_expression"
-            while target is not None and target.type in (
-                "parenthesized_expression",
-                "pointer_expression",
-            ):
+            method = not self._in_c and target.type == "field_expression"  # as mostly in C++
+            element = False
+            while target is not None and target.type in _AROUND:
+                element = element or target.type == "subscript_expression"
                 target = _inner(target)
             if target is None:
                 continue
             if target.type == "field_expression":
                 field = node_text(target.child_by_field_name("field"), self._source)
-                if self._in_c or starred or field in self._function_fields:
+                if not method or field in self._function_fields:
                     argument = target.child_by_field_name("argument")
                     struct = self._folded(
                         self._typer.type_of(line, node_text(argument, self._source))
@@ -480,24 +500,21 @@ class _File:
                     )
                     key = f"{struct or '*'}.{field}"
                     yield Registration("field_call", key, line, caller.qualified_name)
-            elif target.type == "subscript_expression":
-                while target.type == "subscript_expression":
-                    target = target.child_by_field_name("argument")
-                if target.type == "identifier":
-                    name = node_text(target, self._source)
-                    # a parameter hides an array of the file's in its own function only
-                    private = not self._private.isdisjoint({(0, name), (caller.start_line, name)})
-                    yield Registration(
-                        "list_call",
-                        f"{name}[]",
-                        line,
-                        caller.qualified_name,
-                        receiver=self._path if private else "",
-                    )
+            elif element and target.type == "identifier":
+                name = node_text(target, self._source)
+                # a parameter hides an array of the file's in its own function only
+                private = not self._private.isdisjoint({(0, name), (caller.start_line, name)})
+                yield Registration(
+                    "list_call",
+                    f"{name}[]",
+                    line,
+                    caller.qualified_name,
+                    receiver=self._path if private else "",
+                )
 
 
 def _inner(node: Any) -> Any:
-    """What a pair of parentheses or a `*` holds."""
+    """What a pair of parentheses, a `*` or a subscript is written around."""
     return node.child_by_field_name("argument") or next(iter(node.named_children), None)
 
 

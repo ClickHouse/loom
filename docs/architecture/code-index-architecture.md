@@ -727,7 +727,8 @@ that share a key say only that it can be that one. Nothing reads the rows yet.
 the file defines it and by its bare name otherwise. `container` is the table's variable, or
 the struct of a member. A struct has its `field` rows under its own name and under each
 typedef of it in the file, since another file writes the type by any of them; one without a
-tag is named by its first typedef that is no pointer. `receiver` is the path for an array
+tag is named by its `using` alias or its first typedef that is no pointer.
+`receiver` is the path for an array
 that no other file can name, so an array of the same name in another file is another table:
 a local variable, a parameter and, outside a header, a `static` array and in C++ one in an
 unnamed namespace or a `const` one that is not written `inline` nor, there or in an earlier
@@ -748,9 +749,18 @@ builds on each call, a name that is not a function of the file. An element after
 designator, a macro or a preprocessor line has no position, nor has a member in or after an
 `#if`, after a macro, an `#include` or a line the grammar cannot read, or of a struct with a
 base class. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
-states nothing. In a C++ file `x.f()` is mostly a method, so it is a call through a member
-only when the file declares `f` as one or the call is written `(*x.f)()`. A file over
-512 KiB states nothing, and one file states at most 2,000 facts.
+states nothing.
+
+An array of functions that is a member has the key of the member: `T.member` or `T#i` for
+each function in its list, and `T.member` for the call `x->member[i]()`. A list inside a
+struct's initialiser is read as such an array when the file does not say what the member is.
+It states nothing when the file says that the member is no array or is one of a primitive or
+a `struct` type, and the entries of a struct inside a struct (`.ops = { .read = f }`) state
+nothing.
+
+In a C++ file `x.f()` is mostly a method, so it is a call through a member only when the file
+declares `f` as one or the call is written `(*x.f)()` or `x.f[i]()`. A file over 512 KiB
+states nothing, and one file states at most 2,000 facts.
 
 The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
 a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The
