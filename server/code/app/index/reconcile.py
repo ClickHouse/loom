@@ -394,18 +394,21 @@ async def resolve_owed_dependents(
     return deps
 
 
-async def owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
+async def owe_dependents(
+    repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str], *, sha: str = ""
+) -> None:
     """Before a writer changes `paths` (the reconcile's heal, backfill and tombstones,
     `loom code reconcile --heal`), record their symbols as they are (`symbol_keys`)
-    in their own row (`dependents.OWED_KEY`) and in `owed`. Once the write
-    lands a path is no longer stale, so this record is what tells the next run the
-    dependents step is still owed when this one dies before it. A path already owed
-    keeps its older record."""
+    in their own row (`dependents.OWED_KEY`) and in `owed`, with the commit `sha` the
+    writes land at ("" for the head the index holds; the CLI heals at the branch tip).
+    Once the write lands a path is no longer stale, so this record is what tells the
+    next run the dependents step is still owed when this one dies before it. A path
+    already owed keeps its older record."""
     from server.settings import settings
 
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
         return
-    await owe_symbols(repo, cfg.org, cfg.namespace, owed, paths)
+    await owe_symbols(repo, cfg.org, cfg.namespace, owed, paths, sha=sha)
 
 
 async def owe_symbols(

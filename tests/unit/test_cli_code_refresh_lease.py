@@ -230,11 +230,11 @@ def _reconcile_harness(
     async def found(*_a: Any, **_k: Any) -> reconcile.ReconcileResult:
         return reconcile.ReconcileResult(head="f" * 40, paths_total=9, stale=list(stale))
 
-    async def read_owed(*_a: Any) -> dict[str, Any]:
+    async def read_owed_record(*_a: Any) -> tuple[dict[str, Any], str]:
         seen.append(f"read_owed:{lease['held']}")
-        return owed
+        return owed, ""
 
-    async def heal(_repo: Any, _cfg: Any, at: str, todo: list[str], *_a: Any) -> int:
+    async def heal(_repo: Any, _cfg: Any, at: str, todo: list[str], *_a: Any, **_k: Any) -> int:
         seen.append(f"heal {todo} @{at[0]}:{lease['held']}")
         return 0
 
@@ -245,7 +245,7 @@ def _reconcile_harness(
     monkeypatch.setattr(gitrepo, "fetch", fetch)
     monkeypatch.setattr(gitrepo, "head_sha", head)
     monkeypatch.setattr(reconcile, "find_stale_paths", found)
-    monkeypatch.setattr(dependents, "read_owed", read_owed)
+    monkeypatch.setattr(dependents, "read_owed_record", read_owed_record)
     monkeypatch.setattr(
         "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="m")
     )

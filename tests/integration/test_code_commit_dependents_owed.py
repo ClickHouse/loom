@@ -274,6 +274,75 @@ async def test_a_failed_settle_followed_by_a_revert_releases_the_callers_edge(en
     assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
 
 
+async def _heal(repo: Any, cfg: Any, work: Path) -> int:
+    """`loom code reconcile --heal` on the clone as it is: the stale paths at the branch tip."""
+    import argparse
+    import dataclasses
+
+    from server.cli.code_maintenance import _heal_stale
+    from server.embedding.embedder import get_embedder
+
+    branch = _git(work, "rev-parse", "--abbrev-ref", "HEAD")
+    args = argparse.Namespace(no_fetch=True, limit=0, max_commits=1000, show=0)
+    at_tip = dataclasses.replace(cfg, git_branch=branch)
+    return await _heal_stale(repo, at_tip, args, get_embedder())
+
+
+async def test_a_heal_runs_an_earlier_record_before_it_writes_the_same_path(env) -> None:
+    """The heal reaches the revert before the commit walk does: the failed settle's record
+    runs at its revision first, so healing `src/lib.cpp` over it does not hide the
+    removal of `helper` from the caller."""
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    head, helper_id = await _settle_fails_after_closure_repair(repo, cfg, work, first)
+    revert = _commit(work, {"src/lib.cpp": _LIB})
+
+    assert await _heal(repo, cfg, work) == 0
+    landed, result = await _step(repo, cfg, head, revert)
+
+    assert landed is True and result.errors == []
+    assert await _released(repo, cfg, helper_id) == (0, ["helper"]), "the removal reached it"
+    assert await _git_head(repo, cfg) == revert
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_heal_heals_nothing_while_an_earlier_record_cannot_be_settled(env) -> None:
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    head, helper_id = await _settle_fails_after_closure_repair(repo, cfg, work, first)
+    _commit(work, {"src/lib.cpp": _LIB})
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependents, "settle_owed", _fails)
+        assert await _heal(repo, cfg, work) == 1
+    assert await _bound(repo, cfg) == (1, []), "src/lib.cpp was not healed"
+    owed, revision = await dependents.read_owed_record(repo, cfg.org, cfg.namespace)
+    assert [name for name, _id in owed["src/lib.cpp"]] == ["other"] and revision == head
+
+    assert await _heal(repo, cfg, work) == 0  # the next run
+
+    assert await _released(repo, cfg, helper_id) == (0, ["helper"])
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_heal_whose_step_fails_records_the_tip_it_wrote_at(env) -> None:
+    """The heal writes at the branch tip, ahead of the commit the index holds, so the
+    record it leaves carries the tip: the next commit runs it there."""
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    tip = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependents, "run_for_commit", _fails)
+        assert await _heal(repo, cfg, work) == 1
+    assert await _git_head(repo, cfg) == first
+    owed, revision = await dependents.read_owed_record(repo, cfg.org, cfg.namespace)
+    assert set(owed) == {"src/lib.cpp"} and revision == tip
+
+
 async def test_a_commit_waits_while_an_earlier_record_cannot_be_settled(env) -> None:
     from server.code.app.index import dependents
 
