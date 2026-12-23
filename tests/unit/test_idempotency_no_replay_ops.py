@@ -5,7 +5,7 @@ same key, so an op whose answer must not be stored declares `replays=False`: a r
 runs it again. These are the writes whose answer carries an invite link, a consent's
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-or a status that asks the caller to retry, and two admin reads that are idempotent but
+or a status that asks the caller to retry, and three admin reads that are idempotent but
 keep no replay for the same reasons.
 """
 
@@ -64,10 +64,11 @@ def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     assert not op.replays, f"{name} answers {NO_REPLAY_WRITES[name]}"
 
 
-# Two admin reads that are idempotent and keep no replay, and what each answer holds.
+# Three admin reads that are idempotent and keep no replay, and what each answer holds.
 # Other idempotent ops keep none either (`knowledge.source.worker_resources`,
 # `usage.month`, ...); this set does not list them.
 NO_REPLAY_READS = {
+    "compliance.export": "a read under the caller's access now",
     "knowledge.source.push_status": "a pending challenge",
     "knowledge.source.worker_assign_preview": "a read under the caller's access now",
 }

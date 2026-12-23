@@ -159,6 +159,14 @@ end of this section are the exceptions. The plugin sends:
   (`LOOM_RUN_LEDGER=off` stops all of it). `run.begin` also says whether the run shares
   its presence, which is on only after the session start told you who sees it
   ([who sees a run](../runs.md#who-sees-a-run); `run_presence=false` turns it off);
+- with each automatic recall, in headers, what started it
+  (`X-Loom-Recall-Trigger`: `session_start`, `compaction`, `first_prompt`, `prompt`,
+  `subagent` or `file`) and, for a file, the last 80 characters of its path in the
+  checkout (`X-Loom-Recall-Cause`), none when the redaction finds a secret in the path or
+  the file is outside the checkout; and with the pack at a session's start, a prompt and a
+  subagent's start, `repo:<id>` for each repository the checkout's remotes name
+  (`X-Loom-Repo-Ids`). The server keeps the first two on the request's ledger row
+  ([automatic recalls by trigger](../observability/cost-and-usage.md#automatic-recalls-by-trigger));
 - the files the session changes, to `run.intent`, where the server serves it: the
   checkout-relative path of each file an edit changes, once per run, before the file's
   first edit or, where the server's `run_intent_hook` is off, after it, and the files a
@@ -1200,8 +1208,8 @@ its file, unless it is a decision or a constraint. What that hook does not cover
 - a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
   no line, and neither does a read through a Loom code tool, whose answer can carry the
   record as a linked lesson instead;
-- the hook looks up 40 files a session at most, and stops after three lookups the server
-  did not answer;
+- the hook looks up 40 files a session at most, not counting those the server did not
+  answer, and none while the session's recall is [paused](#what-a-prompt-gets);
 - a subagent's read puts the line in the subagent's context.
 
 A record is shortened to that one line only in a checkout of a repository this Loom
@@ -1289,8 +1297,9 @@ one that does not is added whole. An empty answer does not count while the check
 last repository
 lookup is one the server did not answer: a fork whose parent only the server names is
 then asked for by its own id alone, so the file is looked up again at its next read or
-edit. Reads look up at most three files per call and 40 per session, and stop
-after three lookups the server did not answer.
+edit. Reads look up at most three files per call and 40 per session, not counting those
+the server did not answer, and none is looked up while the session's recall is
+[paused](#what-a-prompt-gets).
 
 Every lookup of a file in the checkout also asks for the document sections that cover it
 (`include_documents` on `memory.for_file`) and names the client in `X-Loom-Client`, so a
@@ -1559,14 +1568,18 @@ than its working directory. It sends:
   the caller's active run in the connection's default namespace
   ([MCP sessions](../runs.md#mcp-sessions)); no other call reads it. Codex's fixed entry
   sends none; its SessionStart tells the agent the run's id.
-- `X-Loom-Repo: repo:<id>` outside code mode, also with `LOOM_MCP_CODE_SCOPE=off`: the
-  repository of the project's checkout (the same `repo:<id>` tag the hooks put on
-  captures). The server leaves out of the agent's memory searches and context packs the
-  memories that the repository's instruction file already carries for the client, as it
-  does for the primer's pack, the prompt recall and the file lookup, whose requests carry
-  the same `X-Loom-Repo` and `X-Loom-Client` headers. Code mode lists no memory tool and
-  sends no `X-Loom-Repo`. Codex's fixed entry names the repository of its working
-  directory. A server that does not read these headers ignores them.
+- `X-Loom-Repo: repo:<id>`: the repository of the project's checkout (the same
+  `repo:<id>` tag the hooks put on captures). The server leaves out of the agent's memory
+  searches and context packs the memories that the repository's instruction file already
+  carries for the client, as it does for the primer's pack, the prompt recall and the
+  file lookup, whose requests carry the same `X-Loom-Repo` and `X-Loom-Client` headers.
+  A code tool answers from it that the checkout is not indexed
+  ([MCP](../../reference/mcp.md#code-reads-that-find-nothing)). The helper leaves it out
+  while its lookup of the repository is unanswered, and in code mode with
+  `LOOM_MCP_CODE_SCOPE=off`. In the other modes that setting leaves it on, and the server
+  may still read the checkout's repository from it for a code call that names none.
+  Codex's fixed entry names the repository of its working directory. A server that does
+  not read these headers ignores them.
 
 The MCP header helper uses the latest SessionStart checkout directory, held with the
 session identifier, client PID, parent PID, process name and OS process creation marker
@@ -1624,6 +1637,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | PostToolUse (Read, Grep, Bash)                                                                                                           | `loom-file-context.mjs`     | what Loom knows about each file the call read (`memory.for_file`): your rules and the repository's shared rules and design decisions, on the read's result; once per file per session and agent context, without the records the session already holds; then the document sections that cover the file, and the team vocabulary terms whose code refs point at it that the agent was not told, with no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_FILE_CONTEXT=off`; `LOOM_NO_RECALL_AGENTS` (for the types it names); `LOOM_VOCABULARY=off` (the vocabulary alone)                                                                                              |
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit)                                                                                        | `loom-file-context.mjs`     | before the first edit of a file in the run, while the server's `run_intent_hook` is on, `run.intent` with the file's path, waited at most 800 ms, and a line for each other active run on the same file or symbol ([before an edit](../runs.md#before-an-edit)); the same block before an edit of a file not shown yet in this agent context, or shown more than 30 min ago; then up to three lines naming the sections that describe the file's symbols, those the edit names or changes first, and the file's team vocabulary terms as after a read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `LOOM_FILE_CONTEXT=off` (the block); `LOOM_NO_RECALL_AGENTS` (all but the intent, for the types it names); `LOOM_VOCABULARY=off` (the vocabulary alone); `LOOM_RUN_LEDGER=off` (the intent)                          |
 | PostToolUse (Loom tools)                                                                                                                 | `loom-mentor-hint.mjs`      | lifts a result's `hint` into context, once per hint code per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_MENTOR_HINTS=off`                                                                                                                                                                                              |
+| PostToolUse (Loom code tools)                                                                                                            | `loom-code-note.mjs`        | names the files of a code answer that differ in the checkout, and after a list of callers the changed files the list lacks ([lines older than your files](#lines-older-than-your-files)); no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | none                                                                                                                                                                                                                 |
 | PostToolUse (Edit, Write, MultiEdit)                                                                                                     | `loom-blast-radius.mjs`     | one line from `code.impact`: callers, tests reaching the change, co-change files not yet touched; on a file's first edit, the test gate's line beside it in place of the tests; where the server serves `run.intent`, the edit's diff outline to it, and a line for each other active run that changes the changed symbols, or whose code calls them or is called by them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_BLAST_RADIUS=off` (the line); `LOOM_RUN_LEDGER=off` (the intent)                                                                                                                                               |
 | PostToolUse (Bash, PowerShell)                                                                                                           | `loom-test-gate.mjs`        | for a file the command changed that has a test of its own, that test's command and what the index knows of it (`code.test_gate`); once per file and per test per session, on the tool result; nothing for a file with no such test or after a command that only reads ([the test gate](#the-test-gate))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_TEST_GATE=off`                                                                                                                                                                                                 |
 | PostToolUse, PostToolUseFailure (Bash)                                                                                                   | `loom-test-report.mjs`      | after a test command whose output names no failure's reason, a digest of the result file its pytest run wrote: totals and failures grouped by message; no request; it notes what a pytest run of one test file cost for the session's end ([the test report](#the-test-report))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `LOOM_TEST_REPORT=off`                                                                                                                                                                                               |
@@ -1698,14 +1712,14 @@ that arrives later replaces that close
 - The launcher also runs, in its own process, the scripts whose answer the session waits
   for and prints what they answered as one answer, so an event starts one process: at a
   prompt the code pointers, a bug report's test cost, command conventions and command cost
-  lines and the
-  recall, after a tool call the file's memory, the mentor hint, the blast radius and the
-  test line (the last only after a command that may have written a file), at Stop the
-  gates the install runs. Each script's text is unchanged and on a line of its own; gates
-  that hold the same stop give one block. A script that throws, or is still running when
-  the wait for its answer is over, has no answer, and the others keep theirs. Before a
-  tool call the host starts the one script wired for the tool, and before a shell command
-  none unless the command runs a program the shunt judges.
+  lines and the recall, after a tool call the file's memory, the mentor hint, the code
+  answer's changed files, the blast radius and the test line (the last only after a command
+  that may have written a file), at Stop the gates the install runs. Each script's text is
+  unchanged and on a line of its own; gates that hold the same stop give one block. A
+  script that throws, or is still running when the wait for its answer is over, has no
+  answer, and the others keep theirs. Before a tool call the host starts the one script
+  wired for the tool, and before a shell command none unless the command runs a program the
+  shunt judges.
 - Before a compaction the launcher runs the event's scripts itself and returns when they
   have, so the working-memory note is written before the compaction's primer reads it.
 - The namespace audit is asked once per session by the first prompt's detached process,
@@ -2046,6 +2060,23 @@ index, so the switches act as follows:
 - `mode=memory` keeps the lines, as does a checkout that no index holds;
 - `prompt_context` off removes the lines too, and with them the count;
 - `test_report` off removes the lines and leaves the two lookups as they are.
+
+**A server that does not answer pauses the recall.** After two automatic calls in a row
+without an answer (a refused connection, a timeout), no hook of the session asks for
+memory for 10 minutes: not at a prompt, a subagent's start, a file read or edit, nor for
+the stored text of a resumed or compacted session's primer, whose other lines still
+come. The next one after that asks: an answer ends the count, and one more call without
+one starts the next pause. The files of one read or edit are one call, and an HTTP error
+is an answer. Under `first`, a first prompt during a pause leaves the session's recall
+for the next prompt. Capture, the run's record and `run.intent` go on.
+
+`/clickhouse-loom:loom-status` says in one line what the recall did in the session it
+runs in: the notes added after the start, the prompts that got none and why, and the
+pauses.
+
+```text
+Recall this session: 3 notes added, 4 prompts silent (3 not confident, 1 during a pause), paused 11:20 to 11:30 (server did not answer).
+```
 
 `prompt_pack` has three values:
 
@@ -3563,6 +3594,40 @@ carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays
 9,000 characters, counted before the escapes of characters that are not drawn: a long
 declaration list ends with the `code.outline` call for the rest.
 
+### Lines older than your files
+
+A Loom code tool answers with the text of the indexed commit. After an answer that lists
+source text or lines by file, `loom-code-note` compares those files with the checkout, and
+adds a line for those that differ:
+
+```text
+Loom: the lines for src/a.py and src/b.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.
+Loom: older lines: src/a.py.
+```
+
+The full line comes the first time a file is named, when its state changed, and again after a
+compaction; the short one otherwise. A file you added, deleted or changed only by commits is
+marked so. Where a file changed only in the indexed branch, as in a checkout that is behind,
+the line says "other versions".
+
+A call you added since the indexed commit is not in a list of callers. So after
+`loom_code_callers`, `loom_code_callees` and `loom_code_impact` another line names the source
+files you changed that the list does not hold, every time (a `summary_only` answer and the
+refusal of an ambiguous name hold no list, and get no such line):
+
+```text
+Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep them for retry before you rely on it.
+```
+
+When the hook cannot compare the checkout with the indexed commit, it says so once a session.
+It uses `git` alone and makes no request, so it also runs off the record. An answer about
+another repository, a pull request or a chosen commit gets no line, nor does one that names
+files without a line of them, such as a listing or a list of pull requests. A call that names
+no `namespace` is about the repository the session started in, so its answer gets none while
+the agent works in another repository, or with `LOOM_MCP_CODE_SCOPE=off`, where the server
+picks the repository. An answer that does not name its commit, such as a list of callers, is
+compared with the commit of the last repository lookup, at most ten minutes old.
+
 ### A rename plan's changed files
 
 A `loom_code_rename_plan` call starts the shunt too. The call runs with the files the
@@ -3647,7 +3712,8 @@ answer a question on the dashboard or with `loom questions answer`.
   to that server, whether the token is accepted and can write the namespace, capture
   batches that never reached the server, whether the checkout's instruction file
   holds [the instruction block](#the-instruction-block) where it needs one, why a prompt in this checkout
-  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)), and
+  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)), what
+  the automatic recall did in this session ([the `recall` line](#what-a-prompt-gets)), and
   the `code hook: …` lines: the index the code hook matched for the checkout, whether it
   can tell which files are unchanged since the indexed commit, and the events waiting to
   be posted ([a wrong answer from the index](../../guides/code-hook-wrong-answer.md)), and

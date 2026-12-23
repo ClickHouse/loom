@@ -80,7 +80,7 @@ from server.knowledge.domain.sources import (
     READS_AS_MAX_PRINCIPALS,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.base import CREDENTIAL
+from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # A pasted link is short; anything longer is no link to a folder or a page.
@@ -2175,7 +2175,9 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
-    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+    # The crawl proof and the audit row keep its people only as keyed hashes, and the
+    # ledger row nothing of it.
+    crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: delegation identity and explicit people or groups; default none.",
     )
@@ -2410,7 +2412,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
             "the same id the source holds."
         ),
     )
-    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+    # The crawl proof and the audit row keep its people only as keyed hashes, and the
+    # ledger row nothing of it.
+    crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: replace the explicit delegation selectors; default unchanged.",
     )

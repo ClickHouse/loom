@@ -4348,6 +4348,32 @@ async def test_for_file_reads_links_only_of_the_repository_the_call_names(env) -
     assert await code_state() is None
 
 
+async def test_for_file_in_the_code_namespace_shows_the_state(env) -> None:
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app.for_file import handle_memory_for_file
+
+    path, body = "src/retry.py", "def retry_delay(n):\n    return n * 2\n"
+    c1 = env.commit({path: body})
+    await _index(TRUNK, env, c1, [path])
+    # the text names the file by its path, so a read with no link to show marks it `unlinked`
+    await _remember(TRUNK, "retry", f"`retry_delay` in {path} doubles the delay")
+    await _pass()
+
+    async def served() -> tuple[str, str]:
+        out = await handle_memory_for_file(MemoryForFileInput(org=ORG, namespace=TRUNK, path=path))
+        (hit,) = out.hits
+        return hit.code_state, out.rendered
+
+    state, _ = await served()
+    assert state == "fresh"
+
+    c2 = env.commit({path: body.replace("n * 2", "n * 3")})
+    await _index(TRUNK, env, c2, [path])
+    await _pass()
+    state, rendered = await served()
+    assert state == "changed" and c2[:7] in rendered
+
+
 async def test_a_function_moved_unchanged_into_another_module_is_moved(env) -> None:
     body = "def fetch_rows(n):\n    return n\n"
     c1 = env.commit({"pkg/a.py": body + "\n\ndef other():\n    return 0\n", "pkg/b.py": "X = 1\n"})

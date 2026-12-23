@@ -19,14 +19,16 @@ from fastapi import HTTPException
 from server.core import pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.naming import named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
+from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
     MemorySetPeer,
@@ -49,6 +51,11 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.request_repo import (
+    current_request_branch,
+    current_request_lineage,
+    current_request_repo,
+)
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -73,6 +80,28 @@ def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
     return fact_scope.scope_key(input.tags or (), input.session_id)
 
 
+def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
+    """The tags of a direct save with what its `stage` and `only_for` say
+    (`fact_scope.said_tags`), on the request's lineage, else the `session` the save names,
+    and on the request's branch and repository."""
+    if save.stage == "undecided" and save.pinned:
+        raise ValidationError(
+            "A pin decides: send stage='undecided' without pinned.",
+            field="stage",
+            memory_key=save.memory_key,
+        )
+    return fact_scope.said_tags(
+        save.tags,
+        stage=save.stage,
+        only_for=save.only_for,
+        session=named(session) or "",
+        lineage=current_request_lineage(),
+        branch=current_request_branch(),
+        repo=current_request_repo(),
+        memory_key=save.memory_key,
+    )
+
+
 def count_attribute_tags(tags: list[str]) -> None:
     """Record one attribute-tag tick per `attribute:<class>` label a write added."""
     try:
@@ -91,10 +120,10 @@ def count_write(outcome: str) -> None:
     a `merged` write means the caller restated something Loom already knew
     (no row inserted), a `duplicate` means it inserted a near-copy the
     conflict checker could not canonicalize, and `rejected` means a pinned
-    row blocked it. Counting only requests — which is all `loom.requests`
-    does — makes all four look like the same successful POST, so a namespace
-    that has stopped learning anything new is indistinguishable from one
-    that is ingesting steadily.
+    row blocked it or its body was refused (422). Counting only requests —
+    which is all `loom.requests` does — makes all four look like the same
+    successful POST, so a namespace that has stopped learning anything new
+    is indistinguishable from one that is ingesting steadily.
 
     Outcome is a bounded enum:
 
@@ -948,6 +977,25 @@ def _writers_own(row: Any, input: MemorySetInput) -> bool:
     return (row.agent, row.user_id) == (input.agent, input.user_id)
 
 
+def _still_undecided(w: _SetWrite, merged_into: Any) -> list[str]:
+    """What a decided save that merged into an open idea is told: no row was written, so
+    the idea still reads undecided. memory.update finds the key whoever wrote it, where a
+    second memory.set from another agent, user or session would merge again."""
+    if (
+        merged_into is None
+        or memory_stage.row_stage(merged_into) != "undecided"
+        or memory_stage.row_stage(w.memory_row) == "undecided"
+    ):
+        return []
+    return [
+        f"still_undecided: {merged_into.memory_key!r} holds this text as an idea nobody "
+        "decided, and nothing was written. To decide it, send memory.update for that key "
+        "with its current `tags` except `decision:proposed`. When the user decided it, send "
+        "the `kept_tags` memory.get answers instead, which mark the text as said by the user; "
+        "an idea only the assistant said stays undecided without them."
+    ]
+
+
 async def _set_merge(
     w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any, peers_out: list[Any]
 ) -> MemorySetOutput:
@@ -1029,10 +1077,12 @@ async def _set_merge(
         merged_into_key=merged_into_key,
         merged_into_user=_merged_into_user(existing, input) if merged_into_key else "",
     )
+    advisories = _still_undecided(w, existing)
     if input.dry_run:
         # The verdict without the side effects: no evidence event, no
         # drop counter, no write tick.
         return MemorySetOutput(
+            advisories=advisories,
             retyped_from=retyped_from,
             version=0,
             pinned=input.pinned,
@@ -1067,6 +1117,7 @@ async def _set_merge(
     # ingesting" from "only ever hearing the same things again".
     count_write("merged")
     return MemorySetOutput(
+        advisories=advisories,
         retyped_from=retyped_from,
         version=version,
         pinned=input.pinned,

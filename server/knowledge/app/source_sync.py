@@ -1509,8 +1509,9 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
         return None
     except (NotDue, StartBusy) as e:
-        # Turned within half the interval or its upstream held (NotDue), or other turns
-        # held the namespace's sources lease past the start's wait (StartBusy).
+        # Turned within half the interval, its upstream held or paused since the pass
+        # read it (NotDue), or other turns held the namespace's sources lease past the
+        # start's wait (StartBusy).
         log.debug(
             "knowledge_source_sync: %s does not turn now (%s)", _cursor_of(src), type(e).__name__
         )

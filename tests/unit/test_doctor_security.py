@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 
-from server.cli import doctor, doctor_security
+from server.cli import _client, doctor, doctor_security
+from tests.unit.cli_commands import parsed, session_of
+from tests.unit.login_session import empty_home, jwt, sign_in
 
 ROUND = "0123456789abcdef0123456789abcdef"
 PASSED = [
@@ -23,9 +25,17 @@ PASSED = [
 
 def _args(**flags: Any) -> argparse.Namespace:
     base = {"security": True, "last": False, "remove": False, "yes": False, "json": False}
-    return argparse.Namespace(
-        server_url="https://loom.example.com", token=None, **{**base, **flags}
-    )
+    given = {"server_url": "https://loom.example.com", "token": None}
+    return argparse.Namespace(**{**given, **base, **flags})
+
+
+# A removal's answer when the erasure it started did not complete.
+LEFT = {
+    "principal_disabled": True,
+    "namespaces_removed": [],
+    "erasure_id": "e-1",
+    "erasure_status": "failed",
+}
 
 
 def _finished(checks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -149,17 +159,54 @@ def test_a_removal_that_disabled_no_principal_names_none_as_the_canarys(server, 
 
 
 def test_a_removal_whose_erasure_did_not_complete_exits_1_and_says_so(server, capsys) -> None:
-    left = {
-        "principal_disabled": True,
-        "namespaces_removed": [],
-        "erasure_id": "e-1",
-        "erasure_status": "failed",
-    }
-    server.answers["remove"] = [(200, left)]
+    server.answers["remove"] = [(200, dict(LEFT))]
     assert doctor._cmd_doctor(_args(remove=True, yes=True)) == 1
     out, err = capsys.readouterr()
     assert out.splitlines() == ["principal sa:loom-canary: disabled", "erasure e-1: failed"]
-    assert "loom erasure status e-1" in err and "erased and deleted" not in out
+    # The command that follows the erasure names the server this run was given.
+    follow = "`loom erasure status e-1 --server https://loom.example.com` follows it"
+    assert follow in err and "erased and deleted" not in out
+
+
+def test_the_follow_up_names_the_server_a_run_read_from_the_environment(
+    server, monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when the command that follows the erasure names no server for a run that read
+    its server from `LOOM_BASE_URL`, which the shell the line runs in need not hold, or
+    when the SDK's `loom erasure status` does not take the line."""
+    empty_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("LOOM_API_KEY", "t")
+    monkeypatch.setenv("LOOM_BASE_URL", "https://loom.example.com")
+    monkeypatch.setattr(doctor_security, "connect", _client.connect)
+    server.answers["remove"] = [(200, dict(LEFT))]
+    assert doctor._cmd_doctor(_args(remove=True, yes=True, server_url=None)) == 1
+    line = capsys.readouterr().err.split("`")[1]
+    assert session_of(line) == (None, "https://loom.example.com", None)
+    assert parsed(line).erasure_id == "e-1"
+
+
+def test_the_follow_up_names_the_profile_whose_session_signed_the_run(
+    server, monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when the command names no profile for a run the session of `LOOM_PROFILE`
+    signed: a shell without the variable would read the default profile's session."""
+    sign_in(empty_home(monkeypatch, tmp_path), work=("https://loom.example.com", "W1"))
+    monkeypatch.setenv("LOOM_PROFILE", "work")
+    monkeypatch.setattr(doctor_security, "connect", _client.connect)
+    server.answers["remove"] = [(200, dict(LEFT))]
+    assert doctor._cmd_doctor(_args(remove=True, yes=True, server_url=None)) == 1
+    assert session_of(capsys.readouterr().err.split("`")[1]) == (None, None, "work")
+
+
+def test_the_follow_up_of_a_run_given_a_token_names_no_org_and_no_token(server, capsys) -> None:
+    """Fails when the command names the org the run's `--token` signs for: the erasure is
+    in the canary org, and `erasure.status` reads it by its id."""
+    token = jwt({"sub": "ops", "org": "acme"})
+    server.answers["remove"] = [(200, dict(LEFT))]
+    assert doctor._cmd_doctor(_args(remove=True, yes=True, token=token)) == 1
+    err = capsys.readouterr().err
+    assert session_of(err.split("`")[1]) == (None, "https://loom.example.com", None)
+    assert token not in err
 
 
 @pytest.mark.parametrize(("answer", "code", "routes"), [("n\n", 1, []), ("y\n", 0, ["remove"])])
@@ -249,7 +296,16 @@ def test_json_of_the_last_round_has_no_started_key(server, capsys) -> None:
     assert "started" not in json.loads(capsys.readouterr().out)
 
 
+def test_a_route_that_refuses_names_itself_and_the_refusal(server, capsys) -> None:
+    refusal = {"detail": {"code": "PRECONDITION_FAILED", "message": "a round is running"}}
+    server.answers["run"] = [(409, refusal)]
+    assert doctor._cmd_doctor(_args()) == 1
+    line = "/v1/admin/security_canary.run → HTTP 409 PRECONDITION_FAILED: a round is running"
+    assert line in capsys.readouterr().err
+
+
 def test_no_answer_from_the_server_exits_1(server, capsys) -> None:
     server.answers["run"] = [(0, {"detail": "connection refused"})]
     assert doctor._cmd_doctor(_args()) == 1
-    assert "no Loom answer" in capsys.readouterr().err
+    line = "/v1/admin/security_canary.run → no Loom answer: connection refused"
+    assert line in capsys.readouterr().err

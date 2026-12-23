@@ -1852,9 +1852,9 @@ class MemoryClient:
         Two modes:
           • `sort_by="recency"` (default) — newest first by `created_at` (whole
             seconds), then by memory_key within a second.
-          • `sort_by="score"` — order by `evidence_count + recall_count*0.5`
-            DESC. The "hot memory" view. Optional `quotas: dict[memory_type, int]`
-            caps per-type slot counts.
+          • `sort_by="score"` — the most helpful first, by reported use, citations
+            and evidence, less harm; being shown does not count. Optional
+            `quotas: dict[memory_type, int]` caps per-type slot counts.
 
         A time field reads the version history, as on `get`. `known_as_of` is a
         record time: the keys a list at that instant would have returned. `as_of`

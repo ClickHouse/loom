@@ -44,8 +44,8 @@ def make_agent() -> Agent:
   from the script, with a warning, because per-agent cost, provenance and advice need to
   tell bots apart.
 - **`consumer`** names the product this process speaks for and is stamped on every
-  request. A search counts as a ranking signal only when the reader names a consumer and
-  ties the read to a run or session, so set it from the start.
+  request. A search earns a recall credit only when the reader names a consumer and ties
+  the read to a run or session, so set it from the start.
 - The token comes from `api_key=`, then `LOOM_API_KEY`, then `~/.loom/token`. None is
   needed in single-user mode.
 

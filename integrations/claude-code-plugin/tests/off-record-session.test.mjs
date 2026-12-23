@@ -57,6 +57,7 @@ const OFF_RECORD_HOOKS = {
   "loom-test-limit": "local",
   "loom-test-report": "local",
   "loom-mentor-hint": "local",
+  "loom-code-note": "local",
 };
 
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -92,8 +93,11 @@ test("every script a wiring starts or the launcher runs is classified for an off
   for (const row of Object.values(WAITED).flat()) {
     assert.equal(row.local === true, OFF_RECORD_HOOKS[row.script] === "local", row.script);
   }
-  // What the launcher runs while off records the mark, or cleans up and sends nothing.
-  for (const s of Object.values(OFF_RECORDERS).flat()) assert.notEqual(OFF_RECORD_HOOKS[s], "local", s);
+  // What the launcher runs while off records the mark, or cleans up and sends nothing: a
+  // local script starts from its WAITED row alone, but for its cleanup before a compaction.
+  for (const [event, scripts] of Object.entries(OFF_RECORDERS)) {
+    if (event !== "PreCompact") for (const s of scripts) assert.notEqual(OFF_RECORD_HOOKS[s], "local", s);
+  }
   assert.deepEqual(OFF_RECORDERS.UserPromptSubmit, ["loom-run"]);
 });
 

@@ -409,6 +409,12 @@ in ClickHouse as before.
     entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with the `valid_to`
     ends it. Both builds write the column as `memory.set` does, so a rollback leaves
     nothing N-1 cannot read.
+    The `stage` and `only_for` of `memory.set` and `memory.pin` do not hold on an N-1
+    replica, which stores the memory decided and everywhere and names both fields in
+    `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`. The
+    same save sent again to N narrows or reopens the stored row. On a `memory.bulk_set`
+    entry N-1 drops both without naming them, so send them there once every server is on N.
+    N stores them as tags N-1 already reads, so a rollback leaves nothing it cannot serve.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -2889,23 +2895,24 @@ in ClickHouse as before.
      into its `loom.memory` row, which sets that floor again. While an N-1 replica leads,
      its writes only raise counts N already serves, and both builds read the same cursor in
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
-     their totals and raise them again. N's fold also copies the totals it folds into the
-     memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
-     which N's `memory.list` by score and stack read for their order; a row N-1's fold
-     writes there names no memory, so N orders that memory by its `loom.memory` row, which
-     N-1's fold raised. The same migration stamps the totals' `bumped_at` with the time an
-     event arrived: N-1's fold takes that as a memory's last activity, seconds after the
-     event's own time and later for an event that lands late, where N's takes the event's
-     time. The authority mover still lets N-1's counter `UPDATE` through without passing
-     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
-     has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
-     settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the
-     scope's counter rows, which hold no content. N's sweep of their ids' deletion evidence
-     removes them; once N-1 has swept that evidence, they stay until N erases the namespace,
-     and a snapshot restore that brings one of those ids back serves its old counts until
-     then. `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py`
-     and `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate
-     does not check this rule.
+     their totals and raise them again. N's fold also writes the memory's id and the totals
+     it folds into the memory's `memory_reinforcement` row (migration
+     `164_reinforcement_usage_counters.sql`), and N's `memory.list` by score and stack join
+     that row by the id for their order; a row N-1's fold writes there names no memory, so N
+     orders that memory by its `loom.memory` row. The same migration stamps the totals'
+     `bumped_at` with the time an event arrived: N-1's fold takes that as a memory's last
+     activity, seconds after the event's own time and later for an event that lands late,
+     where N's takes the event's time. The authority mover still lets N-1's counter `UPDATE`
+     through without passing its scope back; the exemption and
+     `tests/fixtures/previous_usage_fold.py` go once N-1 has no such fold. N no longer reads
+     `memory_usage_fold_max_pending_mutations`, and a settings file that still sets it is
+     logged as an unknown key. An N-1 erasure leaves the scope's counter rows, which hold no
+     content. N's sweep of their ids' deletion evidence removes them; once N-1 has swept that
+     evidence, they stay until N erases the namespace, and a snapshot restore that brings one
+     of those ids back serves its old counts until then.
+     `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py` and
+     `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
      whoami lists, beside `roles` as minted, the flat roles the checks count, where a
@@ -16070,18 +16077,23 @@ in ClickHouse as before.
      receipts and spans of an MCP call. N keeps the declared `hook_event`,
      `recall_trigger` and `recall_cause` in the `args` of the ledger row; N-1 leaves them
      out. N's erasure of a user or a speaker writes `<erased>` over `recall_cause`. N-1's
-     leaves it, and no later erasure finds the row, which then names no person. So a
-     client sends `X-Loom-Recall-Cause` only once every replica runs N; the plugins do
-     not send it. Each build writes its own rows and none is rewritten. So while both
-     serve, the usage pages show a part of a session's calls under it, and a history rule
-     keyed on session misses the calls the other build filed: a `count_within` counts
-     low, and a `require` of an earlier call can refuse a call whose earlier one the
-     other build served, until every replica runs N and the leaf's window has passed. A
-     `breadth_within` leaf reads what it read on N-1, except that N also reads the marked
-     calls filed under the conversation. N-1 reads the rows N wrote as rows of a session
-     those calls named, so a rollback needs no step where no client sent a cause. Where
-     one did, remove `recall_cause` from the `args` of `loom.agent_events` and
-     `loom.agent_events_private` before N-1 runs an erasure.
+     leaves it, and no later erasure finds the row, which then names no person. The
+     plugins send the end of a file's path in the checkout as the cause, whatever build
+     answers. So hold the erasure of a user or a speaker until every replica runs N, or
+     clear afterwards the causes that N-1's erasure left: in `loom.agent_events` and
+     `loom.agent_events_private`, on the rows where `user_id`, `subject` or `audience`
+     is `<erased>` and `args['recall_cause']` is neither empty nor `<erased>`, write
+     `<erased>` over `args['recall_cause']`. Each build writes its own rows and none is
+     rewritten. So while both serve, the usage pages show a part of a session's calls
+     under it, and a history rule keyed on session misses the calls the other build
+     filed: a `count_within` counts low, and a `require` of an earlier call can refuse a
+     call whose earlier one the other build served, until every replica runs N and the
+     leaf's window has passed. A `breadth_within` leaf reads what it read on N-1, except
+     that N also reads the marked calls filed under the conversation. N-1 reads the rows
+     N wrote as rows of a session those calls named. A rollback needs a step wherever a
+     plugin, or another client that sends a cause, called N: N-1's erasure leaves the
+     cause on N's rows too, so clear it on the same rows of both tables after each
+     erasure of a user or a speaker N-1 runs.
      `tests/unit/test_transport_ledger_identity.py`, `tests/unit/test_policy_gate.py`,
      `tests/unit/test_policy_row_namespace.py` and
      `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version
@@ -16212,10 +16224,10 @@ in ClickHouse as before.
      repository at a time, so a range is read by one build. N settles an `unresolved`
      link of N-1 at its next recheck within 30 days or when its file changes, and N-1
      leaves a `missing` one as it is. A link already `changed` keeps the commit it names
-     under either. `since_walks` and `since_capped` are two more numbers in the pass
-     outcome, which every build serves as stored. No gate holds the rollout.
-     `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     under either, but for one whose mark was cleared (rule 714). `since_walks` and
+     `since_capped` are two more numbers in the pass outcome, which every build serves as
+     stored. No gate holds the rollout. `tests/unit/test_anchor_since.py` checks N's side;
+     the mixed-version gate does not check this rule.
 
 707. **Embedding, distillation and extraction spend books to its namespace, session and
      run** (no migration, no wire change): N writes a `kind = 'worker'` row for what each
@@ -16345,7 +16357,108 @@ in ClickHouse as before.
      TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
      gate does not check this rule.
 
-711. **A legal hold read by address counts the head committed in Postgres**
+711. **The count that ranks a memory leaves recalls out, and every count is folded once
+     more when no replica folds the earlier one** (`366_usage_formula_gate.sql`, a comment;
+     no new column): N's usage fold writes a memory's write-time count plus its reported
+     use, citations and evidence, less harm, into `memory_reinforcement`; N-1's adds its
+     recalls too, and takes the last recall as the time the boost decays from. While both
+     builds serve, either may lead the fold, and each writes its own count for the memories
+     whose usage moved, which both builds rank by. The first pass on N that finds every live
+     replica on the migration folds the totals from the start. It writes a memory that was
+     only ever recalled back to its write-time count, also where the row names no memory, as
+     rows older than rule 142's migration do. From then on the cursor N saves in
+     `worker_status` holds a fifth element, the count's name, so no later leader starts
+     over. An org whose work this cell does not take during that pass keeps its earlier
+     counts, and each of its memories is folded by N's count when its usage next moves.
+     N-1 reads such a cursor as none: after a rollback its first pass folds the totals
+     from the start by its own count and saves four elements, and N starts over after the
+     next upgrade. N-1's `memory.list` by score and stack order by the totals on the row,
+     which N keeps writing for each memory it folds. N writes no row for a memory that was
+     only recalled and has none, so until N-1 folds that memory its stack leaves it out and
+     its list ranks it by the counts of its `loom.memory` row.
+     `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_rank_by_use.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+712. **The ledger's digest of a call leaves out a value its op holds only as a keyed
+     hash** (no migration, no statement; the stored form is `args['_sha256']` of a
+     `loom.agent_events` row): N builds the `args` map of a call and its digest without
+     every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
+     the `cases` of `knowledge.suites.publish`, the `case` of
+     `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
+     `knowledge.source.update`) and without every argument such an op does not declare
+     (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
+     the same way. N-1 digests them, so its digest of a call that sends such a field, or
+     an argument such an op does not declare, is another value; for every other call both
+     builds store the same digest. A `grants.resolve` call that sends no other argument
+     has no `_sha256` on N. Each build writes its own rows and no build rewrites one, so a
+     row N-1 wrote keeps its digest, which a reader can test a guessed value against, for
+     as long as the ledger keeps the row: the days of its namespace's `retention_days`,
+     else of its org's default (`org.set_retention`), else of
+     `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
+     compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
+     the gate and in `policy.check`. On N two calls that differ only in such a field are
+     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
+     (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
+     For a call that sends such a field, such a leaf matches only the rows of the build
+     that judges the call, until every replica runs N and the leaf's window has passed.
+     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
+     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
+     after `since_seq` and answers `truncated` when the task has more. N-1 does not know
+     either field: it answers a task's first events again and names `since_seq` in
+     `ignored_args`, and its handler sends no `truncated`, which a client reads as no
+     more (a cut reply sets it, with a `cut.next` that replays the call by
+     `reply_offset`). `APPLIED_FIELDS` names `since_seq`, so the SDKs raise
+     `NotAppliedError` on such a page, and `loom tasks show --history`, which reads every
+     page, then prints the not-applied line and nothing else. A first page sends no
+     `since_seq`, so N-1 serves it as before: the command prints the task's first 1000
+     events from N-1. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_sdk_not_applied.py` and `tests/unit/test_cli_tasks.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+714. **A "still true" clears the marks made up to it** (no migration; the columns are rule
+     705's): N's `memory.verify` sets a memory's `confirmed_at`, and N's reads take a mark of
+     changed code, a merged or closed item's and a changed upstream memory's as cleared when
+     it was made no later than that, or than an attestation of the current text. While both
+     builds serve:
+     - N-1 shows every code mark. It clears the other two by `verified_at` alone, so one
+       that an agent's call to N cleared and left a person's attestation in place
+       (`attestation_kept`) still shows there.
+     - A `memory.verify` that N-1 serves sets no `confirmed_at`, and N clears by its
+       `verified_at`. An agent's call that N-1 serves replaces a person's attestation. A
+       revoke that N-1 serves, or a review there that leaves nobody standing behind a
+       decision, keeps `confirmed_at`, so N shows no mark made before it until the
+       memory's text or code changes, or N serves a verify and then a revoke of it.
+     - A link that N-1 rewrites has no mark time, which N reads as the link's last check:
+       its mark shows again, naming the first commit, until the next "still true".
+
+     A rollback needs no step: N-1 shows the marks again. `namespace.validate` numbers the
+     changed rules `code_links_stale` 2 and `event_stale` 3.
+     `tests/unit/test_code_change_standing.py`, `tests/unit/test_memory_verify.py` and
+     `tests/integration/test_still_true_clears_code_marks.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+715. **A Python delta's window config is removed before a rollback** (no migration; no
+     wire change): for a delta with a base, N's `run_python_delta.sh` writes a
+     `scip-pyrightconfig.json` into the checkout it indexes, with the first line
+     `// written by run_python_delta.sh for one window and removed when the pass ends`,
+     and removes it when the pass ends and before each pass. A pass its timeout kills
+     leaves the file. N-1 removes no such file, and its `scip-python index .` reads it
+     before `pyrightconfig.json`, so its next pass indexes only that window's changed
+     files and the files they import: a delta keeps stale rows for its own changed files
+     outside them, and a first run retires every compiler document the narrowed index
+     does not emit. Before a rollback, stop the last process of N and delete each
+     `scip-pyrightconfig.json` with that first line from the Python tier checkouts
+     (`scip_checkout_dir` when the entry's `scip_producer` is `python`, else
+     `<scip_checkout_dir>.python`) and from any checkout the harness was run on by hand;
+     one with another first line is the checkout's own
+     ([rollback](../operations/upgrades.md#rollback)).
+     `tests/unit/test_run_python_delta_window.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+716. **A legal hold read by address counts the head committed in Postgres**
      (`legal_holds._presence` and `legal_holds.held_originals` under the Postgres
      authority; no migration, no stored form, no step name, no wire change): N covers an
      address by the `source:` tags of the head ClickHouse stores and of the head committed

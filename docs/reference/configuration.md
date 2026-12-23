@@ -1498,9 +1498,9 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD` | `int` | `0` |  | Negative memory.outcome signals after which a memory is quarantined (status 'rejected', excluded from search). 0 = off: negatives stay audit-only. |
-| `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` | `int` | `2` |  | Recall-equivalents one `used` event (run.complete memories_used, memory.outcome "used") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing. |
-| `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged. |
-| `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | Recall-equivalents one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking. |
+| `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` | `int` | `2` |  | What one `used` event (run.complete memories_used, memory.outcome "used") adds to a memory's reinforcement count, where a positive memory.outcome adds 1 and being returned adds nothing. 0 = recorded, not reinforcing. |
+| `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged. |
+| `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_WINDOW_DAYS` | `int` | `14` |  | Days a consumer's closer keeps its run-less reads credited. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_CACHE_SECONDS` | `int` | `300` |  | Seconds one (org, consumer) closer answer is cached per worker. |
 | `LOOM_MEMORY_LIST_VIEWER_LIMIT` | `int` | `100` |  | memory.list rows per call for a token below writer on the namespace; it pages with `offset` (wire cap stays 1000). 0 = no viewer cap. |
@@ -1931,7 +1931,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_HYDE_FALLBACK_THRESHOLD` | `float` | `0.45` |  | No-probe fallback for the question→fact P25 gate (≈ P25 for text-embedding-3-small): the loom_search precision floor and calibration.get's scalar row read it. |
 | `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S` | `float` | `6.0` | live | Seconds the HyDE model call may take before the search embeds the query itself. |
 | `LOOM_MEMORY_SEARCH_DEFAULT_MODE` | `'semantic' \| 'lexical' \| 'hybrid' \| 'bm25_hybrid' \| 'related' \| 'graph' \| 'rrf' \| 'temporal'` | `'semantic'` | live | search_mode used when the caller sets neither search_mode nor a recipe. The wire default stays "rrf"; planner shape rules still apply on top. |
-| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` | `float` | `0.15` | live | Weight of the decayed-reinforcement rank term (recalls and positive memory.outcome signals, fading with time since last reinforcement). 0 disables; the term is capped below relevance. |
+| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` | `float` | `0.15` | live | Weight of the decayed-reinforcement rank term (reported use, citations and positive memory.outcome signals, fading with time since the last one), in every search mode but semantic. 0 disables; the term is capped below relevance. |
 | `LOOM_MEMORY_SEARCH_SENSITIVITY_DEMOTE` | `float` | `0.1` | live | Additive penalty on rows tagged `sensitivity:medium\|high` unless the query has contact intent. 0.0 disables. |
 | `LOOM_MEMORY_SEARCH_REINFORCEMENT_HALF_LIFE_DAYS` | `float` | `90.0` | live | Days after which a use's reinforcement weighs half: the base half-life, which grows with a row's use count. |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED` | `bool` | `False` | live | Per-query recall telemetry into loom.search_trace_log (query, returned keys+scores, abstain, latency), fire-and-forget. Off by default: query text is logged, so it is an operator opt-in. |
@@ -2402,6 +2402,12 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_GOVERNANCE_JOURNAL_FAILURE_DOMAIN` | `str` | `''` |  | The failure domain the journal store sits in, as the operator declares it (another zone or account for a bucket, another cluster for Postgres). Shown by Health and loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at startup. |
 | `LOOM_GOVERNANCE_JOURNAL_OBJECT_LOCK_DAYS` | `int` | `400` |  | Days each bucket journal object is kept under compliance-mode object lock: at least the longest backup retention. Read at startup. |
 
+### Native backups
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_BACKUP_DESTINATION` | `str` | `''` |  | Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup. |
+
 ### Retention
 
 Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events, agent_events_private and memory_usage_events, 4 hours by default elsewhere.
@@ -2426,7 +2432,6 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` | `int` | `604800` | live | Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together. |
 | `LOOM_RETENTION_HOLD_RESTAMP_INTERVAL_S` | `int` | `21600` | live | Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share. |
 | `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` | `int` | `500` | live | Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp. |
-| `LOOM_RETENTION_PATCH_FOLD_AGE_S` | `int` | `604800` | live | Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts. |
 
 ### Storage tiering
 

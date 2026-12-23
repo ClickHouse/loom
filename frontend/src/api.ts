@@ -890,7 +890,7 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** When the fact became true, and the closing bound of its validity; null when unset. */
   valid_at?: string | null;
   valid_to?: string | null;
-  /** Recall credits: reads from a reader that posts outcomes, the ranking signal. */
+  /** Recall credits: reads from a reader that posts outcomes. No ranking reads them. */
   recall_count?: number;
   last_recalled_at?: string | null;
   /** Agent reads that returned the key, credited or not (searches, context packs, asks);
