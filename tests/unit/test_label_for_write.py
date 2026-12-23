@@ -595,7 +595,7 @@ async def test_the_memory_set_receipt_carries_the_label(
         body,
         ch=None,
         memory_id="m1",
-        content_sha256="h",
+        content_hash={"content_sha256": "h"},
         source_class="first_party",
         verdict="new",
         actor="sa:x",
