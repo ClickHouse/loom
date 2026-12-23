@@ -77164,7 +77164,7 @@
     },
     {
      "dest": "reconcile",
-     "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
+     "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack, or (after a Postgres restore) delete the head of each document whose privacy removal is purged. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
     },
     {

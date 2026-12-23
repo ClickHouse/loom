@@ -1712,7 +1712,7 @@ The repository [`Dockerfile`](../../Dockerfile) builds the server image every ru
 | `go-builder`        | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                              |
 | `node-builder`      | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                            |
 | `jvm-builder`       | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                         |
-| `pg-repack-builder` | `pg_repack` 1.5.3's client, which erasures, purges and the reconcile after a Postgres restore run under the Postgres authority ([content keys](../architecture/storage-authority.md#content-keys))                                                 |
+| `pg-repack-builder` | `pg_repack` 1.5.3's client, which erasures, purges and the reconcile after a Postgres restore run under the Postgres authority ([content keys](../architecture/storage-authority.md#content-keys))         |
 | runtime             | Python 3.12, non-root user `loom` (uid/gid 999), `git`, `pg_repack` and libpq, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
