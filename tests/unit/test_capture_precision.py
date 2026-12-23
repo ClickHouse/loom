@@ -1614,53 +1614,10 @@ async def test_preflight_unpriced_extraction_model_exits_2(
     _only_preflight_wrote(server)
 
 
-@pytest.mark.parametrize(
-    ("model", "free", "verifiers", "refusal"),
-    [
-        ("qwen-local:3b", True, "(off)", ""),
-        ("qwen-local:3b", True, "qwen-local:3b", ""),
-        # A verifier named apart from the server's model resolves to the server's provider.
-        ("qwen-local:3b", True, "qwen-judge:1b", ""),
-        # A local server's model named as a hosted one is the server's own model: $0, where
-        # its hosted rate would show at the stub's token counts.
-        ("gpt-6-astra", True, "(off)", ""),
-        ("qwen-local:3b", False, "(off)", "qwen-local:3b"),
-        # On a metered server a model named `local` bills as `local:local`, unpriced.
-        ("local", False, "(off)", "local:local (local)"),
-        ("qwen-local:3b", True, "claude-opus-5-5", "verifier"),
-    ],
-    ids=[
-        "own-server",
-        "local-verifier",
-        "other-local-verifier",
-        "hosted-name",
-        "metered",
-        "metered-local",
-        "hosted",
-    ],
-)
-async def test_a_local_model_is_priced_as_the_server_bills_it(
-    tmp_path: Path,
-    env_file: None,
-    capsys: pytest.CaptureFixture[str],
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    model: str,
-    free: bool,
-    verifiers: str,
-    refusal: str,
-) -> None:
-    """A model the server runs on its `local` provider bills as LOCAL_MODEL_PRICE ($0),
-    whatever its name, while the settings make that server the operator's own
-    (`local_llm_free`), so the run goes ahead at $0 and prices each reply the same way. On
-    a metered server the model has no price under the name the server bills it by, and a
-    hosted extraction verifier, whose tokens a reply counts under the local model, cannot
-    be priced: both refuse before a write. Fails when the check reads a free server's model
-    under its own name, which no table lists, prices a metered one or a hosted verifier at
-    $0, or the meter prices a reply under another name than the check. `refusal` is
-    `verifier`, or the name the unpriced refusal shows."""
-    # The table warns once per process for each unpriced name; this run must see its own.
-    monkeypatch.setattr(cost_accumulator, "_UNPRICED_SEEN", set())
+def _local_run(
+    model: str, *, free: bool, verifiers: str = "(off)", fallback: str = "(off)"
+) -> tuple[StubServer, dict[str, Any]]:
+    """A server on the `local` provider whose replies name `model`, and its settings."""
     server = StubServer(llm_provider="local", llm_model=model)
     server.capture = lambda body: httpx.Response(
         200, json={"tokens_in": 1000, "tokens_out": 100, "llm_model": model}
@@ -1670,23 +1627,97 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         "llm_provider": "local",
         "llm_model": model,
         "memory_extract_verify_models": verifiers,
+        "llm_fallback_model": fallback,
         "local_llm_free": free,
     }
+    return server, settings
+
+
+@pytest.mark.parametrize(
+    ("model", "verifiers", "fallback"),
+    [
+        ("qwen-local:3b", "(off)", "(off)"),
+        ("qwen-local:3b", "qwen-local:3b", "(off)"),
+        # Models named apart from the server's resolve to the server's provider.
+        ("qwen-local:3b", "qwen-judge:1b", "qwen-local:7b"),
+        # A local server's model named as a hosted one is the server's own model: $0, where
+        # its hosted rate would show at the stub's token counts.
+        ("gpt-6-astra", "(off)", "(off)"),
+    ],
+    ids=["own-server", "local-verifier", "other-local-models", "hosted-name"],
+)
+async def test_a_local_model_is_priced_as_the_server_bills_it(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    verifiers: str,
+    fallback: str,
+) -> None:
+    """A model the server runs on its `local` provider bills as LOCAL_MODEL_PRICE ($0),
+    whatever its name, while the settings make that server the operator's own
+    (`local_llm_free`), so the run goes ahead at $0 and prices each reply the same way.
+    Fails when the check reads the model under its own name, which no table lists, or the
+    meter prices a reply under another name than the check."""
+    # The table warns once per process for each unpriced name; this run must see its own.
+    monkeypatch.setattr(cost_accumulator, "_UNPRICED_SEEN", set())
+    server, settings = _local_run(model, free=True, verifiers=verifiers, fallback=fallback)
     flags = ("--repeats", "1", "--concurrency", "1")
     code = await run_live(tmp_path, server, *flags, settings=settings)
     out = capsys.readouterr().out
-    if refusal:
-        expected = (
-            cp.MSG_HOSTED_VERIFIER.format(url=URL, models=verifiers)
-            if refusal == "verifier"
-            else cp.MSG_UNPRICED.format(model=refusal)
-        )
-        assert (code, out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
-        return
     assert code == cp.EXIT_MISS  # nothing stored
     cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
     assert "~$0.00 of $6.00" in cost
     assert not [r for r in caplog.records if "no price for model" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    ("model", "free", "verifiers", "fallback", "expected"),
+    [
+        ("qwen-local:3b", False, "(off)", "(off)", cp.MSG_UNPRICED.format(model="qwen-local:3b")),
+        # On a metered server a model named `local` bills as `local:local`, unpriced.
+        ("local", False, "(off)", "(off)", cp.MSG_UNPRICED.format(model="local:local (local)")),
+        (
+            "qwen-local:3b",
+            True,
+            "claude-opus-5-5, qwen-local:3b",
+            "gpt-6-sol",
+            cp.MSG_HOSTED_MODELS.format(
+                url=URL,
+                models="claude-opus-5-5 (LOOM_MEMORY_EXTRACT_VERIFY_MODELS), "
+                "gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)",
+            ),
+        ),
+        (
+            "qwen-local:3b",
+            True,
+            "(off)",
+            "gpt-6-sol",
+            cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)"),
+        ),
+    ],
+    ids=["metered", "metered-local", "hosted-verifier", "hosted-fallback"],
+)
+async def test_a_local_run_it_cannot_price_refuses_before_a_write(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    model: str,
+    free: bool,
+    verifiers: str,
+    fallback: str,
+    expected: str,
+) -> None:
+    """On a metered server a local model has no price under the name the server bills it
+    by, and on a free one a hosted verifier or fallback model, whose tokens a reply counts
+    under the local model, cannot be priced: each refuses before a write, naming what to
+    change. Fails when the check prices a metered model, a hosted verifier or a hosted
+    fallback at $0."""
+    server, settings = _local_run(model, free=free, verifiers=verifiers, fallback=fallback)
+    code = await run_live(tmp_path, server, settings=settings)
+    assert (code, capsys.readouterr().out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
 
 
 @pytest.mark.parametrize("header", ["", "X-Customer-Id"], ids=["own-server", "metered"])

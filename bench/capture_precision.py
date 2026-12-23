@@ -289,11 +289,11 @@ MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
     "--max-usd cannot cap the run. Add it there, then run again."
 )
-MSG_HOSTED_VERIFIER = (
-    "capture-precision: {url} runs its model on a free local server, but the extraction "
-    "verifier {models} does not; a reply counts both models' tokens under the local model, "
-    "at $0, so --max-usd cannot cap the run. Set LOOM_MEMORY_EXTRACT_VERIFY_MODELS to local "
-    "models or to empty, restart the server, then run again."
+MSG_HOSTED_MODELS = (
+    "capture-precision: {url} runs its model on a free local server, but these models a "
+    "capture may call do not run there: {models}. A reply counts their tokens under the local "
+    "model, at $0, so --max-usd cannot cap the run. Set those settings to local models or to "
+    "empty, restart the server, then run again."
 )
 
 Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -1855,14 +1855,9 @@ async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
 
 
 def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
-    """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0),
-    whatever the model's name, when the server runs it on its `local` provider and the
-    settings make that the operator's own free server (`local_llm_free`,
-    `server.llm.local.is_free_local_server`); else `named_price`'s, under which a metered
-    model named `local` has no price. The settings are LOOM_ENV_FILE's: a local base URL
-    or root set at runtime (a Models & keys configuration, or an Admin → Settings override
-    of LOOM_LOCAL_LLM_BASE_URL) is not in that file, so a free server here may be a metered
-    one there."""
+    """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0)
+    when the server runs it on its `local` provider and the settings mark that server free
+    (`local_llm_free`), else `named_price`'s. What the settings cannot show: bench/README.md."""
     main = str(health.get("llm_model") or "")
     provider = provider_of(model, main, str(health.get("llm_provider") or ""))
     if provider == "local" and settings.get("local_llm_free"):
@@ -1879,16 +1874,26 @@ def unpriced(model: str, billed: str) -> SetupError:
     )
 
 
-def hosted_verifiers(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
-    """The extraction verifier models a local run cannot price: those not billed as
-    LOCAL_MODEL_PRICE. A capture's reply adds their tokens to the extraction's under the
-    extraction model's name (`server/memory/app/pipeline.py`), so on a free local server
-    they would count at $0. Empty when the server's own model is not billed as local."""
+def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
+    """The models a capture may call that a local run cannot price, each with its setting:
+    the extraction verifiers and LOOM_LLM_FALLBACK_MODEL not billed as LOCAL_MODEL_PRICE. A
+    capture's reply adds the verifiers' tokens, and a fallen-back verifier or corrections
+    call's, to the extraction's under the extraction model's name
+    (`server/memory/app/pipeline.py`), so on a free local server they would count at $0.
+    Empty when the server's own model is not billed as local."""
     if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
         return []
-    named = str(settings.get("memory_extract_verify_models") or "")
-    models = [] if named == "(off)" else [m.strip() for m in named.split(",") if m.strip()]
-    return [m for m in models if billed_as(m, health, settings) != LOCAL_MODEL_PRICE]
+    named = {
+        "LOOM_MEMORY_EXTRACT_VERIFY_MODELS": settings.get("memory_extract_verify_models"),
+        "LOOM_LLM_FALLBACK_MODEL": settings.get("llm_fallback_model"),
+    }
+    return [
+        f"{model} ({env})"
+        for env, value in named.items()
+        if (text := str(value or "")) != "(off)"
+        for model in (m.strip() for m in text.split(","))
+        if model and billed_as(model, health, settings) != LOCAL_MODEL_PRICE
+    ]
 
 
 def check_server(
@@ -1974,8 +1979,8 @@ async def run_live(
         model = str(health.get("llm_model") or "")
         if not is_priced_for(billed := billed_as(model, health, settings), embedding=False):
             raise unpriced(model, billed)
-        if hosted := hosted_verifiers(health, settings):
-            raise SetupError(MSG_HOSTED_VERIFIER.format(url=url, models=", ".join(hosted)))
+        if hosted := hosted_models(health, settings):
+            raise SetupError(MSG_HOSTED_MODELS.format(url=url, models=", ".join(hosted)))
         post = _make_post(client, url, args.token, args.capture_timeout_s)
         preflight_scope = {
             "org": args.org,
@@ -2082,7 +2087,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--capture-timeout-s",
         type=float,
         default=CAPTURE_TIMEOUT_S,
-        help="seconds an inline capture's reply may take; a model on a CPU needs more",
+        help="seconds each POST may take, an inline capture's included; a model on a CPU "
+        "needs more",
     )
     p.add_argument("--max-usd", type=float, default=6.0, help="stop before the spend passes this")
     p.add_argument(

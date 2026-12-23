@@ -871,8 +871,8 @@ is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_E
 names the provider and model the server runs, that the conflict resolver is on, and that
 the server's price table (`server/observability/cost_accumulator.py`) prices that model
 under the name the server bills it by. On a free local server that name is `local`, at $0,
-and the run refuses an extraction verifier the server does not run locally, since a reply
-counts the verifier's tokens under the local model. A canned capture in a throwaway
+and the run refuses an extraction verifier or `LOOM_LLM_FALLBACK_MODEL` the server does not
+run locally, since a reply counts their tokens under the local model. A canned capture in a throwaway
 namespace then checks that the token is accepted, that the capture succeeds with no
 pipeline error and spends LLM tokens, and that the table prices the model the extraction
 ran on. Each failure prints one line naming the fix.
@@ -895,8 +895,10 @@ configuration or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL`, is
 file, so the run can price a model the server meters. The cap counts the
 captures' replies only: the conflict resolver judges writes in a worker, on
 `LOOM_CONFLICT_RESOLVER_MODEL`, and a local run whose resolver model is hosted spends on
-it. An inline capture's reply may take `--capture-timeout-s` (default 300); a model on a
-CPU can need far more.
+it.
+
+**Timeouts.** Each POST the run sends may take `--capture-timeout-s` (default 300 seconds),
+an inline capture's included; a capture on a model on a CPU can need far more.
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
