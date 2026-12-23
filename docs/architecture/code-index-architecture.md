@@ -3021,7 +3021,7 @@ the same way per server, namespace and commit pair (`code-changed`). `git status
 every call, so an edit is seen at once and no cached answer lags it.
 
 `loom-code-note` reads the same state after a Loom code answer, to name the files whose
-lines are not the checkout's (`lib/code-note.mjs`). It makes no request: with `offline`,
+lines are not the checkout's (`lib/code-note.mjs`). By default it makes no request: with `offline`,
 a base that only the server can compare counts when an earlier call left its list in the
 cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
 read still asks. The state's `mine` lists the files that changed on the checkout's side
@@ -3033,6 +3033,17 @@ the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
 `code.impact` name no commit, so for them it is the repository entry's, and for up to ten
 minutes after the index moved on a line can name a file that no longer differs, or miss
 one that does.
+
+With the person's consent (`working_tree` set to `send`) the hook asks the server the same
+question again with the source files in `mine` as `working_files`, and reports the answer's
+`overlay_changes`. It then runs without `offline`, and asks `code.changed_paths` with
+`as_of: ""` for the full commit of an answer whose short one the checkout does not hold. The
+changes the server lists are of calls and of the lines definitions start at. An edit inside a
+body is none of them, so the hook compares the two answers' definition text itself and keeps
+the plain line for a file whose text differs. It keeps that line for every file when the
+answer lists changes without `overlay_changes_known`. Consent is read from the process
+environment alone, and is refused while a tracked settings file names the option: the host
+merges a repository's settings into that environment, where the two cannot be told apart.
 
 The hook lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the

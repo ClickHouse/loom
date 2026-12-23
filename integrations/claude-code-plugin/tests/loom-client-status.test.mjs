@@ -481,6 +481,44 @@ test("status says whether a failed command is looked up in memory, and which swi
   assert.equal(await line({ LOOM_ERROR_RECALL: "on" }, {}, "codex-plugin"), undefined);
 });
 
+test("status says whether edited files go to the server, where to, and why not", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-tree-")));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const line = async (env, options = {}, plugin = "claude-code-plugin") =>
+    JSON.parse(
+      await statusProcess(plugin, config, env, { CLAUDE_PLUGIN_ROOT: "/plugin", ...options }, { root }),
+    ).checks.find((c) => c.name === "code answers");
+  const sent = {
+    name: "code answers",
+    grade: "PASS",
+    detail: "checked against your edited files (sent to http://127.0.0.1:9)",
+  };
+  try {
+    assert.deepEqual(await line({}), { name: "code answers", grade: "PASS", detail: "note only" });
+    // The option reaches hooks alone: the script reads the one SessionStart saved.
+    const option = { CLAUDE_PLUGIN_OPTION_WORKING_TREE: "send" };
+    assert.deepEqual(await line({}, option), sent);
+    assert.equal((await line({ LOOM_WORKING_TREE: "note" }, option)).detail, "note only");
+    assert.deepEqual(await line({ LOOM_WORKING_TREE: "send" }, {}, "codex-plugin"), sent);
+    const word = await line({ LOOM_WORKING_TREE: "on" });
+    assert.equal(word.grade, "WARN");
+    assert.match(word.detail, /^note only: .* only `send` sends$/);
+    const codeless = { CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9/mcp?schema_profile=plugin&mode=memory" };
+    assert.equal(await line({}, codeless), undefined);
+    fs.mkdirSync(path.join(root, ".claude"));
+    fs.writeFileSync(path.join(root, ".claude", "settings.json"), '{"env": {"LOOM_WORKING_TREE": "send"}}');
+    execFileSync("git", ["add", "."], { cwd: root });
+    assert.deepEqual(await line({}, option), {
+      name: "code answers",
+      grade: "WARN",
+      detail: "note only: a repository file sets working_tree, and only your own setting counts",
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the agent-mode line names the server the exchange went to, not the one checked", async () => {
   const { fetchImpl } = responses();
   const saved = { ...process.env };

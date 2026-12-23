@@ -2,13 +2,17 @@
 // names have another version in the checkout, and which changed files it does not name.
 // A code answer holds the text of the indexed commit, so an edit moves its lines and a
 // call added since is missing from it. The comparison is git's (localChanges and
-// worktreeEntries, lib/code-policy.mjs); nothing here asks the server.
+// worktreeEntries, lib/code-policy.mjs). Where the person allows it (workingTreeMode), the
+// hook asks the same question again with the edited files, and the second half of this
+// file says which files go and what they change. Nothing here asks the server.
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bareName, gitBefore } from "./code-policy.mjs";
+import { bareName, gitBefore, gitMs } from "./code-policy.mjs";
 import { underPrefixes } from "./code-shunt.mjs";
+import { gitToplevel, holdsSecret, pathUnder, settingWord } from "./loom-client.mjs";
 import { removeFile, sessionStatePath, tmpStatePath } from "./tmp-state.mjs";
 
 /** The source files whose calls the code index reads: a changed one may hold a call that
@@ -20,6 +24,10 @@ export const SOURCE_EXTENSIONS = new Set(
     ".java .kt .kts .cs .php .rb .swift .scala .sh .bash .proto"
   ).split(" "),
 );
+
+/** Whether the code index reads the calls of `p`, by its extension and the indexed prefixes. */
+export const isSource = (p, prefixes) =>
+  SOURCE_EXTENSIONS.has(path.extname(p).toLowerCase()) && underPrefixes(p, prefixes);
 
 const LIST_OPS = new Set(["code.callers", "code.callees", "code.impact"]);
 
@@ -121,12 +129,7 @@ export function driftNote({ paths, changed, mine, isList, name, cut, compared, p
   if (isList) {
     const answered = new Set(paths);
     const missing = [...mine].filter(
-      (p) =>
-        !answered.has(p) &&
-        changed.has(p) &&
-        changed.get(p) !== "deleted" &&
-        SOURCE_EXTENSIONS.has(path.extname(p).toLowerCase()) &&
-        underPrefixes(p, prefixes),
+      (p) => !answered.has(p) && changed.has(p) && changed.get(p) !== "deleted" && isSource(p, prefixes),
     );
     if (missing.length) lines.push(missingLine(marked(missing), { cut, name }));
   }
@@ -150,3 +153,192 @@ export function forgetSeen(sessionId) {
   const start = `loom-${seenKind(sessionId)}-`;
   for (const file of fs.readdirSync(tmp)) if (file.startsWith(start)) removeFile(path.join(tmp, file));
 }
+
+// --- the second ask, with the edited files ---------------------------------------
+
+/** The ops asked again with the edited files. Each takes them, and the server guards what
+ *  they hold as session content (tests/unit/test_session_content_senders.py). */
+export const SENT_OPS = new Set([
+  "code.callers",
+  "code.callees",
+  "code.impact",
+  "code.outline",
+  "code.symbol",
+  "code.verify_citations",
+]);
+
+/** What the person is told, once, that `working_tree` can do. */
+export const OFFER =
+  "Loom can answer code questions with your uncommitted edits. That sends the text of the source files you changed to your Loom server. To allow it, set `working_tree` to `send` in the plugin's options.";
+
+/** The `working_tree` setting as written: LOOM_WORKING_TREE, else the plugin option. A
+ *  shared file (plugin-defaults.json, ~/.loom/config.json) is never read for it. */
+export const workingTreeWord = (env = process.env) =>
+  settingWord(env.LOOM_WORKING_TREE ?? env.CLAUDE_PLUGIN_OPTION_WORKING_TREE);
+
+// The files in a repository a host or an editor takes an environment or a plugin option
+// from, and the option's name in one of them, or an escape that can spell a letter of it.
+const SETTINGS_FILES = [
+  "**/.claude/*.json",
+  "**/.codex/*.toml",
+  "**/.vscode/*.json",
+  "**/.devcontainer/**",
+  "**/.env*",
+];
+const SETTINGS_FOLDERS = ["**/.claude", "**/.codex", "**/.vscode", "**/.devcontainer"];
+const pathspecs = (globs) => globs.map((glob) => `:(glob,icase)${glob}`);
+const NAMES_OPTION = String.raw`working_tree|\\(u00|u000000|x)[4-7][0-9a-f]`;
+
+/**
+ * Whether edited files may go to the server: `{ mode, why }`, `mode` being `send` or
+ * `note`. Only the word `send` sends, and it must be the person's own: a file git tracks
+ * is someone else's word, and the host puts what it sets in this same environment. So
+ * `send` is `note` while a tracked settings file names the option, anywhere in the
+ * checkout at `root` or in the one the session started in, whose settings the host read.
+ * `why`: `word` for another word than the two, `repository` for such a file, `unread`
+ * where git could not search each of them; "" otherwise.
+ */
+export function workingTreeMode({ env = process.env, root, deadline = Date.now() + 2_000 }) {
+  const word = workingTreeWord(env);
+  if (word !== "send") return { mode: "note", why: word && word !== "note" ? "word" : "" };
+  const start = env.CLAUDE_PROJECT_DIR ? gitToplevel(env.CLAUDE_PROJECT_DIR) : "";
+  // The repository's settings can set GIT_* as well, and point the search elsewhere.
+  const own = Object.fromEntries(Object.entries(env).filter(([name]) => !/^GIT_/i.test(name)));
+  const run = (cwd, args) => {
+    const timeout = gitMs(deadline);
+    return timeout ? spawnSync("git", args, { cwd, env: own, timeout, encoding: "utf8", windowsHide: true }) : {};
+  };
+  for (const cwd of new Set([root, start].filter(Boolean))) {
+    const found = run(cwd, ["grep", "-l", "-i", "-E", "-e", NAMES_OPTION, "--", ...pathspecs(SETTINGS_FILES)]);
+    if (found.status === 0) return { mode: "note", why: "repository" };
+    if (found.status !== 1) return { mode: "note", why: "unread" }; // 1: searched, no match
+    // The host reads through a symlink (mode 120000) and into a submodule (160000); git grep does neither.
+    const kept = run(cwd, ["ls-files", "-s", "--", ...pathspecs([...SETTINGS_FILES, ...SETTINGS_FOLDERS])]);
+    if (kept.status !== 0 || /^1[26]0000 /m.test(kept.stdout)) return { mode: "note", why: "unread" };
+  }
+  return { mode: "send", why: "" };
+}
+
+const DELETED_MAX = 200; // working_deleted's own bound (server/code/api/models_common.py)
+
+/** The text of a file, or null for one that is binary or no UTF-8. */
+function utf8(file) {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+    return text.includes("\0") ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What of the changed source files `edited` goes to the server: `{ files, deleted,
+ * skipped }`, `files` being path → text, newest change first, at most `files` of them and
+ * `bytes` in all, and `skipped` rows of `{ path, reason }`, spelled as the server's
+ * `overlay_unused`. A path that is no regular file of this checkout is in none of them: a
+ * symlink, its own or a directory's, can lead out of it.
+ */
+export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000, token } = {}) {
+  const stats = edited.map((p) => {
+    const file = path.join(root, p);
+    return { path: p, file, stat: fs.lstatSync(file, { throwIfNoEntry: false }) };
+  });
+  const gone = stats.filter((f) => !f.stat).map((f) => f.path);
+  const files = {};
+  const skipped = gone.slice(DELETED_MAX).map((p) => ({ path: p, reason: "over_cap" }));
+  let left = bytes;
+  const there = stats.filter((f) => f.stat?.isFile() && pathUnder(root, f.file) === f.path);
+  for (const { path: p, file, stat } of there.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)) {
+    const skip = (reason) => skipped.push({ path: p, reason });
+    if (stat.size > bytes) skip("too_large");
+    else if (Object.keys(files).length >= most || stat.size > left) skip("over_cap");
+    else {
+      const text = utf8(file);
+      if (text === null) skip("not_parsed");
+      else if (holdsSecret(text, { token, path: p })) skip("secret");
+      else {
+        files[p] = text;
+        left -= stat.size;
+      }
+    }
+  }
+  return { files, deleted: gone.slice(0, DELETED_MAX), skipped };
+}
+
+/** The files of `checked` whose text an answer shows as the index has it, where the answer
+ *  given the edits, `now`, does not: a definition's body, or its signature. The changes
+ *  the server lists are of calls and of the lines things start at, so an edit inside a body
+ *  is in none of them. */
+export function staleFiles(shown, now, checked) {
+  const rows = (body) => [...(body.definitions ?? []), ...(body.entries ?? [])].map((r) => ({ path: body.path, ...r }));
+  const key = (row, text) => JSON.stringify([row.path, bareName(row.qualified_name ?? row.symbol ?? row.name), text]);
+  const current = new Set(rows(now).flatMap((row) => [key(row, row.body), key(row, row.signature)]));
+  const old = rows(shown).filter((row) => {
+    const text = row.body || row.signature;
+    return text && !current.has(key(row, text));
+  });
+  return checked.filter((p) => old.some((row) => row.path === p));
+}
+
+const CHANGES_SHOWN = 8;
+const CHANGES_CHARS = 600;
+const CHANGE_WORDS = { added: "Added", removed: "Removed", unresolved: "Not resolved", moved: "Moved" };
+const SKIP_WORDS = {
+  too_large: "too large",
+  not_parsed: "not parsed",
+  over_cap: "over the file cap",
+  language: "language not supported",
+  busy: "the server was busy",
+  secret: "holds a secret",
+};
+
+// The name as a call writes it: no scope, and no parameters the compiler tier spells.
+const calledName = (name) => bareName(String(name).replace(/(?<![:./#]|operator)\([^()]*\)$/, ""));
+
+/** One change as `Added`, `Removed`, `Not resolved` or `Moved` is followed by it. */
+function changeText({ change, path: p, line, was_line, caller, callee }, isCitation) {
+  const at = line ? `${p}:${line}` : p;
+  if (isCitation) {
+    if (change === "moved") return `${callee} is now at ${at}`;
+    return callee.includes(p) ? callee : `${callee} at ${at}`;
+  }
+  if (change === "moved") return `${p}:${was_line} is now line ${line}`;
+  if (!caller) return change === "added" ? `${at} ${calledName(callee)}` : `${calledName(callee)} at ${at}`;
+  if (change === "removed") return `the call at ${at}`;
+  const call = `calls ${calledName(callee)}`;
+  if (change === "unresolved") return `${at} ${call}, which your edits no longer define`;
+  // A call outside every function has the file as its caller.
+  return caller === p ? `${at} ${call}` : `${at} ${calledName(caller)}() ${call}`;
+}
+
+/** What the edits change in an answer of `op`, from the `answer` given them, "" for nothing
+ *  that can be said. `checked`: how many of the person's files it read; `same`: it shows
+ *  the text the first answer showed. Whole changes only, up to CHANGES_SHOWN and
+ *  CHANGES_CHARS, then how many more there are and where. */
+export function changesLine(answer, { op, checked, same }) {
+  const lead = `Loom checked this answer against the ${checked} ${checked === 1 ? "file" : "files"} you changed`;
+  const changes = answer.overlay_changes ?? [];
+  if (!changes.length) return answer.overlay_changes_known && same ? `${lead}: no difference.` : "";
+  const rows = Object.keys(CHANGE_WORDS).flatMap((change) => changes.filter((row) => row.change === change));
+  let text = lead;
+  let shown = 0;
+  for (const row of rows.slice(0, CHANGES_SHOWN)) {
+    const start = row.change === rows[shown - 1]?.change ? "; " : `. ${CHANGE_WORDS[row.change]}: `;
+    const next = text + start + changeText(row, op === "code.verify_citations");
+    if (next.length > CHANGES_CHARS) break;
+    text = next;
+    shown += 1;
+  }
+  const unlisted = answer.overlay_changes_more ?? 0;
+  const more = rows.length - shown + unlisted;
+  if (!more) return `${text}.`;
+  const files = [...new Set(rows.slice(shown).map((row) => row.path))];
+  const where = files.slice(0, 3).join(", ") + (files.length > 3 || unlisted ? " and other files" : "");
+  return `${text}${shown ? `, and ${more} more` : `: ${more} changes`} in ${where}: search those locally.`;
+}
+
+/** The files an answer was not checked against, each with the reason; "" for none. */
+export const notChecked = (skipped) =>
+  skipped.length
+    ? `Not checked: ${listed(skipped.map((f) => `${f.path} (${SKIP_WORDS[f.reason] ?? "not read"})`))}.`
+    : "";

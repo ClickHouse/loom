@@ -216,8 +216,8 @@ const TEST_REPORT = {
  *  waited for where that is less than the launcher's own wait
  *  (`runHooksTogether`). `recall` marks a lookup a `loom: no-recall` skips, a
  *  function of the environment where that follows a mode, and `local` a script
- *  that sends nothing, the only kind that runs while the session is off the
- *  record. */
+ *  that sends nothing off the record, the only kind that runs while the
+ *  session is. */
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], recall: true, on: (env) => promptPointersMode(env) !== "off" },
@@ -251,7 +251,7 @@ export const WAITED = {
       planes: ["memory", "code"],
       local: true,
     },
-    // Compared by git alone, and waited for past the script's own stop (its EXIT_MS).
+    // Off the record it compares by git alone. Waited for past its own stop (its EXIT_MS).
     {
       script: "loom-code-note",
       tools: "mcp__plugin_clickhouse-loom_loom__loom_code_.*",

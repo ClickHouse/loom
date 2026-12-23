@@ -32,6 +32,7 @@ import {
 import { sessionSearchGaps } from "../lib/attention.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
 import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
+import { workingTreeMode } from "../lib/code-note.mjs";
 import { captureReviewCheck, entryKey } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
@@ -50,6 +51,7 @@ import {
   installPointers,
   installPrDecisions,
   installRecall,
+  installWorkingTree,
   prDecisionsSetting,
   ranAsPlugin,
   sameServer,
@@ -68,6 +70,12 @@ import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d{13}-\d+\.json$/;
+// Why `working_tree` sends nothing where it was set to something (workingTreeMode's `why`).
+const NOTE_ONLY = {
+  word: "`working_tree` is set to another word than `send` and `note`, and only `send` sends",
+  repository: "a repository file sets working_tree, and only your own setting counts",
+  unread: "git could not search the repository's settings files for working_tree, so nothing is sent",
+};
 const WRITER_ROLES = new Set(["writer", "admin", "jwt", "org_admin", "platform_admin"]);
 
 function staleFlushCount(directory, now) {
@@ -137,6 +145,9 @@ export async function clientStatus({
   // edit`, and which switch says so (`prDecisionsSetting`); unset, the check
   // is left out.
   prDecisions,
+  // Whether code answers are checked against the edited files (`workingTreeMode`), where
+  // the code plane runs; unset, the check is left out.
+  workingTree,
   // Capture review's switch and this namespace's entry, `{ key, env, config }`
   // (lib/capture-review.mjs), where the memory plane runs; unset, the check
   // is left out.
@@ -304,6 +315,14 @@ export async function clientStatus({
   if (syncGap) add("repository rules", "WARN", syncGap);
   if (native) add("native memory", "PASS", native);
   if (prDecisions) add("decisions block offers", "PASS", `${prDecisions.on ? "on" : "off"} (${prDecisions.source})`);
+  if (workingTree?.mode === "send")
+    add("code answers", "PASS", `checked against your edited files (sent to ${exchangeUrl})`);
+  else if (workingTree)
+    add(
+      "code answers",
+      workingTree.why ? "WARN" : "PASS",
+      ["note only", NOTE_ONLY[workingTree.why]].filter(Boolean).join(": "),
+    );
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
@@ -429,6 +448,15 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         },
         config,
       ),
+      workingTree: planeEnabled("code", { LOOM_MODE: mode })
+        ? workingTreeMode({
+            env: {
+              ...process.env,
+              CLAUDE_PLUGIN_OPTION_WORKING_TREE: process.env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || installWorkingTree(),
+            },
+            root,
+          })
+        : undefined,
       // The entry the hooks keyed by their server; the plugin option the last
       // SessionStart saved stands in for the one that reaches hooks alone.
       captureReview: memory

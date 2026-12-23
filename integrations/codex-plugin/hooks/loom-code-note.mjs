@@ -7,28 +7,59 @@
 // own files. It compares by git alone and makes no request; an answer about another
 // repository, a pull request or another commit gets no line.
 //
+// With `working_tree` set to `send` by the person (workingTreeMode, lib/code-note.mjs) it
+// asks the server the same question once more with the source files changed here, and says
+// what they change in place of the line for each file that was read. The agent's own call
+// and its answer stay as they are, so no file text enters the transcript or a capture. An
+// older server, a slow one or a refusal leaves the lines git alone gives.
+//
 // A checkout where git does not answer in time gets the one line that says Loom cannot
 // compare it, once a session. After two such answers in a row the session's next ones
 // start no git for ten minutes.
 //
 // Before a compaction it forgets which files it named, since the lines leave the context.
-// It runs off the record too: it sends nothing.
+// It runs off the record too, where it sends nothing.
 
 import {
+  OFFER,
+  SENT_OPS,
   answerCommit,
   askedName,
   changedFiles,
+  changesLine,
   driftNote,
   forgetSeen,
   givesList,
+  isSource,
+  notChecked,
   seenPath,
+  staleFiles,
+  workingFiles,
+  workingTreeMode,
+  workingTreeWord,
 } from "../lib/code-note.mjs";
+import { onceNotice } from "../lib/attention.mjs";
 import { answerBody, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
-import { localChanges, worktreeEntries } from "../lib/code-policy.mjs";
-import { envSwitch, gitToplevel, planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
+import { gitMs, localChanges, servedCommit, worktreeEntries } from "../lib/code-policy.mjs";
+import {
+  checkoutRemote,
+  envSwitch,
+  gitToplevel,
+  okBody,
+  planeEnabled,
+  postBoundedResult,
+  readStdinJson,
+  redactSecrets,
+  repoHeader,
+  repoIdentity,
+  runHookMain,
+  scheduleExit,
+} from "../lib/loom-client.mjs";
 import { hintPayload } from "../lib/mentor-hint.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { lastLookup, scopeKey } from "../lib/repo-scope.mjs";
+import { ownsMcpEntry } from "../lib/session-start.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, readSessionState, writeJsonFile, writeSessionState } from "../lib/tmp-state.mjs";
 
 const EVENT = process.argv[2] || "";
@@ -78,6 +109,45 @@ function answeredCheckout(op, input, body, cwd) {
   return named === entry.namespace ? { root, entry } : null;
 }
 
+/** The answer to the same question given the `edited` files' text: `line`, what they change
+ *  in it, `missed`, the files it was not checked against, and `covered`, those whose lines
+ *  `line` settles; null when nothing was checked. One request, asked once. */
+async function checkEdits({ op, input, body, payload, root, entry, edited, deadline }) {
+  const { files, deleted, skipped } = workingFiles(root, edited);
+  const sent = [...Object.keys(files), ...deleted];
+  if (!sent.length) return { line: "", missed: notChecked(skipped), covered: [] };
+  const gitTime = gitMs(deadline);
+  if (!gitTime) return null;
+  // The checkout's own remote, not LOOM_REPO_REMOTE: whose files these are.
+  const repo = repoIdentity(checkoutRemote(root, { top: root, timeoutMs: gitTime }));
+  const timeoutMs = deadline - Date.now() - 100;
+  // Read again: the person may have gone off the record since the hook started.
+  if (timeoutMs <= 0 || offView(payload).off) return null;
+  const asked = { ...input, org: entry.org, namespace: entry.namespace };
+  const again = { ...asked, working_files: files, working_deleted: deleted };
+  const answer = okBody(await postBoundedResult(op, again, { timeoutMs, headers: repoHeader({ repo }) }));
+  if (answer?.overlay !== true || !(answer.overlay_changes_known || answer.overlay_changes?.length)) return null;
+  const unused = answer.overlay_unused ?? [];
+  const checked = sent.filter((p) => !unused.some((f) => f.path === p));
+  const stale = staleFiles(body, answer, checked);
+  const line = checked.length ? changesLine(answer, { op, checked: checked.length, same: !stale.length }) : "";
+  return {
+    line: redactSecrets(line),
+    missed: notChecked([...skipped, ...unused]),
+    // A list the server does not call complete can lack a change in any of the files.
+    covered: answer.overlay_changes_known ? checked.filter((p) => !stale.includes(p)) : [],
+  };
+}
+
+/** The offer of `working_tree`, once on a machine: to the person, where the host shows one
+ *  a hook's systemMessage, and never to the agent. An install writes the option's default
+ *  out, so `note` there is no choice; in the environment it is one. */
+function offer() {
+  const chosen = process.env.LOOM_WORKING_TREE || !["", "note"].includes(workingTreeWord());
+  if (chosen || !ownsMcpEntry()) return null;
+  return onceNotice({ key: "working-tree-offer", text: OFFER, once: true, machine: true }, { systemMessage: true });
+}
+
 async function main() {
   const deadline = Date.now() + GIT_MS;
   scheduleExit(0, EXIT_MS);
@@ -90,36 +160,57 @@ async function main() {
   const input = payload.tool_input || {};
   const paths = codeResponsePaths(body, { max: Infinity });
   const isList = givesList(op, input, body);
-  if (!paths.length && !isList) return undefined;
+  // An answer that found nothing is asked again too: an edited file may define the name.
+  // The server takes no files with `presence`, which reads other repositories.
+  const mayAsk = SENT_OPS.has(op) && !input.presence && workingTreeWord() === "send";
+  if (!paths.length && !isList && !mayAsk) return undefined;
   const session = readSessionState(SESSION, payload.session_id);
   if (session.pausedUntil > Date.now()) return undefined;
   const checkout = answeredCheckout(op, input, body, payload.cwd || process.cwd());
   if (!checkout) return undefined;
 
   const { root, entry } = checkout;
-  const asOf = answerCommit(root, String(body.as_of?.commit ?? ""), entry, deadline);
-  const state = await localChanges(root, { ...entry, asOf }, { offline: true, deadline });
+  const asks = mayAsk && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
+  const short = String(body.as_of?.commit ?? "");
+  const asOf =
+    answerCommit(root, short, entry, deadline) || (asks ? await servedCommit(root, short, entry, { deadline }) : "");
+  const state = await localChanges(root, { ...entry, asOf }, { offline: !asks, deadline });
   if (state.cause === "no_head") return undefined; // no commit to compare
   const entries = worktreeEntries(root, deadline);
   const slow = !entries || state.cause === "no_time" ? (session.slow || 0) + 1 : 0;
   const mine = new Set([...(entries ?? []).map((e) => e.path), ...(state.mine ?? [])]);
-  const wanted = new Set(isList ? [...paths, ...mine] : paths);
+  const wanted = new Set(isList || asks ? [...paths, ...mine] : paths);
+  const changed = changedFiles(root, state, entries ?? [], wanted);
+  const compared = Boolean(entries && state.mine) && (state.mode === "local" || state.mode === "server");
+  const edited = [...mine].filter((p) => changed.has(p) && isSource(p, entry.prefixes));
+  // An outline is of one file: no other edit bears on it.
+  const relevant = op === "code.outline" ? edited.filter((p) => p === body.path) : edited;
+  const checked =
+    asks && compared && relevant.length
+      ? await checkEdits({ op, input, body, payload, root, entry, edited: relevant, deadline })
+      : null;
+  for (const p of checked?.covered ?? []) changed.delete(p);
   const seenFile = seenPath(payload.session_id, payload.agent_id);
   const note = driftNote({
     paths,
-    changed: changedFiles(root, state, entries ?? [], wanted),
+    changed,
     mine,
     isList,
     name: askedName(input, body),
     cut: body.truncated === true,
-    compared: Boolean(entries && state.mine) && (state.mode === "local" || state.mode === "server"),
+    compared,
     prefixes: entry.prefixes,
     state: { seen: readJsonFile(seenFile).seen ?? {}, told: session.told === true },
   });
   writeJsonFile(seenFile, { v: 1, seen: note.state.seen });
   const pausedUntil = slow >= SLOW_MAX ? Date.now() + PAUSE_MS : 0;
   writeSessionState(SESSION, payload.session_id, { v: 1, told: note.state.told, slow, pausedUntil });
-  return hintPayload(note.text);
+  // What was not checked is said beside a line it bears on, never alone.
+  const { line = "", missed = "" } = checked ?? {};
+  const lines = line ? [`${line} ${missed}`.trim(), note.text] : note.text ? [note.text, missed] : [];
+  const shown = hintPayload(lines.filter(Boolean).join("\n"));
+  const isAboutEdit = note.text && edited.some((p) => isList || paths.includes(p));
+  return shown && { ...shown, ...(isAboutEdit ? offer() : null) };
 }
 
 runHookMain(main);
