@@ -892,7 +892,8 @@ A model the server runs on its `local` provider, while `LOOM_ENV_FILE` makes tha
 operator's own server (`server.llm.local.is_free_local_server`), is priced as the server
 bills it: `local`, $0. A local base URL or root set at runtime, by a Models & keys
 configuration or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL`, is not in that
-file, so the run can price a model the server meters. The cap counts the
+file, and a proxy at the local root that adds its own provider key is invisible to both, so
+the run, like the server's ledger, can price a metered model at $0. The cap counts the
 captures' replies only: the conflict resolver judges writes in a worker, on
 `LOOM_CONFLICT_RESOLVER_MODEL`, and a local run whose resolver model is hosted spends on
 it.

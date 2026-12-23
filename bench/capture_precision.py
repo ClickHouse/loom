@@ -141,6 +141,7 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
+from bench.models_used import env_var
 from server.core.llm_provider import provider_of
 from server.llm.local import is_free_local_server
 from server.memory.domain import fact_scope, memory_stage, served_label
@@ -1879,23 +1880,20 @@ def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str,
 def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
     """The models a capture may call that a local run cannot price, each with its setting:
     the extraction verifiers and LOOM_LLM_FALLBACK_MODEL not billed as LOCAL_MODEL_PRICE. A
-    capture's reply adds the verifiers' tokens, and a fallen-back verifier or corrections
-    call's, to the extraction's under the extraction model's name
-    (`server/memory/app/pipeline.py`), so on a free local server they would count at $0.
-    Empty when the server's own model is not billed as local."""
+    capture's reply adds the verifiers' tokens, and those of any of its calls that falls
+    back, to the extraction's under a local model's name (`server/memory/app/pipeline.py`),
+    so on a free local server they would count at $0. Empty when the server's own model is
+    not billed as local."""
     if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
         return []
     hosted = []
-    for env, key in (
-        ("LOOM_MEMORY_EXTRACT_VERIFY_MODELS", "memory_extract_verify_models"),
-        ("LOOM_LLM_FALLBACK_MODEL", "llm_fallback_model"),
-    ):
+    for key in ("memory_extract_verify_models", "llm_fallback_model"):
         named = str(settings.get(key) or "")
         if named == "(off)":  # the snapshot's empty value
             continue
         for model in (m.strip() for m in named.split(",")):
             if model and billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
-                hosted.append(f"{model} ({env})")
+                hosted.append(f"{model} ({env_var(key)})")
     return hosted
 
 
