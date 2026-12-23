@@ -11,7 +11,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -542,6 +542,238 @@ def test_a_point_in_the_future_refuses() -> None:
 def test_both_stores_restored_refuses() -> None:
     why = asyncio.run(cli_restore._refusal("both", _now(), live=False, ch=_CH()))
     assert "audit export" in why
+
+
+def test_a_journal_store_bounds_the_point_and_refuses_a_live_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Later changes are in the journal, outside either backup: when the run replays the
+    journal, its own coverage bounds the point, not the ledger's age. Both stores restored
+    are reconciled in turn, each run replaying the journal into its store. A worker that
+    runs appends while the replay reads, so a live run is refused. A restore of the
+    Postgres that holds the journal takes the journal back too: that run replays none, so
+    the ledger's age bounds its point and a live run is as allowed as without a store."""
+    monkeypatch.setattr(settings, "erasure_ledger_days", 7)
+    old = _now() - timedelta(days=8)
+    assert "audit export" in asyncio.run(
+        cli_restore._refusal("both", _now(), live=False, ch=_CH(), store="postgres")
+    )
+    why = asyncio.run(cli_restore._refusal("both", old, live=False, ch=_CH(), store="bucket"))
+    assert "reconcile each store in turn" in why and "audit export" not in why
+    assert not asyncio.run(
+        cli_restore._refusal("clickhouse", old, live=False, ch=_CH(), store="bucket")
+    )
+    assert not asyncio.run(
+        cli_restore._refusal("clickhouse", old, live=False, ch=_CH(), store="postgres")
+    )
+    assert "a live drainer appends" in asyncio.run(
+        cli_restore._refusal("postgres", _now(), live=True, ch=_CH(), store="bucket")
+    )
+    assert "a live drainer appends" in asyncio.run(
+        cli_restore._refusal("clickhouse", _now(), live=True, ch=_CH(), store="postgres")
+    )
+    assert "older than the erasure ledger keeps" in asyncio.run(
+        cli_restore._refusal("postgres", old, live=False, ch=_CH(), store="postgres")
+    )
+    assert (
+        asyncio.run(
+            cli_restore._refusal("postgres", _now(), live=True, ch=_CH(live=1), store="postgres")
+        )
+        == ""
+    )
+    later = _now() + timedelta(hours=1)
+    assert "later than now" in asyncio.run(
+        cli_restore._refusal("clickhouse", _now(), live=False, ch=_CH(), latest=later)
+    )
+
+
+@pytest.mark.parametrize(
+    ("over", "message"),
+    [
+        ({"point": ["memory=2026-03-01T10:00:00", "memory=2026-03-02T10:00:00"]}, "given twice"),
+        ({"journal_read_only": True}, "no governance journal store is configured"),
+        ({"report": "taken"}, "exists"),
+        ({"report": "missing/report.json"}, "missing is not a writable directory"),
+    ],
+)
+def test_reconcile_arguments_that_cannot_run_are_refused_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,
+    over: dict[str, Any],
+    message: str,
+) -> None:
+    def never(*a: Any, **k: Any) -> int:
+        raise AssertionError("connected")
+
+    monkeypatch.setattr(cli_restore, "run_connected", never)
+    (tmp_path / "taken").write_text("")
+    if "report" in over:
+        over = {**over, "report": str(tmp_path / over["report"])}
+    args = argparse.Namespace(
+        **{
+            "restored": "clickhouse",
+            "point": [_now().isoformat()],
+            "dry_run": True,
+            "allow_live": False,
+            "json": False,
+            "report": None,
+            "journal_read_only": False,
+            **over,
+        }
+    )
+    assert cli_restore._cmd_reconcile(args) == 2
+    assert message in capsys.readouterr().err
+
+
+def _reconcile_args(report: Any, **over: Any) -> argparse.Namespace:
+    return argparse.Namespace(
+        **{
+            "restored": "clickhouse",
+            "point": [_now().isoformat()],
+            "dry_run": True,
+            "allow_live": False,
+            "json": False,
+            "report": str(report),
+            "journal_read_only": False,
+            **over,
+        }
+    )
+
+
+def test_a_run_refused_or_cut_off_before_its_steps_writes_its_report(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
+) -> None:
+    """A deployment that keeps nothing in Postgres refuses `--restored postgres` as such,
+    store or none, `--journal-read-only` with no store is refused, and a ClickHouse that
+    cannot be reached ends the run: each way the report says the recovery target is not
+    met."""
+    from server.core import governance_journal_store, pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(governance_journal_store, "configured", lambda: "")
+    refused = tmp_path / "refused.json"
+    assert cli_restore._cmd_reconcile(_reconcile_args(refused, restored="postgres")) == 2
+    assert "this deployment keeps nothing in Postgres" in capsys.readouterr().err
+    assert json.loads(refused.read_text())["recovery_target_met"] is False
+    drill = tmp_path / "drill.json"
+    assert cli_restore._cmd_reconcile(_reconcile_args(drill, journal_read_only=True)) == 2
+    assert "no governance journal store is configured" in capsys.readouterr().err
+    assert json.loads(drill.read_text())["recovery_target_met"] is False
+
+    def unreachable(*a: Any, **k: Any) -> int:
+        raise cli_restore.ClickHouseUnreachable("no ClickHouse at the configured address")
+
+    monkeypatch.setattr(governance_journal_store, "configured", lambda: "bucket")
+    monkeypatch.setattr(governance_journal_store, "open_store", lambda **_: None)
+    monkeypatch.setattr(cli_restore, "run_connected", unreachable)
+    cut = tmp_path / "cut.json"
+    with pytest.raises(cli_restore.ClickHouseUnreachable):
+        cli_restore._cmd_reconcile(_reconcile_args(cut))
+    doc = json.loads(cut.read_text())
+    assert doc["recovery_target_met"] is False
+    assert doc["recovery_target_reasons"] == [cli_restore._UNMET[2]]
+
+
+@pytest.mark.parametrize(
+    ("apply", "fails", "ran", "code"),
+    [
+        (True, False, ["cleanup", "replay"], 0),
+        (True, True, ["cleanup"], 1),
+        (False, True, ["cleanup", "replay"], 1),
+    ],
+)
+def test_a_clickhouse_only_reconcile_ends_the_restored_connection_authority_first(
+    monkeypatch: pytest.MonkeyPatch, apply: bool, fails: bool, ran: list[str], code: int
+) -> None:
+    """With a journal store and no Postgres authority the reconcile is the whole run: it
+    runs `loom restore-cleanup`'s cleanup, with no second store, before the journal's
+    changes are made again, and a cleanup that fails stops an apply there."""
+    from server.cli import journal_replay
+    from server.core import pg
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    order: list[str] = []
+
+    async def cleanup(ch: Any, *, apply: bool, restored: Any) -> None:
+        assert restored is None
+        order.append("cleanup")
+        if fails:
+            raise RuntimeError("provider unreachable")
+
+    async def replayed(*a: Any, **k: Any) -> int:
+        order.append("replay")
+        return 0
+
+    async def nothing(*a: Any, **k: Any) -> Any:
+        return ""
+
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", cleanup)
+    monkeypatch.setattr(cli_restore, "_journal_replay", replayed)
+    monkeypatch.setattr(cli_restore, "_refusal", nothing)
+    monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=apply, store="bucket")
+    journal = journal_replay.JournalRun(points, report, MemoryJournalStore())
+    run = cli_restore.reconcile(
+        "clickhouse", _now(), apply=apply, ch=_CH(), steps=[], journal=journal
+    )
+    assert asyncio.run(run) == code
+    assert order == ran
+
+
+def test_an_applied_clickhouse_only_reconcile_leaves_its_restore_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no other store to list from, the record lists nothing, and counts the
+    journal's records that did not complete."""
+    from server.cli import journal_replay
+    from server.core import pg
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    rows = _outbox(monkeypatch)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", AsyncMock(return_value=None))
+    monkeypatch.setattr(cli_restore, "_journal_replay", AsyncMock(return_value=2))
+    monkeypatch.setattr(cli_restore, "_refusal", AsyncMock(return_value=""))
+    monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
+    journal = journal_replay.JournalRun(points, report, MemoryJournalStore())
+    run = cli_restore.reconcile(
+        "clickhouse", _now(), apply=True, ch=_CH(), steps=[], journal=journal
+    )
+    assert asyncio.run(run) == 1
+    (body,) = _marks(rows)
+    assert (body["listed"], body["failed"], body["completed"]) == (None, 2, False)
+
+
+def test_the_report_counts_the_document_indexes_an_apply_reset(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(knowledge_reconcile, "count_document_indexes", AsyncMock(return_value=2))
+    assert _reconcile_json(monkeypatch, apply=True) == 0
+    assert "vector indexes to build again: loom.chunk_vectors 2" in capsys.readouterr().err
+    assert _reconcile_json(monkeypatch, apply=False) == 0
+    assert "vector indexes to build again: loom.chunk_vectors" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("code", "met"),
+    [(0, True), (3, True), (1, False), (2, False), (4, False)],
+)
+def test_a_run_that_fails_or_is_refused_reports_its_recovery_target_not_met(
+    capsys: pytest.CaptureFixture[str], code: int, met: bool
+) -> None:
+    from server.cli import journal_replay
+
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
+    cli_restore._end_report(report, None, [], code)
+    assert report.recovery_target_met is met
+    assert ("recovery target: met" in capsys.readouterr().out) is met
 
 
 def test_a_point_older_than_the_ledger_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1450,9 +1682,16 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
     monkeypatch.setattr(index_state, "request_restore_reset", refused)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
-        restored="clickhouse", point=_now().isoformat(), dry_run=False, allow_live=True, json=False
+        restored="clickhouse",
+        point=[_now().isoformat()],
+        dry_run=False,
+        allow_live=True,
+        json=False,
+        report=None,
+        journal_read_only=False,
     )
-    assert cli_restore._cmd_reconcile(args) == 2
+    # Nothing records what the restore lost: the re-issue checklist, recovery target not met.
+    assert cli_restore._cmd_reconcile(args) == 3
     assert cli_restore._cmd_restore_cleanup(argparse.Namespace(dry_run=False)) == 0
 
 
@@ -2008,19 +2247,34 @@ def test_a_full_listing_goes_to_each_native_or_assigned_source_still_registered(
 
 
 def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:
-    """`loom reconcile --json` after a ClickHouse restore, on the stub steps."""
-    from server.cli import hygiene
-    from server.core import pg
+    """`loom reconcile --json` after a ClickHouse restore, on the stub steps and a
+    governance journal that holds its genesis alone, covering changes from before the
+    point."""
+    from server.cli import hygiene, journal_replay
+    from server.core import governance_journal_store, pg
+    from tests.fixtures.governance import MemoryJournalStore, genesis_pending, journal_env
+
+    async def no_rows(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_replay, "_missing_rows", no_rows)
+    journal = MemoryJournalStore()
+    genesis = genesis_pending(
+        journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
+    )
+    asyncio.run(journal.append([genesis]))
+    monkeypatch.setattr(governance_journal_store, "open_store", lambda **_: journal)
     monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
         restored="clickhouse",
-        point=_now().isoformat(),
+        point=[_now().isoformat()],
         dry_run=not apply,
         allow_live=False,
         json=True,
+        report=None,
+        journal_read_only=False,
     )
     return cli_restore._cmd_reconcile(args)
 
@@ -2033,10 +2287,13 @@ def test_json_prints_the_step_times_alone_on_stdout(
     captured = capsys.readouterr()
     steps = json.loads(captured.out)["steps"]
     assert [(s["step"], s["seconds"], s["rows"]) for s in steps] == [
+        ("journal_verify", 0.0, 0),
+        ("journal_drain", 0.0, 0),
         ("list", 1.0, 3),
         ("source_cleanup", 3.0, None),
         ("legal_holds", 0.0, 0),
         ("records", 8.0, 3),
+        ("journal_replay", 0.0, 0),
     ]
     assert all(s["started"] <= s["ended"] for s in steps)
     # The report goes to stderr.
@@ -2059,6 +2316,8 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         _reconcile_json(monkeypatch, apply=True)
     steps = json.loads(capsys.readouterr().out)["steps"]
     assert [s["step"] for s in steps] == [
+        "journal_verify",
+        "journal_drain",
         "list",
         "code_repos_mirror",
         "namespaces_mirror",
@@ -2066,10 +2325,35 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "hold",
         "source_cleanup",
         "legal_holds",
+        "journal_replay",
         "erasures",
         "open_erasures",
         "index_reset",
     ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "timed"),
+    [("postgres", []), ("bucket", ["journal_verify", "journal_drain"])],
+)
+def test_only_a_run_that_reads_the_journal_times_its_verify_and_drain(
+    monkeypatch: pytest.MonkeyPatch, kind: Literal["bucket", "postgres"], timed: list[str]
+) -> None:
+    """A Postgres restore takes back the journal that Postgres holds and reads none of it:
+    its step times show no verify or drain that did not run. A bucket journal is read."""
+    from server.cli import journal_replay
+    from server.core import governance_journal
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: None)
+    store = MemoryJournalStore()
+    store.kind = kind
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("postgres", points, apply=True, store=kind)
+    journal = journal_replay.JournalRun(points, report, store)
+    steps: list[cli_restore.StepTime] = []
+    assert asyncio.run(cli_restore._journal_ready(journal, "postgres", True, _CH(), steps)) == 0
+    assert [step.step for step in steps] == timed
 
 
 def test_the_thread_projection_is_rebuilt_once_the_erasures_redactions_and_index_reset_completed(

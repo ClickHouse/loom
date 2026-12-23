@@ -1116,7 +1116,8 @@ def _read(rule: FieldRule, name: str, row: Mapping[str, Any] | None) -> Any:
     return value
 
 
-def _members(rule: FieldRule, value: Any) -> set[str]:
+def members(rule: FieldRule, value: Any) -> set[str]:
+    """A `set_diff` field's value as the members its records name."""
     if value in (None, ""):
         return set()
     if rule.items == "comma":
@@ -1184,7 +1185,7 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         effects = {"widening"} if up else ({"restrictive"} if down else set())
         return effects, {"old": canon(old), "new": canon(new)}
     if kind == "set_diff":
-        before, after = _members(rule, old), _members(rule, new)
+        before, after = members(rule, old), members(rule, new)
         removed, added = sorted(before - after), sorted(after - before)
         out: set[Effect] = set()
         fragment: dict[str, Any] = {}

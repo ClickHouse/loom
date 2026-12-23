@@ -1,0 +1,1053 @@
+"""The governance journal's part of `loom reconcile` (`server/cli/restore.py`): after a
+restore, before the first served read, verify the journal, append the outbox rows it lacks,
+and make again the restrictive changes committed at or after their table group's replay
+start that this build can carry, listing every other one for the operator.
+
+Each `--point` is a table group's backup point as `loom backup restore` printed it; a
+group's replay start is its point less the write margin (`pg.write_margin()`), and a
+record's is that of the groups its tables belong to, every group for an erasure. The
+journal is verified from its anchor, the last record appended `ANCHOR_SLACK` before the
+earliest replay start, to its head, and every restrictive record after the anchor is
+opened before anything is applied: a record that fails verification, or whose month data
+key was destroyed, stops the run with nothing applied (exit 4). The outbox is drained only
+then, restored or not: it holds the changes the drainer had not appended when the backup
+was taken or when the workers stopped, which nothing else makes again in the restored
+store. A journal whose coverage starts after the earliest replay start, or that holds no
+genesis, leaves the recovery target not met: a change in between is in no record. A
+control or evidence record (`governance_journal.EVIDENCE_KINDS`) changes nothing and is
+never made again.
+
+Governed writes run before removals, so holds and revocations are in force before anything
+is removed. A selected record is made again in the store that was restored:
+- a governed write's record through `governance_replay`, which writes a version only over
+  a restored row written before the record and not holding its values, on a ClickHouse
+  head or a Postgres head with the ClickHouse table's key;
+- an erasure through `erasure_replay.replay`, then its residue census on a deployment with
+  no Postgres authority; a redaction through `replay_redaction`; a `memory.clear` through
+  `bulk_tombstone_scope` bounded by the clear's time;
+- under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
+  are all projections the republication rewrites from their Postgres heads (`REPUBLISHED`)
+  is carried by it;
+- any other is listed `re-issue`: a removal with no replay step here (a delete of a memory
+  or a document retires what was derived from it, which only its own path does), a row
+  created with its key alone, a Postgres head keyed apart from its record. The operator
+  makes it again before serving, and the recovery target is not met (exit 3).
+
+A legal hold this run does not make again is not in the restored store, and an erasure's
+steps keep only the documents the holds they read name: every erasure of the hold's org
+the journal holds, whose record holds no completion time, and each of the erasure ledger's
+that completed after the hold, is listed for the operator instead of run. A hold covers
+documents alone, so a redaction or a clear runs.
+
+Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
+docs/operations/backup-and-recovery.md describes the run, its report and its exit codes.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from typing import Any, Final, Literal
+
+from server.cli.restore_report import (
+    CensusOut,
+    ChainOut,
+    GroupPointOut,
+    JournalOut,
+    RecordOut,
+    RestoreReport,
+    Source,
+    Status,
+)
+from server.core import governance_journal, governance_replay, pg
+from server.core import governance_journal_store as journal_store
+from server.core.backup_groups import GROUPS, Group, group_of
+from server.core.ch import query_tag
+from server.core.datetimes import as_aware_utc
+from server.core.error_summary import error_with_code
+from server.core.governance_fields import GOVERNANCE_TABLES, TABLE_KEYS
+
+Restored = Literal["clickhouse", "postgres", "both"]
+
+ERASURE: Final = "erasure.request"
+REDACTION: Final = "memory.redact"
+CLEAR: Final = "memory.clear"
+LEGAL_HOLDS: Final = "legal_holds"
+# Restored outbox rows one read returns, and record ids one `holds` call checks.
+OUTBOX_PAGE: Final = 5_000
+HOLDS_BATCH: Final = 1_000
+CHECKLIST_DOC: Final = "docs/operations/backup-and-recovery.md#the-re-issue-checklist"
+NO_STORE: Final = "recovery target not met: no governance journal store"
+PG_JOURNAL_RESTORED: Final = (
+    "the journal is held in the restored Postgres: a restore of it replays no journal; a "
+    "bucket journal store (LOOM_GOVERNANCE_JOURNAL_STORE=bucket) covers it"
+)
+REISSUE: Final = "a restrictive change this run did not make again: make each one listed again"
+JOURNAL_BROKEN: Final = "the governance journal does not verify: no record was replayed"
+# What a drain that stopped once its append began wrote, by the report's `drain`. The next
+# run reads the rows the journal took back as journal records.
+_DRAINED: Final[Mapping[str, str]] = {
+    "appended": "the outbox rows were appended",
+    "append interrupted": "some outbox rows may have been appended",
+}
+NO_GENESIS: Final = (
+    "the governance journal holds no genesis: nothing says from when it covers changes"
+)
+NO_STEP: Final = "this build has no replay of this removal: make it again"
+PG_KEYED_APART: Final = (
+    "its Postgres head is keyed apart from its record and written by its own path alone: "
+    "make the change again"
+)
+REPUBLISHED_HEADS: Final = (
+    "the republication writes its rows again from their Postgres heads, which hold it"
+)
+# The ClickHouse tables the reconcile after a ClickHouse restore writes again from each
+# Postgres head: the memory rows with their search documents and vectors
+# (`restore_reconcile.republish`). A removal whose ClickHouse tables are all among its
+# heads' is carried by that; one that reaches another table (a procedure's run ledger) is
+# not. A document's chunks live in ClickHouse alone, so no document removal is carried.
+REPUBLISHED: Final[Mapping[str, frozenset[str]]] = {
+    "pg:loom.memory_current": frozenset(
+        {"loom.memory", "loom.memory_embeddings", "loom.memory_vectors"}
+    ),
+}
+
+
+# -- points ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GroupPoint:
+    group: Group
+    point: datetime  # aware UTC
+    assumed: bool = False  # not named: the earliest named point stands in
+
+
+def _time(raw: str) -> datetime:
+    try:
+        at = datetime.fromisoformat(raw)
+    except ValueError:
+        raise ValueError(f"{raw!r} is not an ISO 8601 time") from None
+    return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def parse_points(raw: Sequence[str]) -> list[GroupPoint]:
+    """The `--point` values: one bare time for every group, or `<group>=<time>` per group,
+    where a group not named takes the earliest named point. Replaying a record against a
+    group that was not restored changes nothing (the restored row holds it), so the earlier
+    point only makes more again. A time with no offset is UTC."""
+    bare: list[datetime] = []
+    keyed: dict[Group, datetime] = {}
+    for value in raw:
+        name, keyed_form, text = value.partition("=")
+        if not keyed_form:
+            bare.append(_time(value))
+            continue
+        group = next((g for g in GROUPS if g == name), None)
+        if group is None:
+            raise ValueError(f"{name!r} is not a table group ({', '.join(GROUPS)})")
+        if group in keyed:
+            raise ValueError(f"{group} is given twice")
+        keyed[group] = _time(text)
+    if len(bare) > 1 or (bare and keyed) or not (bare or keyed):
+        raise ValueError("give one bare time, or one time per group")
+    if bare:
+        return [GroupPoint(g, bare[0]) for g in GROUPS]
+    first = min(keyed.values())
+    return [GroupPoint(g, keyed.get(g, first), g not in keyed) for g in GROUPS]
+
+
+def earliest(points: Iterable[GroupPoint]) -> datetime:
+    return min(p.point for p in points)
+
+
+def reads_journal(store: str, restored: str) -> bool:
+    """Whether a reconcile of `restored` reads and drains the journal held in `store` ('' for
+    none): after every restore but one of the Postgres that holds it, which takes the
+    journal back too."""
+    return bool(store) and not (store == "postgres" and restored == "postgres")
+
+
+def replay_start(points: Sequence[GroupPoint], group: Group) -> datetime:
+    return next(p.point for p in points if p.group == group) - pg.write_margin()
+
+
+# -- records --------------------------------------------------------------------------------
+
+Family = Literal["field", "removal", "control", "evidence"]
+# The families a replay makes again: a control or an evidence record changes nothing.
+CHANGES: Final[frozenset[Family | None]] = frozenset({"field", "removal"})
+
+
+def family(kind: str) -> Family | None:
+    """What a record of `kind` is to this build; None for a kind it does not know."""
+    if kind in journal_store.CONTROL_KINDS:
+        return "control"
+    if kind in governance_journal.EVIDENCE_KINDS:
+        return "evidence"
+    if f"loom.{kind}" in GOVERNANCE_TABLES:
+        return "field"
+    rule = governance_journal.REMOVAL_PATHS.get(kind)
+    return "removal" if rule is not None and rule.kind == kind else None
+
+
+def groups_of(kind: str) -> tuple[Group, ...]:
+    """The table groups a record of `kind` changes; () for every group."""
+    if family(kind) == "field":
+        return (group_of(f"loom.{kind}"),)
+    rule = governance_journal.REMOVAL_PATHS[kind]
+    if governance_journal.ALL in rule.tables:
+        return ()
+    return tuple(sorted({group_of(t) for t in rule.tables if not t.startswith("pg:")}))
+
+
+def cutoff(kind: str, points: Sequence[GroupPoint]) -> datetime:
+    """The replay start of a record of `kind`: its groups' earliest, the earliest point's
+    for a record that changes every group."""
+    groups = groups_of(kind)
+    if not groups:
+        return earliest(points) - pg.write_margin()
+    return min(replay_start(points, g) for g in groups)
+
+
+@dataclass(frozen=True)
+class Opened:
+    """A restrictive record with its sealed values opened, from the journal or from an
+    outbox row the journal lacks (seq 0)."""
+
+    seq: int
+    record_id: str
+    kind: str
+    org: str
+    namespace: str
+    committed_at: datetime
+    doc: Mapping[str, Any]  # the record: its columns, and its body under `body`
+    source: Source = "journal"
+
+    @property
+    def body(self) -> Mapping[str, Any]:
+        body = self.doc.get("body")
+        return body if isinstance(body, Mapping) else {}
+
+    @property
+    def groups(self) -> list[Group]:
+        return list(groups_of(self.kind))
+
+
+def selected(record: Opened, points: Sequence[GroupPoint]) -> bool:
+    return record.committed_at >= cutoff(record.kind, points)
+
+
+# -- the journal ------------------------------------------------------------------------------
+
+
+class _Keys:
+    """A store's month data keys, each read once, for opening many records."""
+
+    def __init__(self, st: journal_store.JournalStore) -> None:
+        self.st = st
+        self.keys: dict[str, bytes | None] = {}
+
+    async def existing_data_key(self, period: str) -> bytes | None:
+        if period not in self.keys:
+            self.keys[period] = await self.st.existing_data_key(period)
+        return self.keys[period]
+
+
+@dataclass
+class JournalRun:
+    """One reconcile's journal side: its points, its report and the store it reads."""
+
+    points: list[GroupPoint]
+    report: RestoreReport
+    store: journal_store.JournalStore | None
+    read_only: bool = False
+    records: list[Opened] = field(default_factory=list)  # restrictive, opened
+    replays: bool = False  # whether the journal is replayed into the restored store
+    erased: list[dict[str, Any]] = field(default_factory=list)  # the erasures run again
+    unplaced: list[Unplaced] = field(default_factory=list)  # the holds not made again
+    uncovered: bool = False  # a change after the earliest replay start may be in no record
+    listed: list[str] = field(default_factory=list)  # the changes to make again by hand
+
+    @property
+    def kind(self) -> str:
+        return self.store.kind if self.store is not None else ""
+
+    def exit_code(self, code: int) -> int:
+        """`code` as the run ends it: 3 for a run that otherwise passed while the recovery
+        target is not met."""
+        return 3 if code == 0 and not self.report.recovery_target_met else code
+
+    def not_covered(self, reason: str) -> None:
+        """A change after the earliest replay start may be in no record: the recovery
+        target is not met, and the checklist names every removal made since."""
+        self.report.not_met(reason)
+        self.uncovered = True
+        self._checklist()
+
+    def reissue(self, *lines: str) -> None:
+        """`lines` for the operator to make again before serving: the recovery target is
+        not met."""
+        self.report.not_met(REISSUE)
+        self.listed += lines
+        self._checklist()
+
+    def _checklist(self) -> None:
+        listed = ["Listed re-issue:", *self.listed] if self.listed else []
+        steps = checklist_steps(self.points, uncovered=self.uncovered)
+        self.report.checklist = [*steps, *listed]
+
+    def no_store(self) -> None:
+        """With no journal store: the warning and the re-issue checklist, and the recovery
+        target not met."""
+        self.not_covered(NO_STORE.removeprefix("recovery target not met: "))
+        print(NO_STORE, *self.report.checklist, sep="\n", file=sys.stderr)
+
+    async def prepare(self, restored: str) -> int:
+        """Before any step: with no store, the re-issue checklist; else the journal
+        verified from its anchor and its restrictive records opened. 0, or the exit code
+        that stops the run."""
+        if self.store is None:
+            self.no_store()
+            return 0
+        if not reads_journal(self.store.kind, restored):
+            self.not_covered(PG_JOURNAL_RESTORED)
+            print(
+                f"loom reconcile: {PG_JOURNAL_RESTORED}",
+                *self.report.checklist,
+                sep="\n",
+                file=sys.stderr,
+            )
+            return 0
+        from server.core.errors import BackendUnavailableError
+
+        try:
+            with query_tag("reconcile.journal.verify"):
+                code = await _verified(self, self.store)
+        except BackendUnavailableError as e:
+            return self._unreachable(self.store, e, "was not read")
+        self.replays = code == 0
+        return code
+
+    def _unreachable(
+        self, st: journal_store.JournalStore, e: Exception, what: str, done: str = ""
+    ) -> int:
+        """A store that failed before any record was replayed: exit 2. `done` is what the
+        run wrote to the journal before, '' for nothing."""
+        self.report.not_met(f"the governance journal store {what}" + (f": {done}" if done else ""))
+        after = f"{done}, and no record was replayed; " if done else ""
+        print(
+            f"loom reconcile: the governance journal store ({st.shown}) {what}: "
+            f"{journal_store.reason(e)}; {after}wait for the store, or follow the re-issue "
+            "checklist (recovery target not met)",
+            file=sys.stderr,
+        )
+        return 2
+
+    async def drain(self, *, apply: bool, ch: Any) -> int:
+        """The outbox rows the journal lacks, from the store that holds the outbox whether
+        or not it was restored: restored, it holds the changes the drainer had not appended
+        when the backup was taken; not, those it had not appended when every worker
+        stopped. The drainer appends them once it starts, but nothing makes their changes
+        again in the restored store but this. Appended under the journal lease (`--apply`
+        without `--journal-read-only`, into a journal that holds its genesis), and made
+        again after the journal's own records either way. Only after the journal verified,
+        so a tampered chain leaves the store untouched."""
+        where = governance_journal.outbox_store()
+        st = self.store
+        if not self.replays or st is None or where is None:
+            return 0
+        from server.core import leases
+        from server.core.errors import BackendUnavailableError
+        from server.workers import governance_journal_drainer as drainer
+
+        # BackendUnavailableError: the journal store's, and the audit key's an append signs
+        # under (`audit_keys.AuditKeyUnavailable`).
+        try:
+            with query_tag("reconcile.journal.drain"):
+                missing = await _missing_rows(st, in_pg=where == "postgres", ch=ch)
+                pending = [journal_store.Pending.from_row(r) for r in missing]
+                for p in pending:
+                    kind = str(p.record["kind"])
+                    if _restrictive(p) and family(kind) in (None, "control"):
+                        print(_unknown(p.record_id, kind), file=sys.stderr)
+                        return 2
+                self.report.drained = dict(Counter(str(p.record["kind"]) for p in pending))
+                # Only into a journal that holds its genesis, which the drainer appends first.
+                appends = not self.read_only and await st.head() is not None
+                if appends and apply and pending:
+                    async with leases.cluster_lease(drainer.LEASE, ttl_s=drainer.LEASE_TTL_S):
+                        before = await st.head()
+                        # An append writes batch by batch, a bucket object by object: a
+                        # failure from here on may leave some of the rows in the journal.
+                        self.report.drain = "append interrupted"
+                        for i in range(0, len(pending), drainer.APPEND_BATCH):
+                            await st.append(pending[i : i + drainer.APPEND_BATCH])
+                        self.report.drain = "appended"
+                        checked = await journal_store.verify_range(
+                            st, first=before.seq + 1 if before else 1
+                        )
+                    if not checked.ok:
+                        return _broken(self, st, checked, _DRAINED["appended"])
+                elif appends and not apply:
+                    self.report.drain = "to append"
+        except BackendUnavailableError as e:
+            done = _DRAINED.get(self.report.drain, "")
+            return self._unreachable(st, e, "did not take the outbox", done)
+        self.records += [
+            _pending(p)
+            for p in pending
+            if _restrictive(p) and family(str(p.record["kind"])) in CHANGES
+        ]
+        return 0
+
+    async def replay(
+        self,
+        restored: Literal["clickhouse", "postgres"],
+        *,
+        apply: bool,
+        ch: Any,
+        from_ledger: Iterable[str] = (),
+        ledger_redactions: Iterable[tuple[str, int]] = (),
+    ) -> int:
+        """Every selected record made again, or in a dry run listed: how many failed.
+        `from_ledger` and `ledger_redactions` are the erasures and redactions the
+        reconcile's own steps run, which run once, from their richer entries."""
+        if not self.replays:
+            return 0
+        run = _Run(
+            restored,
+            self.points,
+            apply=apply,
+            ch=ch,
+            from_ledger=frozenset(from_ledger),
+            ledger_redactions=frozenset(ledger_redactions),
+            erased=self.erased,
+            unplaced=self.unplaced,
+        )
+        failed = 0
+        for record in sorted((r for r in self.records if selected(r, self.points)), key=_order):
+            status, detail = await run.one(record)
+            self.report.restrictive.append(_out(record, status, detail))
+            print(f"  {record.kind} {record.record_id} seq {record.seq}: {status}")
+            failed += status == "failed"
+        failed += await run.rebuild_mirrors()
+        if reissue := [r for r in self.report.restrictive if r.status == "re-issue"]:
+            self.reissue(*(f"  {r.kind} {r.record_id}: {r.detail}" for r in reissue))
+        return failed
+
+    def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:
+        """The erasure ledger's `erasures` this run may run again: one of an org whose
+        legal hold, placed before the erasure completed, this run did not make again would
+        delete what the hold keeps, and is listed for the operator instead, as is the
+        journal's record of it, which the replay left to the ledger's entry."""
+        kept: list[E] = []
+        replayed = {out.record_id: out for out in self.report.restrictive}
+        for entry in erasures:
+            at = as_aware_utc(entry.get("completed_at")) or datetime.now(UTC)
+            if why := held_back(self.unplaced, str(entry["org"]), at):
+                print(f"  erasure {entry['id']} ({entry['scope_type']}): held back, {why}")
+                self.reissue(f"  erasure {entry['id']}: {why}")
+                record_id = governance_journal.erasure_record_id(str(entry["id"]))
+                if (out := replayed.get(record_id)) is not None:
+                    out.status, out.detail = "re-issue", why[:500]
+            else:
+                kept.append(entry)
+        return kept
+
+    async def census(self) -> int:
+        """The residue census of each erasure the replay ran, on a deployment with no
+        Postgres authority: under it one store was restored, and a census over the other
+        would count what the person wrote after the erasure. 1 when one finds rows in scope
+        or cannot count."""
+        if not self.erased or pg.enabled():
+            return 0
+        from server.erasure.app import replay as erasure_replay
+
+        found = 0
+        for entry in self.erased:
+            erasure_id = str(entry["id"])
+            try:
+                with query_tag("reconcile.journal.census"):
+                    rows = sum((await erasure_replay.census(entry)).values())
+            except Exception as e:  # noqa: BLE001 — one census's failure must not stop the rest
+                print(
+                    f"loom reconcile: the erasure residue census of erasure {erasure_id} "
+                    f"failed: {error_with_code(e)}; run again",
+                    file=sys.stderr,
+                )
+                found = 1
+                continue
+            self.report.census.append(CensusOut(erasure_id=erasure_id, rows=rows))
+            if rows:
+                found = 1
+                print(
+                    f"loom reconcile: the erasure residue census finds {rows} rows in scope "
+                    f"of erasure {erasure_id}; keep every worker off and run again",
+                    file=sys.stderr,
+                )
+        return found
+
+
+def _unknown(record_id: str, kind: str) -> str:
+    return (
+        f"loom reconcile: journal record {record_id} has kind {kind}, which this build does "
+        "not replay: run the reconcile of the build that wrote it"
+    )
+
+
+def _broken(
+    run: JournalRun,
+    st: journal_store.JournalStore,
+    checked: journal_store.Verification,
+    done: str = "",
+) -> int:
+    """A record that fails verification: the report names it, and no record was replayed.
+    `done` is what the run wrote before, '' for nothing."""
+    run.report.chain = ChainOut(
+        store=st.shown,
+        verified_from=checked.first,
+        verified_to=checked.last,
+        ok=False,
+        broken_seq=checked.broken_seq,
+        broken_record=checked.broken_record,
+        reason=checked.reason,
+        shown_by=checked.shown_by,
+    )
+    run.report.not_met(JOURNAL_BROKEN)
+    after = f"{done}, and no record was replayed" if done else "nothing was applied"
+    print(
+        f"loom reconcile: governance journal {checked.at} fails verification: "
+        f"{checked.reason}; {after}",
+        file=sys.stderr,
+    )
+    return 4
+
+
+def _order(record: Opened) -> tuple[int, int, datetime, int]:
+    """Governed writes before removals, so holds and revocations are in force before a
+    removal runs; journal records before outbox rows; then in journal order, outbox rows
+    by their commit."""
+    return (
+        family(record.kind) != "field",
+        record.source != "journal",
+        record.committed_at if record.seq == 0 else datetime.min.replace(tzinfo=UTC),
+        record.seq,
+    )
+
+
+def _restrictive(p: journal_store.Pending) -> bool:
+    return p.record.get("effect") == "restrictive"
+
+
+@dataclass(frozen=True)
+class Unplaced:
+    """A legal hold a record placed or widened that the run did not make again."""
+
+    org: str
+    committed_at: datetime
+    record_id: str
+
+
+def held_back(unplaced: Iterable[Unplaced], org: str, completed: datetime | None = None) -> str:
+    """Why an erasure of `org` that completed at `completed` is not run, or '': a legal
+    hold of the org placed before then is not in the restored store, so the erasure would
+    delete the documents the hold keeps. With no completion time, any hold of the org: the
+    erasure may have been running when it was placed. A hold covers documents alone, and
+    every other removal of a document is listed for the operator anyway. The whole org: an
+    erasure reaches every namespace of its org."""
+    held = (h for h in unplaced if h.org == org)
+    hold = next((h for h in held if completed is None or h.committed_at <= completed), None)
+    if hold is None:
+        return ""
+    return (
+        f"legal hold record {hold.record_id} of its org was not made again: place the hold "
+        "again, then make this erasure again"
+    )
+
+
+def _out(record: Opened, status: Status, detail: str) -> RecordOut:
+    return RecordOut(
+        seq=record.seq,
+        record_id=record.record_id,
+        kind=record.kind,
+        org=record.org,
+        namespace=record.namespace,
+        groups=record.groups,
+        committed_at=record.committed_at,
+        source=record.source,
+        status=status,
+        detail=detail[:500],
+    )
+
+
+def _pending(p: journal_store.Pending) -> Opened:
+    rec = p.record
+    return Opened(
+        0,
+        p.record_id,
+        str(rec["kind"]),
+        str(rec["org"]),
+        str(rec["namespace"]),
+        p.committed_at,
+        rec,
+        "outbox",
+    )
+
+
+async def _verified(run: JournalRun, st: journal_store.JournalStore) -> int:
+    """The key history whole, then the records from the anchor to the head (keeping the
+    restrictive ones after the anchor), the genesis's coverage, then those records opened.
+    0, else the exit code."""
+    report = run.report
+    replay_from = earliest(run.points) - pg.write_margin()
+    anchor = await journal_store.anchor_seq(st, replay_from)
+    kept: list[journal_store.StoredRecord] = []
+
+    def keep(page: Sequence[journal_store.StoredRecord]) -> None:
+        kept.extend(r for r in page if r.seq > anchor and r.effect == "restrictive")
+
+    # Through the head object whatever its header says, and an empty journal checked for
+    # a first object written over or a genesis whose object is gone.
+    checked = await journal_store.verify_range(st, first=anchor, on_page=keep)
+    if not checked.ok:
+        return _broken(run, st, checked)
+    report.chain = ChainOut(store=st.shown, verified_from=anchor, verified_to=checked.last, ok=True)
+    head = await st.head()
+    if head is None:  # nothing appended yet, not even the genesis
+        run.not_covered(NO_GENESIS)
+        return 0
+    report.journal.last_record_seq = head.seq
+    report.journal.last_record_committed_at = head.committed_at
+    genesis = await st.genesis()
+    body = journal_store.control_body(genesis) if genesis is not None else {}
+    if body.get("previous_store"):
+        print(
+            "loom reconcile: the journal's genesis names a previous store, which this "
+            "build does not read; nothing was applied",
+            file=sys.stderr,
+        )
+        return 2
+    start = body.get("coverage_start")
+    report.journal.coverage_start = start if isinstance(start, str) else ""
+    if not report.journal.coverage_start:
+        run.not_covered(NO_GENESIS)
+    elif journal_store.parse_time(report.journal.coverage_start) > replay_from:
+        run.not_covered(
+            f"the governance journal covers changes from {report.journal.coverage_start}, "
+            f"after the earliest replay start {replay_from.isoformat()}: a change between "
+            "them is in no record"
+        )
+    return await _opened(run, st, kept)
+
+
+async def _opened(
+    run: JournalRun, st: journal_store.JournalStore, records: list[journal_store.StoredRecord]
+) -> int:
+    """Each restrictive record opened, before anything is applied: a kind this build does
+    not know refuses (exit 2), a destroyed month data key stops the run (exit 4)."""
+    keys = _Keys(st)
+    for record in records:
+        kind = family(record.kind)
+        if kind is None:
+            print(_unknown(record.record_id, record.kind), file=sys.stderr)
+            return 2
+        if kind not in CHANGES:
+            continue
+        try:
+            doc = await journal_store.open_body(keys, record)
+        except journal_store.DataKeyDestroyed as e:
+            verified = run.report.chain
+            run.report.chain = ChainOut(
+                store=st.shown,
+                verified_from=verified.verified_from if verified else 0,
+                verified_to=verified.verified_to if verified else 0,
+                ok=False,
+                broken_seq=record.seq,
+                broken_record=record.record_id,
+                reason="data_key_destroyed",
+            )
+            run.report.not_met(f"a record needs the {e.period} data key, which was destroyed")
+            print(
+                f"loom reconcile: journal record {record.record_id} (seq {record.seq}) needs "
+                f"the {e.period} data key, which was destroyed; nothing was applied",
+                file=sys.stderr,
+            )
+            return 4
+        run.records.append(
+            Opened(
+                record.seq,
+                record.record_id,
+                record.kind,
+                record.org,
+                record.namespace,
+                record.committed_at,
+                doc,
+            )
+        )
+    return 0
+
+
+async def _missing_rows(
+    st: journal_store.JournalStore, *, in_pg: bool, ch: Any
+) -> list[dict[str, Any]]:
+    """The outbox's rows the journal does not hold, oldest first."""
+    from server.core.store import governance_outbox as outbox
+
+    start = datetime.min.replace(tzinfo=UTC)
+    cursor = (start, outbox.FIRST_ID)
+    missing: list[dict[str, Any]] = []
+    while rows := await outbox.read_since(start, cursor, OUTBOX_PAGE, in_pg=in_pg, ch=ch):
+        for i in range(0, len(rows), HOLDS_BATCH):
+            batch = rows[i : i + HOLDS_BATCH]
+            held = await st.holds([r["record_id"] for r in batch])
+            missing += [r for r in batch if r["record_id"] not in held]
+        cursor = (rows[-1]["committed_at"], rows[-1]["record_id"])
+        if len(rows) < OUTBOX_PAGE:
+            break
+    return missing
+
+
+def checklist_steps(points: Sequence[GroupPoint], *, uncovered: bool) -> list[str]:
+    """The re-issue checklist. Its step 2 is every removal made after the earliest replay
+    start when a change since may be in no record (`uncovered`), else only the changes the
+    run lists `re-issue`: the journal holds every other one, and the run made it again."""
+    at = (earliest(points) - pg.write_margin()).isoformat()
+    redo = (
+        f"  2. Re-issue every removal made after {at}: each deletion, erasure and revocation "
+        "the last audit export records."
+        if uncovered
+        else "  2. Make again each change listed re-issue below."
+    )
+    return [
+        f"Re-issue checklist ({CHECKLIST_DOC}):",
+        "  1. Keep every server and worker stopped.",
+        redo,
+        f"  3. If an audit-key rotation is recorded after {at} (the last exported evidence "
+        "pack or the operator's record), run `loom secrets rotate --audit-key` before "
+        "serving.",
+        "  4. Run the erasure residue census for each re-issued erasure (`loom "
+        "erasure-re-verify`), then serve.",
+    ]
+
+
+# -- replays ----------------------------------------------------------------------------------
+
+Outcome = tuple[Status, str]
+
+
+@dataclass
+class _Run:
+    restored: Literal["clickhouse", "postgres"]
+    points: list[GroupPoint]
+    apply: bool
+    ch: Any
+    from_ledger: frozenset[str] = frozenset()
+    ledger_redactions: frozenset[tuple[str, int]] = frozenset()
+    erased: list[dict[str, Any]] = field(default_factory=list)
+    unplaced: list[Unplaced] = field(default_factory=list)
+    types: dict[str, dict[str, str]] = field(default_factory=dict)
+    # (table, key) -> the version this run planned for the key, which every later entry
+    # of the key is planned over (`governance_replay.plan`'s `own`).
+    planned: dict[tuple[str, tuple[Any, ...]], governance_replay.Planned] = field(
+        default_factory=dict
+    )
+    pg_written: set[str] = field(default_factory=set)
+    registry_read: bool = False
+
+    @property
+    def memory_store(self) -> Literal["clickhouse", "postgres"]:
+        return "postgres" if pg.enabled() else "clickhouse"
+
+    async def one(self, record: Opened) -> Outcome:
+        """One record made again; its status and the line that says why. A legal hold's
+        record not made again holds back every later erasure of its org."""
+        outcome = await self._one(record)
+        if record.kind == LEGAL_HOLDS and outcome[0] in ("re-issue", "failed"):
+            self.unplaced.append(Unplaced(record.org, record.committed_at, record.record_id))
+        return outcome
+
+    async def _one(self, record: Opened) -> Outcome:
+        governed = family(record.kind) == "field"
+        try:
+            with (
+                query_tag(f"reconcile.journal.{'field' if governed else 'removal'}"),
+                governance_journal.replaying(record.record_id),
+            ):
+                if governed:
+                    return await self.field(record)
+                step = _REPLAYS.get(record.kind)
+                return await step(self, record) if step is not None else self.unreplayed(record)
+        except Exception as e:  # noqa: BLE001 — one record's failure must not strand the rest
+            print(f"  failed: {error_with_code(e)}", file=sys.stderr)
+            return "failed", error_with_code(e)
+
+    def done(self) -> Status:
+        return "applied" if self.apply else "would apply"
+
+    async def field(self, record: Opened) -> Outcome:
+        """A governed write's record: each entry planned over the key's row, the restored
+        one or the one this run planned before, and one version per key written."""
+        table = f"loom.{record.kind}"
+        where = governance_replay.head_store(table)
+        if where != self.restored:
+            return "skipped", f"its head is in {where}, which was not restored"
+        if where == "postgres" and not governance_replay.pg_writable(table):
+            return "re-issue", PG_KEYED_APART
+        if table not in self.types:
+            self.types[table] = await governance_replay.column_types(table, ch=self.ch)
+        plans: list[governance_replay.Planned] = []
+        keyed: list[tuple[tuple[Any, ...], Mapping[str, Any]]] = []
+        for entry in record.body.get("rows") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            if why := _unfit(table, entry, record.org):
+                plans.append(
+                    governance_replay.Planned(dict(entry.get("key") or {}), "re-issue", why)
+                )
+            else:
+                keyed.append((governance_replay.key_of(table, entry["key"]), entry))
+        unread = {k: e["key"] for k, e in keyed if (table, k) not in self.planned}
+        found = await governance_replay.heads(table, list(unread.values()), ch=self.ch)
+        versions: dict[tuple[Any, ...], governance_replay.Planned] = {}
+        for key, entry in keyed:
+            own = self.planned.get((table, key))
+            planned = governance_replay.plan(
+                table,
+                entry,
+                own.row if own is not None else found.get(key),
+                at=record.committed_at,
+                types=self.types[table],
+                own=own is not None,
+            )
+            plans.append(planned)
+            if planned.outcome != "apply":
+                continue
+            sets = {**(own.sets if own is not None else {}), **planned.sets}
+            if key in versions:  # a later page of this record keeps the record's version
+                vcol = governance_replay.version_column(table)
+                sets[vcol] = versions[key].sets[vcol]
+                planned = replace(planned, row={**(planned.row or {}), vcol: sets[vcol]})
+            versions[key] = self.planned[(table, key)] = replace(planned, sets=sets)
+        if versions and self.apply:
+            if where == "postgres":
+                await governance_replay.write_pg(table, list(versions.values()))
+                self.pg_written.add(table)
+            else:
+                rows = [p.row for p in versions.values() if p.row is not None]
+                await governance_replay.write(table, rows, ch=self.ch)
+        return _summary(plans, self.done())
+
+    async def rebuild_mirrors(self) -> int:
+        """The ClickHouse mirror of each Postgres head a replay wrote, rebuilt from the
+        head: 1 when one did not."""
+        from server.core import pg_code_repos, pg_registry
+
+        # The Postgres heads with a ClickHouse mirror, which a replay's write leaves behind.
+        mirrored = {
+            "loom.code_repos": pg_code_repos.rebuild_mirror,
+            "loom.namespaces": pg_registry.rebuild_mirror,
+        }
+        failed = 0
+        for table, rebuild in mirrored.items():
+            if table not in self.pg_written:
+                continue
+            try:
+                rows = await rebuild(self.ch)
+            except Exception as e:  # noqa: BLE001 — reported, and the run is run again
+                print(
+                    f"loom reconcile: the {table} mirror was not rebuilt: {error_with_code(e)}",
+                    file=sys.stderr,
+                )
+                failed = 1
+                continue
+            print(f"  {table} mirror: rebuilt from the Postgres head ({rows} rows)")
+        return failed
+
+    def unreplayed(self, record: Opened) -> Outcome:
+        """A removal with no replay of its own: carried by the republication of its
+        Postgres heads, outside the restored store, or for the operator."""
+        tables = governance_journal.REMOVAL_PATHS[record.kind].tables
+        held = {"postgres" if t.startswith("pg:") else "clickhouse" for t in tables}
+        if governance_journal.ALL in tables:
+            held = {"clickhouse", "postgres"} if pg.enabled() else {"clickhouse"}
+        if pg.enabled() and self.restored == "clickhouse" and republished(tables):
+            return "skipped", REPUBLISHED_HEADS
+        if self.restored not in held:
+            return "skipped", "its rows are in a store that was not restored"
+        return "re-issue", NO_STEP
+
+    async def erasure(self, record: Opened) -> Outcome:
+        from server.erasure.app import replay as erasure_replay
+        from server.erasure.store.steps_pg import threads_copy_unchecked
+
+        body = record.body
+        erasure_id = str(body.get("erasure_id") or "")
+        if erasure_id in self.from_ledger:
+            return "skipped", "run from the erasure ledger"
+        if "scope_value" not in body:
+            return "re-issue", "the record holds the scope by its digest: erase it again"
+        # The record is written as the saga starts and holds no completion time.
+        if why := held_back(self.unplaced, record.org):
+            return "re-issue", why
+        entry = _erasure_entry(record)
+        shown = f"erasure {erasure_id} ({entry['scope_type']})"
+        if not self.apply:
+            return "would apply", shown
+        with threads_copy_unchecked():
+            status = await erasure_replay.replay(entry, self.restored, earliest(self.points))
+        if status != "completed":
+            return "failed", f"{shown}: {status}"
+        self.erased.append(entry)
+        return "applied", shown
+
+    async def redaction(self, record: Opened) -> Outcome:
+        from server.memory.app import restore_reconcile
+
+        body = record.body
+        memory_id = str((body.get("ids") or [""])[0])
+        version = int(body.get("version") or 0)
+        if (memory_id, version) in self.ledger_redactions:
+            return "skipped", "run from the redaction records"
+        if self.memory_store != self.restored:
+            return "skipped", f"memory is in {self.memory_store}, which was not restored"
+        if not self.apply:
+            return "would apply", f"memory {memory_id} v{version}"
+        await self._read_registry()
+        actor = str(record.doc.get("actor") or "")
+        entry = {
+            "org": record.org,
+            "memory_id": memory_id,
+            "version": version,
+            "redaction_reason": f"|{actor}",
+        }
+        state = await restore_reconcile.replay_redaction(entry, self.memory_store)
+        return "applied", f"memory {memory_id} v{version}: {state}"
+
+    async def clear(self, record: Opened) -> Outcome:
+        import server.memory.store as memory_repo
+
+        if self.memory_store != self.restored:
+            return "skipped", f"memory is in {self.memory_store}, which was not restored"
+        body = record.body
+        try:
+            before = datetime.fromisoformat(str(body.get("before")))
+        except ValueError:
+            return "re-issue", "the record holds no time the clear ran at"
+        if not self.apply:
+            return "would apply", "rows written before the clear"
+        with governance_journal.journalled_by(CLEAR):
+            counts = await memory_repo.bulk_tombstone_scope(
+                org=record.org,
+                namespace=record.namespace,
+                user_id=_axis(body.get("user_id")),
+                agent=_axis(body.get("agent")),
+                written_before=before,
+                ch=self.ch,
+            )
+        return "applied", f"{counts.get('loom.memory', 0)} memory rows tombstoned"
+
+    async def _read_registry(self) -> None:
+        """A redaction checks the code registry (`require_registry_read`), which only a
+        server's boot reads otherwise."""
+        if self.registry_read:
+            return
+        from server.code.app.index import repo_registry
+
+        if not await repo_registry.read_registry(self.ch):
+            raise RuntimeError(repo_registry.REGISTRY_UNREAD_MESSAGE)
+        self.registry_read = True
+
+
+_REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[Outcome]]]] = {
+    ERASURE: _Run.erasure,
+    REDACTION: _Run.redaction,
+    CLEAR: _Run.clear,
+}
+
+
+def _erasure_entry(record: Opened) -> dict[str, Any]:
+    """An erasure record as the erasure replay takes a ledger's entry. The record is
+    written as the saga starts, before its first step, so its commit stands for when the
+    erasure was recorded and completed: the replay's steps and its census erase and count
+    what the user wrote by then, and what they wrote after asking stays theirs."""
+    from server.erasure.app.replay import REPLAY_ACTOR
+
+    body = record.body
+    return {
+        "id": str(body.get("erasure_id") or ""),
+        "org": record.org,
+        "scope_type": str(body.get("scope_type")),
+        "scope_value": str(body["scope_value"]),
+        "requester": REPLAY_ACTOR,
+        "requested_at": record.committed_at,
+        "completed_at": record.committed_at,
+    }
+
+
+def republished(tables: Iterable[str]) -> bool:
+    """Whether the republication after a ClickHouse restore writes every ClickHouse table
+    of a removal again from the removal's Postgres heads (`REPUBLISHED`)."""
+    heads = {t for t in tables if t.startswith("pg:")}
+    written = frozenset[str]().union(*(REPUBLISHED.get(h, frozenset()) for h in heads))
+    return bool(written) and set(tables) - heads <= written
+
+
+def _unfit(table: str, entry: Mapping[str, Any], org: str) -> str:
+    """Why an entry is never written, or '': its key does not name every key column of its
+    table, or its key or the row it carries names another org than its record."""
+    key = entry.get("key")
+    if not isinstance(key, Mapping) or not key.keys() >= set(TABLE_KEYS[table].names):
+        return "the entry's key does not name its table's key"
+    fragment = (entry.get("fields") or {}).get("row")
+    carried = fragment.get("row") if isinstance(fragment, Mapping) else None
+    named = [key, carried] if isinstance(carried, Mapping) else [key]
+    if org and any(str(part.get("org", org)) != org for part in named):
+        return "the entry names another org than its record"
+    return ""
+
+
+def _axis(value: Any) -> str | None:
+    """A clear's agent or user axis: None when it named every one."""
+    return None if value in (None, "*") else str(value)
+
+
+def _summary(plans: Sequence[governance_replay.Planned], done: Status) -> Outcome:
+    """A governed write's record by its rows: re-issue when one cannot be made again, else
+    done when one is written, else held."""
+    counts = Counter(p.outcome for p in plans)
+    reasons = sorted({p.detail for p in plans if p.detail})
+    detail = ", ".join(f"{n} {o}" for o, n in sorted(counts.items()))
+    if reasons:
+        detail += ": " + "; ".join(reasons)
+    if counts["re-issue"]:
+        return "re-issue", detail
+    return (done if counts["apply"] else "held"), detail
+
+
+def as_report_points(points: Sequence[GroupPoint]) -> list[GroupPointOut]:
+    margin = pg.write_margin()
+    return [
+        GroupPointOut(group=p.group, point=p.point, replay_from=p.point - margin, assumed=p.assumed)
+        for p in points
+    ]
+
+
+def new_report(
+    restored: Restored,
+    points: Sequence[GroupPoint],
+    *,
+    apply: bool,
+    store: Literal["bucket", "postgres", ""],
+) -> RestoreReport:
+    return RestoreReport(
+        restored=restored,
+        apply=apply,
+        started_at=datetime.now(UTC),
+        points=as_report_points(points),
+        margin_s=pg.write_margin().total_seconds(),
+        journal=JournalOut(kind=store),
+    )

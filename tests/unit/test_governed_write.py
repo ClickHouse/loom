@@ -105,7 +105,7 @@ def journal(monkeypatch: pytest.MonkeyPatch) -> Journal:
 async def test_a_restrictive_change_is_recorded_before_its_quorum_write(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_grant()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_grant()]))
     revoked = _grant(status="revoked", revoked_at=NOW, version=2)
     out = await governance_journal.governed_write(
         "loom.namespace_grants", [revoked], journal.write()
@@ -127,7 +127,7 @@ async def test_a_restrictive_change_is_recorded_before_its_quorum_write(
 async def test_a_widening_change_is_recorded_after_its_write(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     await governance_journal.governed_write("loom.namespace_grants", [_grant()], journal.write())
     assert journal.effects() == ["write", "widening"] and journal.quorum == [False]
     assert journal.log[1][1].record_id  # stable across a retry of the same request
@@ -137,7 +137,7 @@ async def test_a_widening_change_is_recorded_after_its_write(
 async def test_a_new_viewer_grant_writes_one_widening_record(
     journal: Journal, monkeypatch: pytest.MonkeyPatch, subject: str
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     grant = _grant(subject=subject, role="viewer")
     await governance_journal.governed_write("loom.namespace_grants", [grant], journal.write())
     (change,) = journal.changes("widening")
@@ -149,7 +149,7 @@ async def test_a_mixed_change_writes_both_records_around_the_write(
 ) -> None:
     old = {"org": "acme", "namespace": "team", "visibility": "private", "requires_approval": 0}
     new = {**old, "visibility": "public", "requires_approval": 1}
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([old]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([old]))
     await governance_journal.governed_write("loom.namespaces", [new], journal.write())
     assert journal.effects() == ["restrictive", "write", "widening"]
 
@@ -157,7 +157,7 @@ async def test_a_mixed_change_writes_both_records_around_the_write(
 async def test_an_ordinary_change_records_nothing(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_grant()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_grant()]))
     await governance_journal.governed_write(
         "loom.namespace_grants", [_grant(granted_by="user:cy", version=3)], journal.write()
     )
@@ -167,7 +167,7 @@ async def test_an_ordinary_change_records_nothing(
 async def test_a_refused_restrictive_record_leaves_the_write_undone(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_grant()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_grant()]))
     journal.refuse = True
     with pytest.raises(GovernanceOutboxUnavailable):
         await governance_journal.governed_write(
@@ -181,7 +181,7 @@ async def test_a_refused_restrictive_record_leaves_the_write_undone(
 async def test_a_failed_widening_record_keeps_the_write(
     journal: Journal, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     calls: list[str] = []
 
     async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
@@ -228,7 +228,7 @@ async def test_a_refused_widening_record_leaves_the_callers_transaction_to_commi
     monkeypatch.setattr(governance_journal, "record", RECORD)
     monkeypatch.setattr(governance_outbox, "insert_pg", INSERT_PG)
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     conn = _Transaction()
     out = await governance_journal.governed_write(
         "loom.namespace_grants", [_grant()], journal.write("kept"), pg_conn=conn
@@ -249,7 +249,7 @@ async def test_a_value_a_body_cannot_hold_is_recorded_by_its_digest(
     journal: Journal, monkeypatch: pytest.MonkeyPatch, owner: Any
 ) -> None:
     stored = {"org": "acme", "namespace": "team", "owner_email": "ada@example.com"}
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([stored]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([stored]))
     await governance_journal.governed_write(
         "loom.namespaces", [{**stored, "owner_email": owner}], journal.write()
     )
@@ -279,7 +279,7 @@ async def test_with_no_journal_store_nothing_is_read_or_recorded(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: None)
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_grant()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_grant()]))
     await governance_journal.governed_write(
         "loom.namespace_grants", [_grant(status="revoked")], journal.write()
     )
@@ -290,7 +290,7 @@ async def test_sets_updates_the_stored_rows(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held = {**_grant(), "pg_only_lookup": "x"}
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([held]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([held]))
     await governance_journal.governed_write(
         "loom.namespace_grants",
         [{"org": "acme", "namespace": "team", "subject": "user:ada@example.com"}],
@@ -305,7 +305,7 @@ async def test_sets_updates_the_stored_rows(
 async def test_a_stored_reader_replaces_the_table_read(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
 
     async def held() -> list[dict[str, Any]]:
         return [_grant()]
@@ -344,7 +344,7 @@ def _source(**kw: Any) -> dict[str, Any]:
 async def test_a_value_its_rule_does_not_list_is_counted_and_raises_under_strict(
     journal: Journal, strict_guard: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_source()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_source()]))
     with (
         ch.query_tag("worker.example_pass"),
         pytest.raises(KeyError, match="access value 'elsewhere' is not listed"),
@@ -370,7 +370,7 @@ async def test_outside_strict_a_value_its_rule_does_not_list_is_written_with_no_
 ) -> None:
     """The guard never refuses: the write commits, the field writes no record, the others
     of the change record as ever, and the value is counted."""
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_source()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_source()]))
     changed = _source(access="elsewhere", active=False, version=2)
     out = await governance_journal.governed_write(
         "loom.knowledge_sources", [changed], journal.write()
@@ -395,7 +395,7 @@ async def test_a_value_listed_with_none_records_and_counts_nothing(
         "expires_at": NOW,
         "version": 1,
     }
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([invite]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([invite]))
     accepted = {**invite, "state": "accepted", "version": 2}
     await governance_journal.governed_write("loom.namespace_invites", [accepted], journal.write())
     assert journal.effects() == ["write"] and not governance_journal.bypasses()
@@ -413,11 +413,11 @@ async def test_an_unclassified_field_is_counted_with_no_value(
         "state": "active",
         "version": 1,
     }
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_grant()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_grant()]))
     await governance_journal.governed_write(
         "loom.namespace_grants", [_grant(surprise=1, version=2)], journal.write()
     )
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([entry]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([entry]))
     await governance_journal.governed_write(
         "loom.speaker_suppressions",
         [{**entry, "email_sha256": "cd" * 32, "version": 2}],
@@ -440,7 +440,9 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
     gone = [f"user:person{i:04d}.long-name@example.com" for i in range(600)]
     came = [f"user:joiner{i:04d}.long-name@example.com" for i in range(600)]
     group = {"org": "acme", "group_id": "g-1", "deleted": 0, "version": 1}
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([{**group, "members": gone}]))
+    monkeypatch.setattr(
+        governance_journal, "stored_rows", journal.stored([{**group, "members": gone}])
+    )
     await governance_journal.governed_write(
         "loom.principal_groups", [{**group, "members": came, "version": 2}], journal.write()
     )
@@ -461,7 +463,7 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
 async def test_a_large_keep_out_entry_carries_its_long_values_by_digest(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     entry = {
         "org": "acme",
         "namespace": "team",
@@ -490,7 +492,7 @@ async def test_an_override_compares_with_the_deployment_default(
     raise records only a widening and a clear back down only a restriction."""
     from server.core import runtime_overrides as ro
 
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
 
     async def store(kind: str, key: tuple[str, ...], value: str, **kw: Any) -> int:
         journal.log.append(("write", None))
@@ -503,7 +505,7 @@ async def test_an_override_compares_with_the_deployment_default(
     assert (change.org, change.namespace, change.filed_on) == ("acme", "", "org")
     assert _entry(change)["fields"] == {"value": {"old": 100, "new": 500}}
     journal.log.clear()
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_quota(500)]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_quota(500)]))
     await ro.clear(ro.TENANT_QUOTA, ("acme", "chunks"), default={"limit": 100})
     assert journal.effects() == ["restrictive", "write"]
 
@@ -547,7 +549,7 @@ class _Conn:
 @pytest.fixture
 def postgres_admins(journal: Journal, monkeypatch: pytest.MonkeyPatch) -> Any:
     """org_admins under the Postgres authority, its transaction's connection returned."""
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_ADA]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_ADA]))
     monkeypatch.setattr(org_admins, "local", lambda: False)
 
     def use(
@@ -598,7 +600,7 @@ async def test_a_postgres_revocation_of_a_revoked_row_leaves_no_record(
 ) -> None:
     conn = postgres_admins(["user:bo"], revoked=False, held=True)
     monkeypatch.setattr(
-        governance_journal, "_stored", journal.stored([{**_ADA, "revoked_at": NOW}])
+        governance_journal, "stored_rows", journal.stored([{**_ADA, "revoked_at": NOW}])
     )
     assert await org_admins.revoke("acme", "user:ada", keep_one=keep_one) is False
     assert conn.statements == [org_admins._REVOKE] and journal.effects() == []
@@ -624,7 +626,7 @@ async def test_a_postgres_grant_answers_and_records_a_change_only_when_its_state
     recorded: list[str],
 ) -> None:
     conn = postgres_admins([], granted=granted)
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored(stored))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored(stored))
     assert await org_admins.grant("acme", "user:ada") is granted
     assert conn.statements == [org_admins._GRANT] and journal.effects() == recorded
 
@@ -681,7 +683,7 @@ def registry_heads(journal: Journal, monkeypatch: pytest.MonkeyPatch) -> dict[st
     monkeypatch.setattr(grant_cache, "writing", writing)
     monkeypatch.setattr(pg_registry, "fetch", fetch)
     monkeypatch.setattr(pg_registry, "put", put)
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     return heads
 
 
@@ -720,7 +722,7 @@ async def test_an_autoregistration_records_only_a_name_with_no_row(
         async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
             journal.log.append(("write", None))
 
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_ns()]))
+    monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([_ns()]))
     rows = [_ns(visibility="private"), _ns(namespace="new")]
     await namespace_rows.write("acme", rows, autoregister=True, ch=Client())
     assert journal.effects() == ["write", "widening"]
