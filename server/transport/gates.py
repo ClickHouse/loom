@@ -1399,9 +1399,10 @@ async def idempotency_check(
     costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
     the end user its token is pinned to included (an anonymous call to the target's org), and
     the op, the validated input's hash — `unset` names fields the transport filled for the
-    caller, and the audience the call reads for stands in its `audience` field — and what
-    the replay cache holds for them. The row is filed under the org the call acted in
-    (`target.org`), and under the caller's where the call has none.
+    caller, the audience the call reads for stands in its `audience` field, and a private
+    note's team and session in the fields that sent them — and what the replay cache holds
+    for them. The row is filed under the org the call acted in (`target.org`), and under
+    the caller's where the call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
     write twice. Under ClickHouse a miss binds the key the revision of a row-replayed op
@@ -1419,6 +1420,7 @@ async def idempotency_check(
     (`_replay_recorded`)."""
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
+    from server.memory.app import private_notes
 
     idempotency.unbind()
     unkept_dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
@@ -1435,8 +1437,12 @@ async def idempotency_check(
         filed_under=target.org or keyed_org,
     )
     bound = reach.current()
+    note = private_notes.addressed()
     body_hash = idempotency.request_hash(
-        input_obj, unset=unset, audience=bound.audience.sent if bound is not None else ""
+        input_obj,
+        unset=unset,
+        audience=bound.audience.sent if bound is not None else "",
+        sent={"namespace": note.team, "session_id": note.session} if note is not None else None,
     )
     with request_work.gate_wait():
         try:

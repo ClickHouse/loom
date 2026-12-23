@@ -670,6 +670,16 @@ module ClickHouse
       CODE = "KEY_HOLDS_FACT"
     end
 
+    # `KEY_IN_USE`: HTTP 409. 409 — a `memory.set` or `memory.pin` with `private: true` names a key that the person's own namespace already holds for something else: a memory of their own, or a private note about another team.
+    class KeyInUse < Error
+      CODE = "KEY_IN_USE"
+    end
+
+    # `KEY_TAKEN`: HTTP 409. 409 — `memory.move_to_team` moved nothing: the team holds another text under the key, or the same text for another repository, session, branch or person, or in a row no read serves.
+    class KeyTaken < Error
+      CODE = "KEY_TAKEN"
+    end
+
     # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
     class KnownAsOfInFuture < Error
       CODE = "KNOWN_AS_OF_IN_FUTURE"
@@ -1023,6 +1033,11 @@ module ClickHouse
     # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or its schedule's revision.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
+    end
+
+    # `PRIVATE_UNAVAILABLE`: HTTP 403. 403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the person's own namespace or anywhere else.
+    class PrivateUnavailable < Error
+      CODE = "PRIVATE_UNAVAILABLE"
     end
 
     # `PROBE_BUSY`: Server code
@@ -1720,6 +1735,8 @@ module ClickHouse
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
+      "KEY_IN_USE" => KeyInUse,
+      "KEY_TAKEN" => KeyTaken,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
@@ -1791,6 +1808,7 @@ module ClickHouse
       "POSTGRES_REFUSED" => PostgresRefused,
       "POSTGRES_UNAVAILABLE" => PostgresUnavailable,
       "PRECONDITION_FAILED" => PreconditionFailed,
+      "PRIVATE_UNAVAILABLE" => PrivateUnavailable,
       "PROBE_BUSY" => ProbeBusy,
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,

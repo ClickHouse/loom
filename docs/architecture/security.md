@@ -234,6 +234,20 @@ fails (a failover lost commits and new writes took their seqs), it reads every r
 again, as it does at boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A
 full read keeps the revocations the process writes while it runs.
 
+A subject name is an org's, as `user:<id>` is: a subject's revocation and its cutoff name
+the org they hold in (`revocation.subject_key`), so the same name's account in another org
+keeps working, and a token is refused by the revocations in its own org of its subject and
+of the subjects it was made from. A token of no one org (`*`) is refused by its subject's
+revocation in any org. The key holds the org with its `%` and `/` percent-encoded, so an org
+name from before the DNS-label rule gets a revocation of its own too. Two kinds of row still
+hold in every org: an `sa:` subject's, since a bot's name is unique in the deployment, and
+one written before revocations named their org, which the upgrade never narrows, since the
+directory cannot list every org a subject holds tokens in; an operator narrows one by its
+jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
+`-` or in an org the deployment does not know (no configuration names it and no namespace of
+it is registered) is refused, since it would refuse no token
+(`subject_revocation.unknown_org_refusal`).
+
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling
 before token-list housekeeping, so a busy token name cannot leave its login subject active.
@@ -306,13 +320,11 @@ email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
 revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
 emails are accepted (202) and ignored.
 
-A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
-sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
-revocation exists only for an org's own SCIM token under the Postgres authority, on that
-SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
-revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
-end the sessions of a person outside its orgs, and one it may name loses their earlier
-tokens everywhere.
+The revocation holds in that listed org alone, as `/v1/admin/revoke_subject`'s does, and
+the sign-in sessions and bot tokens it ends are the subject's in that org. So a
+transmitter's `orgs` decide whom it may name and where: an email no listed org has
+verified is ignored, so a transmitter cannot end the sessions of a person outside its
+orgs, and one it may name loses their earlier tokens in each listed org that verified it.
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
@@ -1865,6 +1877,62 @@ and in every scope.
   register between their read and their commit answers 503 `ADMISSION_CONTENDED`. A person's
   own call sends no statement for it.
 
+### Private notes
+
+A person's private note about a team is an ordinary memory in the person's own namespace,
+so that namespace's grants decide who reads it: the person, the agents that use their token
+and the organisation's admins. The team's namespace never holds it
+(`server/memory/app/private_notes.py`).
+
+- **Every private save is refused.** `PRIVATE_NOTES_MIGRATION` names the migration by which
+  every live server is known to keep a private note private, and is None: `memory.set` or
+  `memory.pin` with `private: true` answers 503 `OVERLOADED`, `reason: "rollout_incomplete"`.
+  A build without the field would save the text in the team's namespace. The rest of this
+  section is what a server does once the number is set.
+- **Addressed before the gate.** `private_notes.address` runs in both transports before
+  validation and authorization and rewrites the call: `namespace` becomes the person's own,
+  `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
+  webhooks and the write all act there. The handler refuses `private: true` of a call that no
+  transport addressed (`why: "not_addressed"`), so a worker or an in-process caller cannot
+  save the note in the namespace it names.
+- **Whose note.** The person behind the token (`own_namespace.person_behind`). Their own
+  namespace is the oldest active one they own whose name has a personal form
+  (`private_notes.home_of`); a person who has none gets one. A service account
+  (`no_person`), a token that does not reach the namespace (`no_reach`) and a server without
+  sign-in (`no_sign_in`) are answered 403 `PRIVATE_UNAVAILABLE`, whose message says not to
+  save the text to the team instead.
+- **The mark.** The tag `private-to:<team>` marks the note. It is a reserved tag
+  (`record_kinds.RESERVED`): the server drops one a caller sends, and keeps it through every
+  rewrite and rename. A copy to another namespace has none. It is part of the memory's
+  [scope](memory-architecture.md#scoped-memories). A consolidation leaves the note out,
+  since a merged row would hold the tags of two teams.
+- **What the team can see.** A team reads its namespace's call ledger, audit log and policy
+  decisions. The rows of a private save, of its refusal and of a move are filed in the
+  person's own namespace, or under `-` while that is not known (`request_work.file_in`). So
+  are the decision of a history rule of the team that judges the move and the
+  `namespace.restricted_access` row of a restricted team, which names the team in
+  `restricted`. A move that lands leaves one audit row in the team, which names the team's
+  memory. A conversation the team's namespace records still holds what the person typed,
+  which the answer says (`recorded_conversation_note`).
+- **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
+  row, with the note's author, dates and expiry, and the note's tombstone go in one insert
+  over the rows they were built from, so a failure leaves both namespaces as they were. The
+  team's row applies everywhere: a note kept for one session, branch or person loses that
+  limit, as [`memory.apply_everywhere`](memory-architecture.md#scoped-memories) lifts it, and
+  its `lineage:` tag, which names a session of the person's. Its `repo:` tags stay. A
+  memory of the team's that already holds the text stands for the note, which is then
+  retired alone, in an insert that checks that memory too. The team's blacklist, review
+  rule, pins and conflict check judge the text as they judge a `memory.set`, by the note's
+  own date, and under `newest_wins` a row that search returns retires the team's memories of
+  its key from other sessions. A key the team holds with another text, with the same text for
+  another repository or in [another scope](memory-architecture.md#scoped-memories) (a session,
+  a branch, a person), or in a row no read serves (a proposal, a redirect, an ended memory)
+  answers 409 `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
+  superseded or rejected row holds no key, but a lock on the one the move would write over,
+  `no_delete` too, refuses it (423 `LOCKED`). The key a note had before a rename, a missing or
+  ended note and a caller whose private notes are not read (a service account, a read
+  narrowed to an audience) answer the same 404.
+
 ### Who decides a proposal
 
 `memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per
@@ -2401,17 +2469,17 @@ an operator with database access. A namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
-and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
-names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
-`issued_before` that are valid (422 otherwise), in a body whose org is active here and
-admits the caller, with
+and its operator cutoff (`/v1/admin/revoke_subject`) hold in the org they name, but also
+refuse the subject's tokens of no one org, which act in every org, and hold in every org
+for an `sa:` subject, so only such a caller writes them: any other answers 403
+`AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that are valid
+(422 otherwise), in a body whose org is active here and admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
-without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
-whose org is active here and admits the caller,
+without `keep_tokens` writes a cutoff that holds in every org for each owner it links, so
+only such a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for
+every body whose org is active here and admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
 A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
 person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;

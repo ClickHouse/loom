@@ -35,6 +35,8 @@ export const CODE_REPOS_ALWAYS = [
   "inheritance_blocked_by",
   "may_turn_on_inheritance",
   "trunk_namespace",
+  "audience_grants",
+  "audience_grants_source",
 ];
 
 /** The rows as a projecting server sends them: under a non-empty `fields` each row keeps

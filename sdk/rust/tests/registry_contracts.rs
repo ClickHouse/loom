@@ -132,6 +132,26 @@ fn memory_set() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.set:chunks_written"
     );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set:ontology_notes"
+    );
+    assert_eq!(
+        encoded["private"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.set:private"
+    );
+    assert_eq!(
+        encoded["private_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.set:private_to"
+    );
+    assert_eq!(
+        encoded["recorded_conversation_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.set:recorded_conversation_note"
+    );
 }
 #[test]
 fn memory_pin() {
@@ -230,6 +250,26 @@ fn memory_pin() {
         encoded["chunks_written"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.pin:chunks_written"
+    );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.pin:ontology_notes"
+    );
+    assert_eq!(
+        encoded["private"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.pin:private"
+    );
+    assert_eq!(
+        encoded["private_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.pin:private_to"
+    );
+    assert_eq!(
+        encoded["recorded_conversation_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.pin:recorded_conversation_note"
     );
 }
 #[test]
@@ -563,6 +603,24 @@ fn memory_move() {
         encoded["rows_sharing_edges"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.move:rows_sharing_edges"
+    );
+}
+#[test]
+fn memory_move_to_team() {
+    let value: clickhouse_loom::MemoryMoveToTeamInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryMoveToTeamOutput =
+        serde_json::from_str("{\"moved\":false,\"version\":1,\"memory_key\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["already_there"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.move_to_team:already_there"
     );
 }
 #[test]
@@ -2045,6 +2103,11 @@ fn memory_set_from_messages() {
         "memory.set_from_messages:cached_tokens_in"
     );
     assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set_from_messages:ontology_notes"
+    );
+    assert_eq!(
         encoded["ontology_warnings"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_from_messages:ontology_warnings"
@@ -2863,6 +2926,11 @@ fn memory_update() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update:idempotent_replay"
     );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.update:ontology_notes"
+    );
 }
 #[test]
 fn memory_update_by_id() {
@@ -2903,6 +2971,11 @@ fn memory_update_by_id() {
         encoded["idempotent_replay"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update_by_id:idempotent_replay"
+    );
+    assert_eq!(
+        encoded["ontology_notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.update_by_id:ontology_notes"
     );
 }
 #[test]

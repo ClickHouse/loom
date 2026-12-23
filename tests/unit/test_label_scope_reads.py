@@ -819,6 +819,10 @@ PLAIN_SCOPE: dict[str, str] = {
         "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
         "out still guards its key, and the holder is returned marked `hidden`"
     ),
+    "server.memory.store.private_notes:heads": (
+        "a private save and a move decide on the row that holds the key, whatever its labels; "
+        "it returns no value"
+    ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,

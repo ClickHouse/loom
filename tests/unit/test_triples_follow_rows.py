@@ -8,6 +8,8 @@ from dataclasses import replace
 
 import pytest
 
+from server.identity.domain import relation_map
+from server.identity.domain.relations import RelationDef
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.conflicts import intra_batch_supersessions
 
@@ -714,6 +716,58 @@ def test_another_relation_to_the_same_object_is_another_fact() -> None:
     assert tfr.carried(was + ".", "h2", stated, {_LIVES: {"h1": was}}) == {_LIVES}
 
 
+# `client_of` is an alias of `customer_of`: a fact stated with it is stored as `custom_of`.
+_CUSTOMERS = relation_map.build(
+    [RelationDef("customer_of", aliases=("client_of",), cardinality="one")]
+)
+_CLIENT = ("acme", "custom_of", "bob")
+
+
+def test_a_clause_stated_with_an_alias_still_says_the_fact_stored_under_its_verb() -> None:
+    # Fails when the clause is read for the stored form's words alone: "custom" is no
+    # word of "Acme is a client of Bob", so the unchanged clause closed the fact.
+    forms = _CUSTOMERS.alias_forms
+    pair = tfr.RowSupersession(
+        "Acme is a client of Bob. Acme is based in Paris",
+        "Acme is a client of Bob. Acme is based in Rome",
+        winner_key="k",
+        winner_id="w",
+        winner_sha256="h",
+        loser_triples=frozenset({_CLIENT, ("acme", "base_in", "paris")}),
+        winner_triples=frozenset({("acme", "base_in", "rome")}),
+    )
+    open_triples = [{"subject": "acme", "relation": "custom_of", "object": "bob"}]
+    plan = tfr.plan_follow(open_triples, [pair], forms=forms)
+    assert plan.closes == [] and _CLIENT in plan.kept
+    assert tfr.plan_follow(open_triples, [pair]).closes == [_CLIENT]
+    # A linked fact that is not open is kept the same way, and a successor is not
+    # written for a fact the winner still says.
+    assert _CLIENT in tfr.plan_follow([], [pair], forms=forms).kept
+    assert tfr._says_in_one_clause("Acme is a client of Bob", _CLIENT, forms)
+
+
+def test_a_revision_restating_an_alias_clause_keeps_its_successor() -> None:
+    # Fails when the statement is cut by the stored form's words alone: the whole
+    # sentence, "not of Carol" included, is then the only statement.
+    was = {_CLIENT: {"h1": "Acme is a client of Bob, not of Carol"}}
+    now = "Acme is a client of Bob"
+    assert tfr.carried(now, "h2", frozenset(), was, forms=_CUSTOMERS.alias_forms) == {_CLIENT}
+    assert tfr.carried(now, "h2", frozenset(), was) == frozenset()
+
+
+def test_another_value_stated_under_another_form_of_the_verb_gainsays_a_successor() -> None:
+    # A successor stored under the alias's form, before the alias was registered; the
+    # new value's extractor states another client, stored under the verb's name.
+    stored = ("acme", "client_of", "bob")
+    was = {stored: {"h1": "Acme is a client of Bob"}}
+    stated = frozenset({("acme", "custom_of", "carol")})
+    declared = _CUSTOMERS.cardinality()
+    held = tfr.carried("Acme is a client of Bob.", "h2", stated, was, declared)
+    assert held == {stored}  # read by its own form alone, nothing gainsays it
+    forms = _CUSTOMERS.alias_forms
+    assert not tfr.carried("Acme is a client of Bob.", "h2", stated, was, declared, forms=forms)
+
+
 def test_a_name_in_any_script_is_still_stated() -> None:
     ceo = ("bob", "ceo_of", "компания")
     was = "Bob is CEO of Компания"
@@ -946,7 +1000,7 @@ def test_a_revision_that_does_not_restate_it_closes_its_successor(old, new, trip
     ],
 )
 def test_a_question_closed_by_a_quote_or_bracket_states_nothing(text) -> None:
-    assert tfr._statements(tfr._sentences(text, _LIVES), _LIVES) == {}
+    assert tfr._statements(tfr._sentences(text, _LIVES), _LIVES, tfr._one_form) == {}
 
 
 def test_a_follow_reads_dashed_and_bare_ids_and_skips_the_rest() -> None:
@@ -974,9 +1028,10 @@ def test_a_follow_reads_dashed_and_bare_ids_and_skips_the_rest() -> None:
 def test_a_name_with_a_comma_or_a_dot_is_one_clause(text, triple) -> None:
     # The comma in "Austin, Texas" and the dot in "St. Louis" are the name's, not a
     # clause or sentence break: the text still says the triple, and restates itself.
-    assert tfr._says_in_one_clause(text, triple)
+    assert tfr._says_in_one_clause(text, triple, tfr._one_form)
     assert tfr.restates(text, text, triple)
-    assert tfr._still_says(tfr.RowSupersession(loser_text=text, winner_text=text), triple)
+    pair = tfr.RowSupersession(loser_text=text, winner_text=text)
+    assert tfr._still_says(pair, triple, tfr._one_form)
 
 
 def test_a_dropped_facts_edge_ends_with_its_triples_unless_another_fact_is_held() -> None:

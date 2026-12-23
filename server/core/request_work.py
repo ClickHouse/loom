@@ -115,6 +115,9 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
+    # names (`file_in`); None for every call that names no private note.
+    filed_in: tuple[str, str] | None = None
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -473,6 +476,21 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+def file_in(org: str, namespace: str) -> None:
+    """File the ledger, audit and budget rows of this call in (org, namespace), "-" for no
+    namespace: a team reads its own rows, so a call about a person's private note leaves
+    them in that person's namespace. A later call replaces an earlier one."""
+    bag = _current.get()
+    if bag is not None:
+        bag.filed_in = (org, namespace)
+
+
+def filed_in() -> tuple[str, str] | None:
+    """The pair `file_in` kept for this request; None for a call filed as it is addressed."""
+    bag = _current.get()
+    return bag.filed_in if bag is not None else None
 
 
 @contextmanager
@@ -933,6 +951,8 @@ __all__ = [
     "drop_policy_call",
     "drop_row_namespace",
     "exposed_agent",
+    "file_in",
+    "filed_in",
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",

@@ -881,8 +881,9 @@ is already `public` signs in to nothing: a password sign-in answers 403
 `AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
 page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
 tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
-revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
-which ends the tokens a replica of the previous release still serves. A new grant to its
+revocable by name in each org (`loom revoke-token --subject public --org <org>`,
+`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
+still serves. A new grant to its
 verified email is refused, since it would be written under the handle, and so is that
 person's `namespace.join` where it would write over a row the handle holds; the grants it
 holds keep serving its email, read through the directory as before. An instance import and
@@ -1233,6 +1234,57 @@ create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the 
 authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
 alone there is no other store for it: the alert keeps firing, and the outbox keeps every
 row, until the originals move to a bucket that can hold it.
+
+## Memory search text in any script
+
+From this release a memory's search document holds each non-ASCII character of its value
+as itself: its excerpt, the text its vector embeds, the excerpt columns' text indexes and
+the term frequencies read a Chinese, Thai or Cyrillic word as written. A document an
+earlier release wrote holds each such character as its JSON escape (`\u4ed6` for `他`):
+its vector embeds the escapes and its terms are words like `u4ed6`, so a search in that
+script misses it. No migration rewrites a row, and the stored value, its version and its
+`content_sha256` stay as they are. A replica of an earlier release that still serves
+writes cuts escaped documents
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 732), so once every
+replica runs this release, for each namespace that holds such values:
+
+1. Re-embed the documents that hold an escape, passing each answer's `next_cursor` back
+   as `cursor` until it comes back null:
+
+   ```bash
+   loom call memory.reindex --org <org> --namespace <ns> [cursor=<next_cursor>]
+   ```
+
+   Without `force` the walk reads the memories with no vector of the configured model,
+   then the namespace's memories and shared copies whose vector embeds such an escape.
+   It writes search documents, never a memory version
+   ([maintenance](./maintenance.md)).
+
+2. Count the namespace's memory terms again: the term frequencies and the spelling counts
+   keep the terms of the documents the reindex replaced.
+
+   ```bash
+   loom lexical-stats-rebuild --org <org> --namespace <ns> --no-knowledge --no-sessions
+   ```
+
+A profile section's vector is embedded again by the first read that finds it, with no
+step, and a memory restored with an escaped document gets a stub that the embedding worker
+fills.
+
+On a paid embedder the reindex costs one embedding of each document it reads: its excerpt,
+at most 1,200 characters, and a memory's key words. 100,000 such documents of 1,500
+tokens each are 150 million tokens, which a provider that bills 0.02 USD per million
+tokens charges 3 USD for. This query counts, per namespace, an upper bound of the
+documents the reindex reads for this change (every excerpt that holds a `\u`):
+
+```sql
+SELECT namespace, count() AS escaped
+FROM loom.memory_embeddings FINAL
+WHERE org = '<org>' AND tombstoned_at IS NULL
+  AND embedding_dim > 0 AND position(content_excerpt, '\\u') > 0
+GROUP BY namespace
+ORDER BY escaped DESC
+```
 
 ## Upgrade procedure
 

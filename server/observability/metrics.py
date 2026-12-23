@@ -102,6 +102,8 @@ _document_purge: Any = None
 _rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
+_ontology_notes: Any = None
+_ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -266,6 +268,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
         _init_ontology_instruments(meter)
+        _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -813,6 +816,23 @@ def _init_ontology_instruments(meter: Any) -> None:
         "outcome: held (it went on) or busy (it answered 503 after the wait)",
         unit="s",
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
+    )
+
+
+def _init_ontology_write_instruments(meter: Any) -> None:
+    """The instruments of what memory writes met in the namespace's vocabulary."""
+    global _ontology_notes, _ontology_fold
+    _ontology_notes = meter.create_counter(
+        name="loom.ontology.notes",
+        description="Ontology notes memory writes answered, by reason: alias, unregistered, "
+        "pending, retired, type_unregistered, type_pending, type_ambiguous, endpoint_type",
+        unit="1",
+    )
+    _ontology_fold = meter.create_counter(
+        name="loom.ontology.fold",
+        description="Stated triples a memory write stored under their relation's name in "
+        "place of the alias they were stated with",
+        unit="1",
     )
 
 
@@ -3152,6 +3172,28 @@ def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
     try:
         outcome = "held" if held else "busy"
         _ontology_lease_wait.record(float(seconds), attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_notes(reason: str, n: int = 1) -> None:
+    """Count `n` ontology notes a write answered with `reason`, one of
+    `ontology_notes.NoteReason`. Never raises."""
+    if _ontology_notes is None or n <= 0:
+        return
+    try:
+        _ontology_notes.add(n, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_fold(n: int) -> None:
+    """Count `n` stated triples stored under their relation's name in place of an alias.
+    Never raises."""
+    if _ontology_fold is None or n <= 0:
+        return
+    try:
+        _ontology_fold.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -422,6 +422,7 @@ OpName = Literal[
     "memory.list",
     "memory.lock",
     "memory.move",
+    "memory.move_to_team",
     "memory.outcome",
     "memory.outcome_run",
     "memory.outline",
@@ -1013,6 +1014,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.list",
     "memory.lock",
     "memory.move",
+    "memory.move_to_team",
     "memory.outcome",
     "memory.outcome_run",
     "memory.outline",
@@ -5652,6 +5654,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "memory.move_to_team": OpSpec(
+        "memory.move_to_team",
+        "MemoryMoveToTeamInput",
+        "MemoryMoveToTeamBody",
+        "MemoryMoveToTeamOutput",
+        True,
+        "writer",
+        "experimental",
+        500,
+        True,
+        False,
+    ),
     "memory.outcome": OpSpec(
         "memory.outcome",
         "MemoryOutcomeInput",
@@ -9336,6 +9350,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_list": "memory.list",
     "loom_memory_lock": "memory.lock",
     "loom_memory_move": "memory.move",
+    "loom_memory_move_to_team": "memory.move_to_team",
     "loom_memory_outcome_run": "memory.outcome_run",
     "loom_memory_outline": "memory.outline",
     "loom_memory_owner_report": "memory.owner_report",
@@ -30591,6 +30606,7 @@ class BulkSetResult(TypedDict, total=False):
     peers: NotRequired[list["MemorySetPeer"]]
     next: NotRequired[str]
     pinned_blocker_id: NotRequired[str]
+    ontology_notes: NotRequired[list["OntologyNote"]]
 
 
 class MemorySetPeer(TypedDict, total=False):
@@ -30601,6 +30617,29 @@ class MemorySetPeer(TypedDict, total=False):
     excerpt: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     similarity: NotRequired[float]
+
+
+class OntologyNote(TypedDict, total=False):
+    "What the namespace's vocabulary made of one term a write used."
+
+    kind: Required[Literal["relation_verb", "entity_type"]]
+    name: Required[str]
+    reason: Required[
+        Literal[
+            "alias",
+            "unregistered",
+            "pending",
+            "retired",
+            "type_unregistered",
+            "type_pending",
+            "type_ambiguous",
+            "entity_not_named",
+            "endpoint_type",
+        ]
+    ]
+    stored_as: NotRequired[str]
+    text: Required[str]
+    suggest: NotRequired[str]
 
 
 class ChecksHeld(TypedDict, total=False):
@@ -34683,6 +34722,31 @@ class CarriedEdge(TypedDict, total=False):
     already_present: NotRequired[bool]
 
 
+class MemoryMoveToTeamInput(TypedDict, total=False):
+    "Move the caller's own private note about `namespace` into that namespace, where"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    new_key: NotRequired[str]
+
+
+class MemoryMoveToTeamBody(TypedDict, total=False):
+    "Move the caller's own private note about `namespace` into that namespace, where"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    new_key: NotRequired[str]
+
+
+class MemoryMoveToTeamOutput(TypedDict, total=False):
+    moved: Required[bool]
+    already_there: NotRequired[bool]
+    version: Required[int]
+    memory_key: Required[str]
+
+
 class MemoryOutcomeInput(TypedDict, total=False):
     "External outcome signal for a memory row."
 
@@ -34893,6 +34957,7 @@ class MemorySetInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     only_for: NotRequired[Literal["", "session", "branch"]]
+    private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -34932,6 +34997,7 @@ class MemorySetBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     only_for: NotRequired[Literal["", "session", "branch"]]
+    private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -34977,6 +35043,10 @@ class MemorySetOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     advisories: NotRequired[list[str]]
     chunks_written: NotRequired[int]
+    ontology_notes: NotRequired[list["OntologyNote"]]
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
+    recorded_conversation_note: NotRequired[str]
 
 
 class MemoryPromoteInput(TypedDict, total=False):
@@ -36516,6 +36586,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]
+    ontology_notes: NotRequired[list["OntologyNote"]]
     ontology_warnings: NotRequired[list[str]]
     evidence_ids: NotRequired[list[str]]
     belief_source_links: NotRequired[int]
@@ -37034,6 +37105,7 @@ class MemoryUpdateOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    ontology_notes: NotRequired[list["OntologyNote"]]
 
 
 class MemoryUpdateCandidate(TypedDict, total=False):
@@ -37085,6 +37157,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    ontology_notes: NotRequired[list["OntologyNote"]]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):

@@ -2053,9 +2053,11 @@ removed since. The restore ends both before any client reaches it:
    the copy has), each by its `kind` ([revoke and
    rotate](../guides/tokens-and-grants.md#revoke-and-rotate)):
 
-   - `revocation`: `loom revoke-token` with its jti or subject, its `issued_before` when
-     it has one, and its `expires_at` unless that reads 2105-12-31, the date of a
-     revocation for good, which takes no `--expires-at`.
+   - `revocation`: `loom revoke-token` with its jti, or its subject and `--org` its `org`
+     (a subject's row that names no org, which holds in every org, with `--jti` and its
+     subject, which writes the same row), its `issued_before` when it has one, and its
+     `expires_at` unless that reads 2105-12-31, the date of a revocation for good, which
+     takes no `--expires-at`.
    - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up to
      an instant, as its `reason` says. Never issue it with `loom revoke-token`, which writes
      the subject's own row and would replace it. The copy holds each bot as it was at the
@@ -2095,12 +2097,13 @@ removed since. The restore ends both before any client reaches it:
    admits](sso.md#deprovisioning-without-scim), a handle in `LOOM_PLATFORM_ADMINS` or a
    token from `loom mint-token --platform-admin` ([platform
    admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
-   `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
-   `issued_before` six seconds before the recorded one: the route adds six seconds for clock
-   skew, so this writes the recorded cutoff beside the subject's own row. For each `scim`
-   row it sends the same route with its subject, `org` an org the user signs in to, and
-   `issued_before` set to now, which ends every token the user holds on a cutoff that a
-   later SCIM reactivation does not lift. For each `org_admin` row it reads the org's
+   `POST /v1/admin/revoke_subject`, its subject, `org` the row's `org` (for a row that
+   names none, each org the subject signs in to), and `issued_before` six seconds before
+   the recorded one: the route adds six seconds for clock skew, so this writes the recorded
+   cutoff beside the subject's own row. For each `scim` row it sends the same route with
+   its subject, `org` each org the user signs in to, and `issued_before` set to now, which
+   ends every token the user holds on a cutoff that a later SCIM reactivation does not
+   lift. For each `org_admin` row it reads the org's
    `version` with `org.get`, then calls `org.update` with that `version` and the same
    `remove_org_admin`.
 

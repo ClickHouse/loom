@@ -416,17 +416,18 @@ WHERE m.org = {org:String}
   -- a row judged alone (a definition, requirement, hypothesis or experiment) under
   -- another key is another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
-  -- nor is a decision with kind state, a reserved tag (kind status, set-aside or people)
-  -- or an active record: a merge would carry its tags to the summary and leave its record
-  -- and edges on a deleted row. A captured decision without either is a fact like any
-  -- other.
-  AND NOT (m.memory_type = 'decision' AND ("""
+  -- nor is a row with a reserved tag (kind status, set-aside, people, or the team of a
+  -- private note) or a decision with an active record: a merge would carry its tags to the
+  -- summary and leave its record and edges on a deleted row. A captured decision without
+  -- either is a fact like any other.
+  AND NOT """
     + reserved_sql("m")
-    + """ OR m.memory_key IN (
+    + """
+  AND NOT (m.memory_type = 'decision' AND m.memory_key IN (
       SELECT memory_key FROM loom.memory_records FINAL
       WHERE org = {org:String} AND /*key*/ AND schema_name = 'decision'
         AND (empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})
-        AND status = 'active' AND tombstoned_at IS NULL)))
+        AND status = 'active' AND tombstoned_at IS NULL))
   -- a live vector only: a retired copy or a high write's fence is not a candidate
   AND e.tombstoned_at IS NULL
   AND e.embedding_dim > 0
@@ -778,15 +779,15 @@ def _canonical_member(cluster: list[dict[str, Any]], canonical_key: str) -> dict
 def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
     """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
     is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is
-    judged alone, scoped or a decision with kind state now (a type-only or tags-only
-    rewrite keeps the hash too)."""
+    judged alone, scoped or holds a reserved tag now (a type-only or tags-only rewrite
+    keeps the hash too)."""
     return (
         hash_text(row.content_sha256) != read_sha
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
         or fact_scope.is_scoped(row.tags)
-        or (row.memory_type == "decision" and holds_reserved(row.tags or ()))
+        or holds_reserved(row.tags or ())
     )
 
 

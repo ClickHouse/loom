@@ -410,6 +410,15 @@ _PATHS: dict[str, PathRule] = {
             "restore, as the recovery point left it"
         ),
     ),
+    "memory.move_to_team": PathRule(
+        "replace",
+        _MEMORY_RETIRE,
+        "op",
+        reason=(
+            "the team's memory is the row a restore lacks; the private note stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
     "memory.consolidate": PathRule(
         "replace",
         _MEMORY,
@@ -923,14 +932,16 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.context_offloads",
                 "pg:loom.jobs",
                 "pg:loom.tasks",
+                "pg:loom.run_reads",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
-            "conversation heads and ended tasks past their retention, which a restore brings "
-            "back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, "
+            "run-read records past their expiry, which a reply writing their run key drops "
+            "too, and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "store.settled": PathRule(

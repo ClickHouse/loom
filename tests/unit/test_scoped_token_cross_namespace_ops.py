@@ -288,6 +288,9 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     async def _grant_rows(rows: list[dict[str, Any]], **_: Any) -> None:
         world.written.append(("loom.namespace_grants", rows))
 
+    async def _an_account(org: str, person: str) -> str:
+        return person  # every owner the cases name is an email verified for an account
+
     for module in (registry, namespace_snapshot):
         monkeypatch.setattr(module, "get_client", lambda: world)
         monkeypatch.setattr(module, "account_change", _held)
@@ -296,6 +299,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     monkeypatch.setattr(grants_repo, "held_by_others", _nobody_else)
     monkeypatch.setattr(grants_repo, "insert_rows", _grant_rows)
     monkeypatch.setattr(registry, "subject_aliases", _alone)
+    monkeypatch.setattr(registry, "verified_owner", _an_account)
     monkeypatch.setattr("server.auth.directory.directory", _Names)
     monkeypatch.setattr("server.observability.audit.emit_strict", _none)
     return world

@@ -49,7 +49,7 @@ import hmac
 import json
 import logging
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -201,7 +201,13 @@ def _encoded(body: Any) -> bytes:
     return json.dumps(body if body is not None else {}, sort_keys=True, default=str).encode()
 
 
-def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "") -> str:
+def request_hash(
+    payload: Any,
+    *,
+    unset: tuple[str, ...] = (),
+    audience: str = "",
+    sent: Mapping[str, str] | None = None,
+) -> str:
     """The hash an idempotency row keys a request's body on: the op's
     validated input, every field as the handler receives it. Both transports
     hash it, so a key sent over HTTP replays over MCP and back. `unset` names
@@ -211,7 +217,9 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "
     resolved for (`server.auth.reach`), which a header or a token's claim names outside
     the input: it stands in the input's `AudienceInput.audience` field, so a retry for
     another audience is another request and never replays an answer narrowed for the
-    first; a call for none hashes as the same body on a model without the field.
+    first; a call for none hashes as the same body on a model without the field. `sent`
+    holds the fields the server addressed elsewhere (a private note's namespace), as the
+    caller sent them.
     A body with a credential field, at any depth, is hashed under a key only the
     deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing
     to test a guessed password or token against."""
@@ -226,6 +234,8 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = (), audience: str = "
         body.pop("audience", None)
         if audience:
             body["audience"] = audience
+    if sent and isinstance(body, dict):
+        body.update(sent)
     if not carries_credential(model):
         return hash_body(body)
     key = hmac.new(settings.jwt_secret.encode(), _CREDENTIAL_LABEL, hashlib.sha256).digest()

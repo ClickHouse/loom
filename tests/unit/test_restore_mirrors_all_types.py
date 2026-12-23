@@ -11,6 +11,7 @@ stays fail-open. CH-free.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,7 @@ from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import restore as restore_mod
 from server.memory.app import stack as _stack_mod
+from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.store import EMBEDDING_PERSISTED_COLS, MemoryRow
 from server.memory.store import key_write_lock as kl
@@ -219,6 +221,60 @@ async def test_restore_revives_the_embeddings_row_for_every_type(
     assert emb["status"] == "active"
     # the read that found it is the argMax read delete uses
     assert any("FROM loom.memory_embeddings" in s for s in ch.sqls)
+
+
+_KEY = "alert:disk-full:host-7"
+_PROCEDURE = {"situation": "[prod] disk full, see \\u044f", "steps": ["rotate logs", "page"]}
+
+
+def _deleted_row(memory_type: str, value: Any) -> MemoryRow:
+    return _row(
+        memory_type,
+        value=value,
+        value_text=json.dumps(value),
+        content_sha256=sha256_value(value),
+        tombstoned_at=_NOW - timedelta(days=2),
+    )
+
+
+@pytest.mark.asyncio
+async def test_restore_brings_an_escaped_vector_back_as_a_stub_of_the_readable_excerpt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing = _deleted_row("semantic", "Зоя")
+    ch = _CH([{**_EMBEDDED_ROW, "content_excerpt": f"{json.dumps('Зоя')} (#{_KEY})"}])
+    _wire(monkeypatch, existing, ch)
+
+    assert (await restore_mod.handle_memory_restore(_restore_input())).restored
+
+    (emb,) = ch.rows_for("loom.memory_embeddings")
+    assert (emb["embedding_dim"], emb["embedding"]) == (0, [])
+    assert emb["content_excerpt"] == f'"Зоя" (#{_KEY})'
+    assert emb["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("memory_type", "value", "excerpt"),
+    [
+        ("semantic", "Zoe", f"{json.dumps('Zoe')} (#{_KEY})"),
+        # a procedure's text, whose backslash is the writer's: no escape
+        ("procedural", _PROCEDURE, embedding_texts("procedural", _PROCEDURE, "", _KEY)[0]),
+    ],
+    ids=["ascii", "procedure"],
+)
+async def test_restore_keeps_the_vector_of_an_excerpt_with_no_escape(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str, value: Any, excerpt: str
+) -> None:
+    existing = _deleted_row(memory_type, value)
+    ch = _CH([{**_EMBEDDED_ROW, "content_excerpt": excerpt}])
+    _wire(monkeypatch, existing, ch)
+
+    assert (await restore_mod.handle_memory_restore(_restore_input())).restored
+
+    (emb,) = ch.rows_for("loom.memory_embeddings")
+    assert (emb["embedding_dim"], emb["embedding"]) == (3, _EMBEDDED_ROW["embedding"])
+    assert emb["content_excerpt"] == excerpt
 
 
 @pytest.mark.asyncio

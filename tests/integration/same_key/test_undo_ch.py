@@ -162,7 +162,6 @@ async def test_an_undo_closes_its_markers_for_a_revision_made_after_its_hash_che
 ) -> None:
     # The revision lands after the Undo checked the row's hash, before its markers:
     # the revision's own close ran too early to see them, so the Undo closes them.
-    from server.identity.app import namespace_ontology
     from server.memory.api.models_crud import MemoryRestoreInput
     from server.memory.app import graph_undo
     from server.memory.app.restore import handle_memory_restore
@@ -171,7 +170,7 @@ async def test_an_undo_closes_its_markers_for_a_revision_made_after_its_hash_che
     paris = await _stated(ch, org, "s2", "I like Paris", ("user", "like", "paris"))
     await _follow_retirement(ch, org, london, paris)
     checked, revised = graph_undo.rows_still_holding, []
-    cardinality = namespace_ontology.load_relation_cardinality
+    vocabulary = graph_undo.relation_map_or_identity
 
     async def check(*args: Any, **kwargs: Any) -> Any:
         revised.append(False)
@@ -184,10 +183,10 @@ async def test_an_undo_closes_its_markers_for_a_revision_made_after_its_hash_che
                 "memory.update_by_id", org, london, "I like Rome", (("user", "like", "rome"),)
             )
             await _mutations_done(ch, org)
-        return await cardinality(*args, **kwargs)
+        return await vocabulary(*args, **kwargs)
 
     monkeypatch.setattr(graph_undo, "rows_still_holding", check)
-    monkeypatch.setattr(namespace_ontology, "load_relation_cardinality", revised_after_the_check)
+    monkeypatch.setattr(graph_undo, "relation_map_or_identity", revised_after_the_check)
     out = await handle_memory_restore(
         MemoryRestoreInput(
             org=org,
@@ -211,7 +210,6 @@ async def test_an_undo_closes_its_markers_for_a_retirement_made_after_its_hash_c
 ) -> None:
     # As above, but the restored London row is retired behind a Rome row: it keeps its
     # value, so only its status says it no longer holds London.
-    from server.identity.app import namespace_ontology
     from server.memory.app import graph_undo
     from server.memory.app.restore import handle_memory_restore
 
@@ -219,7 +217,7 @@ async def test_an_undo_closes_its_markers_for_a_retirement_made_after_its_hash_c
     paris = await _stated(ch, org, "s2", "I like Paris", ("user", "like", "paris"))
     await _follow_retirement(ch, org, london, paris)
     checked, retired = graph_undo.rows_still_holding, []
-    cardinality = namespace_ontology.load_relation_cardinality
+    vocabulary = graph_undo.relation_map_or_identity
 
     async def check(*args: Any, **kwargs: Any) -> Any:
         retired.append(False)
@@ -232,10 +230,10 @@ async def test_an_undo_closes_its_markers_for_a_retirement_made_after_its_hash_c
                 ch, org, "s3", "I like Rome", ("user", "like", "rome"), memory_key="k3"
             )
             await _follow_retirement(ch, org, london, rome)
-        return await cardinality(*args, **kwargs)
+        return await vocabulary(*args, **kwargs)
 
     monkeypatch.setattr(graph_undo, "rows_still_holding", check)
-    monkeypatch.setattr(namespace_ontology, "load_relation_cardinality", retired_after_the_check)
+    monkeypatch.setattr(graph_undo, "relation_map_or_identity", retired_after_the_check)
     assert (await handle_memory_restore(_undo_of(paris))).restored and True in retired
     await _mutations_done(ch, org)
     want = {("like", "rome"), ("like", "paris")}
@@ -247,7 +245,6 @@ async def test_a_replayed_undo_closes_its_markers_for_a_revision_made_during_it(
 ) -> None:
     # As above, but the Undo's own close fails: its replay finds the revised row no
     # longer holding the restored value, and must still close London's marker.
-    from server.identity.app import namespace_ontology
     from server.memory.app import graph_undo
     from server.memory.app.restore import handle_memory_restore
 
@@ -255,7 +252,7 @@ async def test_a_replayed_undo_closes_its_markers_for_a_revision_made_during_it(
     paris = await _stated(ch, org, "s2", "I like Paris", ("user", "like", "paris"))
     await _follow_retirement(ch, org, london, paris)
     checked, closed, revised = graph_undo.rows_still_holding, graph_undo.close_dropped_facts, []
-    cardinality = namespace_ontology.load_relation_cardinality
+    vocabulary = graph_undo.relation_map_or_identity
 
     async def check(*args: Any, **kwargs: Any) -> Any:
         revised.append(False)
@@ -268,14 +265,14 @@ async def test_a_replayed_undo_closes_its_markers_for_a_revision_made_during_it(
                 "memory.update_by_id", org, london, "I like Rome", (("user", "like", "rome"),)
             )
             await _mutations_done(ch, org)
-        return await cardinality(*args, **kwargs)
+        return await vocabulary(*args, **kwargs)
 
     async def close_fails(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("close down")
 
     monkeypatch.setattr(graph_undo, "rows_still_holding", check)
     monkeypatch.setattr(graph_undo, "close_dropped_facts", close_fails)
-    monkeypatch.setattr(namespace_ontology, "load_relation_cardinality", revised_after_the_check)
+    monkeypatch.setattr(graph_undo, "relation_map_or_identity", revised_after_the_check)
     assert (await handle_memory_restore(_undo_of(paris))).restored and True in revised
     monkeypatch.setattr(graph_undo, "close_dropped_facts", closed)
     assert (await _retry_one(await _recorded_reconcile(ch, org), ch)).resolved
