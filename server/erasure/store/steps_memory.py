@@ -224,14 +224,17 @@ async def delete_working_memory_by_user(
 
 # The `args` entries of a ledger row that name or digest what its call addressed: an
 # identifier key that `UNPLACED_ROW_KEYS` does not class as a count, a flag, a mode or a
-# fixed word; a text key (a digest and a length); the digest of the call's arguments; and
-# the entries of the request's work that hold document addresses or set names. Each
-# stands under its own name and under the result prefix. `source_id` is kept: the id of
-# a registered source, which the cost reports and a source's spend group by. A key that
-# leaves `IDENTIFIER_KEYS` or `TEXT_KEYS` leaves this list, and an entry derived from an
-# answer or the request's work is kept unless `_ARGS_WORK` names it.
+# fixed word; a text key (a digest and a length); the digest of the call's arguments; the
+# entries of the request's work that hold document addresses or set names; and the cause
+# its client declared for a recall, a command or the end of a path. Each stands under its
+# own name and under the result prefix. `source_id` is kept: the id of a registered
+# source, which the cost reports and a source's spend group by. A key that leaves
+# `IDENTIFIER_KEYS` or `TEXT_KEYS` leaves this list, and an entry derived from an answer
+# or the request's work is kept unless `_ARGS_WORK` names it.
 _ARGS_KEPT = frozenset({"source_id"})
-_ARGS_WORK = frozenset({"_sha256", "marked_sections", "document_sections", "doc_sets"})
+_ARGS_WORK = frozenset(
+    {"_sha256", "marked_sections", "document_sections", "doc_sets", "recall_cause"}
+)
 _ARGS_NAMES = ((IDENTIFIER_KEYS - UNPLACED_ROW_KEYS) | TEXT_KEYS | _ARGS_WORK) - _ARGS_KEPT
 ARGS_SCRUB_KEYS: tuple[str, ...] = tuple(
     sorted(_ARGS_NAMES | {RESULT_PREFIX + name for name in _ARGS_NAMES})

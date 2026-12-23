@@ -230,6 +230,10 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
+# The Python harness's last line when scip-python ran out of memory: node's own message sits
+# above a native stack trace longer than the record keeps.
+PY_OUT_OF_MEMORY = ">> scip-python ran out of memory"
+
 # What a refusal that holds a run says of it (`refusal_held`): the words a held run's
 # record is fixed by when it does not carry the refusal's own words.
 REFUSAL_HELD = "held until its inputs change"
@@ -483,8 +487,9 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\(a JVM ran out of heap\)"),
         "A JVM of the build ran out of heap. A repository that sets its own heap (-Xmx in "
         ".mvn/jvm.config, org.gradle.jvmargs, or .jvmopts for sbt) raises it there; "
-        "otherwise the operator raises LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds to "
-        "three quarters of LOOM_CODE_SANDBOX_MEMORY_MB. The tier retries every pass.",
+        "otherwise the operator raises LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds "
+        "inside the sandbox to three quarters of LOOM_CODE_SANDBOX_MEMORY_MB. The tier "
+        "retries every pass.",
     ),
     (
         re.compile(r"\(a JVM could not reserve its memory\)"),
@@ -796,6 +801,14 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "names (often index.lock): let it finish, or delete the lock once no git "
             "process runs there. Start no shell or agent session inside a checkout under "
             "the code repos root: a `git status` there takes the same lock."
+        )
+    if kind == "harness" and PY_OUT_OF_MEMORY in text:
+        return (
+            "scip-python ran out of memory indexing the tree. The operator raises "
+            "LOOM_CODE_SCIP_PY_HEAP_MB, its node heap. Inside the repository sandbox on "
+            "Linux the tier holds the heap to three quarters of "
+            "LOOM_CODE_SANDBOX_MEMORY_MB, the data limit of each process there, so the "
+            "operator raises that limit with it. The tier retries every pass."
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."

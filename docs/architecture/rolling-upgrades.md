@@ -16055,24 +16055,51 @@ in ClickHouse as before.
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
      check this rule.
 
-702. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+702. **A call that names no session is filed under the conversation its client declared**
+     (no migration, no stored form): where a call names no session, or sends an empty
+     one, and its token pins none, N takes the `X-Loom-Conversation-Id` header, or
+     `conversation_id` in an MCP call's `_meta.loom`, as the session of its ledger row,
+     its read receipts, its spans and its `policy.decisions` rows, and binds the
+     `formerly`, `count_within` and `not_since` leaves of a history rule to it. N-1 files
+     `-` there, or the empty session as it was sent, and the connection's id on the
+     receipts and spans of an MCP call. N keeps the declared `hook_event`,
+     `recall_trigger` and `recall_cause` in the `args` of the ledger row; N-1 leaves them
+     out. N's erasure of a user or a speaker writes `<erased>` over `recall_cause`. N-1's
+     leaves it, and no later erasure finds the row, which then names no person. So a
+     client sends `X-Loom-Recall-Cause` only once every replica runs N; the plugins do
+     not send it. Each build writes its own rows and none is rewritten. So while both
+     serve, the usage pages show a part of a session's calls under it, and a history rule
+     keyed on session misses the calls the other build filed: a `count_within` counts
+     low, and a `require` of an earlier call can refuse a call whose earlier one the
+     other build served, until every replica runs N and the leaf's window has passed. A
+     `breadth_within` leaf reads what it read on N-1, except that N also reads the marked
+     calls filed under the conversation. N-1 reads the rows N wrote as rows of a session
+     those calls named, so a rollback needs no step where no client sent a cause. Where
+     one did, remove `recall_cause` from the `args` of `loom.agent_events` and
+     `loom.agent_events_private` before N-1 runs an erasure.
+     `tests/unit/test_transport_ledger_identity.py`, `tests/unit/test_policy_gate.py`,
+     `tests/unit/test_policy_row_namespace.py` and
+     `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+703. **An erasure rewrites the `args` entries of a ledger row by the list of the build
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose
      key is an identifier key that names what the call addressed, a text key,
-     `_sha256`, `marked_sections`, `document_sections` or `doc_sets`, under its own name
-     and under `out_`; an empty entry stays empty, and `source_id` and every count, flag
-     and mode are kept (`steps_memory.ARGS_SCRUB_KEYS`). N-1 writes it over the
-     request-side entries `memory_key`, `memory_id`, `memory_ids`, `target_key`,
-     `thread_id`, `block_key`, `message_id`, `entity` and `subject`, empty or not. Each
-     build's step rewrites by its own list, and a step selects a row by the `user_id`,
-     `subject` or `audience` that names the person, which it rewrites, so no later step
-     selects the row, a second request for the same user or person included: a row keeps
-     the form of the build whose step rewrote it for as long as the ledger keeps the
-     row (the retention rule 662 states). Where N's form is wanted for an erasure,
-     request it once every replica runs N. N-1's `knowledge.reads` counts a read N
-     rewrote under the address `<erased>`; N counts it under none. Rolled back, nothing
-     is rewritten back and N-1 reads N's rows the same way.
+     `_sha256`, `marked_sections`, `document_sections`, `doc_sets` or `recall_cause`,
+     under its own name and under `out_`; an empty entry stays empty, and `source_id`
+     and every count, flag and mode are kept (`steps_memory.ARGS_SCRUB_KEYS`). N-1
+     writes it over the request-side entries `memory_key`, `memory_id`, `memory_ids`,
+     `target_key`, `thread_id`, `block_key`, `message_id`, `entity` and `subject`, empty
+     or not. Each build's step rewrites by its own list, and a step selects a row by the
+     `user_id`, `subject` or `audience` that names the person, which it rewrites, so no
+     later step selects the row, a second request for the same user or person included:
+     a row keeps the form of the build whose step rewrote it for as long as the ledger
+     keeps the row (the retention rule 662 states). Where N's form is wanted for an
+     erasure, request it once every replica runs N. N-1's `knowledge.reads` counts a
+     read N rewrote under the address `<erased>`; N counts it under none. Rolled back,
+     nothing is rewritten back and N-1 reads N's rows the same way.
      `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
 
