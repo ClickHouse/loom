@@ -443,9 +443,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   verified, which writes the grant under the person's login name. A removal of the alias
   ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process. A
   registry row whose write moves no grants watermark (a first write's registration,
-  `loom namespaces-adopt`, a new collection's directory row, `collections._write_new`)
-  ends it within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the
-  address.
+  `loom namespaces-adopt`, a new collection's directory row) ends it within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address.
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,

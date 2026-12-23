@@ -34,6 +34,11 @@ from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 from server.transport.mcp_runs import caller_session
 from tests.unit._mcp_request import handle_request
 from tests.unit._search_plan import SEARCHED
+from tests.unit.principals import principal
+
+# A verified caller: a handshake runs as its token, so the cases that need one hand it a
+# real principal.
+_VERIFIED = principal(org="o", namespaces=("ns",), subject="sa:client")
 
 # ---- Tool annotations (derived from registry metadata) ----
 
@@ -231,7 +236,7 @@ def test_startup_instructions_name_the_agent_the_session_writes_as(
         resp = asyncio.run(
             handle_request(
                 {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}},
-                auth=object(),
+                auth=_VERIFIED,
                 client_name=client_name,
             )
         )
@@ -296,7 +301,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
             client_name="cursor",
         )
     )
@@ -316,7 +321,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
             toolset="coding",
             schema_profile="plugin-code",
         )
@@ -344,10 +349,54 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
     resp = asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
         )
     )
     assert resp["result"]["instructions"] == "PRIMER"
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "toolset"),
+    [
+        ("initialize", {}, None),
+        ("server/discover", {}, None),
+        ("resources/read", {"uri": "loom://primer"}, None),
+        ("prompts/get", {"name": "loom"}, "assistant"),
+    ],
+    ids=["initialize", "discover", "primer_resource", "assistant_prompt"],
+)
+def test_a_primer_render_reads_as_the_callers_token(
+    monkeypatch: pytest.MonkeyPatch, method: str, params: dict[str, Any], toolset: str | None
+) -> None:
+    """`initialize`, `server/discover`, the `loom://primer` resource and the assistant's
+    `loom` prompt read the caller's defaults with its token bound and its ClickHouse quota
+    key set, sent alone."""
+    from server.auth.context import current_auth
+    from server.core.ch import quota_key_var
+
+    seen: list[tuple[str, str]] = []
+
+    async def _defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, str]:
+        bound = current_auth()
+        seen.append((bound.subject if bound is not None else "", quota_key_var.get()))
+        return {"org": "o", "namespace": "ns", "agent": "a"}
+
+    async def _nothing(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    async def _no_repository(*_a: Any, **_k: Any) -> tuple[str, str]:
+        return "", ""
+
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    for unread in ("_profile_section", "_caller_default_context", "_mentor_line"):
+        monkeypatch.setattr(mcp_primer, unread, _nothing)
+    monkeypatch.setattr(mcp, "_code_connection", _no_repository)
+    monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **_k: None)
+
+    req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    out = asyncio.run(handle_request(req, auth=_VERIFIED, toolset=toolset))
+    assert out is not None and "result" in out, out
+    assert seen and set(seen) == {("sa:client", "o:sa:client")}
 
 
 # ---- Server-assigned Mcp-Session-Id ----

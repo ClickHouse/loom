@@ -1386,7 +1386,8 @@ def _held(
 ) -> list[Any] | None:
     """The list at the dotted `path` of `result` as the reply carried it: the answer's items
     from `first` to `end` where `carried` names (first, end, held) for `path`, the reply of
-    a cut, of a continued page or of an MCP `code.search`'s places carrying less of it
+    a cut, of a continued page, of an MCP `code.search`'s places or of an assistant
+    connection's `namespace.worklist` rows carrying less of it
     (`request_work.reply_carried`), else all of it; None where `result` holds no list."""
     rows = _at(result, path)
     if not isinstance(rows, list):
@@ -1438,6 +1439,7 @@ _IDENTITY = "the names the namespace's identity widened or hides"
 _NAMED = "named by the one document a single read serves, not served"
 _OF_THE_HITS = "of the hits in `results`, not hits"
 _DEGRADED = "what the answer fell back on or left out"
+_PRIVATE = "the caller's private notes, which a row the team reads never counts"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
 _MEMORY_SEARCH_NOTES = {
@@ -1445,6 +1447,7 @@ _MEMORY_SEARCH_NOTES = {
     "namespaces_skipped": "the namespaces the search left unread",
     "degraded": _DEGRADED,
     "identity": _IDENTITY,
+    "private_results": _PRIVATE,
 }
 _KNOWLEDGE_SEARCH_NOTES = {
     "columns": _TABLE_FORM,
@@ -1462,7 +1465,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
-    "memory.list": {"degraded": _DEGRADED},
+    "memory.list": {"degraded": _DEGRADED, "private_entries": _PRIVATE},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",
@@ -1546,6 +1549,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "read_sources": "the source an edit context read beside the definitions",
         "overlay_unused": "the sent changed files the answer did not use, each with why",
         "overlay_changes": "what the sent edits changed among the rows the answer read",
+        "registrations": "where the first definition is put in a table, an event emitter or a list",
     },
     "insights.query": {
         "columns": "the columns of `rows`",
@@ -1581,8 +1585,8 @@ def _served_column(
     and count the whole answer: the finds of the lists `SERVED_LISTS` names for the op, of
     a list the reply carries less of only the items `carried` names (`_held`, from
     `request_work.reply_carried`: a cut reply's, a continued page's, an MCP
-    `code.search`'s places). A count only; nothing for an answer that holds no such list,
-    or of an op it names none for."""
+    `code.search`'s places, an assistant connection's `namespace.worklist` rows). A count
+    only; nothing for an answer that holds no such list, or of an op it names none for."""
     count = _list_count(op_name, SERVED_LISTS.get(op_name), result, carried, SERVED_FINDS)
     return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
@@ -1625,12 +1629,13 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-# The rows of an op's list that are a find only when they say so, by (op, path): every
-# other row of a counted list is one. `out_hits` reads these.
+# The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
 }
+# `out_hits` reads these: the rows of an op's list that are a find only when they say so,
+# by (op, path); every other row of a counted list is one.
 HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     **_PRESENT,
     # A kind is a find when something of it waits.

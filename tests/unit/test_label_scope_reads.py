@@ -826,8 +826,13 @@ PLAIN_SCOPE: dict[str, str] = {
         "out still guards its key, and the holder is returned marked `hidden`"
     ),
     "server.memory.store.private_notes:heads": (
-        "a private save and a move decide on the row that holds the key, whatever its labels; "
-        "it returns no value"
+        "a private save and a move decide on the row that holds the key, whatever its labels, "
+        "and a get of a note reads the row it names under the request's scope; it returns no "
+        "value"
+    ),
+    "server.memory.store.private_notes:tagged": (
+        "whether a person holds a note about a team, which only says whether the reads of "
+        "their notes are sent; it returns no row"
     ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,

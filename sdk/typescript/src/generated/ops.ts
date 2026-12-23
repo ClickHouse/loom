@@ -1329,6 +1329,15 @@ export interface CodeCandidateSiteWire {
   candidates?: number;
 }
 
+export interface RegistrationWire {
+  text: string;
+  role: string;
+  key: string;
+  container?: string;
+  path: string;
+  line: number;
+}
+
 export interface CrossRepoBlock {
   rows: CrossRepoRow[];
   per_member: Record<string, number>;
@@ -1376,6 +1385,8 @@ export interface CodeCallersOutput {
   causes?: string[];
   by_hop_counts?: Record<string, number>;
   candidate_sites?: CodeCandidateSitesWire | null;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2183,6 +2194,8 @@ export interface CodeSymbolOutput {
   lessons_left_out?: number;
   ambiguous?: boolean;
   hierarchy?: Record<string, Array<Record<string, unknown>>>;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
@@ -16402,6 +16415,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16733,6 +16748,8 @@ export interface MemoryBulkGetInput {
 
 export interface MemoryGetOutput {
   audience?: string | null;
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16754,6 +16771,8 @@ export interface MemoryGetOutput {
   withheld?: "refused" | null;
   found: boolean;
   next?: string;
+  searched?: string;
+  namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -17079,11 +17098,14 @@ export interface MemoryChangeRequestDecideOutput {
 }
 
 export interface MemoryChangeRequestsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   fresh?: boolean;
   limit?: number;
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ChangeRequestCard {
@@ -17118,6 +17140,7 @@ export interface ChangeSuggestion {
 }
 
 export interface MemoryChangeRequestsOutput {
+  audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
   next_cursor?: string;
@@ -18033,6 +18056,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -18971,6 +18996,7 @@ export interface MemoryListInput {
   cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
+  private_to?: string;
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
@@ -18984,6 +19010,8 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -19056,6 +19084,9 @@ export interface MemoryListOutput {
   coverage?: Coverage | null;
   next_cursor?: string | null;
   degraded?: string[];
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
 }
 
 export interface MemoryLockInput {
@@ -20004,6 +20035,8 @@ export interface MemorySearchOutput {
   audience?: string | null;
   results: MemorySearchHit[];
   taken_up_results?: MemorySearchHit[];
+  private_results?: MemorySearchHit[];
+  searched?: string;
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;
@@ -24951,6 +24984,7 @@ export interface SearchQueryOutput {
   namespaces_unread_count?: number | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
+  searched?: string;
   applied?: Applied[];
   abstain_code?: string | null;
   set_changed?: boolean | null;
@@ -28487,8 +28521,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": ""} },
+  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": ""} },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },

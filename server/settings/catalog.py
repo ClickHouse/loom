@@ -10918,11 +10918,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # guidance's measured increase on the "decision" shape, 15 ms on memory.get_by_id
     # (86 ms) and 30 ms on memory.get, inside 150 ms; it is not measured with the
     # guidance on.
+    # "private": a miss in the namespace of a person whose own private notes were asked for
+    # the key, whether they hold one or not: that read is cut at 300 ms
+    # (`private_notes.READ_S`), on top of the base budget. Not measured.
     "memory.get": {
         "audited": 75,
         "decision": 90,
         "audited_decision": 140,
         "decision_reviews": 150,
+        "private": 325,
     },
     "memory.get_by_id": {
         "audited": 100,
@@ -10934,8 +10938,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
-    # a page at another time reads no link.
-    "memory.list": {"past_time": 1500, "code_links": 400},
+    # a page at another time reads no link. "private": the caller's own private notes were
+    # listed beside the page, cut at 300 ms (`private_notes.READ_S`). Not measured.
+    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at

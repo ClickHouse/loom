@@ -5,11 +5,14 @@ A private save is addressed to the home before any gate reads the call (`address
 authorization, the ledger, audit, webhooks and quotas all land there. The handler files the
 memory as the team's note (`as_note`) and refuses a call that was not addressed. `reach` is
 the only door of a private read: it answers None, and the caller says nothing, for everyone
-the notes are not for."""
+the notes are not for. A read of a team shows its caller's notes beside the team's rows
+(`held`, `beside`), and the team's ledger counts the team's rows alone (`team_part`)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+import logging
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Final
@@ -20,28 +23,33 @@ from pydantic import ValidationError as InvalidValue
 from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
+from server.auth.delegation import ceiling_role
 from server.auth.jwt import AuthInfo
 from server.auth.machines import fleet_at_cached
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
     PersonalNamespaceBusy,
+    derive_personal_slug,
     ensure_personal_namespace,
 )
 from server.auth.sharing import PERSONAL_ALIAS
 from server.core import request_work
-from server.core.ch import get_client
+from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.request_scope import request_narrowed
+from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
-from server.memory.app.set_commit import said_tags
-from server.memory.domain.fact_scope import tag_value
+from server.memory.domain import fact_scope
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import private_notes as store
 from server.memory.store.rows import row_field
+from server.observability import degradations
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 MOVE_TO_TEAM: Final = "memory.move_to_team"
 # The ops whose `private: true` saves a private note: both take memory.set's input.
@@ -56,6 +64,12 @@ _HOMES: Final[TtlCache[tuple[str, str], str | None]] = TtlCache(
     30.0, name="memory.private_homes", maxsize=10_000
 )
 _NO_HOME_S = 5.0  # not a setting: how soon a namespace made elsewhere is found
+# Whether a person holds a note about a team, by (org, person in lower case, team).
+_HELD: Final[TtlCache[tuple[str, str, str], bool]] = TtlCache(
+    30.0, name="memory.private_held", maxsize=10_000
+)
+READ_S: Final = 0.3  # not a setting: what a private read may add to an answer
+_READ_SLOTS = 2  # not a setting: the most statements a read beside an answer sends at once
 
 SAVED: Final = (
     "Saved to your private notes. Your team cannot read it. You, the agents that use your "
@@ -129,7 +143,7 @@ def tag(team: str) -> str:
 
 def private_to(row: Any) -> str:
     """The team a row is a private note about; '' for any other row."""
-    return tag_value(row_field(row, "tags") or (), PRIVATE_TO)
+    return fact_scope.private_to(row_field(row, "tags") or ())
 
 
 async def heads(
@@ -146,12 +160,23 @@ async def ready() -> bool:
     return PRIVATE_NOTES_MIGRATION is not None and await fleet_at_cached(PRIVATE_NOTES_MIGRATION)
 
 
-async def home_of(org: str, person: str, *, fresh: bool = False) -> str | None:
+def _ask_room() -> None:
+    """Refuse a read beside a team's answer where the pool has no room for it: a statement
+    that waits for a slot stands in the queue ahead of the team's own."""
+    if not pool_has_room(_READ_SLOTS):
+        raise NoRoom(f"no {_READ_SLOTS} free ClickHouse pool slots")
+
+
+async def home_of(
+    org: str, person: str, *, fresh: bool = False, if_room: bool = False
+) -> str | None:
     """The oldest namespace that is `person`'s own, None for none. `fresh` asks again where
-    none was found."""
+    none was found; `if_room` raises `NoRoom` where it would have to ask under a full pool."""
     key = (org, person.lower())
     home = _HOMES.get(key, MISS)
     if home is MISS or (fresh and home is None):
+        if if_room:
+            _ask_room()
         rows = await store.owned_namespaces(*key, OWN_PREFIXES)
         owned = (str(r["namespace"]) for r in rows if _owns(person, r))
         home = next(owned, None)
@@ -171,21 +196,102 @@ async def allowed(auth: AuthInfo | None, role: Role, org: str, namespace: str) -
     return True
 
 
-async def reach(org: str, team: str) -> PrivateReach | None:
-    """Where the current caller's private notes about `team` are, None for a caller who has
-    none to be shown: a token that is not a person's, or that reads less than the person
-    does, a reply more people read, and a home the token does not reach. A failed read
-    raises."""
+async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
+    """The person whose private notes about `team` the current caller may be shown, and
+    their home, None while they have none. None for a token that is not a person's, or that
+    reads less than the person does, a reply more people read, and a home the token does not
+    reach. A failed read raises, and so does one the pool has no room for under `if_room`."""
     if not settings.auth_actually_required() or request_narrowed() or audience.narrowed():
         return None
     auth = current_auth()
     person = person_behind(auth)
-    if not person or not await ready():
+    if auth is None or not person or not await ready():
         return None
-    home = await home_of(org, person)
-    if home is None or home == team or not await allowed(auth, Role.VIEWER, org, home):
+    home = await home_of(org, person, if_room=if_room)
+    if home is None:
+        # Judged on the home they would be given: a token that does not reach it reads the
+        # same before and after there is one.
+        reached = ceiling_role(auth, org, derive_personal_slug(person)) is not None
+    else:
+        reached = home != team and await allowed(auth, Role.VIEWER, org, home)
+    return (person, home) if reached else None
+
+
+async def reach(org: str, team: str, *, if_room: bool = False) -> PrivateReach | None:
+    """Where the current caller's private notes about `team` are, None for a caller who has
+    none to be shown (`_asker`)."""
+    asker = await _asker(org, team, if_room=if_room)
+    if asker is None:
         return None
-    return PrivateReach(home, team, person, org)
+    person, home = asker
+    return None if home is None else PrivateReach(home, team, person, org)
+
+
+async def searched(org: str, team: str) -> bool:
+    """Whether a read of `team` looks among the caller's private notes: `reach`'s tests, but
+    true for a person with no home yet too, so the answer does not say whether there is one.
+    Asked beside a team's answer, so `NoRoom` where it would have to ask under a full pool."""
+    return await _asker(org, team, if_room=True) is not None
+
+
+async def holds(to: PrivateReach) -> bool:
+    """Whether the person has or had a note about the team: the reads beside a team's answer
+    send nothing for anyone else. That none is held is known for 30 s, or until this process
+    saves one. `NoRoom` for a person who may hold one while the pool has no room to read it."""
+    key = (to.org, to.person.lower(), to.team)
+    known = _HELD.get(key)
+    if known is False:
+        return False
+    _ask_room()
+    if known is None:
+        before = _HELD.generation
+        known = await store.tagged(to.org, to.home, tag(to.team))
+        _HELD.put(key, known, generation=before)
+    return known
+
+
+async def held(org: str, team: str) -> PrivateReach | None:
+    """`reach`, for a read beside a team's answer and a person who `holds` a note about it."""
+    to = await reach(org, team, if_room=True)
+    return to if to is not None and await holds(to) else None
+
+
+async def beside[T, U](
+    op: str,
+    read: Callable[[], Coroutine[Any, Any, T]],
+    unread: U,
+    *,
+    seconds: float = READ_S,
+) -> T | U:
+    """What `read`, of the caller's notes beside a team's answer, gives within `seconds`.
+    `unread` when it fails or takes longer, which `degraded` tells the caller."""
+    try:
+        with stops_when_cut():
+            return await asyncio.wait_for(read(), seconds)
+    except Exception as e:  # noqa: BLE001 — a person's notes never fail a read of the team
+        log.warning("%s: the caller's private notes were not read: %s", op, type(e).__name__)
+        degradations.partial(op, "private_notes_unread", e)
+        return unread
+
+
+def team_rows(rows: Iterable[Any], namespace: str) -> list[Any]:
+    """`rows` less the private notes that an `all_mine` search finds in another namespace than
+    the addressed one: no record filed in `namespace` names or counts one. A row is a served
+    hit or its dump, which leaves `private` out of a row that is no note."""
+
+    def field(row: Any, name: str) -> Any:
+        return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
+
+    return [
+        r for r in rows if not field(r, "private") or field(r, "namespace") in (None, "", namespace)
+    ]
+
+
+def team_part(result: Any) -> Any:
+    """What of an answer a ledger row filed in the team counts: all of it, less the private
+    notes it carries beside the team's rows."""
+    part = result._team_part if isinstance(result, HoldsPrivateNotes) else None
+    return result if part is None else part
 
 
 def _asks_private(arguments: dict[str, Any]) -> bool | None:
@@ -265,6 +371,9 @@ async def as_note(input: MemorySetInput) -> tuple[MemorySetInput, Addressed]:
     agent of the note it changes, with the team's tag, which only a `state_writer` that owns
     it stores. Refused for a call no transport addressed and for a key the home holds for
     something else. In a home a team shares its name with, nothing marks the note."""
+    # Imported here: that module's import chain comes back to the search, which reads notes.
+    from server.memory.app.set_commit import said_tags
+
     to = addressed()
     if to is None or to.home != input.namespace:
         raise _unavailable("not_addressed")
@@ -287,6 +396,9 @@ async def told(out: MemorySetOutput, to: Addressed) -> MemorySetOutput:
     out.private = True
     if not out.dry_run:
         out.next = f"{SAVED} {out.next}".rstrip()
+        key = (to.org, to.person.lower(), to.team)
+        _HELD.pop(key)  # a read that found none may be filling it now
+        _HELD.put(key, True)
     if to.home != to.team:
         out.private_to = to.team
         if await _records(to.org, to.team):

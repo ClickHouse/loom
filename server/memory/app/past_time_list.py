@@ -139,6 +139,7 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             # today's list only.
             "instruction_state": input.instruction_state,
             "marker": input.marker,
+            "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
         },
