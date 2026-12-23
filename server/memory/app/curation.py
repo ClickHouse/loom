@@ -1351,12 +1351,12 @@ async def _scrub_shared_copies(
     ]
     in_copy = {(c.memory_key, c.version) for c in copies}
     if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
-        held = await memory_repo.shared_key_versions(org, {(namespace, k) for k, _, _ in absent})
+        known = await memory_repo.shared_key_versions(org, {(namespace, k) for k, _, _ in absent})
         shared += [
             SharedCopy(
                 k,
                 v,
-                earliest_next_shared(after, next_shared_after(held.get((namespace, k), []), v)),
+                earliest_next_shared(after, next_shared_after(known.get((namespace, k), []), v)),
                 REDACTED_VALUE,
             )
             for k, v, after in absent
