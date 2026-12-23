@@ -22,7 +22,12 @@ class IssueFacts:
     master: bool = False  # the bug reproduces on the development branch
     opened_at: datetime | None = None  # a PR merged after it is not the culprit
     introduced: str = ""
-    caused: list[int] = field(default_factory=list)  # PRs the `caused_by` edges blame
+    # PRs a strong `caused_by` link names: the culprit, with no scan
+    caused: list[int] = field(default_factory=list)
+    # PRs a lead names (a link no trusted asserter wrote, or a tracker `caused_by` edge):
+    # ranked by the scan, never above a hit they tie
+    caused_leads: list[int] = field(default_factory=list)
+    cause_rows: dict[int, dict[str, Any]] = field(default_factory=dict)  # their tracker rows
     fixes: list[int] = field(default_factory=list)  # PRs whose `fixes` edge names the issue
     qa_ok: bool = True
     stats: dict[str, Any] = field(default_factory=dict)  # the issue corpus's vocabulary

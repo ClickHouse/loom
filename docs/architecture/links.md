@@ -1586,6 +1586,38 @@ the pure document-set filter cannot import that module. Every statement of a req
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
 
+### Authority in cause ranking
+
+`code.bisect_candidates` with an `issue_number` takes the issue's causes from its
+`caused_by` links (`server/code/app/bisect_causes.py`). One `node_links` read gathers up
+to 64 of them at the keys of the issue's address: the address, its lookup forms and the
+aliases of the item stored at it in the tracker namespace. The scope is that of a links
+read addressed to the tracker namespace, whose row names the issue, and the authority
+term is `authority_terms(scope, "all")`, so a downgraded row counts as a lead, as a
+fetch with `authority: all` shows it. The issue seeds the read as an address, not as a
+served item, so the owner of every link is checked: a link whose owner the caller cannot
+read is dropped and counted nowhere.
+
+The read keeps each other end as stored (`ends="stored"`): a pull request usually lives
+in the tracker and need not be a stored document, which a resolved read would drop. An
+end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
+repositories, each number at the strongest authority of its links, and only once the
+tracker answers the number as a pull request row under the authorized tracker
+namespace. Any other end is used nowhere.
+
+- **A strong link** names the culprit: its pull requests, at most 8, are the candidates,
+  scored 3.0, the scan is not run and the verdict is `graph_named`.
+- **A lead**, a link no trusted asserter wrote or a tracker `caused_by` edge, which
+  carries no provenance, names no culprit and does not stop the fix candidate's read.
+  The scan runs, and once its ranking stages have ordered the pool, each pull request a
+  lead names, at most 8, is marked `named_by: caused_by_lead`. It keeps its scan score,
+  or is appended at 0.0 when the scan did not reach it, and is placed below every
+  candidate of its run of equal scores.
+
+A machine block's `caused_by` link is strong only when its author is listed and a trust
+entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any
+other account is a lead, and it never skips the scan.
+
 ### Re-deriving after a profile change
 
 The `knowledge_item_derive` worker (`server/knowledge/app/item_derive.py`) derives a

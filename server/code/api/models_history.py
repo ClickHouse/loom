@@ -72,8 +72,8 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # issue corpus).
     patterns: list[str] = Field(default_factory=list, max_length=12)
     # A tracker issue number: Loom reads but does not verify its previously recorded
-    # triage observations for the release range, its text for patterns, and its
-    # `caused_by` / `fixes` edges for the named culprit and fix. 0 = none.
+    # triage observations for the release range, its text for patterns, its `caused_by`
+    # links and edges for the culprit or leads, and its `fixes` edges for the fix. 0 = none.
     issue_number: int = Field(default=0, ge=0)
     # The report's own words (title, body, error) when there is no tracker
     # issue to read them from — they feed the fusion's vector and lexical
@@ -124,7 +124,7 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
         default_factory=lambda: ["patterns", "component", "fix_candidate"], max_length=3
     )
     # Run the scan even when the record already names the culprit (an introducing commit
-    # or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph`
+    # or a strong `caused_by` link) — to check a pin; `introduced_commit` / `named_by_graph`
     # still say what the record holds
     rescan: bool = False
     # At most this many candidates (1–25).
@@ -201,7 +201,7 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # {pr_number, title, author, merged_at, minor_version, matched_paths,
     #  matched_symbols, matched_patterns, added_patterns, kind change|meta,
     #  has_test, url, score, merge_commit_sha, merge_sha_source stored|mirror|"",
-    #  named_by?}; with `marks`:
+    #  named_by? (caused_by_edge|caused_by_lead)}; with `marks`:
     #  demoted? (backport|revert|reverted|whitespace_only|rename_only|meta_title),
     #  promoted?[] (touches_symbol|names_symbol|reland_inherits_symbol),
     #  touches_symbol? (true|named|false), reland_of?, reland_via?, relanded_by?
@@ -209,7 +209,7 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # what the marks stage did: {status ok|skipped|ledger_failed,
     # git_calls, demoted, promoted, relands}
     marks: dict[str, Any] = Field(default_factory=dict)
-    # PR numbers the tracker graph's `caused_by` edges name for the issue;
+    # PR numbers a strong `caused_by` link names for the issue;
     # when set, the candidates are these and no scan ran
     named_by_graph: list[int] = Field(default_factory=list)
     # What blaming the fix's rewritten lines found — the fix, its parent, the ranges
@@ -266,7 +266,7 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     issue: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The introducing commit the issue record holds; "" when none.
     introduced_commit: str = ""
-    # The issue's probable fix from the link pass when no `caused_by` edge and no
+    # The issue's probable fix from the link pass when no strong `caused_by` link and no
     # introducing commit exist (score above the floor) — or the record's own `fixes`
     # edge (`source: record`); `paths_used` on it when its source files became the
     # scan's paths because no frame resolved to a file; absent otherwise

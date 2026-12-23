@@ -13,8 +13,11 @@ by the frames their diff names, then the paths, then recency.
 Verdicts: `candidates`, `no_candidates` (the range and paths were searched and nothing
 touched them; a floor: `affected_file_paths` is what the upstream recorded),
 `already_bisected` (the tracker already holds the introducing commit), `graph_named` (a
-`caused_by` edge names the PR; the scan is not run), `unknown` with causes
-(`tracker_unbound`, `tracker_unavailable`, `no_failing_version`, `no_resolved_paths`).
+strong `caused_by` link names the PR; the scan is not run), `unknown` with causes
+(`tracker_unbound`, `tracker_unavailable`, `no_failing_version`, `no_resolved_paths`). A
+lead (a `caused_by` link no trusted asserter wrote, or a tracker `caused_by` edge) names
+no culprit: the scan runs, and the PR it names is marked `caused_by_lead` and ranked by its
+scan score, below every hit it ties (`bisect_causes`).
 Epistemic is always `lower_bound`: a culprit that touched a header the frame did not name,
 or a PR whose file list the upstream cut, is not excluded by an empty answer.
 
@@ -52,6 +55,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.code.api.models_history import CodeBisectCandidatesInput, CodeBisectCandidatesOutput
+from server.code.app import bisect_causes
 from server.code.app import blame as cb
 from server.code.app.bisect_facts import (
     _CUT,
@@ -161,9 +165,10 @@ def _edge_prs(edges: list[dict[str, Any]], rel: str, direction: str) -> list[int
 
 
 async def _issue_range(source: Any, org: str, tracker_ns: str, number: int) -> IssueFacts:
-    """The issue's facts from its QA row and its edges (the graph is read before any scan; a
-    `caused_by` edge names the culprit where the triage columns hold no commit; a `fixes`
-    edge names the fix whose files may seed a frameless scan)."""
+    """The issue's facts from its QA row, its edges and its `caused_by` links, read before
+    any scan: a strong link names the culprit where the triage columns hold no commit, a
+    lead or a `caused_by` edge marks a PR the scan ranks, and a `fixes` edge names the fix
+    whose files may seed a frameless scan."""
     from server.tracker.app.facts import fact_of
 
     rows, edges = await asyncio.gather(
@@ -181,6 +186,9 @@ async def _issue_range(source: Any, org: str, tracker_ns: str, number: int) -> I
         bad = bi.oldest([str(v) for v in (row.get("affected_versions") or [])])
     good = bi.newest([str(v) for v in (row.get("clean_on") or []) if bi.is_older(str(v), bad)])
     opened = row.get("opened_at") or row.get("created_at")
+    causes = await bisect_causes.issue_causes(
+        source, org, tracker_ns, row, _edge_prs(edges, "caused_by", "out")
+    )
     return IssueFacts(
         fact=fact,
         bad=bad,
@@ -188,7 +196,9 @@ async def _issue_range(source: Any, org: str, tracker_ns: str, number: int) -> I
         master=bi.master_reproduces(repro),
         opened_at=opened if isinstance(opened, datetime) else None,
         introduced=str(row.get("introduced_commit") or ""),
-        caused=_edge_prs(edges, "caused_by", "out"),
+        caused=causes.strong,
+        caused_leads=causes.leads,
+        cause_rows=causes.rows,
         fixes=_edge_prs(edges, "fixes", "in"),
     )
 
@@ -220,22 +230,6 @@ async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> l
         degradations.partial("tracker", "issue_edges_dropped", e)
         logger.info("bisect: issue edges unavailable (%s)", e)
         return []
-
-
-async def _graph_named(
-    source: Any, org: str, tracker_ns: str, caused: list[int]
-) -> list[bi.Candidate]:
-    """The PRs the graph blames, read by key: the candidates when a `caused_by` edge exists;
-    a failed read still names the numbers."""
-    from server.tracker.domain.errors import TrackerUnavailable
-
-    with code_span("bisect.graph", seeds=len(caused)):
-        try:
-            pr_rows = await source.items_by_number(org, tracker_ns, caused)
-        except TrackerUnavailable as e:
-            logger.info("bisect: graph PR read unavailable (%s)", e)
-            pr_rows = {}
-    return bi.graph_candidates(pr_rows, caused)
 
 
 def _diff_targets(
@@ -404,9 +398,9 @@ async def _issue_stage(
     good: str,
     rescan: bool,
 ) -> tuple[IssueFacts, dict[str, Any] | None]:
-    """The issue's inputs and, when neither a `caused_by` edge nor an introducing commit
-    names the culprit (or the caller re-scans), the link pass's probable fix above the
-    floor. A caller's stated range wins over the issue's."""
+    """The issue's inputs and, when neither a strong `caused_by` link nor an introducing
+    commit names the culprit (or the caller re-scans), the link pass's probable fix above
+    the floor. A caller's stated range wins over the issue's."""
     facts = await _issue_inputs(source, org, tracker_ns, number, frames=frames, patterns=patterns)
     facts.bad, facts.good = bad or facts.bad, good or facts.good
     cand = None
@@ -571,9 +565,9 @@ async def _rank_pool(
     report_scope: Sequence[tuple[str, str]],
     pool_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], list[bi.Candidate], MarkStage, dict[str, Any], dict[str, Any]]:
-    """The scan's pool through its priors and the report-time fusion: (pool, dropped after
-    the report, the marks stage, the fusion summary, the fix-blame summary). `pool_scope`:
-    the trackers whose PRs the pool holds."""
+    """The scan's pool through its priors and the report-time fusion, then the PRs a lead
+    names placed in it: (pool, dropped after the report, the marks stage, the fusion
+    summary, the fix-blame summary). `pool_scope`: the trackers whose PRs the pool holds."""
     dropped: list[bi.Candidate] = []
     if not named:
         # The caller's `before` (the report's time) walls the candidates too, not only the
@@ -637,6 +631,9 @@ async def _rank_pool(
     )
     if fusion.get("window_prs"):
         pool = fu.lead_suspects(pool, list((fusion.get("suspects") or {}).get("named") or []))
+    if facts.caused_leads and not named and (input.rescan or not facts.introduced):
+        # last, after every stage that reorders the pool: none lifts a lead past a tie
+        pool = bi.place_lead_causes(pool, facts.caused_leads, facts.cause_rows)
     return pool, dropped, stage, fusion, blame_summary
 
 
@@ -653,11 +650,12 @@ async def _named_or_prefetch(
     report_text: str,
     report_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], Any]:
-    """The graph's named cause, else the fusion's window reads started early.
-    `report_scope`: the namespaces whose text `report_text` is, which judge its embedding.
+    """The culprits a strong `caused_by` link names, else the fusion's window reads
+    started early. `report_scope`: the namespaces whose text `report_text` is, which judge
+    its embedding.
 
-    The prefetch starts before the named read, beside the duplicate check; a named cause
-    makes it moot, so it is cancelled.
+    The prefetch starts beside the duplicate check; a named cause makes it moot, so it is
+    cancelled.
     """
     prefetch = (
         None
@@ -674,13 +672,8 @@ async def _named_or_prefetch(
         )
     )
     named: list[bi.Candidate] = []
-    if source is not None and facts.qa_ok and facts.caused and not introduced and not input.rescan:
-        try:
-            named = await _graph_named(source, org, tracker_ns, facts.caused)
-        except BaseException:
-            if prefetch is not None:
-                prefetch.cancel()  # the caller never receives it to cancel
-            raise
+    if facts.caused and not introduced and not input.rescan:
+        named = bi.graph_candidates(facts.cause_rows, facts.caused)
     if named and prefetch is not None:
         prefetch.cancel()
         prefetch = None

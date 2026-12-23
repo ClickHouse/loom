@@ -15,10 +15,13 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_left  # the standard library's, not this module
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
-from typing import Any
+from itertools import groupby
+from typing import Any, Final
+from urllib.parse import urlsplit
 
 from server.core.html_comments import drop_comments
 from server.settings import settings
@@ -26,9 +29,12 @@ from server.settings import settings
 CANDIDATES = "candidates"
 NO_CANDIDATES = "no_candidates"
 ALREADY_BISECTED = "already_bisected"
-# the tracker graph holds a `caused_by` edge from the issue to a PR: the culprit is
-# named before any scan
+# a strong `caused_by` link from the issue names a PR: the culprit is named before any scan
 GRAPH_NAMED = "graph_named"
+# The `named_by` of a PR a strong `caused_by` link names, and of one a lead names: a lead
+# link, or a tracker `caused_by` edge, which carries no provenance.
+STRONG_NAMED: Final = "caused_by_edge"
+LEAD_NAMED: Final = "caused_by_lead"
 UNKNOWN = "unknown"
 
 _VERSION_RE = re.compile(r"^(\d{2})\.(\d{1,2})(?:\.\d+)*$")
@@ -536,7 +542,8 @@ class Candidate:
     blamed_by_fix: dict[str, Any] | None = None
     url: str = ""
     score: float = 0.0
-    # caused_by_edge when the tracker graph, not the scan, put the PR here
+    # caused_by_edge when a strong `caused_by` link, not the scan, put the PR here;
+    # caused_by_lead when a lead names it, ranked by its scan score
     named_by: str = ""
     # frame names in the diff's hunk headers (the change lands inside them)
     hunk_symbols: list[str] = field(default_factory=list)
@@ -824,28 +831,86 @@ def split_after_report(
     return kept, dropped
 
 
+def _named_candidate(row: Mapping[str, Any], n: int, *, score: float, named_by: str) -> Candidate:
+    """PR `n` as its tracker row reads, put in the answer by a `caused_by` cause."""
+    merged: Any = row.get("merged_at") or row.get("closed_at")
+    iso = getattr(merged, "isoformat", None)
+    return Candidate(
+        pr_number=n,
+        title=str(row.get("title") or ""),
+        author=str(row.get("author") or ""),
+        merged_at=str(iso()) if callable(iso) else str(merged or ""),
+        minor_version=str(row.get("minor_version") or ""),
+        kind=kind_of(str(row.get("title") or "")),
+        has_test=int(row.get("has_test", -1) if row.get("has_test") is not None else -1),
+        url=str(row.get("url") or ""),
+        score=score,
+        named_by=named_by,
+    )
+
+
 def graph_candidates(rows: dict[int, dict[str, Any]], numbers: list[int]) -> list[Candidate]:
-    """Candidates the tracker graph named: the PRs at the end of the issue's
-    `caused_by` edges, in edge order, scored above any scan hit."""
+    """The PRs a strong `caused_by` link names, as candidates in link order, scored
+    above any scan hit."""
+    return [
+        _named_candidate(rows.get(n) or {}, n, score=3.0, named_by=STRONG_NAMED) for n in numbers
+    ]
+
+
+def lead_candidate(row: Mapping[str, Any], n: int) -> Candidate:
+    """PR `n`, which a lead names and the scan did not reach: scored below every hit."""
+    c = _named_candidate(row, n, score=0.0, named_by=LEAD_NAMED)
+    c.why = [LEAD_NAMED]
+    return c
+
+
+# A pull request's web address names it by its path: /<owner>/<repo>/pull/<n>.
+_PR_PATH = re.compile(r"/([^/]+)/([^/]+)/pulls?/([1-9][0-9]{0,9})/?")
+
+
+def cause_numbers(links: Iterable[tuple[str, str]], repos: Sequence[str]) -> dict[int, str]:
+    """PR number -> `strong` | `lead` from the issue's `caused_by` link ends, each an
+    `(address, authority)` pair: a web address whose path is `/<owner>/<repo>/pull/<n>`
+    (or `/pulls/<n>`) for one of `repos`, compared case-insensitively. A number's
+    strongest authority wins; any other address is ignored. In first-seen order."""
+    wanted = {r.lower() for r in repos}
+    out: dict[int, str] = {}
+    for address, authority in links:
+        try:
+            parts = urlsplit(address)
+        except ValueError:  # a malformed host: no pull request's address
+            continue
+        m = _PR_PATH.fullmatch(parts.path)
+        if parts.scheme.lower() not in ("http", "https") or m is None:
+            continue
+        if f"{m[1]}/{m[2]}".lower() not in wanted:
+            continue
+        n = int(m[3])
+        if out.get(n) != "strong":
+            out[n] = "strong" if authority == "strong" else "lead"
+    return out
+
+
+def place_lead_causes(
+    pool: list[Candidate], leads: Sequence[int], rows: Mapping[int, Mapping[str, Any]]
+) -> list[Candidate]:
+    """`pool` with each PR a lead names marked (`named_by` caused_by_lead, `caused_by_lead`
+    first in `why`, its score kept), each lead the pool lacks appended at 0.0 when `rows`
+    holds it, and each lead then placed below every other candidate of its run of equal
+    rounded scores. No lead gains a score, so none sits above a scan hit it ties."""
+    named = set(leads)
+    for c in pool:
+        if c.pr_number in named:
+            c.named_by = LEAD_NAMED
+            c.why = [LEAD_NAMED, *(w for w in c.why if w != LEAD_NAMED)]
+    held = {c.pr_number for c in pool}
+    unscanned = [n for n in dict.fromkeys(leads) if n not in held and n in rows]
+    pool = pool + [lead_candidate(rows[n], n) for n in unscanned]
     out: list[Candidate] = []
-    for n in numbers:
-        r = rows.get(n) or {}
-        merged: Any = r.get("merged_at") or r.get("closed_at")
-        iso = getattr(merged, "isoformat", None)
-        out.append(
-            Candidate(
-                pr_number=n,
-                title=str(r.get("title") or ""),
-                author=str(r.get("author") or ""),
-                merged_at=str(iso()) if callable(iso) else str(merged or ""),
-                minor_version=str(r.get("minor_version") or ""),
-                kind=kind_of(str(r.get("title") or "")),
-                has_test=int(r.get("has_test", -1) if r.get("has_test") is not None else -1),
-                url=str(r.get("url") or ""),
-                score=3.0,
-                named_by="caused_by_edge",
-            )
-        )
+    for _, tied in groupby(pool, key=lambda c: round(c.score, 3)):
+        run = list(tied)
+        out += [c for c in run if c.named_by != LEAD_NAMED]
+        out += [c for c in run if c.named_by == LEAD_NAMED]
     return out
 
 
@@ -873,15 +938,15 @@ def verdict_of(
     time_window: bool = False,
 ) -> tuple[str, list[str]]:
     """The verdict and its causes. `already_bisected` when the issue's QA row
-    already names the introducing commit; `graph_named` when a `caused_by` edge names the PR
-    and no commit is recorded (about two thirds of resolved edges); `unknown` names what was
+    already names the introducing commit; `graph_named` when a strong `caused_by` link names
+    the PR and no commit is recorded; `unknown` names what was
     missing. A scan bounded by directories or patterns instead of paths (`widened`) is a
     scope: `no_resolved_paths` is not a cause then."""
     causes: list[str] = []
     if introduced_commit:
         return ALREADY_BISECTED, ["introduced_commit_known"]
     if graph_named:
-        return GRAPH_NAMED, ["caused_by_edge"]
+        return GRAPH_NAMED, [STRONG_NAMED]
     if not qa_ok:
         causes.append("tracker_unavailable")
     if not versions and not time_window:
@@ -897,10 +962,13 @@ __all__ = [
     "ALREADY_BISECTED",
     "CANDIDATES",
     "GRAPH_NAMED",
+    "LEAD_NAMED",
     "NO_CANDIDATES",
+    "STRONG_NAMED",
     "UNKNOWN",
     "Candidate",
     "bare_name",
+    "cause_numbers",
     "derive_patterns",
     "drop_hub_paths",
     "frame_names",
@@ -909,6 +977,7 @@ __all__ = [
     "is_hub_path",
     "is_older",
     "kind_of",
+    "lead_candidate",
     "mark_bisect_candidates",
     "master_reproduces",
     "minor_of",
@@ -917,6 +986,7 @@ __all__ = [
     "ordinal_of",
     "parse_version",
     "pattern_weights",
+    "place_lead_causes",
     "rank_candidates",
     "rank_marked",
     "report_text",
