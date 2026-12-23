@@ -1,0 +1,186 @@
+"""What a person erasure's added rows need after the saga: the release runner, which erases
+a held added document once no hold covers it (a repository's document purged below its
+head), and Preview again of a completed erasure (`carried`), which carries its added
+rows as pages with its leave-outs to the caller who administers its every namespace.
+
+A defect these fail on: a runner hold_waits does not find, a document still held erased,
+a kept repository head purged, a purge left reported done, or Preview again carrying an
+erasure of another org, a running or an old one, or one whose namespaces the caller does
+not administer in full, each answered otherwise than as a missing id."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.auth import authz
+from server.core.datetimes import naive_utc_now
+from server.core.errors import ValidationError
+from server.erasure.app import hold_waits, speaker_added
+from server.erasure.app import speaker_saga as saga
+from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import speaker_items
+from server.knowledge.app import legal_holds
+from server.knowledge.app import speaker_documents as docs
+from server.knowledge.domain.legal_holds import HeldSet
+from tests.unit import speaker_world as sw
+
+ORG, NS, ERASURE = sw.ORG, sw.NS, sw.ERASURE_ID
+HELD, WIKI, README = "drive://acme/held", "wiki://acme/ana", "repo-doc:r1:README.md"
+
+
+class _Release:
+    """The stores a release reads and writes, as a test sets them."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, still_held: set[str]) -> None:
+        self.erased: list[str] = []
+        self.purged_below: list[str] = []
+        self.left_by_purge: list[str] = []
+        values = {
+            HELD: {"label": "erased_whole", "synced": True},
+            WIKI: {"label": "erased_whole"},
+            README: {"label": "head_kept", "repo_file": True},
+        }
+
+        async def held_set(org: str, ns: str) -> HeldSet:
+            return HeldSet({}, {u: ("H-1",) for u in still_held})
+
+        async def held_documents(org: str, ns: str, uris: list[str], *, held: HeldSet) -> Any:
+            return {u: ["H-1"] if u in still_held else [] for u in uris}
+
+        async def items(org: str, erasure_id: str, kind: str, ns: str, keys: Any) -> Any:
+            assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
+            return {k: json.dumps(values[k]) for k in keys if k in values}
+
+        async def erase(
+            org: str, ns: str, uris: Any, vals: Any, erasure_id: str, held: Any
+        ) -> None:
+            self.erased += list(uris)
+
+        async def version_heads(org: str, ns: str, uris: Any) -> Any:
+            return {u: 7 for u in uris}
+
+        async def purge_older(org: str, ns: str, heads: Any, **kw: Any) -> Any:
+            self.purged_below += sorted(heads)
+            return type("Res", (), {"left": list(self.left_by_purge)})()
+
+        monkeypatch.setattr(legal_holds, "held_set", held_set)
+        monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+        monkeypatch.setattr(speaker_items, "values", items)
+        monkeypatch.setattr(speaker_added, "_erase", erase)
+        monkeypatch.setattr(docs, "version_heads", version_heads)
+        monkeypatch.setattr(docs, "purge_older_versions", purge_older)
+        monkeypatch.setattr(hold_waits, "note_index_due", lambda ns: None)
+
+
+async def _left(*uris: str) -> list[str]:
+    try:
+        await speaker_added.release(ORG, NS, list(uris), erasure_id=ERASURE, rows=[])
+    except hold_waits.ReleaseLeft as e:
+        return sorted(e.left)
+    return []
+
+
+def test_the_runner_is_registered_under_its_wait() -> None:
+    assert hold_waits.RELEASE_RUNNERS[speaker_added.WAIT].run is speaker_added.release
+    assert "server.erasure.app.speaker_added" in hold_waits.RUNNER_MODULES
+
+
+async def test_a_released_document_goes_and_one_still_held_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stores = _Release(monkeypatch, still_held={HELD})
+    assert await _left(HELD, WIKI, README) == [HELD]
+    assert stores.erased == [WIKI]
+    # A repository's document keeps its head: only the versions below it go.
+    assert stores.purged_below == [README]
+
+
+async def test_a_purge_that_leaves_rows_keeps_them_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    stores = _Release(monkeypatch, still_held=set())
+    stores.left_by_purge = [README]
+    assert await _left(README) == [README]
+
+    async def unfinished(*a: Any, **kw: Any) -> None:
+        raise saga.SpeakerPurgeIncomplete("waits")
+
+    monkeypatch.setattr(speaker_added, "_erase", unfinished)
+    assert await _left(HELD, WIKI) == [HELD, WIKI]
+
+
+# ---------------------------------------------------------------- Preview again
+
+
+def _ledger_row(**over: Any) -> dict[str, Any]:
+    scope = json.loads(sw.stored(sw.request(preview_id=sw.PREVIEW_ID)))
+    scope["added_left_out"] = ["wiki/notes/b.md"]
+    return {
+        "org": ORG,
+        "scope_type": "speaker",
+        "status": "completed",
+        "requested_at": naive_utc_now() - timedelta(days=3),
+        "scope_value": json.dumps(scope),
+        **over,
+    }
+
+
+@pytest.fixture
+def ledger(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {"row": _ledger_row(), "admin": {NS}}
+
+    async def fetch(erasure_id: str) -> dict[str, Any] | None:
+        return state["row"] if erasure_id == ERASURE else None
+
+    async def in_scope(org: str, ns: str, role: Any, *, hides_answer: bool) -> bool:
+        return ns in state["admin"]
+
+    copy = [
+        (speaker_items.PREVIEW_ADDED, "wiki", "notes/a.md", json.dumps({"kind": "document"})),
+        (speaker_items.PREVIEW_ADDED, "wiki", "notes/b.md", json.dumps({"kind": "document"})),
+        (speaker_items.PREVIEW_ADDED, NS, "m-1", json.dumps({"kind": "memory"})),
+    ]
+
+    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
+        assert (erasure_id, kind) == (ERASURE, speaker_items.PREVIEW_ADDED)
+        return copy if after is None else []
+
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", fetch)
+    monkeypatch.setattr(authz, "row_in_scope", in_scope)
+    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    return state
+
+
+async def test_preview_again_carries_the_added_rows_and_their_leave_outs(
+    ledger: dict[str, Any],
+) -> None:
+    carried = await speaker_added.carried(ORG, ERASURE)
+    assert [p.model_dump(exclude_defaults=True) for p in carried.pages] == [
+        {"namespace": "wiki", "documents": ["notes/a.md", "notes/b.md"]},
+        {"namespace": NS, "memories": ["m-1"]},
+    ]
+    assert carried.left_out == ("wiki/notes/b.md",)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"erasure": "e-unknown"},
+        {"row": {"org": "other"}},
+        {"row": {"status": "in_progress"}},
+        {"row": {"scope_type": "user_id"}},
+        {"row": {"requested_at": naive_utc_now() - timedelta(days=89)}},
+        {"admin": set()},
+    ],
+    ids=["unknown", "another org", "running", "not a person", "89 days old", "not admin"],
+)
+async def test_an_erasure_preview_again_cannot_carry_answers_as_missing(
+    ledger: dict[str, Any], case: dict[str, Any]
+) -> None:
+    ledger["row"] = _ledger_row(**case.get("row", {}))
+    ledger["admin"] = case.get("admin", ledger["admin"])
+    with pytest.raises(ValidationError) as e:
+        await speaker_added.carried(ORG, case.get("erasure", ERASURE))
+    assert e.value.extra["reason"] == "erasure_not_found"
