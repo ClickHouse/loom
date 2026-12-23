@@ -404,16 +404,20 @@ def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None)
     before the package's fields, a module suffix after the name, where it reads no
     `exports` (tsc 5.9.3). For `.` it does so under Node10, and where the package has no
     `exports` under `bundler`, and under `node16` and `nodenext` from a file of CommonJS
-    format; the name is all extension in the package's directory, which takes `native.ts`
-    there under `/native` (`_suffixed` in `scip_ts_projects.py`). For a subpath, which
-    only an entry of `exports` names, it does so under Node10, which reads none:
-    `feature.ts`, then `feature/index.ts`, for `./feature`, and `feature.ts` and
-    `feature.js.ts`, then `feature.js/index.ts`, for `./feature.js`, and for a subpath of
-    an extension neither TypeScript's nor JavaScript's its declaration and the file
-    itself too (`_declaration`), `styles.d.css.ts` for `./styles.css` and `data.json` for
+    format: `lib.ts` beside the package's directory `lib/`, which the compiler reaches
+    where the link lies in a directory that leads to the package's parent, as a scope
+    directory linked to `packages/` does, and with a module suffix joined to the name as
+    text (`_suffixed` in `scip_ts_projects.py`) `lib.native.ts` under `.native` and
+    `lib/native.ts` under `/native`. For a subpath, which only an entry of `exports`
+    names, it does so under Node10, which reads none: `feature.ts`, then
+    `feature/index.ts`, for `./feature`, and `feature.ts` and `feature.js.ts`, then
+    `feature.js/index.ts`, for `./feature.js`, and for a subpath of an extension neither
+    TypeScript's nor JavaScript's its declaration and the file itself too
+    (`_declaration`), `styles.d.css.ts` for `./styles.css` and `data.json` for
     `./data.json`, or the same forms of the path a `typesVersions` pattern that matches
     the subpath sends it to, which it reads instead; both count."""
-    files = [pkg_dir / ext for ext in RESOLVED_EXTS] if keys is None or "." in keys else []
+    own = keys is None or "." in keys
+    files = [Path(f"{pkg_dir}{ext}") for ext in RESOLVED_EXTS] if own else []
     for key, _target in export_entries(data):
         if key == "." or "*" in key or (keys is not None and key not in keys):
             continue

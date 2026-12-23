@@ -5689,6 +5689,51 @@ def test_an_import_through_a_link_reads_the_package_s_path_as_a_file_under_a_suf
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize(
+    ("suffixes", "file"),
+    [(None, "lib.ts"), ([".native", ""], "lib.native.ts"), (["/native", ""], "lib/native.ts")],
+    ids=["no-suffix", "suffix", "suffix-directory"],
+)
+def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_beside_it(
+    tmp_path: Path, suffixes: list[str] | None, file: str, deletes: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and `node_modules/@x` is a link
+    to `packages`. `app`'s `src/use.ts` imports `@x/lib` under Node10, and `suffixes` or
+    none: the compiler tries `node_modules/@x/lib` as a file before its directory, the
+    suffix and the extension after it as text, which through the scope's link is
+    `packages/lib.ts`, beside the package, `packages/lib.native.ts` under `.native` and
+    `packages/lib/native.ts` under `/native`. The import takes that `file` at one end and
+    `index.ts` at the other, where the window adds it or deletes it (tsc 5.9.3), which
+    moves the import."""
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    options |= {"moduleSuffixes": suffixes} if suffixes else {}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    changed = f"packages/{file}"
+    if deletes:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / changed).unlink()
+    else:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [changed]) if deletes else ([changed], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, changed, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize(
     ("key", "added"),
     [
