@@ -508,7 +508,7 @@ def test_a_held_batch_on_real_workers_starts_nothing_more_and_what_ran_beside_it
     events = _events(log)
     assert sorted(e["first"] for e in events if e["event"] == "batch") == ["f0.py", "f125.py"]
     cursor = [e["value"] for e in events if e.get("key") == "backfill_cursor:index"]
-    assert cursor == ["125"]
+    assert cursor == ["0", "125"]
     assert [e["files"] for e in events if e["event"] == "closed"] == [125]
     # the held run republishes once, after its last state write
     written = [e["event"] for e in events if e["event"] in ("state", "republished")]
@@ -555,7 +555,7 @@ def test_a_run_with_another_worker_count_resumes_at_the_cursor(tmp_path: Path) -
     first.join(120)
     assert first.exitcode == 1
     cursor = [e["value"] for e in _events(first_log) if e.get("key") == "backfill_cursor:index"]
-    assert cursor == ["125", "250"]
+    assert cursor == ["0", "125", "250"]
     resume, resume_log = _spawn(tmp_path, 1)
     resume.join(120)
     assert resume.exitcode == 0

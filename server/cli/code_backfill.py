@@ -528,6 +528,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     owed_key = f"backfill_edges_owed:index{suffix}"
     mode = "repair" if repair else "twin" if suffix else "backfill"
     done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
+    if done_upto == "0":  # the mark of a run that ended in its first batch: start over
+        done_upto = ""
     recorded = "" if repair else await repo.get_state(org, ns, owed_key)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
@@ -558,6 +560,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     workers = await stack.enter_async_context(_workers_for(args, head, len(batches), edge_batches))
     if workers is None:
         _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
+    if not repair and not done_upto:
+        # In progress before its first row, as a commit's `:0` is (`CommitStream.step`)
+        await repo.set_state(org, ns, cursor_key, "0")
     held = await _index_phase(
         run, paths, batches, workers, counters=counters, cursor_key=cursor_key, started=started
     )

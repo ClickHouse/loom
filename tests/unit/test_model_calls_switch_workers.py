@@ -685,7 +685,7 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     )
     assert asyncio.run(code_backfill._backfill(args)) == 1
     assert sent == []  # nothing of the switched-off org's code went out
-    assert "backfill_cursor:index" not in repo.state
+    assert repo.state["backfill_cursor:index"] == "0"  # no batch done: the next run starts over
     assert len(compacted) == 1 and [r["phase"] for r in recorded] == ["index"]
 
 

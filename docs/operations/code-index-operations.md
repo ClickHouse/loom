@@ -506,7 +506,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
-  embeds each file. It is resumable: re-run it after an interruption.
+  embeds each file. It is resumable: re-run it after an interruption. Its cursor is set
+  before the first batch and cleared when the run ends. Until then `code_crossref` skips
+  the entry and `code.branch.diff` answers `heads_stable: false`, so re-run one that
+  stopped.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins

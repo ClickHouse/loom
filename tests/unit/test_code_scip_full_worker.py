@@ -25,6 +25,7 @@ from server.code.workers import crossref, scip_full
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit.code_fixtures import ample_disk_space, repo_config
+from tests.unit.test_cli_backfill_second_pass import _backfill, _harness, _Interrupted
 
 
 @pytest.fixture(autouse=True)
@@ -284,6 +285,29 @@ async def test_crossref_links_no_test_over_rows_of_two_commits(
     _, repo, _ = await _crossref_over(cfg, state)
     assert repo.write_crossref_links.await_count == 1
     assert state["crossref_commit"] == B
+
+
+@pytest.mark.parametrize("declined", [False, True], ids=["edges", "no-edges"])
+def test_crossref_waits_for_a_backfill_interrupted_in_its_first_batch(
+    monkeypatch, tmp_path, declined: bool
+) -> None:
+    """The run ends after its first rows and before its first cursor. The index then holds
+    B's f.cpp and A's t.sql, which link at neither commit."""
+    paths = ["src/f.cpp", "tests/queries/t.sql"]
+    store, plan = _harness(monkeypatch, tmp_path, paths)
+    cfg, state = _cfg(tmp_path, "code-a"), store.state
+    state["git_head"] = A
+    plan["fail_batch"] = paths[0]
+    with pytest.raises(_Interrupted):
+        _backfill(no_edges_second_pass=declined)
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 0
+    assert "crossref_commit" not in state
+    plan["fail_batch"] = None
+    assert _backfill(no_edges_second_pass=declined) == 0
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == state["git_head"] == "f" * 40
 
 
 @pytest.mark.asyncio

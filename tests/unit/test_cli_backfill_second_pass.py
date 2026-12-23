@@ -215,6 +215,23 @@ def test_a_first_backfill_interrupted_in_its_index_phase_gets_its_edge_pass_on_r
     assert store.state["git_head"] == "f" * 40
 
 
+def test_a_first_backfill_interrupted_in_its_first_batch_starts_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The cursor is set before the first row, so a reader sees that the rows may be of two
+    commits. It names no finished batch: the next run is a first run, edge pass and all."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    plan["fail_batch"] = "f0.py"
+    with pytest.raises(_Interrupted):
+        _backfill(no_edges_second_pass=True)
+    assert store.state == {"backfill_cursor:index": "0"}
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert plan["batches"] == ["f0.py", "f113.py", "f226.py", "f339.py"]
+    assert plan["edges"] == 1
+    assert store.state["backfill_cursor:index"] == ""
+
+
 def test_a_rerun_after_an_interrupted_edge_pass_runs_the_pass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
