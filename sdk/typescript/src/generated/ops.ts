@@ -2446,6 +2446,8 @@ export interface CodeIndexStatusOutput {
   scip_py_lag?: number;
   last_refresh_at?: string;
   last_refresh_detail?: string;
+  refresh_held_by?: string;
+  refresh_held_since?: string;
   org_readable?: boolean;
   path_prefixes?: string[];
   counts?: Record<string, number>;

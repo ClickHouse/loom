@@ -1409,6 +1409,8 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `scip_py_lag` | `int` | First-parent commits between `scip_commit_py` and `clone_head`; -1 when either is unknown. |
 | `last_refresh_at` | `str` | Last code.refresh request (the CI hook). |
 | `last_refresh_detail` | `str` | The caller of that request, as `agent=<agent> expected_head=<first 12 hex>`; a field the caller left empty is left out. |
+| `refresh_held_by` | `str` | Who holds the entry's refresh lease now (`<host>:<pid>:<nonce>` of the process: an ingest pass, a code.refresh, a pin, a removal, an access change or a command-line writer), and since when (ISO-8601 UTC); '' when nobody does. |
+| `refresh_held_since` | `str` |  |
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |

@@ -36,6 +36,7 @@ from server.code.api.models_status import (
 )
 from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel, resolve_code_identity
+from server.code.app.index import grants
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.stable_head import unread
@@ -859,6 +860,16 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.groups = await groups.holding(org, ns)
     except Exception as e:  # noqa: BLE001 — a group read must not fail the status
         degradations.partial("code_index", "groups_unread", e)
+    if entry is not None and not external:
+        # per call, never from the cached status: the holder changes from one pass to the next
+        try:
+            held = await grants.refresh_holder(org, ns)
+        except Exception as e:  # noqa: BLE001 — a lease read must not fail the status
+            degradations.partial("code_index", "refresh_holder_unread", e)
+        else:
+            if held is not None:
+                st.refresh_held_by = held.holder
+                st.refresh_held_since = held.acquired_at.isoformat(timespec="seconds")
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields

@@ -103,7 +103,7 @@ async def _claim[V](
     read: Callable[[], Awaitable[V]] | None,
     refuse: Callable[[V], str],
     wait_s: float,
-    busy: Callable[[str], Exception],
+    busy: Callable[[str, str], Exception],
     **flags: Any,
 ) -> AsyncIterator[Grant[Any]]:
     async def nothing() -> None:
@@ -122,8 +122,8 @@ async def _claim[V](
                     **flags,
                 )
             )
-        except entry_lock.EntryLockHeld:
-            raise busy(namespace) from None
+        except entry_lock.EntryLockHeld as held_by:
+            raise busy(namespace, held_by.holder) from None
         yield grant
 
 
@@ -158,7 +158,8 @@ def refresh_claim[V](
     """The entry's refresh lease (`code_refresh`, the one `code.refresh` and the ingest pass
     hold while they index the entry), as a grant: the lock of whatever writes the branch. It is
     waited for as long as a pass may hold it, and within a request no longer than the request
-    leaves its writes (`refresh_wait_s`). `BUSY` when it stays held, with nothing changed."""
+    leaves its writes (`refresh_wait_s`). `BUSY` when it stays held, with nothing changed, naming
+    the holder (`holder`) the last attempt read."""
     from server.code.app.ingest import refresh_lease_name
 
     return _claim(
@@ -186,6 +187,16 @@ def refresh_wait_s() -> float:
     if left is None:
         return wait_s
     return max(0.0, min(wait_s, left - write_deadline.HANDOFF_BEFORE_DEADLINE_S))
+
+
+async def refresh_holder(org: str, namespace: str) -> leases.HolderRow | None:
+    """Who holds the entry's refresh lease now, with a renewal that has not lapsed; None when
+    nobody does. A store write of the branch (a pin, a removal, an access change, a copy, a
+    refresh) waits for this holder, or is refused `BUSY` naming it."""
+    from server.code.app.ingest import refresh_lease_name
+
+    row = await leases.holder_row(refresh_lease_name(org, namespace))
+    return None if row is None or row.stale else row
 
 
 async def route_read(org: str, namespace: str) -> str:

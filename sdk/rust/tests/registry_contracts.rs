@@ -18103,6 +18103,16 @@ fn code_index_status() {
         "code.index_status:last_refresh_detail"
     );
     assert_eq!(
+        encoded["refresh_held_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.index_status:refresh_held_by"
+    );
+    assert_eq!(
+        encoded["refresh_held_since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.index_status:refresh_held_since"
+    );
+    assert_eq!(
         encoded["org_readable"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.index_status:org_readable"

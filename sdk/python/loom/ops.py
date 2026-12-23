@@ -11956,6 +11956,8 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     scip_py_lag: NotRequired[int]
     last_refresh_at: NotRequired[str]
     last_refresh_detail: NotRequired[str]
+    refresh_held_by: NotRequired[str]
+    refresh_held_since: NotRequired[str]
     org_readable: NotRequired[bool]
     path_prefixes: NotRequired[list[str]]
     counts: NotRequired[dict[str, int]]

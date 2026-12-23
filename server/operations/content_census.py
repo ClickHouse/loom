@@ -255,6 +255,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_status:CodeIndexStatusOutput.path_prefixes": "config",
     "server.code.api.models_status:CodeIndexStatusOutput.profile": "config",
     "server.code.api.models_status:CodeIndexStatusOutput.quality_warnings": "server_text",
+    "server.code.api.models_status:CodeIndexStatusOutput.refresh_held_by": "id",
+    "server.code.api.models_status:CodeIndexStatusOutput.refresh_held_since": "time",
     "server.code.api.models_status:CodeIndexStatusOutput.request_fields": "server_text",
     "server.code.api.models_status:CodeIndexStatusOutput.scip_commit": "hash",
     "server.code.api.models_status:CodeIndexStatusOutput.scip_commit_py": "hash",

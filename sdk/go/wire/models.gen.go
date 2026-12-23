@@ -3057,6 +3057,8 @@ type CodeIndexStatusOutput struct {
 	ScipPyLag          *int64                        `json:"scip_py_lag,omitempty"`
 	LastRefreshAt      *string                       `json:"last_refresh_at,omitempty"`
 	LastRefreshDetail  *string                       `json:"last_refresh_detail,omitempty"`
+	RefreshHeldBy      *string                       `json:"refresh_held_by,omitempty"`
+	RefreshHeldSince   *string                       `json:"refresh_held_since,omitempty"`
 	OrgReadable        *bool                         `json:"org_readable,omitempty"`
 	PathPrefixes       *[]string                     `json:"path_prefixes,omitempty"`
 	Counts             *map[string]int64             `json:"counts,omitempty"`

@@ -213,6 +213,12 @@ class CodeIndexStatusOutput(BaseModel):
     # The caller of that request, as `agent=<agent> expected_head=<first 12 hex>`; a field
     # the caller left empty is left out.
     last_refresh_detail: str = ""
+    # Who holds the entry's refresh lease now (`<host>:<pid>:<nonce>` of the process: an
+    # ingest pass, a code.refresh, a pin, a removal, an access change or a command-line
+    # writer), and since when (ISO-8601 UTC); '' when nobody does. A pin, a removal or an
+    # access change of the branch waits for it, and is refused `BUSY` naming it.
+    refresh_held_by: str = ""
+    refresh_held_since: str = ""
     # Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when
     # true every org principal reads this entry regardless of visibility.
     org_readable: bool = False

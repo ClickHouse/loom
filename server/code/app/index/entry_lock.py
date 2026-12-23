@@ -78,13 +78,15 @@ def entry_lease_ttl_s() -> float:
 
 
 class EntryLockHeld(Exception):
-    """Another pass holds this entry's lock (non-blocking mode only)."""
+    """Another pass holds this entry's lock (non-blocking mode only). `holder`: who held its
+    lease when the last attempt read it ('' when unknown, or for the host's file)."""
 
-    def __init__(self, org: str, namespace: str, path: Path | str) -> None:
+    def __init__(self, org: str, namespace: str, path: Path | str, *, holder: str = "") -> None:
         super().__init__(f"{org}/{namespace}: entry lock held ({path})")
         self.org = org
         self.namespace = namespace
         self.path = path
+        self.holder = holder
 
 
 class EntryLockUnavailable(Exception):
@@ -104,6 +106,16 @@ def lease_lost() -> bool:
     innermost = _current.get()
     return any(
         not lease.held for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
+    )
+
+
+def holds(name: str) -> bool:
+    """Whether a lease of the enclosing fenced blocks is `name` and still held (False outside
+    one): what an operation that must run under a lease the caller took checks."""
+    innermost = _current.get()
+    return any(
+        lease.name == name and lease.held
+        for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
     )
 
 
@@ -146,23 +158,29 @@ async def take_claim(org: str, namespace: str, name: str, *, wait_s: float = 0.0
     return await _take_lease(org, namespace, wait=False, name=name, wait_s=wait_s)
 
 
-def refresh_busy(namespace: str) -> Exception:
-    """The refusal of an operation that found the entry's refresh lease held past its wait."""
+def refresh_busy(namespace: str, holder: str = "") -> Exception:
+    """The refusal of an operation that found the entry's refresh lease held past its wait,
+    naming the holder its last attempt read (`holder`, '' when it read none)."""
     from server.core.errors import ValidationError
 
+    by = f" ({holder} holds it)" if holder else ""
     return ValidationError(
-        f"{quoted_name(namespace)} is being indexed or changed by another operation; retry shortly",
+        f"{quoted_name(namespace)} is being indexed or changed by another operation{by}; "
+        "retry shortly",
         code="BUSY",
+        holder=holder,
     )
 
 
-def copy_busy(namespace: str) -> Exception:
-    """The refusal of an operation that found the index's claim held."""
+def copy_busy(namespace: str, holder: str = "") -> Exception:
+    """The refusal of an operation that found the index's claim held, naming its holder."""
     from server.core.errors import ValidationError
 
+    by = f" ({holder} holds it)" if holder else ""
     return ValidationError(
-        f"{quoted_name(namespace)} is being copied into its repository's store; retry shortly",
+        f"{quoted_name(namespace)} is being copied into its repository's store{by}; retry shortly",
         code="BUSY",
+        holder=holder,
     )
 
 
@@ -210,10 +228,13 @@ async def _take_lease(
             wait_s=settings.code_entry_lock_wait_s if wait else wait_s,
             poll_s=2.0,
             poll_max_s=30.0,
+            raise_busy=True,
         )
+    except leases.LeaseBusy as e:
+        raise EntryLockHeld(org, namespace, name, holder=e.holder or "") from None
     except leases.LeaseUnavailable as e:
         raise EntryLockUnavailable(f"entry lease {name}: {e.__cause__ or e}") from e
-    if lease is None:
+    if lease is None:  # never with raise_busy; narrows the type
         raise EntryLockHeld(org, namespace, name)
     return lease
 

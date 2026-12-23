@@ -205,6 +205,36 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
 
 
 @pytest.mark.asyncio
+async def test_index_status_names_the_holder_of_the_refresh_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While a pass, a refresh or a pin holds the entry's refresh lease, the status names the
+    holder and since when; once nobody holds it, both are empty."""
+    from datetime import UTC, datetime
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import grants
+    from server.core.leases import HolderRow
+
+    held: list[Any] = [
+        HolderRow("worker-0:41:ab12cd34", datetime(2026, 12, 23, 9, 30, tzinfo=UTC), False)
+    ]
+
+    async def holder(org: str, ns: str) -> Any:
+        assert ns == "code-clickhouse"
+        return held[0]
+
+    monkeypatch.setattr(grants, "refresh_holder", holder)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert out.refresh_held_by == "worker-0:41:ab12cd34"
+    assert out.refresh_held_since == "2026-12-23T09:30:00+00:00"
+
+    held[0] = None
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert (out.refresh_held_by, out.refresh_held_since) == ("", "")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("primary", "extra", "go_warning"),
     [

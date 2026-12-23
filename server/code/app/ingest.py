@@ -26,7 +26,7 @@ from server.code.api.models_ingest import (
 )
 from server.code.app.common import invalidate_index_as_of, require_code_intel, resolve_code_identity
 from server.code.app.index import erasing
-from server.code.app.index.entry_lock import entry_lease_ttl_s
+from server.code.app.index.entry_lock import entry_lease_ttl_s, fenced
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
@@ -89,7 +89,8 @@ async def _held_taken(lock: asyncio.Lock, lease: leases.Lease | None) -> AsyncIt
     """ClickHouse-only, the lease taken before, renewed (and released) from before the
     lock wait, so a refresh cancelled while it waits gives it up too, then the lock."""
     async with _renewed(lease), lock:
-        yield True
+        with fenced(lease):  # the pass's writes, and its copy into a store, check it
+            yield True
 
 
 @contextlib.asynccontextmanager
@@ -107,7 +108,8 @@ async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> 
             yield False
             return
         async with lease.renewed():
-            yield True
+            with fenced(lease):  # the pass's writes, and its copy into a store, check it
+                yield True
 
 
 async def _settle_links(org: str, ns: str, by: float) -> None:

@@ -23590,6 +23590,10 @@ pub struct CodeIndexStatusOutput {
     pub last_refresh_at: String,
     #[serde(default = "default_code_index_status_output_last_refresh_detail")]
     pub last_refresh_detail: String,
+    #[serde(default = "default_code_index_status_output_refresh_held_by")]
+    pub refresh_held_by: String,
+    #[serde(default = "default_code_index_status_output_refresh_held_since")]
+    pub refresh_held_since: String,
     #[serde(default = "default_code_index_status_output_org_readable")]
     pub org_readable: bool,
     #[serde(default = "default_code_index_status_output_path_prefixes")]
@@ -137955,6 +137959,12 @@ fn default_code_index_status_output_last_refresh_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_index_status_output_last_refresh_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_index_status_output_refresh_held_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_index_status_output_refresh_held_since() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_index_status_output_org_readable() -> bool {
