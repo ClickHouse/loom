@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -375,6 +375,31 @@ def test_the_owning_type_and_the_test_links_are_read_together(owner_has_examples
         assert unit.examples == [example] and not unit.tests
     else:
         assert unit.test_link_state == "linked" and unit.tests
+
+
+@pytest.mark.parametrize(("cap", "served"), [(0, "own"), (180, "type")])
+def test_the_owning_types_lesson_stands_in_for_one_the_cap_leaves_out(monkeypatch, cap, served):
+    from server.code.app import enrich
+    from server.code.app.symbol import symbol as h
+
+    owner = {"qualified_name": "pkg.a.x::Reader", "path": GET_IN_X["path"]}
+    lessons = {
+        GET_IN_X["qualified_name"]: {"memory_key": "own", "excerpt": "Keep the reader. " * 60},
+        owner["qualified_name"]: {"memory_key": "type", "excerpt": "Close the reader."},
+    }
+
+    async def read(org, ns, *, symbol_name, **_k):
+        return [{"namespace": "n", **lessons[symbol_name]}]
+
+    monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+    monkeypatch.setattr(enrich, "lessons_for_symbol", read)
+    monkeypatch.setattr(h, "owning_type", AsyncMock(return_value=owner))
+    (unit,) = run_edit_context(
+        EditRepo([GET_IN_X]), include_lessons=True, names=["Reader.get"]
+    ).definitions
+    (lesson,) = unit.lessons
+    assert lesson["memory_key"] == served
+    assert lesson.get("owner_symbol", "") == (owner["qualified_name"] if served == "type" else "")
 
 
 def test_two_spellings_of_one_definition_keep_each_its_own_disclosure():

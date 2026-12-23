@@ -71,6 +71,7 @@ from server.code.domain.lesson import code_lessons
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
+from server.memory.app.code_plane_reads import fit_symbol_lessons
 from server.memory.domain import code_change
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -436,7 +437,12 @@ async def _owner_context(
     from server.code.app import enrich as code_enrich
 
     want_examples = input.include_examples and not direct.get("examples")
-    want_lessons = input.include_lessons and not request_narrowed() and not direct.get("lessons")
+    want_lessons = (
+        input.include_lessons
+        and not request_narrowed()
+        # a lesson the token cap leaves out is not served, so the owner's stand in for it
+        and not fit_symbol_lessons(direct.get("lessons") or [])
+    )
     if not (want_examples or want_lessons):
         return {}
     owner = await owning_type(repo, org, ns, method)
@@ -685,8 +691,6 @@ async def _enrichment(
             repo, org, ns, input, head[0], out, read_owner=read_owner, read_links=read_links
         )
     if out.get("lessons"):
-        from server.memory.app.code_plane_reads import fit_symbol_lessons
-
         out["lessons"] = fit_symbol_lessons(out["lessons"])
     return out
 
