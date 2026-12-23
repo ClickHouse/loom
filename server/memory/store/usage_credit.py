@@ -3,10 +3,9 @@ the compensating events that cancel it.
 
 A label is a `used`, `evidence`, `harm`, `misled` or `likely_used` event that
 `run.complete`, `memory.outcome` or `memory.outcome_run` wrote, stamped with its `run_id`
-and `actor`. A retraction
-never deletes or rewrites one. It appends an event of the opposite count under the
-same (run_id, memory_id, event_type, credited_at, actor, agent, consumer), so
-`memory_usage_totals_mv` sums the pair to zero and the ledger keeps both rows.
+and `actor`. A retraction never deletes or rewrites one. It appends an event of the
+opposite count under the same (run_id, memory_id, event_type, credited_at, actor, agent,
+consumer), so `memory_usage_totals_mv` sums the pair to zero and the ledger keeps both rows.
 `credited_at` is the time of the credit a row counts: a label's own `ts`, and for a
 compensation the time of the label it cancels, so a window over `credited_at` holds a
 credit and its cancellation together and a second retraction of it finds nothing. Under
@@ -159,8 +158,9 @@ async def run_has_labels(
 async def reported_kinds(
     org: str, namespace: str, run_id: str, memory_ids: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, set[str]]:
-    """The `REPORT_KINDS` that still count for each of `memory_ids` under the run, read
-    sequentially consistent so a report sent twice counts once whichever replica answers."""
+    """The kinds of label that still count for each of `memory_ids` under the run, whichever
+    op wrote them, read sequentially consistent so a report sent twice counts once
+    whichever replica answers."""
     from server.core.ch import sequential_reads
 
     if not memory_ids:
@@ -179,7 +179,7 @@ async def reported_kinds(
                 "ns": namespace,
                 "ids": memory_ids,
                 "run_id": run_id,
-                "kinds": list(REPORT_KINDS),
+                "kinds": list(RETRACTABLE_EVENT_TYPES),
                 **usage_window_params(),
             },
         )

@@ -56,7 +56,7 @@ class ReportRun:
 class ReportCounts:
     """What a report named that holds a live memory, each key under one kind, and how many
     memories got each event. A key the run reported before is listed and gets none.
-    `id_rows`: the rows this report was the first to credit as used."""
+    `id_rows`: the used rows this report credited."""
 
     used_keys: list[str] = field(default_factory=list)
     misled_keys: list[str] = field(default_factory=list)
@@ -67,6 +67,21 @@ class ReportCounts:
     harm: int = 0
     misled: int = 0
     likely_used: int = 0
+
+
+def _events_due(run: ReportRun, kind: str, counted: set[str]) -> list[tuple[str, int]]:
+    """The events, each with its count, a memory reported as `kind` has yet to get, where
+    `counted` are its labels under the run. A use is labelled once and judged once,
+    whichever op did either first. A memory that misled is charged its own `harm`, beside
+    one a failed run put on its use."""
+    if kind == USED_EVENT:
+        due = [] if USED_EVENT in counted else [(USED_EVENT, run.weight)]
+        if run.outcome != "none" and counted.isdisjoint(("evidence", HARM_EVENT)):
+            due.append(("evidence" if run.outcome == "positive" else HARM_EVENT, run.weight))
+        return due
+    if kind in counted:
+        return []
+    return [(kind, 1), (HARM_EVENT, 1)] if kind == MISLED_EVENT else [(kind, 1)]
 
 
 async def record_report(
@@ -82,8 +97,9 @@ async def record_report(
     caller's principal, so `run.retract_credit` can cancel the labels. A memory used gets
     `used`, and `evidence` or `harm` as the run ended; one that misled gets `misled` and
     `harm` however the run ended; one likely used gets `likely_used` alone. A key goes
-    under the strongest kind it is named for, in this report or an earlier one, and one
-    with no live memory in scope is dropped. At most `room` used keys are taken.
+    under the strongest kind it is named for, in this report or by a label the run already
+    has (`memory.outcome` writes them too), and one with no live memory in scope is
+    dropped. At most `room` used keys are taken.
     Best effort past the reads: a label that fails never fails the close."""
     kinds: dict[str, str] = {}
     for kind, named in zip(usage_credit.REPORT_KINDS, (misled, used, likely_used), strict=True):
@@ -101,33 +117,25 @@ async def record_report(
     before = await usage_credit.reported_kinds(
         run.org, run.namespace, run.run_id, [str(r["memory_id"]) for r in rows.values()], ch=ch
     )
-    events = {
-        MISLED_EVENT: [(MISLED_EVENT, 1), (HARM_EVENT, 1)],
-        USED_EVENT: [(USED_EVENT, run.weight)],
-        LIKELY_USED_EVENT: [(LIKELY_USED_EVENT, 1)],
-    }
-    if run.outcome != "none":
-        judged = "evidence" if run.outcome == "positive" else HARM_EVENT
-        events[USED_EVENT].append((judged, run.weight))
     keys: dict[str, list[str]] = {kind: [] for kind in usage_credit.REPORT_KINDS}
     credited: list[dict[str, Any]] = []
     written: Counter[str] = Counter()
-    for key, kind in kinds.items():
+    for key, named in kinds.items():
         row = rows.get(key)
-        if row is None or (kind == USED_EVENT and room is not None and len(keys[kind]) >= room):
+        if row is None:
             continue
         memory_id = str(row["memory_id"])
-        reported = before.get(memory_id, set())
-        stronger = usage_credit.REPORT_KINDS[: usage_credit.REPORT_KINDS.index(kind)]
-        if reported.intersection(stronger):
+        counted = before.get(memory_id, set())
+        kind = next(k for k in usage_credit.REPORT_KINDS if k == named or k in counted)
+        if kind == USED_EVENT and room is not None and len(keys[kind]) >= room:
             continue
         keys[kind].append(key)
-        if kind in reported:
-            continue
-        if kind == USED_EVENT:
+        # A label the run already has is stronger than this report's: it stands alone.
+        due = _events_due(run, kind, counted) if kind == named else []
+        if due and kind == USED_EVENT:
             credited.append(row)
         try:
-            for event_type, count in events[kind]:
+            for event_type, count in due:
                 await memory_repo.record_usage_event(
                     memory_id=memory_id,
                     org=run.org,

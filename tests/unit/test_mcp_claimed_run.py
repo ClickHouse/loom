@@ -470,8 +470,11 @@ def report(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.mark.parametrize("through_loom_op", [False, True])
-def test_a_report_that_names_no_run_takes_the_claim(report, through_loom_op: bool) -> None:
-    answer, runs = report(through_loom_op=through_loom_op, run_id="-")
+@pytest.mark.parametrize("run", [{}, {"run_id": "-"}])
+def test_a_report_that_names_no_run_takes_the_claim(
+    report, run: dict[str, str], through_loom_op: bool
+) -> None:
+    answer, runs = report(through_loom_op=through_loom_op, **run)
     assert answer["isError"] is False, answer
     assert runs == [CLAIM]
     assert report(run_id="r-named")[1] == [CLAIM, "r-named"]
@@ -506,3 +509,10 @@ def test_a_claim_the_ledger_does_not_hold_is_not_found(
 def test_the_listed_schema_lets_a_report_leave_the_run_out() -> None:
     schema = shaped_input_schema(OPERATIONS_BY_NAME["run.complete"])
     assert schema["required"] == ["status"] and "run_id" in schema["properties"]
+
+
+def test_the_loom_op_catalog_lets_a_report_leave_the_run_out() -> None:
+    """The row a client reads whose listing leaves the tool out."""
+    row = mcp_op.catalog("run.complete")["ops"][0]
+    assert (row["op"], row["required"]) == ("run.complete", ["status"])
+    assert row["optional"].count("run_id") == 1

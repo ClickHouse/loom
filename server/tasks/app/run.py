@@ -143,10 +143,10 @@ IDLE_CLOSE_BUDGET_S = 120.0
 # brief's summary fill).
 _FIRST_BEGIN_VERSION_BASE = 3_500_000_000_000_000_000
 # The idle close writes this far (1 s in ns) above the row the sweep read. That stands
-# over any chain of session brief fills since, each one version above the row it read
-# (`fill_summary_from_brief`), and stays below a begin or complete since, which takes
-# the clock: the sweep picks only rows last written more than `run_idle_close_seconds`
-# (at least 1) ago.
+# over any chain of session brief fills and agents' reports since, each one version above
+# the row it read (`fill_summary_from_brief`, `_add_report`), and stays below a begin or a
+# client's close since, which takes the clock: the sweep picks only rows last written more
+# than `run_idle_close_seconds` (at least 1) ago.
 _IDLE_CLOSE_VERSION_GAP = 1_000_000_000
 
 
@@ -635,8 +635,9 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
         closed_by="idle",
         # The worker has no request scope: count every write under the run's id.
         scope=WHOLE_NAMESPACE,
-        # Under FINAL, whatever the insert order, a begin or complete that landed since
-        # stands over the close, and the close over the brief fills since.
+        # Under FINAL, whatever the insert order, a begin or a client's close that landed
+        # since stands over this close, and this close over the brief fills and agents'
+        # reports since.
         version=version + _IDLE_CLOSE_VERSION_GAP,
         idle_since=idle_since,
     )

@@ -550,9 +550,13 @@ What a client gets with and without a plugin is in
   naming no run, which takes the run `X-Loom-Run-Id` claims when that run is the
   caller's active run in the default namespace; on a connection that declares
   `x-loom-caller-type: sdk` every call naming no run or naming that run takes it, a
-  read as its label), and reads are
-  labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
-  `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
+  read as its label). A `run.complete` naming no run, in a call to the default namespace,
+  takes the claimed run too, [unchecked](../features/runs.md#mcp-sessions): a run the
+  caller cannot reach answers as not found, and with no claim the call is refused for its
+  missing `run_id`. It never takes the session's own run. Reads are labelled with the
+  session's run but not filtered, the reads that write a read receipt and take no `run_id`
+  included (`search.query`, `knowledge.get`, `memory.get_by_id`, `memory.for_file`,
+  `procedure.match`). A run opened with `run.begin` has an id
   of its own and records the session's run in `metadata.session_run`, so the
   reads filed under the session's run while it is open are tied to it. The session's run closes on
   `DELETE /mcp`, or when the `mcp_session_run_sweep` worker finds no call of the

@@ -31,7 +31,7 @@ SESSION_RUN = session_run_id("o", "sa:claude", "conn-1")
 
 class _Ledger(RecordingCH):
     """The run `r1`'s versions and the usage events written, over a namespace where every
-    key but `gone` holds a live memory."""
+    key but `gone` holds a live memory, `proc` a procedure."""
 
     def __init__(self, **run: Any) -> None:
         super().__init__(strict=False)
@@ -51,7 +51,15 @@ class _Ledger(RecordingCH):
         return json.loads(self.row["metadata"])
 
     def _live(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": f"id-{k}", "memory_key": k} for k in params["keys"] if k != "gone"]
+        return [
+            {
+                "mid": f"id-{k}",
+                "memory_key": k,
+                "memory_type": "procedural" if k == "proc" else "semantic",
+            }
+            for k in params["keys"]
+            if k != "gone"
+        ]
 
     def _reported(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if not self.events_landed:
@@ -186,6 +194,56 @@ def test_a_report_sent_twice_counts_once_while_the_events_are_in_a_buffer(ledger
     assert (first.used_applied, first.misled_applied, first.likely_used_applied) == (1, 1, 1)
     assert (second.used_applied, second.misled_applied, second.likely_used_applied) == (0, 0, 0)
     assert len(ch.events) == 5
+
+
+@pytest.mark.parametrize(
+    ("labels", "report", "written", "listed", "procedure_runs"),
+    [
+        # `memory.outcome` with `used`: the close still judges the use.
+        (["used"], {}, ["evidence"], "memories_used", 1),
+        (["used"], {"status": "failed"}, ["harm"], "memories_used", 1),
+        (["used"], {"outcome": "none"}, [], "memories_used", 0),
+        # `memory.outcome` or `memory.outcome_run` with `positive`, and the latter with
+        # `negative`: judged already.
+        (["evidence"], {}, ["used"], "memories_used", 1),
+        (["harm"], {}, ["used"], "memories_used", 1),
+        (["used", "evidence"], {}, [], "memories_used", 0),
+        # `memory.outcome` with `negative`.
+        (["harm", "misled"], {}, [], "misled", 0),
+    ],
+)
+def test_a_label_posted_under_the_run_before_its_close_counts_as_the_runs(
+    ledger,
+    monkeypatch,
+    labels: list[str],
+    report: dict[str, str],
+    written: list[str],
+    listed: str,
+    procedure_runs: int,
+) -> None:
+    ch = ledger()
+    recorded: list[str] = []
+
+    async def record_run(**run: Any) -> None:
+        recorded.append(run["memory_key"])
+
+    monkeypatch.setattr(h.run_feedback, "record_procedure_run", record_run)
+    ch.events = [
+        {"memory_id": "id-proc", "event_type": label, "event_count": 1, "run_id": "r1"}
+        for label in labels
+    ]
+    out = _complete(memories_used=["proc"], **report)
+    assert ch.counts()[len(labels) :] == [("proc", label, 1) for label in written]
+    assert (out.used_applied, out.evidence_applied, out.harm_applied, out.misled_applied) == (
+        written.count("used"),
+        written.count("evidence"),
+        written.count("harm"),
+        0,
+    )
+    run = h._row_to_model(ch.row)
+    lists = {"memories_used": run.memories_used, "misled": run.misled}
+    assert lists == {"memories_used": [], "misled": [], listed: ["proc"]}
+    assert recorded == ["proc"] * procedure_runs == ["proc"] * out.procedure_runs_recorded
 
 
 def test_an_agents_report_adds_keys_and_the_hooks_close_keeps_them(ledger) -> None:

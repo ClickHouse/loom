@@ -459,17 +459,16 @@ async def _call_tool(
     the session run's id, or the claimed run's into a report that names none → argument
     refusal + validation → the audience, and where it narrows the call an unaddressed
     search's namespace → authorization → the org's slot for a call whose token names no
-    org → admission (traffic class,
-    namespace rate tier, audit row and registration, read scope, policy) → the run the
-    call is filed under: the claimed run for a decision or an SDK connection's call whose
-    claim holds, else the session run, which begins here → stamp admitted trace identity
-    → idempotency replay (as `gates.idempotency_check` admits) → capture consent (so a
-    replay skips its lookup) → the handler → success telemetry → the response. The early
-    rate charge and an org token's in-flight slot come before all of these
-    (`mcp._charged_call`). Every phase that can end the call returns its response
-    and this function returns it at once, so no gate runs after a refusal. After the
-    handler nothing refuses: `gates.handled` writes the restricted-access audit row of
-    the namespace the handler's own check admitted the caller on."""
+    org → admission (traffic class, namespace rate tier, audit row and registration, read
+    scope, policy) → the run the call is filed under: the claimed run for a decision or an
+    SDK connection's call whose claim holds, else the session run, which begins here →
+    stamp admitted trace identity → idempotency replay (as `gates.idempotency_check`
+    admits) → capture consent (so a replay skips its lookup) → the handler → success
+    telemetry → the response. The early rate charge and an org token's in-flight slot come
+    before all of these (`mcp._charged_call`). Every phase that can end the call returns
+    its response and this function returns it at once, so no gate runs after a refusal.
+    After the handler nothing refuses: `gates.handled` writes the restricted-access audit
+    row of the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -556,8 +555,7 @@ async def _call_tool(
 
         # The resolved tenant the telemetry and post-handler rows name, as HTTP's
         # identity does after authorization.
-        rl_ns = target.register_namespace or ""
-        rl_org = target.org or ""
+        rl_ns, rl_org = target.register_namespace or "", target.org or ""
 
         call = _AdmittedCall(
             req_id,
