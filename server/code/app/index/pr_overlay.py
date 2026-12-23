@@ -222,6 +222,7 @@ class PrOverlay:
     registrations: dict[str, tuple[Registration, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
     unused: dict[str, str] = field(default_factory=dict)
+    moves_known: bool = True  # False: git did not say which deleted files moved
     kind: Kind = "pr"
 
     @property
@@ -835,6 +836,7 @@ async def _changed_in_mirror(ov: PrOverlay, git_dir: str) -> dict[str, str]:
         # the diff misses the files past its cut, and a moved one reads as deleted in it:
         # noted, so the overlay is not cached
         degradations.partial("git_mirror", "overlay_paths_unread", e)
+        ov.moves_known = False
         deleted = deleted_paths(ov.diff)
         ov.changed_paths = [*ov.hunks, *deleted]
         return deleted
@@ -1323,11 +1325,17 @@ def _replaced_paths(
     ov: PrOverlay, sent: Mapping[str, _Sent], deleted: Mapping[str, str]
 ) -> frozenset[str]:
     """The sent files whose calls are all known, and the deleted ones but for the old path of
-    a file whose calls are not (`keeps_rows`)."""
+    a file whose calls are not (`keeps_rows`), which any deleted one can be while its move is
+    not known."""
+
+    def stays(path: str, moved_to: str) -> bool:
+        ends: Collection[str] = [moved_to] if ov.moves_known else ov.unused
+        return any(keeps_rows(path, end, ov.unused) for end in ends)
+
     return frozenset(
         [
             *(p for p in sent if p not in ov.unused),
-            *(p for p, moved_to in deleted.items() if not keeps_rows(p, moved_to, ov.unused)),
+            *(p for p, moved_to in deleted.items() if not stays(p, moved_to)),
         ]
     )
 

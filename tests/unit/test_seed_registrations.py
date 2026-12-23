@@ -223,6 +223,7 @@ async def test_a_call_that_shares_the_key_is_a_site(case: str) -> None:
 async def test_a_key_whose_read_stopped_links_nothing(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
+    """Not a list's: its calls are those of one receiver, and no answer serves them."""
     files, (function, _, _, reason, _) = LINKS[case]
     monkeypatch.setattr(served, "ROWS_PER_KEY", 1)
     found = await _of(_Repo(files), function)
