@@ -411,6 +411,27 @@ after the revoke, channel:support: 0 passage(s)
 all checks passed
 ```
 
+## migrate_agent_framework.py
+
+Publish an agent framework's generated report and read it back whole: the report step of
+the [migration guide](../../../docs/guides/migrate-agent-framework.md#worked-example), whose
+code is this file's `publish_report`.
+
+```bash
+LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python migrate_agent_framework.py
+```
+
+1. `knowledge.upsert` ×2 through `publish_report`: the report, with `labels: []` because it
+   came from outside Loom, and the idempotency key `report:<source_uri>`. The second call
+   answers as the first, and the first answers `label_checked: true` with no
+   `input_namespaces`.
+2. `knowledge.get` of the report: revision 1, complete, the text as sent.
+3. `knowledge.bulk_delete` in a `finally`, so the report is gone even when a check fails.
+
+The namespace is `LOOM_NAMESPACE`, or a new `py-example-*` one. The script exits 1 when a
+check fails. `tests/integration/test_migration_guide_example.py` loads `publish_report` and
+runs the guide's worked example against a server; no live output is attached.
+
 ## multi_agent_handoff.py
 
 A planner posts a task, a worker claims it with a lease fence and writes the result,

@@ -79,6 +79,28 @@ Its own token then calls `identity.members_in` for those groups alone
 ([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)). Changing the
 groups is a replace (`--replace`), which ends the bot's earlier tokens.
 
+### Which writer rule a credential follows
+
+A write's label is computed under one of two writer rules, and the credential decides
+which:
+
+| Credential                         | Made by                                                         | Writer rule |
+| ---------------------------------- | --------------------------------------------------------------- | ----------- |
+| `loom init --agent`                | the bot itself, on a server with self-signup                    | `bot`       |
+| plugin self-signup                 | a coding-agent plugin's first run, on a server with self-signup | `bot`       |
+| `loom mint-token`                  | an operator                                                     | `bot`       |
+| Settings → Tokens, Standard token  | a person, for a script, a CI job or a shared bot                | `bot`       |
+| Settings → Tokens, My coding agent | a person, for a coding agent that acts as them                  | `person`    |
+| `loom token create`                | a person, from a terminal                                       | `bot`       |
+| `loom token create --personal`     | a person, for a coding agent that acts as them                  | `person`    |
+| `loom bot create`                  | an operator, registering the bot                                | `bot`       |
+| sign-in and OAuth                  | a person signing in to the dashboard, the CLI or an MCP client  | `person`    |
+
+Under the bot rules a write made from what the bot read carries the label of what it read,
+so the bot declares `labels: []` only for content from outside Loom. Under the person rules
+a write carries only what it declares, since the person's own reach stands in for their
+runs ([labels](../architecture/labels.md#computing-a-writes-label)).
+
 ## 2. Check the connection before the first run
 
 ```bash
@@ -581,14 +603,22 @@ For a bot that is code rather than a coding agent, skip MCP and call the operati
 from loom import Agent
 
 async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-triage") as a:
-    hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
-    await a.memory.set(
-        "flaky/ingest_retry_test",
-        "Times out against the S3 mock.",
-        tags=["failure", "ingest"],
+    # A CI webhook payload, never read through Loom: its label is empty.
+    await a.client.memory.set(
+        {
+            "memory_key": "flaky/ingest_retry_test",
+            "value": failure["summary"],
+            "tags": ["failure", "ingest"],
+            "labels": [],
+        }
     )
+    hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
     ans = await a.memory.ask("which suites flaked this week?")
 ```
+
+The store comes before the search, so the run has read nothing when it declares the empty
+label. `a.memory.set` takes no `labels`, so the example sends the op's own body through
+`a.client.memory.set`.
 
 `Agent` reads the server from `base_url=` or `LOOM_BASE_URL`, and the token from
 `api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. `audience=` or `LOOM_AUDIENCE` names who
@@ -781,6 +811,13 @@ unlabelled whatever the option, so a bot writes derived content through the thre
 [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
 [labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
+A headless agent that writes from what it read registers with `loom bot create`
+([bot flags](tokens-and-grants.md#bot-flags)): a bot's own token reads under the bot rules,
+and only a registered bot can name a companion writer whose runs that writer cites with
+`derived_from_run`. The
+[migration guide's labels step](migrate-agent-framework.md#12-write-under-labels) has the
+full rules.
+
 ## 5. Read mirrored documents
 
 A mirrored source's copies are read by the people each copy's access list names. A bot
@@ -884,6 +921,7 @@ own line:
 
 ## Related
 
+- [Migrate an agent framework to Loom](migrate-agent-framework.md)
 - [Tokens and grants](tokens-and-grants.md)
 - [Agent integration](agent-integration.md)
 - [MCP clients](../features/integrations/mcp-clients.md)

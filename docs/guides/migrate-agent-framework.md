@@ -1,0 +1,391 @@
+# Migrate an agent framework to Loom
+
+An agent framework that reads each system through a tool of its own, searches an index of
+its own and keeps its own memory and reports can move those onto Loom one integration at
+a time. This guide takes the steps in order: inventory the read tools, replace them with
+the `context` toolset, map raw SQL and live reads, move the memory stores and the
+reports, read the evidence, give each surface a bot principal, measure, cut over, post
+under an audience and write under labels. Each step ends with the surface it uses. A
+worked example runs at the end, and a table names every op, setting, SDK name, command
+and field the guide uses.
+
+## 1. Inventory the read tools
+
+List every read tool the framework's agents call, and each data set a tool reads: a
+channel, a repository, a table, a store of metrics. Then classify each data set with the
+first row that matches it:
+
+| Step | The data set                                                                | Read it                                                               |
+| ---- | --------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| 0    | is a write or an action: a post, a new ticket, a started job                | stays with the framework                                              |
+| 1    | is worth its current state, or is too large to copy: logs, metrics, traces  | live, through a named operation (step 4)                              |
+| 2    | may not be stored, by the upstream's terms                                  | live                                                                  |
+| 3    | is one person's own content: direct messages, a mailbox                     | live, or a copy that person's own account holds; never a shared index |
+| 4    | already lands in a table the team fills                                     | an index, through a `table` source                                    |
+| 5    | is read by a mapped source whose checks prove it lists, changes and removes | an index                                                              |
+| 6    | is pushed by the service that owns it                                       | an index, through a source the service's account syncs                |
+| 7    | is read by a source kind Loom ships                                         | an index                                                              |
+| 8    | anything else                                                               | live                                                                  |
+
+An index path for each kind of source is in
+[choose the path for each source](bring-a-document-corpus.md#choose-the-path-for-each-source),
+and live reads are in [live queries](../features/live-queries.md).
+
+**Surface:** the dashboard's Library → Sources page, and `knowledge.source.list` for the
+sources a namespace already has.
+
+## 2. Replace the read tools with the `context` toolset
+
+An MCP client mounts Loom on `?toolset=context`: the typed read tools `loom_search`,
+`loom_fetch` and `loom_query`, then `loom_op`, which runs any other read op by name
+([the `context` toolset](../reference/mcp.md#the-context-toolset)). An agent that keeps
+memory mounts `?toolset=core+context` instead, which adds the memory tools and routes
+writes by role.
+
+A framework that defines its own tools builds them from the server's listing with
+`agent.tools(toolset="context")`, or `toolset="core+context"` for an agent that keeps
+memory, never Loom's memory verbs beside `context`. The tools keep the listing's names,
+descriptions and schemas, so the framework writes no docstrings of its own, and
+`execute()` sends each call as an MCP `tools/call`, so the model reads what an MCP client
+would.
+
+A framework that caps tool results sets `reply_chars` on the helper, or `?reply_chars=` on
+the connection, at or below its own cap. A call's arguments cannot raise it, and the
+server's ceiling is `mcp_reply_max_chars`. A long reply then ends with a `cut` whose
+`cut.next` reads on, before the framework would slice it.
+
+`context` routes no write: a write goes through `core+context`, or over HTTP. At cutover,
+delete each migrated read tool. Keep the framework's writes and the lookups it makes
+before a write.
+
+**Surface:** `search.query` (`loom_search`), `knowledge.get` (`loom_fetch`), `live.query`
+(`loom_query`), `loom_op`, `agent.tools`, `mcp_reply_max_chars`, `mcp_toolset` for the
+deployment's default listing, and Settings → Tokens for the token the connection sends.
+
+## 3. Map raw SQL to typed calls
+
+An agent that wrote SQL over a search index sends a typed call instead. The common shapes:
+
+| The SQL did                                       | Send                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------- |
+| vector distance, top k                            | `loom_search` with `query` and `top_k`                              |
+| the same over some sources                        | `sources` or `kinds`; a label or category in `tags`                 |
+| whole-word match, newest first                    | `order: "recent"`                                                   |
+| all of several words, or any of them              | `match: "all"` or `match: "any"`                                    |
+| substring of a source's text                      | `contains` with `sources`                                           |
+| an identifier with separators, never a longer one | `contains` with `contains_whole: true`                              |
+| browse by source and date, no text                | an empty `query` with `sources`, `since`, `until`, `bodies: "none"` |
+| a date range on the creation time                 | `since` and `until` with `date: "created"`                          |
+| one hit per document                              | `collapse_documents: true`                                          |
+| column projections                                | `fields`, and `format: "table"`                                     |
+| a whole document, its chunks in order             | `loom_fetch` with `source_uri`; `chars` or `lines` for a part       |
+| counts and aggregates over metadata               | `insights.query` over the documents, with `doc_sets`                |
+| aggregates over a dataset a source ingested       | `knowledge.query` with a typed plan                                 |
+
+A count over a text predicate is a document set of `insights.query`, never caller SQL
+over text.
+
+**Surface:** `search.query`, `insights.query` and `knowledge.query`, each through
+`loom_op` on a `context` connection, or over HTTP.
+
+## 4. Move live reads to named operations
+
+A read that wants the current state runs a named operation: a namespace admin registers a
+live source with `live.source.add`, sets its spec of operations with `live.source.set_spec`
+and approves it with `live.source.approve`. The agent then calls an operation by its
+address, with typed parameters, through `loom_query`, and `live.source.list` names the
+addresses ([live queries](../features/live-queries.md#call-an-operation)).
+
+**Surface:** `live.query` (`loom_query`) for the agent, and `live.source.add`,
+`live.source.set_spec`, `live.source.approve` and `live.source.list` for the admin.
+
+## 5. Move memory stores
+
+Export each memory store as JSON lines, one memory a line, with `value` and, as each row
+has them, `tags`, `valid_at`, `source_trace`, `category` and `sensitivity`. Then:
+
+1. `loom memory import` with `--dry-run` makes every check of `memory.import` and writes
+   nothing. It prints the rows, the duplicates and the rows held for a credential, which
+   are never sent.
+2. `loom memory import` without it sends the rows in batches of 200, each with an
+   idempotency key, and records each answered batch in a checkpoint. A stopped import
+   goes on with `--resume`, and no row is stored twice
+   ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
+3. `loom memory consolidate` with `--out` previews the merges of near-duplicates through
+   `memory.consolidate` as a dry run, and writes nothing. Imported rows are new, so pass
+   `--min-age-seconds 0`.
+4. `loom memory consolidate` with `--apply` and `--only` merges the clusters chosen by
+   their hash through `memory.consolidate_apply`.
+
+Do not store every report the framework writes as memory: a report is a document (step 6).
+
+**Surface:** `loom memory import` and `loom memory consolidate` (`memory.import`,
+`memory.consolidate`, `memory.consolidate_apply`).
+
+## 6. Publish generated reports
+
+A report the framework generates is a document: send it with `knowledge.upsert` under
+one address, with an idempotency key, so a retried run stores it once. A team that
+already writes its reports to a table reads them with a `table` source instead
+([choose the path for each source](bring-a-document-corpus.md#choose-the-path-for-each-source)).
+Step 12 says what a report declares about where it came from.
+
+**Surface:** `knowledge.upsert`, through `agent.client.knowledge.upsert` in Python.
+
+## 7. Read evidence as evidence
+
+- A search hit is discovery: it says where to read, not that the item says it. Fetch the
+  item before quoting it.
+- A fetch is complete when `complete` is true and its `range` reaches `body_total`. A cut
+  fetch answers a `cut.next` that reads on.
+- A parser of the old tool's output reads the hit's structured fields instead of its
+  text: its address, source, dates and the range it matched.
+- An empty result with a coverage block is not absence. `coverage.legs` says what each
+  leg read, and `coverage.withheld` counts, by reason, the copies the caller could read
+  that the reply left out, such as a stale copy or one outside the audience or label.
+
+**Surface:** `knowledge.get` (`body_total`, `range`, `complete`, `cut.next`) and
+`search.query` (`coverage.withheld`, `coverage.legs`).
+
+## 8. Give each surface one bot principal
+
+Register one bot for each surface the framework runs, a chat bot, a scheduled job, a
+review agent, with `loom bot create`: its namespace roles are its ceiling. A bot that
+answers people reads as each person who approved it (`--delegation consented`), and a bot
+whose answers reach other people names an audience on every read
+(`--require-audience`). A headless agent that writes from what it read registers with
+`loom bot create` too, so its writes follow the bot rules: which rule each credential
+follows is in
+[which writer rule a credential follows](headless-bots.md#which-writer-rule-a-credential-follows).
+A person's own scripts use a token of their own (`loom token create`).
+
+**Surface:** `loom bot create`, `loom token create`, and Settings → Tokens.
+
+## 9. Measure first
+
+Before a cutover, measure what each read costs on the framework's own traffic:
+[measure what an agent's reads cost](measure-agent-read-cost.md) splits exported
+OpenTelemetry spans into tokens, time and money per component. A framework with no traces
+adds two spans first: one per tool call, with the tool's name, the size of its arguments
+and result and its duration, and one per model call, with its input and output tokens.
+Then `loom parity run` replays the old system's recorded queries against Loom and reports
+coverage, recall and identifier parity
+([parity replay](../benchmarks/running.md#parity-replay)).
+
+**Surface:** `loom parity run`, and the read cost guide.
+
+## 10. Cut over per integration
+
+Cut over one integration at a time: the flag off, then a shadow run that reads both and
+answers from the old tool, then the flag on, then the old tool deleted. Turn the flag on
+only when the shadow's fallback rate is zero
+([fallback rate after a cutover](measure-agent-read-cost.md#fallback-rate-after-a-cutover)),
+and replay with `loom parity run` again before the old tool is deleted.
+
+**Surface:** `loom parity run`.
+
+## 11. Post under an audience
+
+A bot that posts into a shared conversation reads under the audience of the people who
+will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)):
+
+- A public conversation, one any member of the workspace can read without joining, is
+  read under its open principal: its member list does not bound its readers.
+- In a shared private conversation, check its members first:
+  `agent.audience.check_members` calls `identity.members_in` for a group the bot is
+  registered for (`loom bot create --audience-groups`), and keeps an answer at most
+  `membership_cache_s` seconds. Each bot's checks are limited by
+  `identity_members_in_per_minute`. When a member is outside the group or the check
+  fails, read under the open principal, or answer the asker alone.
+- Set the destination's audience once per run with `agent.with_audience`, so every read
+  of the run narrows to it.
+- Post nothing from a reply that does not echo its `audience`, and hold posting under an
+  audience until `ops.capabilities` reports `audience` as `enforced`: until then a server
+  of an older build may serve the read for the bot alone.
+- Never paste a withheld count, a source name or the coverage `summary` into the shared
+  conversation. Send the note `agent.coverage.asker_note` returns to the asker alone, in
+  a private message. A headless run logs the count only.
+- Before the asker consents, read under the destination's audience, never the asker's
+  own reach.
+
+**Surface:** `identity.members_in`, `ops.capabilities`, `agent.with_audience`,
+`agent.audience.check_members`, `agent.coverage.asker_note` and
+`identity_members_in_per_minute`.
+
+## 12. Write under labels
+
+A bot's write carries a label: the namespaces of what its run read, so the row is served
+only to readers of all of them
+([labelling a write from its run](../features/runs.md#labelling-a-write-from-its-run)).
+
+- Begin one run per workflow run with `run.begin`, never one per token, and pass
+  `parent_run` to the `run.begin` of each stage started as a new process.
+- Write with the run that read: the SDK's `run_id=`, or the `X-Loom-Run-Id` header.
+- Send `derived_from` for the items the output's citations name: the cases, threads,
+  issues, incidents or changes it rests on. The row then records what it came from,
+  beside its run.
+- Send `derived_from_run` when a companion writer publishes what another bot's run read.
+- Send `labels: []` only for content from outside Loom, such as a webhook or alert
+  payload never read through Loom. A write that sends `derived_from_complete` is refused
+  422 `declares_derivation_required`, so a write's label always holds its run's reads.
+- Check `label_checked` and `input_namespaces` on each reply. A client that must never
+  store a derived write unlabelled holds its writes until `ops.capabilities` reports
+  `write_labels` as `enforced`.
+- A write under a person's audience is served to that person alone: never store what a
+  direct message said in a shared namespace.
+- Never route output derived from Loom reads back in through an ingest source.
+
+| The content came from                                            | Send                                                                               |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| a read through Loom in this run                                  | nothing more: the run carries its reads (`X-Loom-Run-Id`, or `run_id=` in the SDK) |
+| a read in an earlier stage of the same workflow                  | `parent_run` on this stage's `run.begin`                                           |
+| another writer's published run                                   | `derived_from_run` (that writer's bot names this one its companion writer)         |
+| only the items it cites                                          | `derived_from` naming them                                                         |
+| outside Loom: a webhook or alert payload never read through Loom | `labels: []`                                                                       |
+
+Whatever the row, an output that cites items also sends them as `derived_from`.
+
+A refused write stores nothing:
+
+- 422 with reason `derivation_required`, `derivation_unknown` or `label_too_wide` is a
+  bug in what the write declares: alert, and never send it again as it is.
+- 422 with reason `derived_from_mirror` means the content may not be stored: its label
+  would name a mirrored source's items.
+- 503 with reason `run_label_unavailable` or `derivation_pending`, and `rollout_incomplete`
+  while an upgrade reaches every server, is sent again after `Retry-After`.
+
+`memory.set` is stable: a bot's write that declares nothing after reading nothing is
+stored with `label_checked: false` and `label_unchecked_reason`, where `knowledge.upsert`
+refuses it 422 `derivation_required`.
+
+**Surface:** `run.begin` (`parent_run`), `memory.set` and `knowledge.upsert` (`labels`,
+`derived_from`, `derived_from_run`, `derived_from_complete`, `label_checked`,
+`input_namespaces`).
+
+## What stays with the framework
+
+- Writes and actions: posting a message, opening a ticket, starting a job.
+- The lookups a write makes before it writes, such as reading a ticket's current fields
+  before changing them.
+- SQL that no typed call in step 3 expresses: it stays where it ran, or becomes a named
+  operation (step 4).
+
+## Worked example
+
+Save these three lines as `notes.jsonl`:
+
+```jsonl
+{"value": "the nightly export job retries a failed upload three times, five minutes apart, and pages the data team after the third failure on weekdays", "tags": ["export", "retries"], "valid_at": "2026-03-02T08:00:00Z", "source_trace": "notes:1"}
+{"value": "the nightly export job retries a failed upload three times, five minutes apart, and pages the data team after the third failure on weekends", "tags": ["export", "retries"], "valid_at": "2026-03-07T08:00:00Z", "source_trace": "notes:2"}
+{"value": "the nightly export job retries a failed upload three times, five minutes apart, and pages the data team after the third failure on holidays", "tags": ["export", "retries"], "valid_at": "2026-04-03T08:00:00Z", "source_trace": "notes:3"}
+```
+
+Preview the import, import, preview the merges and merge:
+
+```bash
+loom memory import --file notes.jsonl --namespace <namespace> --agent <agent> --dry-run
+loom memory import --file notes.jsonl --namespace <namespace> --agent <agent>
+loom memory consolidate --namespace <namespace> --agent <agent> --min-age-seconds 0 --out clusters.json
+loom memory consolidate --namespace <namespace> --agent <agent> --apply clusters.json --only <hash>
+```
+
+`<hash>` is the hash the preview printed for the cluster.
+
+Publish the framework's report. It was written from outside Loom, so it declares an empty
+label:
+
+```python
+async def publish_report(agent: Agent, source_uri: str, title: str, body: str) -> dict[str, Any]:
+    # The report came from outside Loom (a framework run that read nothing through Loom),
+    # so it declares an empty label. A report written from Loom reads sends no labels and
+    # is written with the run that read.
+    return await agent.client.knowledge.upsert(
+        {"source_uri": source_uri, "title": title, "content": body, "labels": []},
+        idempotency_key=f"report:{source_uri}",
+    )
+```
+
+A report written from what the run read through Loom sends no `labels`: it is written
+with the run that read, and carries that run's reads.
+
+Search for it and read it on a connection opened with
+`?toolset=context&reply_chars=4000`. The `loom_search` arguments:
+
+```json
+{ "query": "<report title>", "namespace": "<namespace>", "top_k": 5 }
+```
+
+The `loom_fetch` arguments:
+
+```json
+{ "namespace": "<namespace>", "source_uri": "<source_uri>" }
+```
+
+Follow each reply's `cut.next` until `complete` is true and the `range` ends at
+`body_total`.
+
+## Ops and settings this guide names
+
+| Name                                | Kind    | Where                 | Steps   |
+| ----------------------------------- | ------- | --------------------- | ------- |
+| `knowledge.source.list`             | op      | `loom_op`             | 1       |
+| `search.query`                      | op      | `loom_search`         | 2, 3, 7 |
+| `knowledge.get`                     | op      | `loom_fetch`          | 2, 7    |
+| `live.query`                        | op      | `loom_query`          | 2, 4    |
+| `insights.query`                    | op      | `loom_op`             | 3       |
+| `knowledge.query`                   | op      | `loom_op`             | 3       |
+| `live.source.add`                   | op      | —                     | 4       |
+| `live.source.set_spec`              | op      | `loom_op`             | 4       |
+| `live.source.approve`               | op      | —                     | 4       |
+| `live.source.list`                  | op      | `loom_op`             | 4       |
+| `memory.import`                     | op      | `loom_op`             | 5       |
+| `memory.consolidate`                | op      | `loom_op`             | 5       |
+| `memory.consolidate_apply`          | op      | `loom_op`             | 5       |
+| `knowledge.upsert`                  | op      | `loom_op`             | 6, 12   |
+| `identity.members_in`               | op      | `loom_op`             | 11      |
+| `ops.capabilities`                  | op      | `loom_op`             | 11, 12  |
+| `run.begin`                         | op      | `loom_op`             | 12      |
+| `memory.set`                        | op      | `loom_memory_set`     | 12      |
+| `mcp_reply_max_chars`               | setting | —                     | 2       |
+| `mcp_toolset`                       | setting | —                     | 2       |
+| `identity_members_in_per_minute`    | setting | —                     | 11      |
+| `agent.tools`                       | SDK     | Python and TypeScript | 2       |
+| `agent.client.knowledge.upsert`     | SDK     | Python                | 6       |
+| `agent.with_audience`               | SDK     | Python and TypeScript | 11      |
+| `agent.audience.check_members`      | SDK     | Python and TypeScript | 11      |
+| `agent.coverage.asker_note`         | SDK     | Python and TypeScript | 11      |
+| `loom memory import`                | command | SDK CLI               | 5       |
+| `loom memory consolidate`           | command | SDK CLI               | 5       |
+| `loom bot create`                   | command | server CLI            | 8       |
+| `loom bot create --audience-groups` | command | server CLI            | 11      |
+| `loom token create`                 | command | SDK CLI               | 8       |
+| `loom parity run`                   | command | SDK CLI               | 9, 10   |
+| `cut.next`                          | field   | `knowledge.get`       | 2, 7    |
+| `body_total`                        | field   | `knowledge.get`       | 7       |
+| `range`                             | field   | `knowledge.get`       | 7       |
+| `complete`                          | field   | `knowledge.get`       | 7       |
+| `coverage.withheld`                 | field   | `search.query`        | 7       |
+| `coverage.legs`                     | field   | `search.query`        | 7       |
+| `audience`                          | field   | `ops.capabilities`    | 11      |
+| `write_labels`                      | field   | `ops.capabilities`    | 12      |
+| `parent_run`                        | field   | `run.begin`           | 12      |
+| `labels`                            | field   | `memory.set`          | 12      |
+| `derived_from`                      | field   | `memory.set`          | 12      |
+| `derived_from_run`                  | field   | `memory.set`          | 12      |
+| `derived_from_complete`             | field   | `memory.set`          | 12      |
+| `label_checked`                     | field   | `memory.set`          | 12      |
+| `input_namespaces`                  | field   | `memory.set`          | 12      |
+
+`Where` is the MCP tool an op is listed as on `?toolset=core+context` (`loom_op` when the
+listing leaves it to `loom_op`), the op whose input or answer carries a field, the SDKs
+that have an SDK name, and the command line a command belongs to.
+
+## Related
+
+- [Headless bots](headless-bots.md)
+- [Investigation agent memory](investigation-agent-memory.md)
+- [Choose retrieval scope from the audience](audience-scoped-retrieval.md)
+- [Bring a document corpus from another search system](bring-a-document-corpus.md)
+- [Measure what an agent's reads cost](measure-agent-read-cost.md)
+- [Runs](../features/runs.md)
+- [MCP reference](../reference/mcp.md)
