@@ -12947,6 +12947,17 @@ type KnowledgeSourceCrawlSubject struct {
 	Email string `json:"email"`
 }
 
+// KnowledgeSourceDerivation is a model used by Loom operations.
+type KnowledgeSourceDerivation struct {
+	ProfileVersion *int64            `json:"profile_version,omitempty"`
+	State          *string           `json:"state,omitempty"`
+	Done           *int64            `json:"done,omitempty"`
+	Total          *int64            `json:"total,omitempty"`
+	Unprocessed    *map[string]int64 `json:"unprocessed,omitempty"`
+	StartedAt      *string           `json:"started_at,omitempty"`
+	FinishedAt     *string           `json:"finished_at,omitempty"`
+}
+
 // KnowledgeSourceDisabled is a model used by Loom operations.
 type KnowledgeSourceDisabled struct {
 	Reason string `json:"reason"`
@@ -13036,6 +13047,7 @@ type KnowledgeSourceEntry struct {
 	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
 	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
 	Extractors              *[]SourceExtractor                   `json:"extractors,omitempty"`
+	Derivation              Optional[KnowledgeSourceDerivation]  `json:"derivation,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -13232,6 +13244,7 @@ type KnowledgeSourceInspectOutput struct {
 	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
 	Profile                 Optional[SourceProfile]              `json:"profile,omitempty"`
 	ProfileVersion          Optional[int64]                      `json:"profile_version,omitempty"`
+	Derivation              Optional[KnowledgeSourceDerivation]  `json:"derivation,omitempty"`
 }
 
 // KnowledgeSourceKindOptions is a model used by Loom operations.
@@ -13733,6 +13746,7 @@ type KnowledgeSourceUpdateInput struct {
 	DryRun               *bool                                 `json:"dry_run,omitempty"`
 	PreviewSHA256        *string                               `json:"preview_sha256,omitempty"`
 	RecheckAfterS        Optional[int64]                       `json:"recheck_after_s,omitempty"`
+	Derivation           Optional[string]                      `json:"derivation,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
@@ -13774,6 +13788,7 @@ type KnowledgeSourceUpdateOutput struct {
 	PreviewSHA256    *string                              `json:"preview_sha256,omitempty"`
 	Profile          Optional[ProfileAnswer]              `json:"profile,omitempty"`
 	Preview          Optional[ProfilePreview]             `json:"preview,omitempty"`
+	Derivation       Optional[KnowledgeSourceDerivation]  `json:"derivation,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -22355,6 +22370,12 @@ type PrecisionBucket struct {
 	Precision  Optional[float64] `json:"precision,omitempty"`
 }
 
+// PreviewBackfill is a model used by Loom operations.
+type PreviewBackfill struct {
+	Items   *int64    `json:"items,omitempty"`
+	Classes *[]string `json:"classes,omitempty"`
+}
+
 // PreviewItem is a model used by Loom operations.
 type PreviewItem struct {
 	SourceURI    string                   `json:"source_uri"`
@@ -22817,11 +22838,12 @@ type ProfileMutationOutput struct {
 
 // ProfilePreview is a model used by Loom operations.
 type ProfilePreview struct {
-	Sampled   int64                   `json:"sampled"`
-	Items     *[]PreviewItem          `json:"items,omitempty"`
-	Totals    *map[string]int64       `json:"totals,omitempty"`
-	Rules     *map[string]RuleChanges `json:"rules,omitempty"`
-	Truncated *bool                   `json:"truncated,omitempty"`
+	Sampled   int64                     `json:"sampled"`
+	Items     *[]PreviewItem            `json:"items,omitempty"`
+	Totals    *map[string]int64         `json:"totals,omitempty"`
+	Rules     *map[string]RuleChanges   `json:"rules,omitempty"`
+	Truncated *bool                     `json:"truncated,omitempty"`
+	Backfill  Optional[PreviewBackfill] `json:"backfill,omitempty"`
 }
 
 // ProfileRenderInput is the request to profile.render.

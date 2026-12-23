@@ -69,8 +69,10 @@ COLD_LOAD_BYTES_PER_SECOND: Final = 200 << 20
 CENTROID_BYTES_PER_DIMENSION: Final = 4
 # A figure past this share of its bound is a warning.
 WARN_SHARE: Final = 0.8
-# A cold load past this many seconds is a warning.
+# not a setting: when a dry run's advice warns of a cold load, not a limit on one; a
+# replica that takes over a minute to read its graphs back is worth a warning anywhere
 WARN_COLD_LOAD_SECONDS: Final = 60
+# not a setting: the seconds in the week `written_7d` counts over
 _WEEK_SECONDS: Final = 7 * 86400
 _MIN_CHUNKS_SETTING: Final = "knowledge_vector_index_min_chunks"
 
