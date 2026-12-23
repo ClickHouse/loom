@@ -894,3 +894,87 @@ def test_a_meeting_stopped_and_started_found_by_user_is_one_document_naming_its_
     )
     hit = discussion_hits.hit_discussion(tm, span, all_turns=False, link_on=True)
     assert hit.offset_text == "0:05 into recording 2 of 2"
+
+
+# participants, title and speakers of a meeting found by user
+
+PARTICIPANTS_SCOPE = "meeting:read:list_past_participants:admin"
+SPEAKERS = """WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+Ada North: The rollout waits for the index rebuild.
+
+00:00:05.000 --> 00:00:09.000
+Grace West: Then the migration goes first.
+
+00:00:10.000 --> 00:00:12.000
+Ada Nort: And the planner pass moves later.
+"""
+
+
+def test_a_meeting_found_by_user_is_titled_by_its_topic_and_ties_a_speaker_by_exact_name(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """With the participant scope, a meeting a user's listing names is titled by its topic
+    and start, its map lists its participants with their emails, and a speaker is tied to
+    the one participant whose name matches exactly: never to two of that name, nor to a
+    near match."""
+    store.scopes = f"{store.scopes} {PARTICIPANTS_SCOPE}"
+    world.sources = [_scoped()]
+    start = _days_ago(3)
+    store.add_meeting(ORDER[0], store.meeting("m-1", start, topic="Index review"))
+    store.participants = [
+        {"id": "u1", "name": "Ada North", "user_email": "ada@example.com"},
+        {"id": "u2", "name": "Grace West", "user_email": "grace.w@example.com"},
+        {"id": "u3", "name": "Grace West", "user_email": "grace.e@example.com"},
+    ]
+    store.vtt = SPEAKERS
+    asyncio.run(source_sync.run_sync())
+    ((inp, _),) = world.upserts
+    assert inp.title == f"Index review · {start[:10]} {start[11:16]} UTC"
+    tm = world.turn_maps[inp.source_uri]
+    assert [(p.name, p.email) for p in tm.participants] == [
+        ("Ada North", "ada@example.com"),
+        ("Grace West", "grace.w@example.com"),
+        ("Grace West", "grace.e@example.com"),
+    ]
+    assert [(t.speaker, t.speaker_ref) for t in tm.turns] == [
+        ("Ada North", 0),
+        ("Grace West", -1),
+        ("Ada Nort", -1),
+    ]
+
+
+def test_a_meeting_found_by_user_without_the_participant_scope_is_written_with_none_known(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the participant scope the turn asks for no participants, writes the meeting
+    with none known, and inspect answers participants `unavailable`, naming the scope."""
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.domain.discussion import ItemMeta
+
+    world.sources = [_scoped()]
+    store.add_meeting(ORDER[0], store.meeting("m-1", _days_ago(3)))
+    store.participants = [{"id": "u1", "name": "Ada North", "user_email": "ada@example.com"}]
+    metas: list[ItemMeta] = []
+    write = source_sync.write_document
+
+    async def recorded(*args: Any, item_meta: ItemMeta | None = None, **kw: Any) -> bool:
+        assert item_meta is not None
+        metas.append(item_meta)
+        return await write(*args, item_meta=item_meta, **kw)
+
+    monkeypatch.setattr(source_sync, "write_document", recorded)
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-1"]
+    assert [m.participants_known for m in metas] == [False]
+    assert not any(r.url.path.endswith("/participants") for r in store.requests)
+    assert world.turn_maps["https://api.zoom.us/v2/meetings/m-1/recordings"].participants == ()
+    answer = source_ops._participants(_detail(world, NAME))
+    assert (answer["participants"], answer["missing_scope"]) == (
+        "unavailable",
+        recording.PARTICIPANTS_SCOPE_NAMED,
+    )

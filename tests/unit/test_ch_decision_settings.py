@@ -115,6 +115,7 @@ from server.knowledge.app import (
     copy_freshness,
     findings,
     item_links_write,
+    recording_summaries,
     restore_reconcile,
     revocation_purge,
     source_access,
@@ -129,8 +130,10 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
@@ -1193,6 +1196,11 @@ _ASSIGNED = KnowledgeSource(
 )
 # A recording source, whose transcripts' removals take their summaries.
 _CALLS = KnowledgeSource("acme", "docs", "calls", "recording", "s2")
+# A stored meeting map with a turn of the suppression placeholder's shape.
+_REMOVED_TURN = dataclasses.replace(
+    section_map(kind="meeting", item_type="meeting_transcript", item_time=None),
+    turns=(Turn(1, "", -1, None, None, None, 0, len(PLACEHOLDER), "", None),),
+)
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
 _REDUCTION = live_reduce.resolve(
@@ -1916,6 +1924,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "summaries a transcript's removal takes": lambda c: removals_app._summaries_of(
         "acme", "docs", _CALLS, ["https://api.example.com/v2/meetings/m1/recordings"]
+    ),
+    "a stored transcript's turns an erasure took out": lambda c: recording_summaries._lost_turns(
+        _CALLS, "https://api.example.com/v2/meetings/m1/recordings", _REMOVED_TURN
     ),
     "source container counts": lambda c: source_store.container_counts(
         "acme", "docs", "source:tracker", ch=c

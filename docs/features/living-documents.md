@@ -532,7 +532,8 @@ older than the live one is accepted, and the page is marked at once.
 
 A recording source with `summaries` on writes the meeting store's summary of a meeting
 the same way: machine-authored, `derived`, and `derived_from` the meeting's transcript at
-the revision it was written after ([a recording source](knowledge.md#a-recording-source)).
+the revision it was written after, sent again built from each later revision of the
+transcript ([a recording source](knowledge.md#a-recording-source)).
 
 The recipe for a page Loom keeps fresh:
 

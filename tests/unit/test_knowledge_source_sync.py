@@ -217,6 +217,7 @@ class _World:
                 "file_id": d["metadata"]["ingested_from"],
                 "source_revision": d["metadata"]["source_revision"],
                 "ingested_format": d["metadata"].get("ingested_format", ""),
+                "transcript_revision": d["metadata"].get("source_transcript_revision", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
                 "inline_pictures": "1" if pictures and "]: <data:" in d.get("content", "") else "",
                 "stored_content_sha256": sha256_text(d.get("content", ""))
@@ -248,13 +249,12 @@ class _World:
 
     async def summary_orphans(self, org: str, ns: str, tag: str, *, limit: int) -> list[str]:
         copies = self._copies(ns, tag, searchable_only=False, pictures=False)
-        transcripts = {d["source_uri"] for d in copies if d["ingested_format"] == "transcript"}
+        live = {d["source_uri"] for d in copies}
         return [
             d["source_uri"]
             for d in copies
             if d["ingested_format"] == "meeting_summary"
-            and self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri")
-            not in transcripts
+            and self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri") not in live
         ][:limit]
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:

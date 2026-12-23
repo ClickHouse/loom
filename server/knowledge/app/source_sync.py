@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -222,6 +222,7 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
@@ -310,7 +311,7 @@ _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 CHECKS_HELD_REASON = "write_refused:CHECKS_REQUIRED"
 # The `ingested_format`s the extraction leg never mines: a meeting's summary is the store's
 # machine-written account of a transcript that is mined itself.
-UNMINED_FORMATS = frozenset({"meeting_summary"})
+UNMINED_FORMATS = frozenset({SUMMARY_FORMAT})
 # The sync-state keys of a waiting sync request (`source_ops._asked`): a mirrored source's
 # namespace row keeps them and its turn reads them beside the mirror's own state, and the
 # complete turn that served the request clears them.
@@ -2474,6 +2475,29 @@ def took_room(turn: TurnResult) -> None:
         turn.room -= 1
 
 
+async def fetch_refused(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    uri: str,
+    prior: dict[str, str] | None,
+    turn: TurnResult,
+    *,
+    meta: ItemMeta,
+) -> bool:
+    """Whether a copy a kind writes beside an item `sync_item` handled (a meeting's
+    summary, `f` at `uri`, its stored copy `prior`) is left unfetched by the checks
+    `sync_item` makes before a fetch: the turn's gate keeps it out (`_gate_keeps`,
+    recorded in kept_out), or another writer holds its address or the source's exclusion
+    list names it (`_may_write`). A list that cannot be read fails the turn, as there."""
+    if _gate_keeps(src, f, uri, prior, turn, unchanged=False, meta=meta):
+        return True
+    try:
+        return not await _may_write(src, uri)
+    except ExclusionsUnreadable:
+        turn.fail("failed", EXCLUSIONS_UNREADABLE)
+        return True
+
+
 def start_waits(turn: TurnResult, detail: dict[str, Any]) -> None:
     """The turn's file waits, from the stored ones, and the upstream hold the last turn
     recorded (`TurnResult.upstream_hold`, `_stored_hold`), which a renewal at this turn's
@@ -2722,7 +2746,7 @@ async def _retire_doomed(
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
     """Cancel the `store_retired` deferrals of the source's documents a complete listing
     names at their own address again: the store has them, so nothing runs on release. A
-    keep-out's deferral stays (`_retire_kept_out`): the store still having the document is
+    keep-out's deferral stays (`retire_kept_out`): the store still having the document is
     no reason to keep its copy."""
     namespace = home(src)[0]
     after = ("", "")
@@ -2796,7 +2820,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
     turn.deferred += deferred
 
 
-async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
+async def retire_kept_out(src: KnowledgeSource, uri: str) -> None:
     """Retire the source's copy at `uri`, whose new version a keep-out entry holds, as the
     erasure decided (`_retire_or_defer`), so no earlier version reads as current. Where the
     source holds no copy nothing is recorded: a kept-out item is tested again at each
@@ -3835,7 +3859,7 @@ async def write_document(
     (`Gate.wrote`). A version a keep-out entry of the namespace holds (a document a person
     erasure erased whole, whose title or text writes one of the person's forms) is not
     written and its stored copy is retired, or deferred under a legal hold
-    (`_retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
+    (`retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
     else the turn's. A rolling source's copy (`rolling.rolling_of`) is stamped
     `source_terms: rolling` and the time it was derived (`derived_at`), and embedded with
     no stored vector reused. ExclusionsUnreadable as `_may_write`; RulesUnreadable when
@@ -3898,7 +3922,7 @@ async def write_document(
     title = str(f.get("name") or "")
     suppress = suppressor or await discussion_writes.turn_suppressor(src)
     if await suppress.kept_out_by(uri, title, content):
-        await _retire_kept_out(src, uri)
+        await retire_kept_out(src, uri)
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(
@@ -5080,6 +5104,7 @@ __all__ = [
     "capped",
     "client_error",
     "counted",
+    "fetch_refused",
     "file_gone",
     "forget_files",
     "full_due",
@@ -5094,6 +5119,7 @@ __all__ = [
     "require_current",
     "retire",
     "retire_absent",
+    "retire_kept_out",
     "room_for_new",
     "run_sync",
     "source_uri_of",

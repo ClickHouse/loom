@@ -35,6 +35,7 @@ from server.knowledge.domain.assigned_source import AssignedSourceRefused, assig
 from server.knowledge.domain.corrections import is_uuid
 from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, worker_config
+from server.knowledge.domain.recording_copies import summary_address
 from server.knowledge.domain.removals import (
     MAX_CANDIDATES,
     NIL_DOC_ID,
@@ -351,11 +352,9 @@ async def privacy_remove(
 async def _summaries_of(
     org: str, namespace: str, source: KnowledgeSource, uris: Sequence[str]
 ) -> list[str]:
-    """The live summary copies (`recording_summaries.summary_address`) of the recording
+    """The live summary copies (`recording_copies.summary_address`) of the recording
     transcripts at `uris` that `uris` does not name: one read of the source's copies, a
     decision statement, since its answer is removed."""
-    from server.knowledge.app.recording_summaries import summary_address  # it reaches the sync
-
     named = set(uris)
     summaries = {a for u in uris if (a := summary_address(u)) is not None and a not in named}
     if not summaries:

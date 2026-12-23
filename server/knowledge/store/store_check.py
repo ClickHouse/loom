@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.recording_copies import MEETING_REVISION, SUMMARY_FORMAT
 from server.knowledge.domain.source_controls import utc_instant
 from server.knowledge.domain.store_check import STATE_KEY_PREFIX, state_key
 from server.knowledge.store.source_governance import (
@@ -122,17 +123,21 @@ async def check_rows(*, ch: _CHClient | None = None) -> list[CheckRow]:
 
 
 # The copies the store is asked about: a cloud recording's transcript. A meeting
-# transcript (its revision ends `#meeting`) has no cloud recording to ask for, and a
-# meeting's summary retires with its transcript.
+# transcript (its revision ends MEETING_REVISION) has no cloud recording to ask for, and
+# a meeting's summary retires with its transcript.
 _ASKED = (
-    "AND JSONExtractString(metadata, 'ingested_format') != 'meeting_summary' "
-    "AND NOT endsWith(JSONExtractString(metadata, 'source_revision'), '#meeting') "
+    "AND JSONExtractString(metadata, 'ingested_format') != {summary:String} "
+    "AND NOT endsWith(JSONExtractString(metadata, 'source_revision'), {meeting:String}) "
 )
 _TRANSCRIPT_COLUMNS = (
     "SELECT source_uri, title, JSONExtractString(metadata, 'ingested_from') AS uuid, "
     "JSONExtractString(metadata, 'source_meeting_id') AS meeting_id, "
     f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} {_ASKED}"
 )
+
+
+def _asked_params(org: str, namespace: str, tag: str, **more: Any) -> dict[str, Any]:
+    return own_params(org, namespace, tag, summary=SUMMARY_FORMAT, meeting=MEETING_REVISION, **more)
 
 
 def _transcripts(rows: Sequence[Mapping[str, Any]]) -> list[Transcript]:
@@ -164,7 +169,7 @@ async def transcripts_at(
         rows = await client.query_all(
             _TRANSCRIPT_COLUMNS + "AND source_uri IN {uris:Array(String)} "
             "ORDER BY source_uri LIMIT {limit:UInt32}",
-            params=own_params(org, namespace, tag, uris=part, limit=len(part)),
+            params=_asked_params(org, namespace, tag, uris=part, limit=len(part)),
         )
         out.extend(_transcripts(rows))
     return out
@@ -187,7 +192,7 @@ async def stored_transcripts(
         "AND ({recent_after:Nullable(DateTime64(3, 'UTC'))} IS NULL "
         f"OR {ITEM_TIME_SQL} >= {{recent_after:Nullable(DateTime64(3, 'UTC'))}}) "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=own_params(
+        params=_asked_params(
             org, namespace, tag, after=after, recent_after=recent_after, limit=max(0, int(limit))
         ),
     )

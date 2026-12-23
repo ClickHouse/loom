@@ -22,7 +22,7 @@ from server.clients import _http, recording
 from server.core.errors import BadConfigError
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
-from server.knowledge.domain import source_fields
+from server.knowledge.domain import recording_scope, source_fields
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -1619,6 +1619,52 @@ def test_a_meeting_transcript_not_ready_waits_until_the_meeting_settles(
     stores.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert len(_asked_transcript(stores)) == (0 if given_up else 1)
+
+
+def test_no_meeting_transcript_for_a_cloud_recording_still_processing_waits(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    """A cloud recording whose transcript file is still processing may list it later: the
+    store having no meeting transcript of it waits until the meeting settles, as a file
+    still processing does, and is asked again next turn."""
+    world.sources = [_meeting_transcripts(stores)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(3)}]
+    stores.recordings = {"rec1": _zoom_recording(status="processing")}
+    stores.meeting_transcripts = {
+        "rec1": {"can_download": False, "download_restriction_reason": "NO_TRANSCRIPT_DATA"}
+    }
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert world.docs == {} and "rec1" not in detail["file_waits"]
+    assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(_asked_transcript(stores)) == 1
+    # Once the file completes, the cloud transcript is written.
+    stores.recordings = {"rec1": _zoom_recording()}
+    asyncio.run(source_sync.run_sync())
+    assert list(world.docs) == [TRANSCRIPT_URI]
+
+
+def test_no_meeting_transcript_is_asked_for_while_an_older_process_runs(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    """An older process's store check would ask the store about a meeting transcript's
+    copy as about a cloud transcript and find it missing, so none is read below the
+    option's marker; the instance waits as one with no transcript does."""
+    world.sources = [_meeting_transcripts(stores)]
+    world.rolling_fleet = False
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(4))}
+    asyncio.run(source_sync.run_sync())
+    assert world.docs == {} and _asked_transcript(stores) == []
+    assert world.fleet_reads == [recording_scope.RECORDING_CONTENT_MIGRATION]
+    assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+    world.rolling_fleet = True
+    asyncio.run(source_sync.run_sync())
+    assert list(world.docs) == [TRANSCRIPT_URI]
 
 
 def test_a_source_of_cloud_transcripts_never_asks_for_a_meeting_transcript(

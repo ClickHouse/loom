@@ -23,7 +23,7 @@ from server.erasure.domain.person_hash import key_prefix, run_hashes, text_names
 from server.erasure.domain.speaker_match import SuppressionEntry, match_turn_map
 from server.knowledge.app import legal_holds
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain.discussion import DiscussionItem
+from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_controls import SUPPRESSION_UNREADABLE
 from server.knowledge.domain.speaker_text import neutral_title_time, remove_turns
@@ -94,13 +94,18 @@ class Suppressor:
     def hits(self, item: DiscussionItem) -> tuple[SuppressionEntry, ...]:
         """The entries whose person a speaker key or the title of `item` names, in
         creation order; a limited entry only at an address it holds."""
+        return self.named_in(item.turn_map, item.title, item.meta.address)
+
+    def named_in(self, turn_map: TurnMap, title: str, address: str) -> tuple[SuppressionEntry, ...]:
+        """The entries whose person a speaker key of `turn_map`, its topic or `title`
+        names, in creation order; a limited entry only when it holds `address`."""
         if not self.entries:
             return ()
-        found = self._keyed(item.turn_map.speaker_keys())
+        found = self._keyed(turn_map.speaker_keys())
         if self.by_title_token:
-            for h in run_hashes(self.org, f"{item.title} {item.turn_map.topic}"):
+            for h in run_hashes(self.org, f"{title} {turn_map.topic}"):
                 found.update(self.by_title_token.get(h, ()))
-        return self._applying(found, item.meta.address)
+        return self._applying(found, address)
 
     def named_by(self, keys: Iterable[str], address: str) -> tuple[SuppressionEntry, ...]:
         """The entries whose person one of the speaker `keys` names, in creation order; a

@@ -49,7 +49,7 @@ from collections.abc import (
     Set,
 )
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -136,6 +136,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    MissingScopeFeature,
     ProfilePreview,
     ReadsAsLabel,
     RetirementCount,
@@ -1084,7 +1085,7 @@ def _participants(detail: dict[str, Any]) -> dict[str, Any]:
         "missing_scopes": [
             KnowledgeSourceMissingScope(feature=m["feature"], scope=str(m.get("scope") or ""))
             for m in (stored if isinstance(stored, list) else ())
-            if isinstance(m, dict) and m.get("feature") in ("meeting_transcripts", "summaries")
+            if isinstance(m, dict) and m.get("feature") in get_args(MissingScopeFeature)
         ],
     }
 

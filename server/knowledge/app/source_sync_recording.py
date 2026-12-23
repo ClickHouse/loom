@@ -18,12 +18,13 @@ topic, its share link and its past participants when the token holds a participa
 scope; a dated listing already carries the first two. Every completed transcript file is
 read, and a meeting stopped and started is one document whose turns name their own file.
 An instance with no cloud transcript file is read from its meeting transcript instead,
-unless the source reads cloud transcripts alone (`transcripts: cloud`) or the token holds
-no meeting-transcript scope; such a copy's revision is its start with `#meeting`, so a
-cloud transcript listed later replaces it. A new instance is titled by its topic. A copy
-is created at the meeting's start and modified when its last transcript file completed,
-or when the store made its meeting transcript. With `summaries` on, the store's summary
-of each meeting whose transcript is stored is copied beside it (`recording_summaries`).
+unless the source reads cloud transcripts alone (`transcripts: cloud`), the token holds no
+meeting-transcript scope or a process older than the option still runs; such a copy's
+revision is its start with `#meeting`, so a cloud transcript listed later replaces it. A
+new instance is titled by its topic. A copy is created at the meeting's start and
+modified when its last transcript file completed, or when the store made its meeting
+transcript. With `summaries` on, the store's summary of each meeting whose transcript is
+stored is copied beside it (`recording_summaries`).
 
 A source's recording links follow its controls. Reads stop serving them the moment they
 are off; the turn then blanks the stored links before it opens the store (`_links_off_leg`),
@@ -46,6 +47,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
 
+from server.auth import machines
 from server.clients import recording
 from server.core.ch import own_write_reads
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -65,6 +67,7 @@ from server.knowledge.domain.discussion import (
     TurnMap,
     normalize_name,
 )
+from server.knowledge.domain.recording_copies import MEETING_REVISION
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource, home, json_object
 from server.knowledge.domain.transcripts import (
@@ -88,9 +91,6 @@ LINK_BLANK_BATCH = 500  # not a setting: a bound on one statement
 LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn spends on links
 # The turn statuses that mean the store refuses more requests this turn.
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
-# The revision suffix of a copy read from a meeting transcript: a cloud transcript of the
-# same instance, whose revision is its start alone, replaces it.
-MEETING_REVISION = "#meeting"
 
 
 class NoTranscript(Exception):
@@ -350,7 +350,14 @@ class ZoomDiscussionSource:
     listing, then per instance `describe` (topic, share link, participants), `download`
     (every completed transcript file) and `render` (the text and its turn map)."""
 
-    def __init__(self, src: KnowledgeSource, session: Session, *, recording_links: bool) -> None:
+    def __init__(
+        self,
+        src: KnowledgeSource,
+        session: Session,
+        *,
+        recording_links: bool,
+        fleet_reads_options: bool = True,
+    ) -> None:
         self.src = src
         self.session = session
         self.recording_links = recording_links
@@ -360,18 +367,23 @@ class ZoomDiscussionSource:
             "zoom"
         )
         # The options the credential cannot serve, each with the scope it lacks: such an
-        # option asks the store nothing.
+        # option asks the store nothing. Neither asks it anything either while a process
+        # older than their marker runs (`fleet_reads_options` False, `turn`): its store
+        # check would ask about a meeting transcript's copy or a summary as about a cloud
+        # transcript, and find it missing.
         self.missing_scopes = missing_scopes(session.scopes, self.scope)
         lacking = {m["feature"] for m in self.missing_scopes}
         self.meeting_transcripts = (
-            self.scope.transcripts == "all" and "meeting_transcripts" not in lacking
+            fleet_reads_options
+            and self.scope.transcripts == "all"
+            and "meeting_transcripts" not in lacking
         )
-        self.summaries = self.scope.summaries and "summaries" not in lacking
+        self.summaries = fleet_reads_options and self.scope.summaries and "summaries" not in lacking
         self.listed: dict[str, dict[str, Any]] = {}  # the listing's raw items, by id
         self.lost: list[str] = []  # the configured ids the account cannot read
         self.files_skipped = 0  # instances written from their first file alone
-        # The map each instance written this turn was rendered from, before the opt-out
-        # relabel, until its summary step (`summary_step`).
+        # The map each instance written this turn was rendered from, before the speaker
+        # suppression and the opt-out relabel, until its summary step (`summary_step`).
         self.written_maps: dict[str, TurnMap] = {}
 
     async def list_items(self, since: datetime | None) -> list[ItemMeta]:
@@ -393,7 +405,13 @@ class ZoomDiscussionSource:
             found = await recording.zoom_recording(self.session.token, meta.item_id)
         found = found or {}
         files = _transcript_files(found)
-        meeting = None if files else await self._meeting_transcript(meta.item_id)
+        meeting = (
+            None
+            if files
+            else await self._meeting_transcript(
+                meta.item_id, recorded=bool(found.get("recording_files"))
+            )
+        )
         topic = _topic(found.get("topic") or (meeting.topic if meeting is not None else ""))
         people, known = await self._participants(meta.item_id)
         described = replace(
@@ -412,12 +430,15 @@ class ZoomDiscussionSource:
             meeting=meeting,
         )
 
-    async def _meeting_transcript(self, uuid: str) -> recording.Ready:
-        """The meeting transcript of an instance with no cloud transcript file. With no
-        request, NoTranscript when the source reads cloud transcripts alone or the token
-        holds no meeting-transcript scope (probe, check, list and inspect name the scope);
-        else NoTranscript while the store makes it, with `no_data` when it says none will
-        come, and MeetingTranscriptGone when it was deleted or trashed."""
+    async def _meeting_transcript(self, uuid: str, *, recorded: bool) -> recording.Ready:
+        """The meeting transcript of an instance with no completed cloud transcript file.
+        With no request, NoTranscript when the source reads cloud transcripts alone, the
+        token holds no meeting-transcript scope (probe, check, list and inspect name the
+        scope) or a process older than the option runs; else NoTranscript while the store
+        makes it, and MeetingTranscriptGone when it was deleted or trashed. The store
+        saying it has none sets `no_data` only for an instance with no cloud recording
+        (`recorded` False): a cloud recording still processing may yet list a transcript
+        file."""
         if not self.meeting_transcripts:
             raise NoTranscript(uuid)
         match await recording.meeting_transcript(self.session.token, uuid):
@@ -426,9 +447,13 @@ class ZoomDiscussionSource:
             case recording.Gone():
                 raise MeetingTranscriptGone(uuid)
             case recording.NoData():
-                raise NoTranscript(uuid, no_data=True)
+                raise NoTranscript(uuid, no_data=not recorded)
             case _:
                 raise NoTranscript(uuid)
+
+    async def people(self, uuid: str) -> tuple[Participant, ...]:
+        """The instance's participants as the store gives them now (`_participants`)."""
+        return (await self._participants(uuid))[0]
 
     async def _participants(self, uuid: str) -> tuple[tuple[Participant, ...], bool]:
         """The instance's participants and whether the store has participant data for
@@ -573,7 +598,14 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     except recording.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return result
-    source = ZoomDiscussionSource(src, session, recording_links=links)
+    source = ZoomDiscussionSource(
+        src,
+        session,
+        recording_links=links,
+        fleet_reads_options=await machines.fleet_at_cached(
+            recording_scope.RECORDING_CONTENT_MIGRATION
+        ),
+    )
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
     result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
@@ -761,7 +793,8 @@ async def fetch_and_write(
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     if written and source.summaries:
-        # The map before the opt-out relabel, so a covered person who never spoke counts.
+        # The map before the speaker suppression and the opt-out relabel, so a person
+        # either removes, one who never spoke included, withholds the summary.
         source.written_maps[f["id"]] = item.turn_map
     return sync.counted(result, written)
 
@@ -777,8 +810,10 @@ async def summary_step(
     """The summary step of a listed instance, once the pass handled it, so a new summary
     takes its room under the source's bound after its transcript. The summary of a
     transcript the pass just wrote is judged on the map it was written from. That of a
-    transcript stored at its revision is read when a dated listing names it at another
-    revision than the stored summary's, or on a full turn when none is stored."""
+    transcript stored at its revision is read when the turn's copies hold no summary and
+    a dated listing names one or the turn is full, and when they hold one that a dated
+    listing names at another revision or that is built from another revision of the
+    transcript (one a speaker erasure rewrote, for instance)."""
     if not source.summaries:
         return
     written_map = source.written_maps.pop(f["id"], None)
@@ -795,12 +830,15 @@ async def summary_step(
         return
     kept = stored.get(f"{f['id']}/summary")
     listed = f.get("summary_revision")
-    if listed is not None:
-        if kept is not None and kept["source_revision"] == listed:
-            return
-    elif not result.full or kept is not None:
-        return
-    await _write_summary(src, source, f, meta, result, known=listed)
+    if kept is None:
+        due = listed is not None or result.full
+    else:
+        due = kept["transcript_revision"] != prior["revision"] or listed not in (
+            None,
+            kept["source_revision"],
+        )
+    if due:
+        await _write_summary(src, source, f, meta, result)
 
 
 async def _write_summary(
@@ -811,19 +849,17 @@ async def _write_summary(
     result: sync.TurnResult,
     *,
     turn_map: TurnMap | None = None,
-    known: str | None = None,
 ) -> None:
     """`recording_summaries.write_summary` of one instance: with no `turn_map`, its stored
-    map is judged with the instance's participants read from the store now, since the
-    opt-out relabel took covered ones out of it. A summary never undoes its transcript's
-    write: a rate limit fails the turn, so the next request is not sent, and any other
-    failure, participants that cannot be read included, is logged and read again on a
-    later turn."""
+    map is judged with the instance's participants read from the store now, when it needs
+    them, since the speaker suppression and the opt-out relabel took the people they
+    remove out of it. A summary never undoes its transcript's write: a rate limit fails
+    the turn, so the next request is not sent, and any other failure, participants that
+    cannot be read included, is logged and read again on a later turn."""
     if meta.starts_at is None:
         return  # no start to date or title the summary by
     uuid = str(f["id"])
     try:
-        people = () if turn_map is not None else (await source._participants(uuid))[0]
         await recording_summaries.write_summary(
             src,
             source.session.token,
@@ -833,8 +869,7 @@ async def _write_summary(
             start=meta.starts_at,
             turn=result,
             turn_map=turn_map,
-            people=people,
-            known=known,
+            people=functools.partial(source.people, uuid) if turn_map is None else None,
         )
     except recording.RateLimited:
         result.fail("rate_limited", "rate_limited")
@@ -989,7 +1024,6 @@ async def _link_one(
 __all__ = [
     "LINK_BLANK_BATCH",
     "LINK_FETCHES_PER_TURN",
-    "MEETING_REVISION",
     "ZOOM_LISTING_DAYS",
     "MeetingTranscriptGone",
     "NoTranscript",

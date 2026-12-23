@@ -976,10 +976,14 @@ _MISSING_SCOPES = (
 )
 
 
+# A recording source's option a credential may lack a scope for.
+MissingScopeFeature = Literal["meeting_transcripts", "summaries"]
+
+
 class KnowledgeSourceMissingScope(BaseModel):
     """A recording source's option its credential cannot serve, and the scope it lacks."""
 
-    feature: Literal["meeting_transcripts", "summaries"] = Field(
+    feature: MissingScopeFeature = Field(
         description="What the source cannot do without the scope: read meeting transcripts "
         "made without a cloud recording, or read the meeting store's summaries."
     )

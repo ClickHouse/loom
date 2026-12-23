@@ -18589,22 +18589,26 @@ in ClickHouse as before.
      says every live process runs the marker (503 `OVERLOADED`, reason
      `rollout_incomplete`, `retry_after_s` 30 until then): N-1 refuses such a config as
      an unknown key. The defaults apply to every recording source N syncs, `ids` included,
-     so while both builds serve:
-     - N writes a meeting transcript of an instance with no cloud transcript at the
-       instance's address, with revision `<start>#meeting`. N-1, which lists the
-       revision `<start>`, reads the copy as changed, finds no cloud transcript and waits
-       or gives up as it did; it retires nothing, so the copy N wrote stays.
-     - Summaries exist only after a gated `summaries: true`, so no N-1 process is live
-       when the first one is written, and none mines one.
+     so a turn reads the fleet too (`machines.fleet_at_cached`): N-1's store check and
+     follow-the-store sweeps read every copy a recording source wrote, and would ask the
+     store about a meeting transcript's copy or a summary as about a cloud transcript,
+     find it missing, and under follow-the-store remove it. While both builds serve:
+     - N asks the store for no meeting transcript and no summary, so neither a copy with
+       revision `<start>#meeting` nor a summary exists while an N-1 process is live. An
+       instance with no cloud transcript waits or is given up as on N-1.
      - The participant read and the title rule are the same on both builds.
 
-     Rolled back to N-1 with summaries stored, the summaries stay as derived documents of
-     the source, which N-1's extraction leg mines as any copy; turn `summaries` off
-     before rolling back to avoid that. N-1 refuses to sync a source whose stored config
-     sends either option, as a config it does not read.
+     Rolled back to N-1 with meeting-transcript copies or summaries stored, each N-1
+     follow-the-store sweep finds them missing at the store and removes them, and N-1's
+     extraction leg mines the summaries as any copy. Before rolling back, turn
+     `summaries` off, and turn follow-the-store off on each recording source that holds
+     such copies (`knowledge.source.set_retention`) or accept their removal. N-1 refuses
+     to sync a source whose stored config sends either option, as a config it does not
+     read.
      `tests/unit/test_knowledge_source_kind_options.py`,
-     `tests/unit/test_recording_scope.py` and `tests/unit/test_recording_summaries.py`
-     check N's side; the mixed-version gate does not check this rule.
+     `tests/unit/test_recording_scope.py`, `tests/unit/test_knowledge_source_recordings.py`
+     and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

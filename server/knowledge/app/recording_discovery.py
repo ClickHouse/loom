@@ -55,7 +55,6 @@ from server.core.ch import query_tag
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import sync_health
-from server.knowledge.app.recording_summaries import summary_address, summary_revision
 from server.knowledge.app.source_sync_recording import (
     ZoomDiscussionSource,
     fetch_and_write,
@@ -64,6 +63,7 @@ from server.knowledge.app.source_sync_recording import (
     summary_step,
 )
 from server.knowledge.domain import recording_scope
+from server.knowledge.domain.recording_copies import summary_address, summary_revision
 from server.knowledge.domain.recording_scope import (
     CHECKPOINT_EVERY_S,
     INCREMENTAL_BATCH,
