@@ -158,6 +158,33 @@ async def test_a_writer_cancels_its_own_labels_on_the_run_and_nothing_else(kept:
     assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
 
 
+async def test_a_run_reports_what_still_counts_and_a_retraction_takes_it_back(
+    kept: KeptCH,
+) -> None:
+    """The once-a-run read answers the kinds a report writes, for this run and these
+    memories, until a retraction nets them to zero. `misled` and `likely_used` never enter
+    the totals, whose `harm` is the one a misleading memory is charged."""
+    await _seed_run(kept)
+    await _labels(
+        kept,
+        (M2, "misled", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M2, "harm", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M1, "likely_used", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M1, "misled", 1, "r2", ALICE, "2026-01-05 10:00:00"),
+    )
+
+    async def reported(*ids: str) -> dict[str, set[str]]:
+        return await usage_credit.reported_kinds("o", "n", "r1", list(ids), ch=kept)
+
+    assert await reported(M1, M2) == {M1: {"used", "likely_used"}, M2: {"used", "misled"}}
+    assert await reported(M2) == {M2: {"used", "misled"}}
+    assert await _totals(kept) == {M1: (2, 2, 1, 4), M2: (3, 3, 1, 0)}
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (done.used, done.harm, done.misled, done.likely_used) == (2, 1, 1, 1)
+    assert await reported(M1, M2) == {}
+    assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+
+
 async def test_an_admin_cancels_every_principals_labels_on_the_run(kept: KeptCH) -> None:
     await _seed_run(kept)
     done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=None)

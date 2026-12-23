@@ -55,6 +55,8 @@ class _FakeCH:
         self.calls.append(("all", sql, params or {}))
         if "FROM loom.run_intents" in sql:
             return []  # nor intents
+        if "FROM loom.memory_usage_events" in sql:
+            return []  # nor labels an earlier report left
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -1846,18 +1848,15 @@ def test_a_later_close_keeps_each_version_with_its_key() -> None:
     from server.tasks.app import run as h
 
     def credit(keys: list[str], versions: list[int]) -> Any:
-        return h._UsageCredit(used_keys=keys, id_rows=[], used_versions=versions)
+        counts = h.run_feedback.ReportCounts(used_keys=keys)
+        return h._UsageCredit(counts=counts, used_versions=versions)
 
-    held = ["a", "b"]
-    assert h._with_held({"used_versions": []}, held, credit(["c"], [9])) == (
-        ["a", "b", "c"],
-        [0, 0, 9],
-    )
-    assert h._with_held({"used_versions": [7, 8]}, held, credit(["c"], [])) == (
-        ["a", "b", "c"],
-        [7, 8, 0],
-    )
-    assert h._with_held({"used_versions": []}, held, credit(["c"], [])) == (["a", "b", "c"], [])
+    for stored, sent, versions in (([], [9], [0, 0, 9]), ([7, 8], [], [7, 8, 0]), ([], [], [])):
+        held = {"memories_used": ["a", "b"], "used_versions": stored}
+        assert h._used_columns(held, credit(["c"], sent)) == {
+            "memories_used": ["a", "b", "c"],
+            "used_versions": versions,
+        }
 
 
 def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:

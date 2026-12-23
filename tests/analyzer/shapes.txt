@@ -1381,6 +1381,7 @@
 3ae60df9695b	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 3aef9513c5a9	SELECT source_uri, count() AS n FROM loom.document_link_targets WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} GROUP BY source_uri
 3afb688d5203	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
+3b0790a92476	SELECT toString(memory_id) AS mid, event_type FROM loom.memory_usage_events WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} AND run_id = {run_id:String} AND eve
 3b1707b85f61	SELECT source_uri, section_key, section_path, toString(mark_id) AS mark_id, toString(worst_state) AS worst_state, ifNull(oldest_alarm_at, opened_at) AS since FROM loom.document_open_marks FINAL WHERE
 3b188fa0b608	SELECT count() AS n FROM loom.item_derivations WHERE org = {org:String} AND lowerUTF8(user_id) IN {spellings:Array(String)} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom
 3b1a198816d6	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this

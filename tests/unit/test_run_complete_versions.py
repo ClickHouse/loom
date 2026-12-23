@@ -217,7 +217,7 @@ def test_a_report_of_only_unknown_versions_stores_none(env) -> None:
 # ------------------------------------------------------------ the other writers of the row
 
 
-def test_a_begin_sent_again_and_a_curator_row_start_with_no_versions(
+def test_a_begin_sent_again_keeps_the_versions_and_a_curator_row_starts_with_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.tasks.app import run as h
@@ -235,7 +235,7 @@ def test_a_begin_sent_again_and_a_curator_row_start_with_no_versions(
     asyncio.run(h.open_pass("o", "n", 1_800_000_000, {}))
 
     begun, opened = ch.inserted("agent_runs")
-    assert (begun["memories_used"], begun["used_versions"]) == ([], [])
+    assert (begun["memories_used"], begun["used_versions"]) == (["a"], [V])
     assert (opened["memories_used"], opened["used_versions"]) == ([], [])
     assert set(begun) == set(runs_store.RUN_COLUMNS)
 

@@ -1682,7 +1682,8 @@ The plugin names the oldest Loom server its hooks support (`MIN_SERVER_VERSION` 
 
 **Why the run closes with `outcome: none`.** The hook knows the session ended, not
 whether it succeeded, and it never guesses which memories the agent relied on. An agent
-that knows its outcome calls `run.complete` itself.
+that knows its outcome calls `run.complete` itself, which credits what it names and leaves
+the run open for the hook to close ([one close a run](../runs.md#one-close-a-run)).
 
 **A session that never ends.** A closed terminal or a killed host fires no SessionEnd,
 so the hook sends no `run.complete`. The server closes that run once no request has

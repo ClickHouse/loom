@@ -159,8 +159,9 @@ Three writers write the row, each a whole row with every column:
   run's own person on an active run, writes the stored row with only `last_activity_at`
   moved, one version up (`touched`): a check is activity, not a live signal. From any
   other writer, a CI job's token among them, it writes no state row.
-- The close (`write_close_state`), called by `run.complete` and by the idle close of
-  `server/tasks/app/run.py` (`_complete`): the closed status, no open turn and no wait.
+- The close (`write_close_state`), called by a `run.complete` that closes the run and by
+  the idle close of `server/tasks/app/run.py` (`_complete`): the closed status, no open
+  turn and no wait. An agent's report on a run its plugin ends writes no state row.
   The idle close leaves a row written inside the idle window it judged the run in: a
   begin or a report that landed after the sweep read the run row keeps the run's state
   open. A failed write is noted (`run_state: close_unwritten`) and the close stands: by

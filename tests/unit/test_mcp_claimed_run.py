@@ -5,23 +5,28 @@ left. A call of an SDK connection (`x-loom-caller-type: sdk`) that names no run,
 the claimed one, is filed under the claimed run, and a write the session run was stamped
 into carries it instead; another caller type keeps the session run. A call that takes its claim begins no session
 run. The check runs once the call is admitted and its answer is kept for the caller's MCP
-session, but for a negative one a decision checks again. Handlers, the run read and
-`run.begin` are stubbed; no ClickHouse."""
+session, but for a negative one a decision checks again. A `run.complete` that names no run
+takes the claim unchecked, before validation, and its handler answers for it. Handlers, the
+run read and `run.begin` are stubbed; no ClickHouse."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core.errors import NotFoundError
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, run_context
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.domain.session_runs import is_reserved_run_id
-from server.transport import gates, mcp_call, mcp_runs
+from server.transport import gates, mcp_call, mcp_op, mcp_runs
+from server.transport.mcp_schemas import shaped_input_schema
+from tests.unit.mcp_probe import serve_probe
 
 DEFAULTS = {"org": "acme", "namespace": "home", "agent": "claude-code"}
 CLAIM = "cc-1"
@@ -412,3 +417,92 @@ def test_an_sdk_call_that_names_a_claim_that_does_not_hold_begins_the_session_ru
     )
     assert call.input_obj.run_id == call.arguments["run_id"] == CLAIM
     assert ledger_run.startswith("mcp-") and begun == [ledger_run]
+
+
+# ------------------------------------------------------------------ an agent's report
+
+
+@pytest.fixture
+def report(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Sends a `run.complete` over a connection that claims `claim`, by its own tool or
+    through `loom_op`, and returns the answer and the runs the handler was given."""
+    probe = serve_probe(monkeypatch)
+    base = OPERATIONS_BY_NAME["run.complete"]
+    runs: list[str] = []
+
+    async def handler(input: Any) -> Any:
+        runs.append(input.run_id)
+        return base.output_model(run_id=input.run_id, status="active", duration_ms=1)
+
+    def send(
+        *,
+        claim: str = CLAIM,
+        defaults: bool = True,
+        through_loom_op: bool = False,
+        handled: Any = handler,
+        **arguments: Any,
+    ) -> tuple[dict[str, Any], list[str]]:
+        async def caller_defaults(auth: Any, client_name: str | None = None) -> Any:
+            return {**DEFAULTS, "namespace": "n"} if defaults else None
+
+        op = dataclasses.replace(base, handler=handled)
+        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
+        monkeypatch.setattr(mcp_call, "_caller_defaults", caller_defaults)
+        params = {"name": op.mcp_tool_name, "arguments": {"status": "completed", **arguments}}
+        if through_loom_op:
+            params = {
+                "name": "loom_op",
+                "arguments": {"op": op.name, "arguments": params["arguments"]},
+            }
+            call = {"id": 1, "method": "tools/call", "params": params}
+            routed, early = mcp_op.route(call, toolset=None, auth=probe["tokens"]["alice"])
+            assert early is None
+            params = routed["params"]
+        run_context.set_claimed_run(claim)
+        out = asyncio.run(
+            mcp_call._call_tool(
+                1, params, auth=probe["tokens"]["alice"], mcp_session_id="s", client_name="cc"
+            )
+        )
+        return out["result"], runs
+
+    return send
+
+
+@pytest.mark.parametrize("through_loom_op", [False, True])
+def test_a_report_that_names_no_run_takes_the_claim(report, through_loom_op: bool) -> None:
+    answer, runs = report(through_loom_op=through_loom_op, run_id="-")
+    assert answer["isError"] is False, answer
+    assert runs == [CLAIM]
+    assert report(run_id="r-named")[1] == [CLAIM, "r-named"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [{"claim": ""}, {"defaults": False, "org": "acme", "namespace": "n"}, {"namespace": "m"}],
+)
+def test_a_report_with_no_claim_to_take_is_refused(report, call: dict[str, Any]) -> None:
+    """Never the session's own run: no claim, a caller with no defaults, and a namespace
+    the claimed run is not in leave `run_id` missing."""
+    answer, runs = report(**call)
+    assert answer["isError"] is True and runs == []
+    assert "run_id: Field required" in answer["content"][0]["text"]
+
+
+def test_a_claim_the_ledger_does_not_hold_is_not_found(
+    report, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.tasks.app import run as h
+
+    async def absent(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(h.runs_store, "fetch_run", absent)
+    answer, _ = report(handled=h.handle_run_complete)
+    assert answer["isError"] is True
+    assert answer["structuredContent"]["code"] == NotFoundError.code
+
+
+def test_the_listed_schema_lets_a_report_leave_the_run_out() -> None:
+    schema = shaped_input_schema(OPERATIONS_BY_NAME["run.complete"])
+    assert schema["required"] == ["status"] and "run_id" in schema["properties"]

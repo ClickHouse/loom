@@ -1132,34 +1132,6 @@ async def run_cost(
     return turns, unpriced, round(float(row.get("cost") or 0.0), 6)
 
 
-async def live_memories_by_key(
-    ch: Any, org: str, ns: str, keys: list[str], *, scope: ReadFilters
-) -> list[dict[str, Any]]:
-    """One row per live memory_key of `keys` inside `scope`: its newest memory_id
-    (as `memory_id`), memory_type, agent, user_id and session_id. A key is shared
-    by every session's copy of the fact, and a run's credit is one use. Only rows the
-    request's label condition admits take credit."""
-    params: dict[str, Any] = {"org": org, "keys": keys}
-    in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[ns])
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"""
-        SELECT argMax(toString(memory_id), updated_at) AS mid, memory_key,
-               any(memory_type) AS memory_type, any(agent) AS agent,
-               any(user_id) AS user_id, any(session_id) AS session_id
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-        GROUP BY memory_key
-        """,
-        params=params,
-    )
-    # `AS mid`, not `AS memory_id`: a same-named alias shadows the column in WHERE.
-    for r in rows:
-        r["memory_id"] = str(r.get("mid") or r.get("memory_id") or "")
-    return rows
-
-
 __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
@@ -1182,7 +1154,6 @@ __all__ = [
     "insert_runs",
     "last_request_at",
     "list_runs",
-    "live_memories_by_key",
     "observation_count",
     "receipted_items",
     "receipted_passages",

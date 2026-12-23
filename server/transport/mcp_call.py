@@ -456,9 +456,10 @@ async def _call_tool(
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity, and the
     repository a code read that names none reads (one no index holds ends the call) → stamp
-    the session run's id → argument refusal + validation → the audience, and where it
-    narrows the call an unaddressed search's namespace → authorization → the org's
-    slot for a call whose token names no org → admission (traffic class,
+    the session run's id, or the claimed run's into a report that names none → argument
+    refusal + validation → the audience, and where it narrows the call an unaddressed
+    search's namespace → authorization → the org's slot for a call whose token names no
+    org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the run the
     call is filed under: the claimed run for a decision or an SDK connection's call whose
     claim holds, else the session run, which begins here → stamp admitted trace identity
@@ -514,6 +515,7 @@ async def _call_tool(
         return source  # no index holds the checkout's repository
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
+    _stamp_claimed_run(op, arguments, defaults)
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
@@ -788,6 +790,21 @@ def _stamp_session_run(
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
         return None, False
+
+
+def _stamp_claimed_run(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, str] | None
+) -> None:
+    """Give a report that names no run (`_mcp_runs.CLAIM_RUN_OPS`) the run the connection's
+    X-Loom-Run-Id header claims, before validation, which requires one. With no claim, or
+    in a call addressed to another namespace than the connection's, where the claimed run
+    is not, validation refuses it. The handler answers a claim it cannot find as it does
+    an id the caller sent, and the replay hash holds it: each run's report is its own."""
+    if op.name not in _mcp_runs.CLAIM_RUN_OPS or named(str(arguments.get("run_id") or "")):
+        return
+    claim = claimed_run()
+    if claim and defaults and _mcp_runs.addressed_home(arguments, defaults):
+        arguments["run_id"] = claim
 
 
 async def _input_with_session_run(

@@ -17,11 +17,11 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
@@ -57,11 +57,15 @@ def usage_window_params(now: datetime | None = None) -> dict[str, datetime]:
 # outcome="used" or run.complete memories_used; `used_cited` is memory.ask's
 # own credit for the keys its synthesized answer cited, kept apart so the
 # ranking fold can weigh the two differently. `acted` is the server's
-# observation of reliance; `harm` is an agent's negative label.
+# observation of reliance; `harm` is an agent's negative label. `misled` (it sent the
+# agent the wrong way) always comes with a `harm`; `likely_used` is a client's guess
+# from the session. Neither of the two enters the totals or the ranking.
 USED_EVENT = "used"
 USED_CITED_EVENT = "used_cited"
 ACTED_EVENT = "acted"
 HARM_EVENT = "harm"
+MISLED_EVENT = "misled"
+LIKELY_USED_EVENT = "likely_used"
 
 # Bounded so an unresponsive CH can't grow memory unbounded; overflow flushes
 # (back-pressure, not drop). The flush loop drains on cancellation at shutdown.
@@ -451,6 +455,36 @@ async def newest_key_ids(
     )
     # the same key in another namespace is not what was read
     return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def live_memories_by_key(
+    ch: _CHClient | None, org: str, namespace: str, keys: list[str], *, scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """One row per live memory_key of `keys` inside `scope`: its newest memory_id
+    (as `memory_id`), memory_type, agent, user_id and session_id. A key is shared
+    by every session's copy of the fact, and a run's credit is one use. Only rows the
+    request's label condition admits take credit."""
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    in_scope = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT argMax(toString(memory_id), updated_at) AS mid, memory_key,
+               any(memory_type) AS memory_type, any(agent) AS agent,
+               any(user_id) AS user_id, any(session_id) AS session_id
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {names}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
+        GROUP BY memory_key
+        """,
+        params,
+        "keys",
+    )
+    # `AS mid`, not `AS memory_id`: a same-named alias shadows the column in WHERE.
+    for r in rows:
+        r["memory_id"] = str(r.get("mid") or r.get("memory_id") or "")
+    return rows
 
 
 async def usage_totals(

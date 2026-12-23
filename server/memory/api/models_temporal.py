@@ -453,8 +453,9 @@ class MemoryOutcomeInput(BaseModel):
     memory_key: str = ""
     agent: str = "*"
     user_id: IdentityName = "-"
-    # `positive` adds evidence, `negative` records harm (and counts toward the
-    # auto-quarantine threshold), `used` adds search-side reinforcement.
+    # `positive` adds evidence (from the dashboard also a use), `negative` records harm and
+    # that the memory misled (and counts toward the auto-quarantine threshold), `used` adds
+    # search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]
     # How many events this outcome counts as.
     weight: int = Field(default=1, ge=1, le=100)
