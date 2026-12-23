@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from server.core.ch_params import one_of
 from server.memory.store.fact_graph import STRONGEST_PROVENANCE_SQL, tier_rank_sql
 from server.memory.store.graph_support import (
     RELATIONS,
@@ -569,21 +570,33 @@ def related_statements(*, past: bool, inverse: str = "") -> tuple[str, str]:
     )
 
 
-# The keys that name each of the page's relations (`loom.entity_triple_memories`), at
-# most `SOURCE_KEYS` a relation: the sources of a relation no row link is read for. Read
-# with FINAL: without it the read's bytes fall but its wall time rises and the keys
-# served at the cap change from call to call.
-KEY_SOURCES_SQL = f"""
+def key_sources_sql(
+    subjects: Sequence[str], relations: Sequence[str], objects: Sequence[str]
+) -> tuple[str, dict[str, list[str]]]:
+    """(the read, its list parameters) of the keys that name each stored triple whose
+    subject, relation and object are among those given (`loom.entity_triple_memories`), at
+    most `SOURCE_KEYS` a triple: the sources of a relation no row link is read for. Each
+    list is bound in as many parameters as it needs (`ch_params.one_of`), as the ends of a
+    full page at the entity name cap outgrow one form field. Read with FINAL: without it
+    the read's bytes fall but its wall time rises and the keys served at the cap change
+    from call to call."""
+    terms: list[str] = []
+    params: dict[str, list[str]] = {}
+    for column, values in (("subject", subjects), ("relation", relations), ("object", objects)):
+        term, bound = one_of(column, values, f"{column}s")
+        terms.append(term)
+        params |= bound
+    sql = f"""
         SELECT subject, relation, object,
                groupArray({SOURCE_KEYS})(memory_key) AS source_keys
         FROM loom.entity_triple_memories FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
-          AND subject IN {{subjects:Array(String)}}
-          AND relation IN {{relations:Array(String)}}
-          AND object IN {{objects:Array(String)}}
+          AND {" AND ".join(terms)}
         GROUP BY subject, relation, object
         """
+    return sql, params
+
 
 # The statuses of the rows under each source key, a deleted row as `deleted`.
 SOURCE_STATUSES_SQL = """

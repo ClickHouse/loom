@@ -110,7 +110,10 @@ class FactsClient:
         Co-occurrence is walked in both directions; each neighbor
         carries `role: "subject"|"object"|"both"` so callers can tell
         "alice WORKS_AT acme" (acme is object) from "acme EMPLOYS alice"
-        (alice is object).
+        (alice is object). A fact stored under a registered verb's inverse
+        counts the way the verb reads it, so its neighbour takes the other
+        side: with `owns` registered with the inverse `owned_by`, `acme
+        owned_by bob` gives `acme` the role "object" from `bob`.
 
         A relation counts only while a live memory's current value states
         it; `as_of` reads the relations whose interval holds that time.

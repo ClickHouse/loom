@@ -480,18 +480,14 @@ async def _source_keys_for(
     ch: Any, input: FactsListInput, page: list[dict[str, Any]]
 ) -> dict[tuple[str, str, str], list[str]]:
     """The keys that name each relation of `page`, at most `graph_support.SOURCE_KEYS` a
-    relation, in one read (`fact_relations.KEY_SOURCES_SQL`)."""
-    triple_tuples = [_triple_of(r) for r in page]
-    src_rows = await ch.query_all(
-        fact_relations.KEY_SOURCES_SQL,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "subjects": list({t[0] for t in triple_tuples}),
-            "relations": list({t[1] for t in triple_tuples}),
-            "objects": list({t[2] for t in triple_tuples}),
-        },
+    relation, in one read (`fact_relations.key_sources_sql`)."""
+    triples = [_triple_of(r) for r in page]
+    sql, lists = fact_relations.key_sources_sql(
+        sorted({s for s, _, _ in triples}),
+        sorted({r for _, r, _ in triples}),
+        sorted({o for _, _, o in triples}),
     )
+    src_rows = await ch.query_all(sql, params={"org": input.org, "ns": input.namespace, **lists})
     return {_triple_of(r): list(r.get("source_keys") or []) for r in src_rows}
 
 
@@ -504,16 +500,11 @@ async def _oriented_source_keys(
     page reads it (`fact_relations._oriented_halves`)."""
     pairs = {(str(r["subject"]), str(r["object"])) for r in page}
     ends = sorted({end for pair in pairs for end in pair})
+    stored = sorted({str(f) for r in page for f in r["stored_relations"]})
+    sql, lists = fact_relations.key_sources_sql(ends, stored, ends)
     with query_step_tag(ORIENTED_TAG):
         src_rows = await ch.query_all(
-            fact_relations.KEY_SOURCES_SQL,
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "subjects": ends,
-                "relations": sorted({str(f) for r in page for f in r["stored_relations"]}),
-                "objects": ends,
-            },
+            sql, params={"org": input.org, "ns": input.namespace, **lists}
         )
     out: dict[tuple[str, str, str], list[str]] = {}
     for src in src_rows:

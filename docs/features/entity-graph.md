@@ -405,6 +405,10 @@ alias is served under the verb's name, and a fact stored under the verb's invers
 | `facts.traverse` and `facts.path` with `relations`                  | The spelling's name                 | The spelling's name, `via_direction` or `direction` flipped, `via_inverse` and `read_from`        |
 | `facts.traverse` and `facts.path` with `labeled`                    | The name                            | The name, the direction flipped, `via_inverse` and `read_from`                                    |
 
+The `relation` and `relations` rows hold for a verb asked by its name or an alias. Asked by its inverse, the two columns
+trade places: `relation=owned_by` serves a fact stored under `owns` or an alias with its ends swapped (a walk flips its
+direction), `via_inverse` and `read_from` `owns`, the verb's name, and reads a fact stored under `owned_by` as stated.
+
 - **A pair.** With no `relation`, `subject` and `object` together read the facts stored with `subject` first: a fact
   stored the other way under the inverse is read by the pair asked the other way round, and served under the name with
   `via_inverse`. The dashboard's Inspector reads an edge's pair both ways and merges the rows.
@@ -413,10 +417,10 @@ alias is served under the verb's name, and a fact stored under the verb's invers
   hold fewer than `limit` rows with `truncated: true`: raise `limit`. Walked edges of one pair and relation merge the
   same way.
 - **`relation`.** A list or a walk asked for a registered name, an alias or the inverse reads every spelling of the
-  verb: its name and aliases as stated, its inverse with the ends swapped, in one statement, and serves the rows under
-  the name asked: `relation=owned_by` lists `acme owned_by bob` for `bob owns acme`. A list's statements carry
-  `facts.oriented` after the request's tag in `system.query_log.log_comment`, and each such list is counted in
-  `loom.ontology.oriented_reads` ([telemetry](observability/telemetry.md#retrieval-quality)).
+  verb in one statement and serves its rows under the spelling's name, as the table gives: `relation=owned_by` lists
+  `acme owned_by bob` for `bob owns acme`. A list's statements carry `facts.oriented` after the request's tag in
+  `system.query_log.log_comment`, and each such list is counted in `loom.ontology.oriented_reads`
+  ([telemetry](observability/telemetry.md#retrieval-quality)).
 - **A relation that is its own inverse.** A list asked for it with `subject`, `object` or both reads its facts from both
   ends: `subject=ann` and `subject=ann object=bob` list a stored `bob married_to ann` as `ann married_to bob`, with
   `via_inverse` and `read_from`. A fact both ends would read, such as `cy married_to cy` from `cy`, is read once, as

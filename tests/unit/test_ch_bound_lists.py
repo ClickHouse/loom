@@ -1,6 +1,6 @@
-"""The relation lists the facts reads bind, at the caps that grow them: each list goes into
-form fields of at most `ch_params.FIELD_BYTES`, as ClickHouse refuses a longer field, and
-one a cap can grow past a field is bound in as many parameters as it needs."""
+"""The relation and entity lists the facts reads bind, at the caps that grow them: each list
+goes into form fields of at most `ch_params.FIELD_BYTES`, as ClickHouse refuses a longer
+field, and one a cap can grow past a field is bound in as many parameters as it needs."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from clickhouse_connect.driver.binding import format_bind_value
 from server.core.ch_params import FIELD_BYTES
 from server.identity.domain import relation_map, relations
 from server.identity.domain.relations import ALIASES_MAX, RelationDef
-from server.memory.api.models_facts import FactsRelatedInput, FactsTraverseInput
+from server.memory.api.models_facts import FactsListInput, FactsRelatedInput, FactsTraverseInput
+from server.memory.domain.graph_quality import MAX_ENTITY_CHARS
 from server.settings.catalog import RELATIONS_CEILING
 from tests.unit.ch_fake import identity_answers_nothing
 
@@ -28,6 +29,8 @@ INVERSES_MAX = 2 * RELATIONS_CEILING + sum(
 )
 # The relations one typed walk or path names (`FactsTraverseInput.relations`).
 WALKED_MAX = 20
+# The rows of one `facts.list` page (`FactsListInput.limit`).
+LISTED_MAX = 500
 
 
 def _spelling(prefix: str, i: int) -> str:
@@ -149,3 +152,41 @@ async def test_the_forms_a_closure_binds_whole_fit_one_field_at_the_cap(
     )
     assert len(follow.forms) == len(follow.inverse) == ALIASES_MAX + 1
     assert max(_field_bytes(list(follow.forms)), _field_bytes(list(follow.inverse))) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oriented", [False, True])
+async def test_the_ends_a_source_key_read_binds_fit_their_fields_at_the_cap(
+    oriented: bool,
+) -> None:
+    # Fails when the read of a page's source keys binds its subjects or objects as one
+    # parameter: a full page of distinct names at the entity cap renders past one field, and
+    # ClickHouse refuses the statement. An oriented page binds every end of its pairs, twice.
+    from server.memory.app import facts as facts_handlers
+
+    verb = _spelling("r", 0)
+    subjects = [f"s{i:05d}".ljust(MAX_ENTITY_CHARS, "x") for i in range(LISTED_MAX)]
+    objects = [f"o{i:05d}".ljust(MAX_ENTITY_CHARS, "x") for i in range(LISTED_MAX)]
+    page: list[dict[str, Any]] = [
+        {"subject": s, "relation": verb, "object": o, "stored_relations": [verb]}
+        for s, o in zip(subjects, objects, strict=True)
+    ]
+    if oriented:
+        subjects = objects = sorted(subjects + objects)
+    assert _field_bytes(subjects) > FIELD_BYTES  # the case this test is for
+    ch = RecordingCH()
+    ask = FactsListInput(org="o", namespace="n", relation=verb, include_sources=True)
+    if oriented:
+        forms = relation_map.build([_verb(0)]).forms(verb)
+        assert forms is not None
+        await facts_handlers._oriented_source_keys(ch, ask, page, forms)
+    else:
+        await facts_handlers._source_keys_for(ch, ask, page)
+    ((sql, params),) = ch.calls
+    for column, ends in (("subject", subjects), ("object", objects)):
+        bound = re.findall(rf"\b{column} IN \{{({column}s\w*):Array\(String\)\}}", sql)
+        assert len(bound) > 1
+        assert set(bound) == {name for name in params if name.startswith(f"{column}s")}
+        assert [end for name in bound for end in params[name]] == ends
+        assert all(_field_bytes(params[name]) <= FIELD_BYTES for name in bound)
+    assert params["relations"] == [verb]
