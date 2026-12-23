@@ -341,17 +341,20 @@ async def _pages(
 _IDEMPOTENCY = (
     "SELECT idempotency_key, org, subject, body_hash, toString(operation) AS operation, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
-    "handler_checks FROM loom.idempotency FINAL WHERE expires_at > now()"
+    "handler_checks, served_namespaces FROM loom.idempotency FINAL WHERE expires_at > now()"
 )
 # A done answer as `idempotency._pg_store` leaves it: a claim's lease and a committed
-# answer's revisions keep their defaults.
+# answer's revisions keep their defaults. Each answer's served namespaces travel as one
+# JSON array, since `unnest` takes no array of lists of different lengths.
 _IDEMPOTENCY_INSERT = (
     "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
-    "handler_checks) SELECT o, k, s, op, d, 'done', c, b::jsonb, h::jsonb, ca, ea, rn, "
-    "hc::jsonb FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
+    "handler_checks, served_namespaces) SELECT o, k, s, op, d, 'done', c, b::jsonb, h::jsonb, "
+    "ca, ea, rn, hc::jsonb, (SELECT array_agg(n ORDER BY i) FROM "
+    "jsonb_array_elements_text(sn::jsonb) WITH ORDINALITY AS e(n, i)) "
+    "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
     "$6::integer[], $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], "
-    "$11::text[], $12::text[]) AS t(o, k, s, op, d, c, b, h, ca, ea, rn, hc) "
+    "$11::text[], $12::text[], $13::text[]) AS t(o, k, s, op, d, c, b, h, ca, ea, rn, hc, sn) "
     "ON CONFLICT DO NOTHING"
 )
 
@@ -374,10 +377,10 @@ def _json_or_none(text: str) -> str | None:
 
 async def _copy_idempotency(ch: Any, conn: Any) -> int:
     """The stored answers unexpired at the read, in the columns `idempotency._pg_store`
-    writes but plain: the first boot seals them. One whose body or checks Postgres cannot
-    store is left out, and a retry of its key runs the op again, as after an answer never
-    stored. A decision read: the copy is what a retry replays, behind the roles its handler
-    checked."""
+    writes but plain: the first boot seals them. One whose body, checks or served
+    namespaces Postgres cannot store is left out, and a retry of its key runs the op again,
+    as after an answer never stored. A decision read: the copy is what a retry replays,
+    behind the roles its handler checked, and records the namespaces it served from."""
     from server.core import pg
     from server.core.ch import decision_reads
     from server.core.datetimes import as_aware_utc
@@ -385,14 +388,15 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
     n = 0
     with decision_reads():
         async for page in _pages(ch, _IDEMPOTENCY, (("idempotency_key", "String"),), {}):
-            out: list[list[Any]] = [[] for _ in range(12)]
+            out: list[list[Any]] = [[] for _ in range(13)]
             for r in page:
                 body = _json_or_none(str(r["response_body"] or ""))
                 headers = _json_or_none(str(r["response_headers"] or "{}")) or "{}"
                 checks = {_text(k): _text(v) for k, v in (r["handler_checks"] or {}).items()}
+                served = [_text(n) for n in r["served_namespaces"] or ()]
                 kept = [r["org"], r["idempotency_key"], r["subject"], r["row_namespace"] or ""]
                 if (r["response_body"] and body is None) or pg.unstorable(
-                    [*kept, *checks, *checks.values()]
+                    [*kept, *checks, *checks.values(), *served]
                 ):
                     continue
                 values = (
@@ -407,8 +411,9 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
                     as_aware_utc(r["created_at"]),
                     as_aware_utc(r["expires_at"]),
                     r["row_namespace"] or None,
-                    # Null records none, as `_pg_store` writes the empty map.
+                    # Null records none, as `_pg_store` writes the empty map and list.
                     json.dumps(checks) if checks else None,
+                    json.dumps(served) if served else None,
                 )
                 for col, v in zip(out, values, strict=True):
                     col.append(v)

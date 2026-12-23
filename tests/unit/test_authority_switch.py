@@ -169,7 +169,7 @@ class _Sent:
         return "INSERT 0 0"
 
 
-def _answer(key: str, checks: dict[Any, Any]) -> dict[str, Any]:
+def _answer(key: str, checks: dict[Any, Any], served: list[Any] | None = None) -> dict[str, Any]:
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     return {
         "idempotency_key": key,
@@ -184,6 +184,7 @@ def _answer(key: str, checks: dict[Any, Any]) -> dict[str, Any]:
         "expires_at": now + timedelta(hours=1),
         "row_namespace": "team",
         "handler_checks": checks,
+        "served_namespaces": served or [],
     }
 
 
@@ -193,21 +194,24 @@ async def test_the_idempotency_copy_carries_the_roles_a_replay_checks() -> None:
     caller who lost one."""
     ch = _Answers(
         [
-            _answer("k-checked", {b"ops": b"reader", "notes": "writer"}),
+            _answer("k-checked", {b"ops": b"reader", "notes": "writer"}, [b"ops", "team"]),
             _answer("k-none", {}),
             _answer("k-nul", {"bad\x00ns": "reader"}),
+            _answer("k-nul-served", {}, ["bad\x00ns"]),
         ]
     )
     conn = _Sent()
     assert await authority_switch._copy_idempotency(ch, conn) == 2
     [(sql, args)] = conn.sent
     assert sql == authority_switch._IDEMPOTENCY_INSERT
-    assert len(args) == 12
+    assert len(args) == 13
     assert args[1] == ["k-checked", "k-none"]
     assert [json.loads(a) if a else a for a in args[11]] == [
         {"ops": "reader", "notes": "writer"},
         None,
     ]
+    # The namespaces a replay records it served from, null for none as `_pg_store` writes.
+    assert [json.loads(a) if a else a for a in args[12]] == [["ops", "team"], None]
 
 
 @pytest.mark.parametrize(

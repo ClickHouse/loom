@@ -1,9 +1,9 @@
 """`loom authority switch`'s copies, from a live ClickHouse into a Postgres database of the
 test's own (`server/cli/authority_switch.py`): each column of a stored answer lands as
-`idempotency._pg_store` leaves a done one but plain, the roles a replay checks included,
-and once the first boot's seal ran over it the Postgres store's replay opens it with them
-(`_copy_idempotency`); each ended erasure of the ledger lands in the Postgres ledger's
-shape, completed or abandoned (`_copy_ledger`)."""
+`idempotency._pg_store` leaves a done one but plain, the roles a replay checks and the
+namespaces it served from included, and once the first boot's seal ran over it the
+Postgres store's replay opens it with them (`_copy_idempotency`); each ended erasure of
+the ledger lands in the Postgres ledger's shape, completed or abandoned (`_copy_ledger`)."""
 
 from __future__ import annotations
 
@@ -58,6 +58,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "expires_at": now + timedelta(hours=1),
         "row_namespace": "team",
         "handler_checks": {"ops": "reader", "notes": "writer"},
+        "served_namespaces": ["team", "ops"],
     }
     plain = {
         **checked,
@@ -70,6 +71,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "response_headers": "{}",
         "row_namespace": "",
         "handler_checks": {},
+        "served_namespaces": [],
     }
     await ch.insert("loom.idempotency", [checked, plain])
 
@@ -123,6 +125,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "expires_at": at + timedelta(hours=1),
             "row_namespace": "team",
             "handler_checks": {"ops": "reader", "notes": "writer"},
+            "served_namespaces": ["team", "ops"],
         },
         f"{org}-plain": {
             "org": org,
@@ -141,6 +144,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "expires_at": at + timedelta(hours=1),
             "row_namespace": None,
             "handler_checks": None,
+            "served_namespaces": None,
         },
     }
     # Sealed by the boot, the replay a retry gets opens the answer and checks the roles
@@ -152,7 +156,8 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
     assert checked.body == {"id": "m-1", "version": 1}
     assert checked.handler_checks == {"ops": "reader", "notes": "writer"}
     assert checked.row_namespace == "team"
-    assert (plain.body, plain.handler_checks) == (None, {})
+    assert checked.served_namespaces == ("team", "ops")
+    assert (plain.body, plain.handler_checks, plain.served_namespaces) == (None, {}, ())
 
 
 async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
@@ -225,7 +230,10 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
         "requested_at": at - timedelta(hours=2),
         "pg_steps": [],
         "shared_erased": {},
-        "keys_deleted": False,
+        # No content key retirement or answer key rewrite is owed: the erasure ran under
+        # the ClickHouse authority, where no Postgres key existed.
+        "key_generation": None,
+        "answer_key_seq": None,
     }
     assert {r["id"]: dict(r) for r in rows} == {
         done: {
