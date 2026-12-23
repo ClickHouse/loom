@@ -701,9 +701,9 @@ class MemoryImportCuratedInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Raw markdown; caller fetches the doc (the server doesn't read the filesystem). Each
-    # section is written as a `memory.set` value is, so markdown that reads as high keeps
-    # only its length in the ledger row.
-    content: Annotated[str, HIGH_TEXT] = Field(..., min_length=1, max_length=2_000_000)
+    # section is written as a `memory.set` value is, so the ledger row keeps only its
+    # length.
+    content: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=2_000_000)
     # Stored in source_trace for lineage.
     source_uri: str = Field(default="", max_length=512)
     # Heading depth to split on; h2 is the typical AGENTS.md / CLAUDE.md layout.

@@ -214,6 +214,40 @@ def test_a_revision_keeps_only_the_length_of_any_value(stored: Stored) -> None:
     assert _outsider_text_digest(_PLAIN[0]) not in row.values()
 
 
+@pytest.mark.parametrize(
+    ("op_name", "body"),
+    [
+        ("profile.set", {"label": "door", "value": "{secret}"}),
+        ("profile.append", {"label": "door", "addition": "{secret}"}),
+        ("profile.replace", {"label": "door", "old": "{secret}", "new": "{secret}"}),
+        (
+            "procedure.add",
+            {"name": "open the door", "situation": "{secret}", "steps": ["{secret}", "push"]},
+        ),
+    ],
+)
+def test_a_profile_or_procedure_write_leaves_no_guess_to_confirm(
+    stored: Stored, op_name: str, body: dict[str, Any]
+) -> None:
+    """Fails when the row of a call that writes a profile section or a procedure, each
+    stored as a memory value, holds a digest of a PIN in its text or of the call, or
+    differs with the PIN."""
+
+    def sent(pin: str) -> dict[str, Any]:
+        secret = _SECRET.format(pin=pin)
+
+        def filled(value: Any) -> Any:
+            if isinstance(value, list):
+                return [filled(item) for item in value]
+            return secret if value == "{secret}" else value
+
+        return {**_SCOPE, "agent": "a", **{k: filled(v) for k, v in body.items()}}
+
+    row = stored(op_name, sent("4471"))
+    assert row == stored(op_name, sent("9052")) and WITHHELD_KEY in row
+    assert _confirmed(row, sent) == []
+
+
 def _snapshot(text: str) -> dict[str, Any]:
     """A `namespace.restore` payload whose one memory holds `text`."""
     row = {
@@ -258,6 +292,10 @@ _SHAPES: dict[str, Callable[[str], Any]] = {
     "fields": lambda text: {"outcome": text},
     "alternatives": lambda text: [text],
     "evidence_refs": lambda text: [text],
+    "steps": lambda text: [text, "lock the door"],
+    "metadata": lambda text: {"note": text},
+    "graph": lambda text: {"nodes": [{"id": "n1", "text": text}]},
+    "reflection": lambda text: {"what_worked": [text]},
 }
 # Where an entry of a field holds the text another way than `_SHAPES` gives it.
 _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
@@ -322,7 +360,7 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("memory.append_batch", "entries", "high"),
     ("memory.bulk_set", "entries", "always"),
     ("memory.import", "entries", "always"),
-    ("memory.import_curated", "content", "high"),
+    ("memory.import_curated", "content", "always"),
     ("memory.move", "value", "always"),
     ("memory.pin", "relations", "always"),
     ("memory.pin", "value", "always"),
@@ -334,11 +372,23 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("memory.update_by_id", "relations", "always"),
     ("memory.update_by_id", "value", "always"),
     ("namespace.restore", "payload", "always"),
+    ("procedure.add", "graph", "always"),
+    ("procedure.add", "metadata", "always"),
+    ("procedure.add", "situation", "always"),
+    ("procedure.add", "steps", "always"),
+    ("procedure.fork", "reason", "always"),
+    ("procedure.revise", "graph", "always"),
+    ("procedure.revise", "reason", "always"),
+    ("profile.append", "addition", "always"),
+    ("profile.replace", "new", "always"),
+    ("profile.replace", "old", "always"),
+    ("profile.set", "value", "always"),
     ("requirement.record", "exception", "always"),
     ("requirement.record", "name", "always"),
     ("requirement.record", "rationale", "always"),
     ("requirement.record", "source", "always"),
     ("requirement.record", "statement", "always"),
+    ("run.complete", "reflection", "always"),
 ]
 _WITHHELD_IDS = [f"{op}:{field}" for op, field, _ in _WITHHELD]
 

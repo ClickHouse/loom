@@ -16880,21 +16880,24 @@ in ClickHouse as before.
      write's, a revision's, a batch's or a restore's value and a write's or a revision's
      `relations` (`memory.set`, `memory.pin`, `memory.update`, `memory.update_by_id`,
      `memory.amend`, `memory.move`, `memory.bulk_set`, `memory.import`,
-     `namespace.restore`), whose tier can carry over from a stored row, a correction's plan,
-     and the text of a record (`decision.record`, `decision.outcome`, `decision.review`,
-     `hypothesis.record`, `requirement.record`, `experiment.record`). It withholds a text
-     that reads as high elsewhere: a reviewer's rewrite (`learnings.review`), a
-     `memory.append_batch` entry's value, a conversation's text, a capture's messages, a
-     curated import and a correction's reason and sources; and, unread, any such text over 4
-     KiB. N also leaves an argument named for a SHA-256 out of every call, at any depth,
-     keeps an answer's `content_sha256` on a `skill.get` row alone, digests a caller's
-     `outcome` where the op declares no fixed words, and keeps no `out_extract_prompt_keys`
-     where it withholds a capture's text or a restricted namespace's redaction left out a
-     text the mark would withhold. N's audit subject built from an op's input keeps a marked
-     field, and an argument named for a SHA-256 at any depth, as lengths alone; its
-     `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set`,
-     `memory.append_batch` and `memory.revision` receipts of a `high` row leave
-     `content_sha256` out (`''` in a bulk row's list); and its `memory.amend`,
+     `namespace.restore`), and the text an op writes into a memory value (a profile
+     section's, `profile.set`, `profile.append`, `profile.replace`; a procedure's,
+     `procedure.add`, `procedure.revise`, `procedure.fork`; a run's reflection,
+     `run.complete`; a curated import, `memory.import_curated`), whose tier can carry over
+     from a stored row, a correction's plan, and the text of a record (`decision.record`,
+     `decision.outcome`, `decision.review`, `hypothesis.record`, `requirement.record`,
+     `experiment.record`). It withholds a text that reads as high elsewhere: a reviewer's
+     rewrite (`learnings.review`), a `memory.append_batch` entry's value, a conversation's
+     text, a capture's messages and a correction's reason and sources; and, unread, any such
+     text over 4 KiB. N also leaves an argument named for a SHA-256 out of every call, at
+     any depth, keeps an answer's `content_sha256` on a `skill.get` row alone, digests a
+     caller's `outcome` where the op declares no fixed words, and keeps no
+     `out_extract_prompt_keys` where it withholds a capture's text or a restricted
+     namespace's redaction left out a text the mark would withhold. N's audit subject built
+     from an op's input keeps a marked field, and an argument named for a SHA-256 at any
+     depth, as lengths alone; its `memory.set`, `memory.update`, `memory.update_by_id`,
+     `memory.bulk_set`, `memory.append_batch` and `memory.revision` receipts of a `high` row
+     leave `content_sha256` out (`''` in a bulk row's list); and its `memory.amend`,
      `decision.review` and `knowledge.suites.submit_results` rows keep no content hash. N-1
      keeps all of these. So the two builds store another map and `_sha256` for a call that
      sends a field N withholds, every `memory.set` and `memory.pin` among them, an argument
@@ -16906,19 +16909,22 @@ in ClickHouse as before.
      retention removes it (the window of rule 712) or, for an audit row, the audit
      retention. Readers change while both builds serve. A history rule whose leaf names
      `_sha256` in `args_equal` matches such a call only against the rows of the build that
-     judges it, until every replica runs N and the leaf's window has passed, and a leaf that
-     names a withheld field, `memory.set`'s `value` among them, an argument named for a
-     SHA-256 or another op's `out_content_sha256` does not hold on N
-     (`skipped: args reference unresolved`). N's mentor counts large and huge `memory.set`
-     values from `_withheld` and from the digest of a row N-1 wrote
-     (`server/insights/store/mentor.py`). N-1's mentor reads the digest alone and finds `''`
-     in every `memory.set` row N writes, so while both builds serve and after a rollback it
-     counts none of N's large or huge sets. No server reader reads an answer hash N drops or
-     an audit hash N leaves out: `skill.get`'s fetch count reads the hash its own row keeps
-     on both builds. Rolled back, N-1 reads the rows N wrote for such a call as rows of
-     another call, and digests the text again in the rows it writes.
-     `tests/unit/test_ledger_withheld_text.py` checks N's side; the mixed-version gate does
-     not check this rule.
+     judges it, until every replica runs N and the leaf's window has passed. A leaf whose
+     `args_equal` reads such a key from the judged call (`"value": "$args.value"`: a
+     withheld field, `memory.set`'s `value` among them, or an argument named for a SHA-256)
+     does not hold on N (`skipped: args reference unresolved`). One that compares such a
+     key, or `out_content_sha256` on another op than `skill.get`, with a literal
+     (`"value": "sha256:…"`) is compiled to a comparison (`policy_rules.compile_leaf`): it
+     matches none of the rows N writes, and still matches the rows N-1 wrote while they are
+     in its window. N's mentor counts large and huge `memory.set` values from `_withheld`
+     and from the digest of a row N-1 wrote (`server/insights/store/mentor.py`). N-1's
+     mentor reads the digest alone and finds `''` in every `memory.set` row N writes, so
+     while both builds serve and after a rollback it counts none of N's large or huge sets.
+     No server reader reads an answer hash N drops or an audit hash N leaves out:
+     `skill.get`'s fetch count reads the hash its own row keeps on both builds. Rolled back,
+     N-1 reads the rows N wrote for such a call as rows of another call, and digests the
+     text again in the rows it writes. `tests/unit/test_ledger_withheld_text.py` checks N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

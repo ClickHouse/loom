@@ -36,7 +36,7 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 from server.tasks.api.models_question import QuestionSummary
@@ -541,8 +541,9 @@ class RunCompleteInput(BaseModel):
     # it keeps `store_writes` in its shape with the caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
-    # RunReflection). Omit when nothing reusable was learned.
-    reflection: RunReflection | None = None
+    # RunReflection), so the ledger row keeps only its length. Omit when nothing reusable
+    # was learned.
+    reflection: Annotated[RunReflection | None, LEDGER_WITHHELD] = None
     # What happens to the rows this run wrote. '' = the
     # server default (settings.memory_run_complete_retain, `keep`), or on a close after
     # the client's own the mode its last close applied, which is not applied again. `demote`
