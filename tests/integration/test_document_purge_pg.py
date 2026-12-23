@@ -3,11 +3,13 @@ LOOM_STORAGE_AUTHORITY=postgres: a purged document has no head or delivery left 
 Postgres, the removed `doc_id` and every older one ClickHouse still holds are kept as
 evidence, and a write built from a version read before the purge is refused
 (`DocumentErased`), so nothing republishes it. On a database of the test's own, a head
-the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`), and
-an ingestion job created since the removal stays.
+the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`), an
+ingestion job created since the removal stays, and the reconcile after a Postgres restore
+deletes the head and the deliveries below each floor it is given
+(`pg_documents.drop_purged`).
 
-The first case is skipped against a server of the ClickHouse authority; the second
-needs LOOM_PG_DSN only.
+The first case is skipped against a server of the ClickHouse authority; the others need
+LOOM_PG_DSN only.
 """
 
 from __future__ import annotations
@@ -240,3 +242,83 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
         "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False], [removed, removed]
     )
     assert left == [("gone.md", "pg:loom.knowledge_jobs", 1)]
+
+
+def _text(uri: str, version: int, doc_id: str) -> dict[str, Any]:
+    """A live row of `uri` at `version` that carries the document id `doc_id`."""
+    return {
+        "org": "o",
+        "namespace": "ns",
+        "source_uri": uri,
+        "version": version,
+        "revision": version,
+        "doc_id": doc_id,
+        "content": f"The text of {uri} at version {version}.",
+        "user_id": "-",
+        "superseded_at": None,
+    }
+
+
+async def _held(conn: Any) -> dict[str, Any]:
+    """What Postgres holds of org `o`: its heads and its deliveries as (address, version),
+    the ids of its content keys, the document ids kept as deletion evidence and its
+    document count."""
+    from server.core import org_quota
+
+    async def versions(table: str) -> set[tuple[str, int]]:
+        rows = await conn.fetch(f"SELECT source_uri, version FROM loom.{table}")
+        return {(r["source_uri"], r["version"]) for r in rows}
+
+    keys = await conn.fetch("SELECT key_id FROM loom.content_keys")
+    evidence = await conn.fetch("SELECT doc_id FROM loom.erased_documents")
+    return {
+        "heads": await versions("knowledge_heads"),
+        "deliveries": await versions("knowledge_deliveries"),
+        "keys": {r["key_id"] for r in keys},
+        "evidence": {r["doc_id"] for r in evidence},
+        "documents": int(await conn.fetchval(org_quota.COUNT_SQL, "o", org_quota.DOCUMENTS)),
+    }
+
+
+async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head_it_keeps(
+    own_pg: Any,
+) -> None:
+    """`purged.md` and `kept.md` each hold a head at version 2 and the deliveries of
+    versions 1 and 2, as two commits leave them. The first text of `purged.md` carries
+    another document id than its head; `kept.md` carries one id at both versions.
+    `pg_documents.drop_purged` takes the floor of `purged.md` one past its head's version
+    and the floor of `kept.md` at its head's. `purged.md` keeps no head, delivery or
+    content key, both its ids are deletion evidence and it leaves the org's document
+    count. `kept.md` keeps its head, its delivery of version 2 and its key and loses its
+    delivery of version 1, and its id is no deletion evidence: a write built from it
+    commits. Fails when the delivery delete compares a version with its floor another
+    way, or when the id of a head that stays is kept as evidence."""
+    from server.knowledge.domain.sealed_documents import name_key_id
+    from server.knowledge.store import pg_documents
+
+    async def commit(rows: list[dict[str, Any]], over: dict[str, int]) -> None:
+        targets = {r["source_uri"]: pg_documents.DOCUMENT_ROW for r in rows}
+        await pg_documents.commit(rows, over=over, targets=targets)
+
+    await commit([_text("purged.md", 1, "p-1"), _text("kept.md", 1, "k")], {})
+    await commit(
+        [_text("purged.md", 2, "p-2"), _text("kept.md", 2, "k")], {"purged.md": 1, "kept.md": 1}
+    )
+    assert await _held(own_pg) == {
+        "heads": {("purged.md", 2), ("kept.md", 2)},
+        "deliveries": {("purged.md", 1), ("purged.md", 2), ("kept.md", 1), ("kept.md", 2)},
+        "keys": {name_key_id("purged.md"), name_key_id("kept.md")},
+        "evidence": set(),
+        "documents": 2,
+    }
+
+    assert await pg_documents.drop_purged("o", "ns", [("purged.md", 3), ("kept.md", 2)]) == 1
+    assert await _held(own_pg) == {
+        "heads": {("kept.md", 2)},
+        "deliveries": {("kept.md", 2)},
+        "keys": {name_key_id("kept.md")},
+        "evidence": {"p-1", "p-2"},
+        "documents": 1,
+    }
+    await commit([_text("kept.md", 3, "k")], {"kept.md": 2})
+    assert (await _held(own_pg))["heads"] == {("kept.md", 3)}
