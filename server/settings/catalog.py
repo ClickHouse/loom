@@ -3901,6 +3901,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
     )
+    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
+    # it that mirror's counts answer null and the dry run's hash still confirms.
+    knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=5_000_000, ge=1
+    )
 
     # Phrases a source or item description on a source card may not contain,
     # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an

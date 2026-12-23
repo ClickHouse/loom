@@ -17459,16 +17459,19 @@ def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_
     """A registered bot reading on its own token, whose label the copy's source maps to a
     service user the copy's list does not name: no read, listing or count of the bot
     tells of the copy, as compared with an org whose mirror holds nothing. Mapped to the
-    person the list names, the bot finds it, so those reads ran through the mapping.
-    Fails when either differs."""
+    shared address the list names, the bot finds it, so those reads ran through the
+    mapping. Fails when either differs."""
     from tests.integration.fixtures.access import (
-        READER,
         Principal,
+        access,
         assert_invisible,
         leak_probe,
     )
 
-    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    shared = "shared-desk@example.com"
+    probe = leak_probe(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, listed=access(shared)
+    )
     bot = Principal(f"desk{uuid.uuid4().hex[:8]}", bot=True)
     operator = mint_test_token(
         org="*",
@@ -17498,18 +17501,22 @@ def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_
     )
 
     def mapped(principal: str) -> None:
-        body = {
+        body: dict[str, Any] = {
             "org": probe.org,
             "namespace": probe.namespace,
             "name": probe.source,
             "reads_as": {"desk": [principal]},
         }
+        # A mapping that adds a target stores with the hash of its dry run.
+        dry = _post(control_plane_url, admin, "knowledge.source.update", {**body, "dry_run": True})
+        assert dry.status_code == 200, dry.text[:300]
+        body["preview_sha256"] = dry.json()["preview_sha256"]
         r = _post(control_plane_url, admin, "knowledge.source.update", body)
         assert r.status_code == 200 and r.json()["labels_without_bot"] == [], r.text[:300]
 
     mapped("user:service-desk@example.com")
     assert_invisible(probe, [bot])
-    mapped(f"user:{READER.email}")
+    mapped(f"user:{shared}")
     found = probe.read(bot, "knowledge.search", {"query": f"{probe.word} beacon"})
     assert found.status_code == 200 and probe.word in found.text, found.text[:300]
 

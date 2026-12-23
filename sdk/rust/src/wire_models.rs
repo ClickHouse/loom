@@ -3099,6 +3099,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("terms", "contract"),
             ("deletion_lag_action", "contract"),
             ("reads_as", "reads_as"),
+            ("dry_run", ""),
             ("audience", "audience"),
         ],
     ),
@@ -67560,6 +67561,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_person")]
+    pub reads_as_person: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_reads_as_unchecked")]
+    pub reads_as_unchecked: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
@@ -69724,6 +69729,32 @@ impl KnowledgeSourceSyncNowInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReadsAsTargetRefused {
+    #[serde(rename = "reads_as_person")]
+    ReadsAsPerson,
+    #[serde(rename = "unchecked")]
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadsAsTarget {
+    pub target: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub items: Option<Integer>,
+    #[serde(default = "default_reads_as_target_refused")]
+    pub refused: Option<ReadsAsTargetRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadsAsLabel {
+    pub label: String,
+    pub targets: Vec<ReadsAsTarget>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateOutput {
@@ -69780,6 +69811,10 @@ pub struct KnowledgeSourceUpdateOutput {
     pub reads_as: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_source_update_output_labels_without_bot")]
     pub labels_without_bot: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_update_output_reads_as_preview")]
+    pub reads_as_preview: Option<Vec<ReadsAsLabel>>,
+    #[serde(default = "default_knowledge_source_update_output_preview_sha256")]
+    pub preview_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70582,6 +70617,18 @@ pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -70630,6 +70677,8 @@ impl KnowledgeSourceUpdateInput {
             exclude_authors: None,
             discover_org_wide: None,
             reads_as: None,
+            dry_run: None,
+            preview_sha256: None,
             include_per_item: None,
         }
     }
@@ -70942,6 +70991,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn reads_as_null(mut self) -> Self {
         self.reads_as = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -151162,6 +151219,12 @@ fn default_knowledge_source_inspect_output_reads_as(
 ) -> Option<std::collections::HashMap<String, Vec<String>>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_reads_as_person() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reads_as_unchecked() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -152112,6 +152175,15 @@ fn default_knowledge_source_update_output_reads_as(
 }
 fn default_knowledge_source_update_output_labels_without_bot() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_reads_as_target_refused() -> Option<ReadsAsTargetRefused> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_reads_as_preview() -> Option<Vec<ReadsAsLabel>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")

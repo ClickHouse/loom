@@ -31,6 +31,7 @@ from server.auth import (
     ceiling_access,
     consent,
     namespace_labels,
+    reader_identity,
     revocation,
     scim,
     scim_people,
@@ -76,6 +77,7 @@ from server.knowledge.app import (
     source_access,
     source_search,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -900,6 +902,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    # Whether an address a bot mapping names is a person's, which drops it from what the bot
+    # reads, and the uncached check that refuses a mapping adding one.
+    "mapped person check": lambda c: reader_identity.check_persons("acme", ["desk@example.com"]),
+    "mapping person refusal": lambda c: source_ops._refuse_persons(
+        "acme", {"desk": ("user:desk@example.com", "group:support")}
+    ),
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]

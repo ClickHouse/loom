@@ -6385,6 +6385,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:reads_as"
     );
     assert_eq!(
+        encoded["reads_as_person"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:reads_as_person"
+    );
+    assert_eq!(
+        encoded["reads_as_unchecked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:reads_as_unchecked"
+    );
+    assert_eq!(
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:repo"
@@ -6857,6 +6867,16 @@ fn knowledge_source_update() {
         encoded["labels_without_bot"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:labels_without_bot"
+    );
+    assert_eq!(
+        encoded["reads_as_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:reads_as_preview"
+    );
+    assert_eq!(
+        encoded["preview_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:preview_sha256"
     );
 }
 #[test]
