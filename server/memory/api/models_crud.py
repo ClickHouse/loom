@@ -1173,12 +1173,13 @@ class MemoryTouchInput(_Identity):
     memory_keys: list[str] = Field(default_factory=list, max_length=1000)
     # New expiry this many seconds from now; send it or `clear_expiry: true`, not both.
     ttl_seconds: int | None = Field(default=None, ge=1)
-    # "never expire" — expires_at becomes NULL.
+    # "never expire" — expires_at becomes NULL, and the row's `on_expire` and
+    # `expire_reason` go with it.
     clear_expiry: bool = False
     # Optionally re-declare the post-action alongside the new expiry.
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`);
-    # '' keeps the row's reason.
+    # '' keeps the row's reason, unless `clear_expiry` drops it.
     expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
     @field_validator("expire_reason")

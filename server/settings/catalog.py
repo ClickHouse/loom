@@ -4878,6 +4878,10 @@ class MemorySettings(BaseModel):
     # Seconds between passes of the automatic clean-up, which expires at most 50 memories a
     # UTC day in each namespace that turned it on (`clean_up_auto`).
     memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
+    # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
+    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
+    # 3600).
+    memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.
     memory_expiry_demote_factor: float = 0.5

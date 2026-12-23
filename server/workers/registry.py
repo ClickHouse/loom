@@ -795,6 +795,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.clean_up",
         None,
         "memory_clean_up_interval_s",
+        behind_interval="memory_clean_up_behind_interval_s",
     ),
     _Worker(
         "delete_version_check",

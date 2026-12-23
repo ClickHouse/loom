@@ -2047,7 +2047,14 @@ async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
 
     await clean_up.group_rows(
-        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+        ORG,
+        NS,
+        c["group"],
+        since=_DT,
+        operations=["memory.search"],
+        limit_s=2.0,
+        only_takeable=c["only_takeable"],
+        ch=ch,
     )
     await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
     await clean_up.clean_up_namespaces((ORG, NS), limit=500, refused=["x"], ch=ch)
@@ -4137,7 +4144,7 @@ def cases() -> list[Case]:
             "clean_up.report",
             "server.memory.store.clean_up",
             _clean_up,
-            {"group": GROUPS},
+            {"group": GROUPS, "only_takeable": (False, True)},
             rows=rows_by_substring(
                 {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
             ),

@@ -1667,6 +1667,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between expiry sweep passes. |
 | `LOOM_MEMORY_EXPIRY_SWEEP_BATCH_SIZE` | `int` | `500` |  | Expired rows one sweep pass applies. |
 | `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | `int` | `86400` |  | Seconds between passes of the automatic clean-up, which expires at most 50 memories a UTC day in each namespace that turned it on (`clean_up_auto`). |
+| `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` | `int` | `300` |  | Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600). |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` | `float` | `0.5` |  | `demote` multiplies confidence by this factor, never below `memory_expiry_demote_floor`. |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` | `float` | `0.05` |  | Lowest confidence a `demote` (expiry or run.complete) leaves on a row. |
 

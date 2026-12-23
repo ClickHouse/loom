@@ -5,13 +5,16 @@ or as misleading and as unused.
 It takes only what a machine captured, never a memory a person wrote or changed, and no
 memory twice: the version it writes carries a tag only the server sets, so a memory whose
 expiry was undone stays. The audit row is written first and names every memory of the turn
-with the report's reason, so nothing expires unrecorded. A memory that changed in between is
-left as it is, and its entry keeps the next passes off it while the entry counts.
+with the report's reason, so nothing expires unrecorded. A memory that changed in between, or
+whose write failed, is left as it is, and its entry keeps the next passes off it while the
+entry counts.
 
 A pass takes one page of namespaces after the one the last pass stopped at, each under its
-lease, and holds until every live replica keeps the tag. A namespace that removes memories by
-age is left alone. The expiry sweep deletes what expired, and `memory.restore` brings it back
-for 14 days (docs/features/memory/retention-and-erasure.md)."""
+lease, and holds until every live replica keeps the tag. One that leaves namespaces to the
+next is followed by it after `memory_clean_up_behind_interval_s`, so each still has its turn
+once a day. A namespace that removes memories by age is left alone. The expiry sweep deletes
+what expired, and `memory.restore` brings it back for 14 days
+(docs/features/memory/retention-and-erasure.md)."""
 
 from __future__ import annotations
 
@@ -39,7 +42,7 @@ from server.memory.app.auto_resolution import (
     retirements_in,
 )
 from server.memory.app.provenance import acting_as
-from server.memory.domain.clean_up import Group, reason_of
+from server.memory.domain.clean_up import Group, reason_of, takeable
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
 from server.memory.store.clean_up import clean_up_namespaces
@@ -69,14 +72,12 @@ _REASONS: Final[Mapping[Group, str]] = {
     "misleading": CLEAN_UP_MISLEADING,
     "unused": CLEAN_UP_UNUSED,
 }
-# The source classes of what no person stated; a person's edit makes a memory `asserted`.
-_CAPTURED: Final = frozenset({"extracted", "observed", "derived"})
 
 
 async def run() -> dict[str, int]:
     """One pass: the `namespaces` it took, the memories it `expired`, those that `moved`
     before their write, the namespaces with a retention window (`skipped_retention`) and
-    those that `failed`."""
+    the namespaces and memories that `failed`."""
     done = dict.fromkeys(("namespaces", "expired", "moved", "skipped_retention", "failed"), 0)
     if not await private_notes.ready():  # an older build drops the tag at its next write
         return done
@@ -84,11 +85,14 @@ async def run() -> dict[str, int]:
     if refused is None:  # a shut cell gate: nothing may be taken
         return done
     after = pass_context.resume_pair() or ("", "")
-    page = await clean_up_namespaces(after, limit=_NAMESPACES, refused=refused)
-    for org, namespace, stored in page:
+    # One past the page tells whether another follows.
+    page = await clean_up_namespaces(after, limit=_NAMESPACES + 1, refused=refused)
+    more = len(page) > _NAMESPACES
+    for org, namespace, stored in page[:_NAMESPACES]:
         pass_context.check_stop()
         if pass_context.time_left() < _TURN_S:
-            return done
+            more = True
+            break
         groups = _GROUPS.get(clean_up_auto_of(stored))
         if groups and org_registry.takes_work(org, refused):
             try:
@@ -102,7 +106,10 @@ async def run() -> dict[str, int]:
                 log.warning("memory_clean_up: %s/%s failed: %s", org, namespace, e)
                 pass_context.note_failure(e, "namespace")
         pass_context.set_cursor(json.dumps([org, namespace]))
-    if len(page) < _NAMESPACES:
+    if more:
+        # A namespace that failed held back none after it.
+        pass_context.mark_behind(despite_failures=True)
+    else:
         pass_context.set_cursor(json.dumps(["", ""]))
     return done
 
@@ -121,12 +128,12 @@ async def _turn(org: str, namespace: str, groups: tuple[Group, ...], done: dict[
     entered, left = await _entered(org, namespace)
     if left <= 0:
         return
-    found = await clean_up.report(org, namespace, groups, limit_s=_REPORT_S)
+    found = await clean_up.report(org, namespace, groups, limit_s=_REPORT_S, only_takeable=True)
     for group in groups:
         if left <= 0:
             break
         rows = [r for r in found.rows[group] if r.memory_id not in entered]
-        listed, _ = await clean_up.standing(org, namespace, group, rows, left, takes=_takes)
+        listed, _ = await clean_up.standing(org, namespace, group, rows, left, takes=takeable)
         taken = [(head, reason_of(group, row)) for row, head in listed]
         if not await record_auto_supersessions(
             org=org,
@@ -136,7 +143,12 @@ async def _turn(org: str, namespace: str, groups: tuple[Group, ...], done: dict[
         ):
             raise RuntimeError("the audit row was not written, so nothing was expired")
         for head, why in taken:
-            done["expired" if await _expire(head, why) else "moved"] += 1
+            try:
+                done["expired" if await _expire(head, why) else "moved"] += 1
+            except Exception as e:  # noqa: BLE001 — the rest of the recorded turn still expires
+                done["failed"] += 1
+                log.warning("memory_clean_up: %s was not expired: %s", head.memory_id, e)
+                pass_context.note_failure(e, "memory")
         left -= len(taken)
     if found.unread:
         raise RuntimeError(f"the report could not read {' and '.join(found.unread)}")
@@ -159,16 +171,6 @@ async def _entered(org: str, namespace: str) -> tuple[set[str], int]:
     entries = [e for r in records for e in retirements_in(r.ts, r.subject)]
     today = sum(as_aware_utc(e.ts).date() == now.date() for e in entries)
     return {e.memory_id for e in entries}, DAILY_MAX - today
-
-
-def _takes(head: MemoryRow) -> bool:
-    """Whether the clean-up may expire the memory the report lists: captured by a machine,
-    with no expiry of its own, and never taken before."""
-    return (
-        head.source_class in _CAPTURED
-        and head.expires_at is None
-        and CLEAN_UP_TAKEN not in head.tags
-    )
 
 
 async def _expire(head: MemoryRow, why: str) -> bool:

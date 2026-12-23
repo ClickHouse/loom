@@ -3430,9 +3430,9 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `memory_key` | `str` | `''` | One key to touch; send it or `memory_keys`, not both. |
 | `memory_keys` | `list[str]` | *(computed)* | Many keys of the same identity in one call — one read, one loom.memory insert, one batched embedding re-emit. |
 | `ttl_seconds` | `int \| None` | `None` | New expiry this many seconds from now; send it or `clear_expiry: true`, not both. |
-| `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL. |
+| `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL, and the row's `on_expire` and `expire_reason` go with it. |
 | `on_expire` | `Literal['', 'tombstone', 'demote', 'anonymize']` | `''` | Optionally re-declare the post-action alongside the new expiry. |
-| `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason. |
+| `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason, unless `clear_expiry` drops it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

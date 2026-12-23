@@ -21,6 +21,10 @@ from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
 from server.memory.store import MemoryRow, next_version
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.observability import audit
+from server.settings import settings
+from server.workers import pass_context
+from server.workers.registry import worker_spec
+from server.workers.supervisor import next_interval_seconds
 
 NOON = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
 # The columns an expiry changes.
@@ -36,6 +40,8 @@ class _World:
         self.audited: list[AuditListRow] = []
         self.audit_away = False
         self.moved: set[str] = set()
+        self.unwritable: set[str] = set()
+        self.head_reads = 0
         self.mirrored: list[str] = []
         self.group_reads = 0
         self.leases: list[str] = []
@@ -91,6 +97,7 @@ class _World:
         return datetime(2026, 1, 1)
 
     async def heads_of(self, keys: Any) -> dict[Any, MemoryRow]:
+        self.head_reads += 1
         return {key: self.heads[key[-1]] for key in keys if key[-1] in self.heads}
 
     async def insert(self, rows: Any, heads: Any, *, exact: bool, **_: Any) -> None:
@@ -98,6 +105,8 @@ class _World:
         for row, head in zip(rows, heads, strict=True):
             if head.memory_key in self.moved:
                 raise AdmissionContendedError("the head moved")
+            if head.memory_key in self.unwritable:
+                raise TimeoutError("the store did not answer")
             changed = {c: row[c] for c in WRITTEN}
             self.heads[head.memory_key] = head.model_copy(update=changed)
 
@@ -331,3 +340,87 @@ async def test_one_namespace_that_fails_stops_no_other(
     monkeypatch.setattr(clean_up_pass.past_time, "window_days", window_days)
     done = await clean_up_pass.run()
     assert (done["namespaces"], done["failed"], done["expired"]) == (2, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_memory_that_cannot_be_written_holds_back_no_other_of_its_record(
+    world: _World,
+) -> None:
+    for key in ("first", "second", "third"):
+        world.memory(key)
+    world.unwritable = {"second"}
+    ctx = pass_context.begin(clean_up_pass.WORKER)
+    done = await clean_up_pass.run()
+    assert (done["expired"], done["failed"]) == (2, 1)
+    assert world.expired() == ["first", "third"]
+    assert [(what, error) for what, error, _ in ctx.failures] == [("memory", "TimeoutError")]
+
+
+@pytest.mark.asyncio
+async def test_a_small_rest_of_the_day_is_found_in_few_reads(world: _World) -> None:
+    """One more may go today, behind 300 rows a person has taken over since the report."""
+    world.record({"reason": "clean_up_misleading", "retired": [{"memory_id": "m"}] * 49})
+    for n in range(300):
+        world.memory(f"typed{n:03}", source_class="asserted")
+    world.memory("deploy")
+    assert (await clean_up_pass.run())["expired"] == 1
+    assert world.expired() == ["deploy"]
+    assert world.head_reads == 4
+
+
+async def _paged(
+    monkeypatch: pytest.MonkeyPatch, namespaces: list[str], cursor: str
+) -> pass_context.PassContext:
+    """One supervised pass, two namespaces a page, from where the last one stopped."""
+
+    async def page(after: tuple[str, str], *, limit: int, **_: Any) -> list[tuple[str, str, str]]:
+        rows = [("o", name, "misleading") for name in namespaces]
+        return [row for row in rows if row[:2] > after][:limit]
+
+    monkeypatch.setattr(clean_up_pass, "clean_up_namespaces", page)
+    monkeypatch.setattr(clean_up_pass, "_NAMESPACES", 2)
+    ctx = pass_context.begin(clean_up_pass.WORKER, resume_cursor=cursor)
+    await clean_up_pass.run()
+    return ctx
+
+
+def _wait(ctx: pass_context.PassContext) -> float:
+    """The seconds until the next pass."""
+    return next_interval_seconds(worker_spec(clean_up_pass.WORKER), ctx, partial=ctx.count > 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [4, 5])
+async def test_every_namespace_has_its_turn_a_day_however_many_there_are(
+    world: _World, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """A page that leaves some is followed soon, though a namespace of it failed; the last
+    page, a full one too, by the next day's first."""
+
+    async def window_days(org: str, namespace: str) -> int | None:
+        if namespace == "n0":
+            raise TimeoutError("the retention could not be read")
+        return None
+
+    monkeypatch.setattr(clean_up_pass.past_time, "window_days", window_days)
+    names = [f"n{n}" for n in range(count)]
+    waits, cursor = [], ""
+    for _ in range((count + 1) // 2):
+        ctx = await _paged(monkeypatch, names, cursor)
+        waits.append(_wait(ctx))
+        cursor = ctx.cursor
+    soon, day = settings.memory_clean_up_behind_interval_s, settings.memory_clean_up_interval_s
+    assert waits == [soon] * (len(waits) - 1) + [day]
+    assert world.leases == [f"memory-clean-up/o/{name}" for name in names]
+    assert json.loads(cursor) == ["", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_out_of_time_leaves_the_rest_to_one_that_follows_soon(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pass_context, "time_left", lambda: 10.0 if world.leases else 900.0)
+    ctx = await _paged(monkeypatch, ["n0", "n1"], "")
+    assert world.leases == ["memory-clean-up/o/n0"]
+    assert json.loads(ctx.cursor) == ["o", "n0"]
+    assert _wait(ctx) == settings.memory_clean_up_behind_interval_s

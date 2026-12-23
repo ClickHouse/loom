@@ -227,7 +227,7 @@ async def apply(
             counts.expiring = n
         await webhooks.announce([("memory.revised", change) for change in revised])
         # The embeddings row is what search reads: mirror the same change, from the head
-        # the write revised (`_mirror` skips a 'high' one, which keeps no vector).
+        # the write revised (`mirror` skips a 'high' one, which keeps no vector).
         for head, change in mirrors:
             await mirror(head, **change)
         log.info(

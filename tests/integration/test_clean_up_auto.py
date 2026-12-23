@@ -19,6 +19,7 @@ import pytest
 
 from server.memory.app import clean_up, clean_up_pass
 from server.memory.store import next_version
+from server.memory.store.clean_up import LISTED_MAX
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration.test_memory_clean_up import _ago, _Space, rows_are_clickhouse_s
@@ -129,6 +130,9 @@ async def test_a_misleading_memory_expires_once_and_an_undo_brings_it_back(
     restored = await _call(space, "memory.restore", agent="bot", memory_key="rollback")
     assert restored["restored"] is True
     await served_are("deploy", "rollback", "typed")
+    for key in ("deploy", "rollback"):
+        back = await _call(space, "memory.get", agent="bot", memory_key=key)
+        assert (back["expires_at"], back["on_expire"], back["expire_reason"]) == (None, "", "")
 
     await _pass(monkeypatch)
     assert await _states(space) == {"deploy": live, "rollback": live, "typed": live}
@@ -141,6 +145,34 @@ async def test_a_misleading_memory_expires_once_and_an_undo_brings_it_back(
         ]
 
     await eventually(recorded, description="each expiry has one record")
+
+
+@rows_are_clickhouse_s
+async def test_memories_the_clean_up_never_takes_hide_none_it_may(
+    control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More memories a person wrote than a report lists, each more misleading than the
+    captured one."""
+    space = _Space(control_plane_url, ch_client)
+    await _call(
+        space, "namespace.register", owner_email="ops@example.invalid", clean_up_auto="misleading"
+    )
+    ids = [str(uuid.uuid4()) for _ in range(LISTED_MAX + 1)]
+    written = {"agent": "bot", "value": '"typed"', "created_at": _ago(200), "updated_at": _ago(200)}
+    space._insert(
+        "memory",
+        [
+            written | {"memory_id": i, "memory_key": f"typed-{i}", "version": next_version()}
+            for i in ids
+        ],
+    )
+    misled = {"event_type": "misled", "event_count": 3, "ts": _ago(1), "credited_at": _ago(1)}
+    space._insert("memory_usage_events", [misled | {"memory_id": i} for i in ids])
+    space.memory("captured", source_class="extracted", user_id="-", session_id="-")
+    space.label("captured", "misled", 2)
+
+    await _pass(monkeypatch)
+    assert await _states(space) == {"captured": ("active", True)}
 
 
 @rows_are_clickhouse_s

@@ -16,7 +16,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import batched
-from typing import Final
+from typing import Final, NamedTuple
 
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now
@@ -59,6 +59,7 @@ KEEP_S: Final = 600.0  # not a setting: the age of a report the op's docs state
 KEEP_FAILED_S: Final = 60.0  # not a setting: when a failed group is read again
 READ_S: Final = 2.0  # not a setting: the op's latency budget
 _KEPT_ROWS: Final = 100_000  # not a setting: about 70 MB of keys, hashes and names
+_HEADS_A_READ: Final = 100  # not a setting: the fewest heads `standing` reads at once
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +72,17 @@ class _Found:
     unread: bool = False
 
 
-# (org, namespace, group, the seconds each statement had): a group that failed in the op's
-# two seconds is still read for a caller that waits longer.
-_Key = tuple[str, str, Group, float]
+class _Key(NamedTuple):
+    """What `report` keeps a group by: one that failed in the op's two seconds (`limit_s`) is
+    still read for a caller that waits longer."""
+
+    org: str
+    namespace: str
+    group: Group
+    limit_s: float
+    only_takeable: bool
+
+
 _kept: TtlCache[_Key, _Found] = TtlCache(
     KEEP_S, name="memory.clean_up", weigh=lambda found: len(found.rows) + 1, maxweight=_KEPT_ROWS
 )
@@ -82,17 +91,18 @@ _dating: SingleFlight[tuple[str, float], str | None] = SingleFlight()
 
 
 async def report(
-    org: str, namespace: str, groups: Collection[Group], *, limit_s: float = READ_S
+    org: str,
+    namespace: str,
+    groups: Collection[Group],
+    *,
+    limit_s: float = READ_S,
+    only_takeable: bool = False,
 ) -> Report:
     """The groups named, for the whole namespace: a caller that serves the rows applies its
-    reader's scope. `limit_s` bounds each statement."""
-    found = dict(
-        zip(
-            groups,
-            await asyncio.gather(*(_group((org, namespace, g, limit_s)) for g in groups)),
-            strict=True,
-        )
-    )
+    reader's scope. `limit_s` bounds each statement. `only_takeable` leaves out what the
+    automatic clean-up may not take, which could otherwise fill a group's rows."""
+    keys = [_Key(org, namespace, g, limit_s, only_takeable) for g in groups]
+    found = dict(zip(groups, await asyncio.gather(*map(_group, keys)), strict=True))
     return Report(
         rows={g: f.rows for g, f in found.items()},
         totals={g: f.total for g, f in found.items()},
@@ -114,19 +124,19 @@ async def _read(key: _Key) -> _Found:
     from server.auth.context import org_quota_key
     from server.core.ch import set_query_tag, set_quota_key
 
-    org, namespace, group, limit_s = key
     set_query_tag(OP)
-    set_quota_key(org_quota_key(org))
+    set_quota_key(org_quota_key(key.org))
     try:
-        found = await _judge(org, namespace, group, limit_s)
+        found = await _judge(key)
     except Exception as e:  # noqa: BLE001 — a group that fails must not take the others' rows
-        log.warning("%s: %s of %s/%s was not read: %s", OP, group, org, namespace, e)
+        log.warning("%s: %s of %s/%s was not read: %s", OP, key.group, key.org, key.namespace, e)
         found = _Found(unread=True)
     _kept.put(key, found, ttl_s=KEEP_FAILED_S if found.unread else KEEP_S)
     return found
 
 
-async def _judge(org: str, namespace: str, group: Group, limit_s: float) -> _Found:
+async def _judge(key: _Key) -> _Found:
+    org, namespace, group, limit_s, only_takeable = key
     if group != "misleading":
         since = await _dating.run((org, limit_s), functools.partial(_short_since, org, limit_s))
         if since is not None:
@@ -138,6 +148,7 @@ async def _judge(org: str, namespace: str, group: Group, limit_s: float) -> _Fou
         since=_window_start(),
         operations=RECALL_OPS,
         limit_s=limit_s,
+        only_takeable=only_takeable,
     )
     return _Found(rows=tuple(rows), total=total)
 
@@ -169,7 +180,8 @@ async def standing(
     keeps, each with that head, and how many of those passed on the way are neither."""
     found: list[tuple[ReportRow, MemoryRow]] = []
     left = 0
-    for batch in batched(rows, wanted):
+    # A small `wanted` can follow many rows `takes` leaves out: still few reads.
+    for batch in batched(rows, max(wanted, _HEADS_A_READ)):
         keys = [(org, namespace, r.agent, r.user_id, r.session_id, r.memory_key) for r in batch]
         heads = await memory_rows_by_identity_keys(keys)
         for row, key in zip(batch, keys, strict=True):

@@ -190,11 +190,12 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. With `memory_keys`, an agent's
-touch leaves each [protected memory](conflicts-and-refusal.md#protected-memories) it would
-end sooner, and lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one
-sweep for a namespace on demand, with `dry_run`. An edit to other fields keeps a live
-expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
+row's `on_expire` and `expire_reason` with it, and so does a `memory.restore`. With
+`memory_keys`, an agent's touch leaves each
+[protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
+lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
+namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -2029,17 +2030,21 @@ loom namespace set team clean_up_auto=misleading --apply
 ```
 
 The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
-default) expires at most 50 memories in a UTC day in each namespace. Of the memories the
+default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500
+namespaces; when more are left, or its time is over, the next pass goes on from there
+`LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` seconds later (300 by default). Of the memories the
 report lists it takes only those a machine captured: source class `extracted`, `observed` or
 `derived`, with no expiry of their own. A memory a person wrote or changed is left alone.
 It takes no memory twice: the version it writes carries the tag `clean-up:taken`, which only
-the server sets, so a memory you bring back stays.
+the server sets, so a memory you bring back stays. Consolidation leaves such a memory out
+too. A copy of it does not carry the tag.
 
 The audit row comes first. A `memory.auto_supersede` record with the reason
 `clean_up_misleading` or `clean_up_unused` names every memory of the turn with the report's
 words in `detail`, and nothing expires when that row cannot be written. A memory that changes
-between the record and its expiry is left as it is, and later passes leave it alone while the
-record is under 30 days old. The actor is `worker:memory_clean_up`.
+between the record and its expiry, or whose expiry cannot be written, is left as it is, and
+later passes leave it alone while the record is under 30 days old. The actor is
+`worker:memory_clean_up`.
 
 An expired memory leaves search and recall at once. Until the expiry sweep deletes it,
 `memory.statuses` and `memory.list` answer `expired: true` for it, and `memory.touch` with

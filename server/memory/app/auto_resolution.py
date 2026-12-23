@@ -3,8 +3,10 @@
 Each automatic path that retires rows (`status='superseded'`) records them once,
 after the retirement: one hash-only `memory.auto_supersede` audit row per
 `MAX_ENTRIES` rows, naming each row, the row it retired behind and the reason.
-`memory.restore` undoes one. A row whose standing is above the row that would retire it
-is left live instead: the pair is flagged for review and the refusal recorded
+`memory.restore` undoes one. The automatic clean-up (`clean_up_pass`) expires its rows
+instead, records them before it does, and is undone by `memory.touch` with `clear_expiry`
+until the expiry sweep, then by `memory.restore`. A row whose standing is above the row that
+would retire it is left live instead: the pair is flagged for review and the refusal recorded
 (`refuse_outranked`). See "Automatic retirements" in
 docs/features/memory/conflicts-and-refusal.md."""
 
@@ -306,9 +308,9 @@ async def record_auto_supersessions(
     reason: str,
     request_id: str | None = None,
 ) -> bool:
-    """`memory.auto_supersede` audit rows for the rows one path just retired, one per
-    `MAX_ENTRIES` of them. `retired`: dicts with `memory_id`, `memory_key`, `agent`,
-    `user_id`, `session_id`, `superseded_by` and optionally `label` /
+    """`memory.auto_supersede` audit rows for the rows one path just retired, or is about to
+    expire, one per `MAX_ENTRIES` of them. `retired`: dicts with `memory_id`, `memory_key`,
+    `agent`, `user_id`, `session_id`, `superseded_by` and optionally `label` /
     `superseded_by_key`. Nothing to record writes nothing. Never raises; False when a
     row was not written."""
     left = await unrecorded(
