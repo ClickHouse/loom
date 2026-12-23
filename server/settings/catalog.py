@@ -4073,8 +4073,9 @@ class KnowledgeSettings(BaseModel):
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
     # The visible links past which a node a links read reaches is a hub, listed and not
-    # walked through (an item read is always walked), and the links one read page takes per
-    # address key past the links a read wants, 10 to 100,000.
+    # walked through, and an item a derived rule's walk reaches one no path passes (an
+    # item read is always walked); and the links one read page takes per address key past
+    # the links a read wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
     # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.

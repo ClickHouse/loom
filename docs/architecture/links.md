@@ -408,7 +408,9 @@ runs every stated link through them before it stores one
 ([writing links](#writing-links)).
 
 `normalise` turns a stated link into its stored form. A spelling the index does not hold,
-or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`.
+or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`;
+a derived rule's name, `derived_relation`, since a rule's links are computed at read
+([derived rules](#derived-rules)).
 An inverse spelling swaps the ends and stores the link under the relation's name, as
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
@@ -1550,10 +1552,12 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
 - **Registering.** A path has 1 to `knowledge_derived_rule_max_path` steps (default 3,
   at most 4). Each step names an accepted stored relation of the namespace by any
   spelling and the way it is followed: `out` along it, `in` against it. An inverse
-  spelling is stored as its relation with the direction flipped, and a step after the
-  first may be `optional`. The refusals, first match: `derived_path_too_long`,
-  `first_step_optional`, then per step `unknown_relation` and `derived_of_derived`, and
-  `unknown_facet` for a `project` that no source of the namespace declares. A rule
+  spelling is stored as its relation with the direction flipped, and the last steps of
+  a path, never the first, may be `optional`. The refusals, first match:
+  `derived_path_too_long`, `first_step_optional`, `optional_before_required` (an
+  optional step a required one follows, which would change nothing), then per step
+  `unknown_relation` and `derived_of_derived`, and `unknown_facet` for a `project` that
+  no source of the namespace declares, naming those that are. A rule
   takes none of the seven relation fields (`derived_relation_fields`). A live name keeps
   its kind: a stored relation, a seed one included, becomes a rule only once it is
   tombstoned, and a rule becomes a stored relation the same way
@@ -1561,18 +1565,22 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   a link stated under it is refused `derived_relation`, so no link is stored under a
   rule's name. A rule is written only once every live replica runs migration 382
   ([rolling upgrades](rolling-upgrades.md), rule 753).
-- **Where a path ends.** At its last step, or before a run of optional steps at its
-  end: `[a, b?]` ends after `a` and after `b`, `[a, b]` after `b` alone.
+- **Where a path ends.** At its last step, or before any of its optional last steps:
+  `[a, b?]` ends after `a` and after `b`, `[a, b?, c?]` after each, `[a, b]` after `b`
+  alone.
 - **Walking.** `knowledge.get` with `links.derived` walks, after the links read, the
-  accepted rules of the item's namespace that `links.relations` names, or with none
-  named the first 16 by name, from the item read. Each step reads the links of the items
+  accepted rules of the item's namespace that `links.relations` names, or, with
+  `links.relations` unset, the first 16 by name, from the item read. A paged links read
+  walks them on its first page: a page read with `links.cursor` carries no derived link
+  and `derived_warnings: []`. Each step reads the links of the items
   the step before reached, under its one relation and direction, through `node_links`:
   the end read with the reach, label and authority checks above, so an item the reader
   may not read is never reached, and no path continues through it or names it. A path
   never returns to the item read. The first step reads up to the node budget the links
   read left, `knowledge_links_traverse_max_nodes` less the nodes it served; each later
   step reads `knowledge_links_hub_degree` links per item, and an item with more is a hub
-  no path continues through. A step from more than 50 items stops the walk. Each item a
+  no path continues through, so raising the setting also lets rules pass busier items.
+  A step from more than 50 items stops the walk. Each item a
   rule reaches costs one node of the budget, however many paths reach it. Rules run four
   at a time; each wave splits what is left evenly and takes back what its rules did not
   use.
@@ -1590,6 +1598,9 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   `knowledge_derived_rule_max_path` allows now, stored before the limit was lowered;
   `namespace.list_ontology` still lists it whole, with the limit in
   `derived_max_path`). `nodes` and `seeds` also set `truncated`.
+- **Under a rule's name.** The links read and a search's `expand` read no row stored
+  under a rule's name: a relation tombstoned before its name became a rule keeps the
+  links stored under it, and they are not served beside the rule's.
 - **Nothing stored.** Each read computes the links again from the links as they stand,
   so a changed, moved or erased input link or item changes the next answer, and nothing
   a rule derives needs erasure: `derived_json` holds relation and facet names only.

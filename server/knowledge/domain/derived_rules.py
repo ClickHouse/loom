@@ -3,8 +3,8 @@ read from a path of stored relations, with a facet of the linked items to return
 
 A rule is a relation_verb entry whose `derived_json` holds its path and facet
 (`namespace.register_ontology` with `derived`). Each step names a stored relation and the
-way it is followed; a path ends at its last step, or before any run of optional steps at
-its end (`end_steps`). Nothing a rule derives is stored: `server/knowledge/app/
+way it is followed; a path ends at its last step, or before any of the optional steps
+that may close it (`end_steps`). Nothing a rule derives is stored: `server/knowledge/app/
 links_derived.py` walks it on each read. Pure.
 """
 
@@ -32,6 +32,10 @@ _TEXT: Final = {
         "Not registered: the path has {n} steps; knowledge_derived_rule_max_path allows {max}."
     ),
     "first_step_optional": "Not registered: the first step of a path cannot be optional.",
+    "optional_before_required": (
+        "Not registered: derived.path[{i}] is optional but a required step follows it; "
+        "only the last steps of a path can be optional."
+    ),
     "unknown_relation": (
         "Not registered: derived.path[{i}].relation names no accepted relation in this "
         "namespace: {spelling}."
@@ -65,9 +69,10 @@ def parse(
 ) -> DerivedRule:
     """The rule `name` stores for `steps` as sent, each relation by any spelling, over
     `relations`, the namespace's other relations and the seed. Refused, first match: a
-    path past `max_path`, an optional first step, then per step a spelling that names no
-    accepted relation and one that names a derived rule. An inverse spelling stores its
-    relation with the direction flipped."""
+    path past `max_path`, an optional first step, an optional step a required one follows
+    (it would change nothing: a path ends only before its optional last steps), then per
+    step a spelling that names no accepted relation and one that names a derived rule. An
+    inverse spelling stores its relation with the direction flipped."""
     if len(steps) > max_path:
         text = _TEXT["derived_path_too_long"].format(n=len(steps), max=max_path)
         raise ValidationError(text, reason="derived_path_too_long", field="derived.path")
@@ -76,6 +81,12 @@ def parse(
             _TEXT["first_step_optional"],
             reason="first_step_optional",
             field="derived.path[0].optional",
+        )
+    if (i := _optional_before_required(steps)) is not None:
+        raise ValidationError(
+            _TEXT["optional_before_required"].format(i=i),
+            reason="optional_before_required",
+            field=f"derived.path[{i}].optional",
         )
     path: list[Step] = []
     for i, step in enumerate(steps):
@@ -91,6 +102,15 @@ def parse(
         direction = _FLIP[step.direction] if hit[1] else step.direction
         path.append(Step(definition.name, direction, step.optional))
     return DerivedRule(name, tuple(path), project)
+
+
+def _optional_before_required(steps: Sequence[Step]) -> int | None:
+    """The first optional step a required one follows; None when only the last steps
+    are optional."""
+    tail = len(steps)
+    while tail and steps[tail - 1].optional:
+        tail -= 1
+    return next((i for i in range(tail) if steps[i].optional), None)
 
 
 def end_steps(rule: DerivedRule) -> frozenset[int]:

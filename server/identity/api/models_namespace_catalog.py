@@ -243,7 +243,8 @@ class DerivedStepIn(ClosedModel):
     # out: from the current item along the relation; in: against it. An inverse name
     # flips it.
     direction: Literal["out", "in"] = "out"
-    # True: a path may also end before this step. Not on the first step.
+    # True: a path may also end before this step. Only the last steps of a path, never
+    # the first, may be optional.
     optional: bool = False
 
 
@@ -386,7 +387,7 @@ class _RelationAttribute(BaseModel):
     required: bool = False
 
 
-class _DerivedStep(BaseModel):
+class _OntologyDerivedStep(BaseModel):
     # The stored relation the step follows.
     relation: str
     # out: along the relation; in: against it.
@@ -395,9 +396,9 @@ class _DerivedStep(BaseModel):
     optional: bool = False
 
 
-class _DerivedRule(BaseModel):
+class _OntologyDerivedRule(BaseModel):
     # The steps from the item read to the linked item.
-    path: list[_DerivedStep]
+    path: list[_OntologyDerivedStep]
     # The facet field returned with each derived link; '' for none.
     project: str = ""
 
@@ -487,7 +488,7 @@ class _OntologyEntry(BaseModel):
     entity: EntitySpec | None = None
     # relation_verb: the rule a relation computed at read follows; null for a relation
     # links are stored under.
-    derived: _DerivedRule | None = None
+    derived: _OntologyDerivedRule | None = None
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"

@@ -835,6 +835,7 @@ async def node_links(
     at: datetime | None = None,
     valid_at: datetime | None = None,
     ends: Literal["resolved", "stored"] = "resolved",
+    skip: Sequence[str] = (),
 ) -> dict[SeedRef, NodeLinks]:
     """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per key
     (`hub_degree` as the read's `WalkLimits` holds it), each past the furthest row the
@@ -852,7 +853,8 @@ async def node_links(
     live then, with `valid_at` the links that hold then (`store.end_rows`).
     `ends="stored"` keeps the owner check, the authority rule and `collapse`, resolves no
     other end and leaves checking it to the caller: each link's `other_address` is its
-    end as stored, and `resolved` is empty."""
+    end as stored, and `resolved` is empty. No row stored under a relation `skip` names
+    is read: a derived rule's name (`RelationIndex.derived_names`)."""
     stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
@@ -878,6 +880,7 @@ async def node_links(
             per_end=per_end,
             at=at,
             valid_at=valid_at,
+            skip=skip,
         )
         got: dict[int, list[EndRow]] = {}
         for r in rows:
@@ -1443,9 +1446,13 @@ class _Walk:
     repeated: Mapping[str, Any]
     item: str | None
     terms: AuthorityTerms = field(init=False)
+    # the relations no row is read under: the derived rules' names, whose links are
+    # computed at read (`links_derived`)
+    skip: list[str] = field(init=False)
 
     def __post_init__(self) -> None:
         self.terms = authority_terms(self.scope, self.req.authority)
+        self.skip = self.ix.derived_names()
 
     async def read(
         self, refs: Sequence[SeedRef], want: int, after: LinkPosition | None = None
@@ -1463,6 +1470,7 @@ class _Walk:
             after=after,
             at=self.as_of,
             valid_at=self.valid_at,
+            skip=self.skip,
         )
 
     def alone(self, ref: SeedRef, req: LinksRequest) -> _Call:
@@ -1936,6 +1944,11 @@ class Following:
     ix: RelationIndex
     pairs: tuple[tuple[str, str], ...] = ()
 
+    @property
+    def skip(self) -> tuple[str, ...]:
+        """The relations no row is read under: the registry's derived rules' names."""
+        return tuple(self.ix.derived_names())
+
 
 @dataclass(frozen=True, slots=True)
 class Expansion:
@@ -2053,7 +2066,8 @@ async def expand(
     pages: rows the reader may not read fill no seed, and a cap would cut off just the
     items whose rows are out of reach. One paged end read serves the items of every hit,
     a second only items sharing a key with one already read or following other
-    relations. Hits of one item share its expansion; a hit placed nowhere, or whose
+    relations. No row stored under a derived rule's name of a hit's namespace is read
+    (`Following.skip`). Hits of one item share its expansion; a hit placed nowhere, or whose
     address no link can name, has none. The entity ends of every hit resolve in one
     `entity_read.resolve_links` call, as the hit's item mentions each (`_with_entities`).
     The answer retains the proof of every mirrored copy the expansion rests on: each
@@ -2067,16 +2081,20 @@ async def expand(
     seeds = {_at(ref): ref for ref in await with_keys(scope.org, refs) if ref.keys}
     if not seeds:
         return [_UNEXPANDED] * len(hits)
-    by_pairs: dict[tuple[tuple[str, str], ...], list[SeedRef]] = {}
+    # a group's stored pairs to read and the rule names to skip
+    groups: dict[tuple[tuple[tuple[str, str], ...], tuple[str, ...]], list[SeedRef]] = {}
     for seed in seeds.values():
-        by_pairs.setdefault(follows[seed.shown_namespace].pairs, []).append(seed)
+        follow = follows[seed.shown_namespace]
+        groups.setdefault((follow.pairs, follow.skip), []).append(seed)
     hub_degree = settings.knowledge_links_hub_degree
     want = max(limit, hub_degree)
     terms = authority_terms(scope, req.authority)
     read: dict[SeedRef, NodeLinks] = {}
-    for pairs, group in by_pairs.items():
+    for (pairs, skip), group in groups.items():
         for batch in disjoint(group):
-            read |= await node_links(scope, batch, pairs, terms, want, hub_degree=hub_degree)
+            read |= await node_links(
+                scope, batch, pairs, terms, want, hub_degree=hub_degree, skip=skip
+            )
     ends = [nl.resolved[link.link] for nl in read.values() for link in nl.links[:limit]]
     kinds = await _kinds(
         scope.org, {(e.namespace, e.source_uri): e.tags for e in ends if not e.kind}

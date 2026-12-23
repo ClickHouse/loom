@@ -1,12 +1,16 @@
 """`knowledge.get` with `links.derived`: each derived rule of the item's namespace walked
 from the item read, one stored relation per step, through the links read's reach and
 authority checks, within the node cap and the frontier and hub bounds; each end a derived
-edge with the items its path passed and the linked item's facet values."""
+edge with the items its path passed and the linked item's facet values, read where the
+item is stored. Rules answer in name order whatever order their reads end in, a paged
+read walks them on its first page alone, and no row stored under a rule's name is read
+as a link."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -18,7 +22,7 @@ from server.knowledge.api.models_links import Graph
 from server.knowledge.app import facet_reads, item_links_read, links_derived
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.settings import settings
-from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.fixtures.links.link_world import ORG, LinkWorld, next_call
 
 SEED = "docs/change.md"
 ISSUE_1, ISSUE_2 = "docs/issue-1.md", "docs/issue-2.md"
@@ -39,6 +43,9 @@ class Derived:
         self.defs: list[RelationDef] = []
         self.calls: list[tuple[list[str], list[tuple[str, str]], int]] = []
         self.in_flight = self.most = 0
+        # the seconds the nth links read waits before it answers, and the order they end
+        self.delay: Callable[[int], float] = lambda _n: 0
+        self.finished: list[int] = []
         self.values: dict[tuple[str, str], list[str]] = {}
         self.value_reads: list[tuple[list[tuple[str, str]], str, int]] = []
         monkeypatch.setattr(item_links_read, "load_relations", self._relations)
@@ -49,14 +56,16 @@ class Derived:
         return relations.index(self.defs)
 
     async def _node_links(self, scope: Any, seeds: Any, pairs: Any, terms: Any, want: int) -> Any:
+        n = len(self.calls)
         self.calls.append(([s.address for s in seeds], list(pairs), want))
         self.in_flight += 1
         self.most = max(self.most, self.in_flight)
         try:
-            await asyncio.sleep(0)
+            await asyncio.sleep(self.delay(n))
             return await item_links_read.node_links(scope, seeds, pairs, terms, want)
         finally:
             self.in_flight -= 1
+            self.finished.append(n)
 
     async def _values_of(
         self, org: str, stored: list[tuple[str, str]], field: str, *, per: int
@@ -309,6 +318,71 @@ async def test_rules_run_four_at_a_time_and_answer_in_name_order(derived: Derive
     assert derived.most == links_derived.RULES_AT_ONCE
     # A node two rules reach is served once.
     assert sorted(n["address"] for n in graph["nodes"]) == sorted([SEED, ISSUE_1, ISSUE_2])
+
+
+async def test_rules_answer_in_name_order_whatever_order_their_reads_end_in(
+    derived: Derived,
+) -> None:
+    derived.defs = [rule(f"r{i}", FIXES) for i in range(6)]
+    # Each read ends before every read started ahead of it.
+    derived.delay = lambda n: 0.01 * (10 - n)
+
+    graph = await derived.get()
+
+    assert derived.finished == [3, 2, 1, 0, 5, 4]
+    assert [e["relation"] for e in graph["edges"] if e.get("derived")] == [
+        f"r{i}" for i in range(6) for _ in (ISSUE_1, ISSUE_2)
+    ]
+
+
+async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stored(
+    world: LinkWorld, derived: Derived
+) -> None:
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    copy = f"drive/notes#{sid}"
+    world.mirror_sources[("acl-1", sid)] = "team"
+    world.doc(copy, ns="acl-1", tags=(f"source-id:{sid}",), title="Notes")
+    world.admitted.add(("acl-1", copy))
+    world.link(copy, "drive/notes", SEED, ns="acl-1")
+    derived.defs = [rule("noted_in", Step("references", "in"), project="topic")]
+    derived.values[("acl-1", copy)] = ["billing"]
+
+    graph = await derived.get(relations=["noted_in"])
+
+    assert edges(graph)[("noted_in", "drive/notes")]["projected"] == {"topic": ["billing"]}
+    assert derived.value_reads == [([("acl-1", copy)], "topic", links_derived.VALUES_PER_END)]
+    (node,) = [n for n in graph["nodes"] if n["address"] == "drive/notes"]
+    assert (node["namespace"], node["title"]) == ("team", "Notes")
+    assert "acl-1" not in str(graph) and sid not in str(graph)
+
+
+async def test_a_paged_read_walks_its_rules_on_its_first_page_alone(derived: Derived) -> None:
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+
+    first = await derived.get(limit=1)
+    nxt = next_call(first)
+    assert nxt is not None and set(edges(first)) == {("owned_by", TEAM)}
+    walked = len(derived.calls)
+    later = await derived.get(**nxt["arguments"]["links"])
+
+    assert edges(later) == {} and later["derived_warnings"] == []
+    assert len(derived.calls) == walked
+
+
+async def test_rows_stored_under_a_rules_name_are_not_read_as_links(
+    world: LinkWorld, derived: Derived
+) -> None:
+    # A relation tombstoned before its name became a rule keeps the links stored under it.
+    world.link(SEED, SEED, TEAM, relation="owned_by")
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+
+    every = await derived.get()
+    named = await derived.get(relations=["owned_by"])
+
+    for graph in (every, named):
+        found = [e for e in graph["edges"] if e["relation"] == "owned_by"]
+        assert [(e["to"], e.get("derived")) for e in found] == [(TEAM, True)]
+    assert [e for e in named["edges"] if not e.get("derived")] == []
 
 
 async def test_links_relations_names_the_rules_a_read_walks(derived: Derived) -> None:

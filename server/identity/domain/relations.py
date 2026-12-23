@@ -166,6 +166,11 @@ class RelationIndex:
         rel = self.relations.get(name)
         return rel.inverse if rel else ""
 
+    def derived_names(self) -> list[str]:
+        """The names of its derived rules, sorted. A links read reads no row stored under
+        one: a relation tombstoned before its name became a rule keeps its rows."""
+        return sorted(name for name, rel in self.relations.items() if rel.derived)
+
 
 @cache
 def seed() -> tuple[RelationDef, ...]:

@@ -15,12 +15,12 @@ then stand, so a changed or erased input link changes the next answer.
 Rules run in waves of RULES_AT_ONCE, concurrently within a wave, and share the node
 budget the links read left: each wave splits what is left evenly and takes back what its
 rules did not use, so the node cap holds and the answer does not depend on which read
-returns first.
+returns first. A paged links read walks the rules on its first page alone: a page read
+with `links.cursor` carries no derived link.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from collections.abc import Collection, Sequence
@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from itertools import batched
 from typing import Final, Literal
 
+from server.core.background import gather_or_cancel
 from server.core.ch import plain_reads, query_tag
 from server.identity.domain.relations import RelationIndex, fold
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -112,11 +113,12 @@ async def add(input: KnowledgeGetInput, graph: Graph, seeded: Seeded | None) -> 
     """Add to `graph`, the links read of `input`'s item, the derived links its namespace's
     rules compute from that item, as `input.links` asks, within the node cap the read
     left. `graph.derived_warnings` is set, [] when no rule answered fewer links than it
-    could, also when the read had no item to start from (`seeded` None)."""
+    could, also when the read had no item to start from (`seeded` None) and on a later
+    page of a paged read (`links.cursor`), whose first page served the derived links."""
     req = input.links
     assert req is not None
     graph.derived_warnings = []
-    if seeded is None:
+    if seeded is None or req.cursor is not None:
         return
     named = None
     if req.relations is not None:  # every name is registered: the links read refused others
@@ -143,7 +145,7 @@ class DerivedGraph:
     nodes: list[GraphNode] = field(default_factory=list)
     warnings: list[DerivedWarning] = field(default_factory=list)
     cut: bool = False
-    # the budget units the rules charged: one per distinct node each reached
+    # one rule's walk: the budget units it charged, one per distinct node it reached
     used: int = 0
 
 
@@ -158,20 +160,20 @@ async def evaluate(
 ) -> DerivedGraph:
     """The derived links of `rules` from `seed`, the item the read served, under the
     reader's `scope` and `authority` rule: rules in waves of RULES_AT_ONCE, each wave
-    sharing `nodes_left` evenly and handing back what its rules did not use."""
+    sharing `nodes_left` evenly and handing back what its rules did not use. A walk that
+    fails stops the others of its wave before its error escapes."""
     terms = authority_terms(scope, authority)
     out = DerivedGraph()
     shown: set[tuple[str, str]] = set()
     for wave in batched(rules, RULES_AT_ONCE):
         share = max(nodes_left, 0) // len(wave)
-        done = await asyncio.gather(*(_walk(scope, seed, r, terms, ix, share) for r in wave))
+        done = await gather_or_cancel(*(_walk(scope, seed, r, terms, ix, share) for r in wave))
         for r in done:
             out.edges += r.edges
             out.nodes += [n for n in r.nodes if (n.namespace, n.address) not in shown]
             shown.update((n.namespace, n.address) for n in r.nodes)
             out.warnings += r.warnings
             out.cut = out.cut or r.cut
-            out.used += r.used
             nodes_left -= r.used
     return out
 
@@ -200,18 +202,14 @@ class _Walk:
     # the budget ran out inside a step
     spent: bool = False
 
-    def stopped(self) -> bool:
-        """Whether the walk stops before its next step: nothing to step from, the budget
-        spent inside the last step, a frontier past FRONTIER_MAX, or no budget left."""
-        if not self.frontier or self.spent:
-            return True
+    def bound(self) -> WarningReason | None:
+        """The bound that stops the walk before its next step: a frontier past
+        FRONTIER_MAX (`seeds`), or no budget left (`nodes`); None when neither does."""
         if len(self.frontier) > FRONTIER_MAX:
-            self.reasons["seeds"] = None
-            return True
+            return "seeds"
         if len(self.seen) >= self.nodes_left:
-            self.reasons["nodes"] = None
-            return True
-        return False
+            return "nodes"
+        return None
 
     def charge(self, stored: Address) -> bool:
         """Charge an item reached once, however many paths reach it; False when the
@@ -250,7 +248,10 @@ async def _walk(
     start = Resolved(seed.address, seed.namespace, seed.shown_namespace, seed.source_uri, "live")
     walk = _Walk(seed, nodes_left, {(seed.namespace, seed.source_uri): (start, _Path((), False))})
     for i, step in enumerate(rule.path):
-        if walk.stopped():
+        if not walk.frontier or walk.spent:  # nothing to step from, or the budget ran out
+            break
+        if (bound := walk.bound()) is not None:
+            walk.reasons[bound] = None
             break
         walk.frontier = await _step(scope, walk, i, step, terms)
         if i in end_at:

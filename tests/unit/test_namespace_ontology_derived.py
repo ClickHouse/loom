@@ -203,6 +203,16 @@ async def test_a_rule_with_relation_fields_or_on_another_kind_is_refused_before_
 async def test_a_bad_path_is_refused_with_its_field(table: Ontology, fleet: list[int]) -> None:
     cases = [
         ({"path": [{"relation": "fixes", "optional": True}]}, "first_step_optional"),
+        (
+            {
+                "path": [
+                    {"relation": "fixes"},
+                    {"relation": "fixes", "optional": True},
+                    {"relation": "fixes"},
+                ]
+            },
+            "optional_before_required",
+        ),
         ({"path": [{"relation": "frobs"}]}, "unknown_relation"),
         ({"path": [{"relation": "fixes"}] * 4}, "derived_path_too_long"),
     ]
@@ -239,10 +249,14 @@ async def test_a_facet_no_source_declares_is_refused_naming_the_declared_ones(
         "Not registered: derived.project names no facet field a source of this namespace "
         "declares: teams. Declared: owner, team."
     )
+    # The detail a search's refusal of the same reason carries.
+    detail = refused.value.extra
+    assert (detail["declared"], detail["declared_more"]) == (["owner", "team"], 0)
     declared.clear()
     with pytest.raises(ValidationError) as refused:
         await _register(name="affects", derived=PATH)
     assert refused.value.message.endswith("declares: team. Declared: none.")
+    assert (refused.value.extra["declared"], refused.value.extra["declared_more"]) == ([], 0)
     # A rule that projects nothing reads no facet.
     await _register(name="affects", derived=PATH | {"project": ""})
     assert json.loads(table.final()[0]["derived_json"])["project"] == ""

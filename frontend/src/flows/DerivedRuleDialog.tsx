@@ -50,12 +50,22 @@ export function refusalOf(e: unknown): Refused {
   return { line: text };
 }
 
+/** The line naming a path's steps past the deployment's limit; null within it. */
+export function pastLimit(steps: number, most: number): string | null {
+  if (steps <= most) return null;
+  const which = steps === most + 1 ? `Step ${steps} is` : `Steps ${most + 1} to ${steps} are`;
+  const them = steps === most + 1 ? "it is" : "they are";
+  const limit = most === 1 ? "1 step" : `${most} steps`;
+  return `${which} past this deployment's limit of ${limit}: reads skip this rule until ${them} removed.`;
+}
+
 /**
  * Add or edit a derived rule: a relation computed at read from a path of stored relations.
  * The name (a new rule's only), up to `maxPath` steps, each an accepted relation with its
  * direction and, after the first, whether the path may end before it, and the facet field
  * of the linked items to return, read from the namespace's sources, None first. An edit of
- * a retired rule stores it accepted again.
+ * a retired rule stores it accepted again. A stored path longer than `maxPath` is shown
+ * whole, with a line naming the steps past the limit, until the admin removes them.
  */
 export function DerivedRuleDialog({
   rule,
@@ -79,8 +89,9 @@ export function DerivedRuleDialog({
   const most = maxPath ?? DERIVED_PATH_DEFAULT;
   const [name, setName] = useState(rule?.name ?? "");
   const [steps, setSteps] = useState<DerivedStep[]>(
-    () => rule?.derived?.path.slice(0, most) ?? [{ relation: relations[0] ?? "", direction: "out", optional: false }],
+    () => rule?.derived?.path ?? [{ relation: relations[0] ?? "", direction: "out", optional: false }],
   );
+  const over = pastLimit(steps.length, most);
   const [facet, setFacet] = useState(rule?.derived?.project || NO_FACET);
   const [facets, setFacets] = useState<string[] | null>(null);
   const [refused, setRefused] = useState<Refused>({});
@@ -225,6 +236,11 @@ export function DerivedRuleDialog({
                 )}
               </div>
             ))}
+            {over && (
+              <p id={`${id}steps-over`} className="m-0 text-xs text-warn">
+                {over}
+              </p>
+            )}
             <Button
               type="secondary"
               htmlType="button"

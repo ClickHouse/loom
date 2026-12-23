@@ -89,9 +89,10 @@ class ValidationError(LoomServerError):
     with its `field` and every refusal in `refusals`; or, for a derived rule (`derived`),
     `derived_relation_fields` for one sent with a relation field, `relation_kind_change`
     for a rule that would replace a live stored or seed relation or the reverse,
-    `derived_path_too_long`, `first_step_optional`, `unknown_relation` or
-    `derived_of_derived` with the path's `field`, and `unknown_facet` for a `project` no
-    source of the namespace declares; and nothing was written.
+    `derived_path_too_long`, `first_step_optional`, `optional_before_required`,
+    `unknown_relation` or `derived_of_derived` with the path's `field`, and
+    `unknown_facet` for a `project` no source of the namespace declares, naming those
+    that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`

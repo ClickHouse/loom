@@ -8,7 +8,7 @@ import type { OntologyEntry } from "../api/structure";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
-import { DerivedRuleDialog, refusalOf } from "./DerivedRuleDialog";
+import { DerivedRuleDialog, pastLimit, refusalOf } from "./DerivedRuleDialog";
 
 vi.mock("../api/structure", async (original) => ({
   ...(await original<typeof import("../api/structure")>()),
@@ -143,6 +143,28 @@ describe("DerivedRuleDialog", () => {
         { path: [{ relation: "fixes", direction: "out", optional: false }], project: "component" },
         { description: "Issues a change reaches.", status: "accepted" },
       ),
+    );
+  });
+
+  it("keeps a stored path past the limit whole and names the steps past it", async () => {
+    open(STORED, 1);
+    expect(screen.getByLabelText("Step 2 relation")).toBeInTheDocument();
+    expect(
+      screen.getByText("Step 2 is past this deployment's limit of 1 step: reads skip this rule until it is removed."),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Remove step 2" }));
+    expect(screen.queryByText(/past this deployment's limit/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.registerDerivedRule).toHaveBeenCalledWith(
+        expect.objectContaining(scope),
+        "fix_scope",
+        { path: [{ relation: "fixes", direction: "out", optional: false }], project: "component" },
+        { description: "Issues a change reaches.", status: "accepted" },
+      ),
+    );
+    expect(pastLimit(4, 2)).toBe(
+      "Steps 3 to 4 are past this deployment's limit of 2 steps: reads skip this rule until they are removed.",
     );
   });
 

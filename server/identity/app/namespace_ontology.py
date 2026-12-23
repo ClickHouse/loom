@@ -57,8 +57,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
     VocabularyDelivery,
-    _DerivedRule,
-    _DerivedStep,
+    _OntologyDerivedRule,
+    _OntologyDerivedStep,
     _OntologyEntry,
     _OntologyRef,
     _RelationAttribute,
@@ -1124,12 +1124,19 @@ async def _derived_candidate(
 
 async def _check_project(org: str, namespace: str, field: str) -> None:
     """Refuses a facet to project that no source of the namespace declares, so a
-    misspelt one is refused here rather than projecting nothing."""
+    misspelt one is refused here rather than projecting nothing. The refusal names the
+    declared fields in `declared` and `declared_more`, as a search's does."""
     declared = sorted(await facet_reads.declared(org, [namespace]))
     if field not in declared:
-        listed = ", ".join(declared[: facet_reads.DECLARED_NAMED_MAX]) or "none"
-        text = _TEXT["unknown_facet"].format(field=field, fields=listed)
-        raise ValidationError(text, reason="unknown_facet", field="derived.project")
+        shown = declared[: facet_reads.DECLARED_NAMED_MAX]
+        text = _TEXT["unknown_facet"].format(field=field, fields=", ".join(shown) or "none")
+        raise ValidationError(
+            text,
+            reason="unknown_facet",
+            field="derived.project",
+            declared=shown,
+            declared_more=len(declared) - len(shown),
+        )
 
 
 def _check_definition(
@@ -1326,12 +1333,12 @@ def _relation_wire(rel: RelationDef) -> dict[str, Any]:
     }
 
 
-def _derived_wire(rule: derived_rules.DerivedRule) -> _DerivedRule:
+def _derived_wire(rule: derived_rules.DerivedRule) -> _OntologyDerivedRule:
     steps = [
-        _DerivedStep(relation=s.relation, direction=s.direction, optional=s.optional)
+        _OntologyDerivedStep(relation=s.relation, direction=s.direction, optional=s.optional)
         for s in rule.path
     ]
-    return _DerivedRule(path=steps, project=rule.project)
+    return _OntologyDerivedRule(path=steps, project=rule.project)
 
 
 def shown_refs(refs: Iterable[str], view: RefView) -> tuple[list[str], list[str]]:

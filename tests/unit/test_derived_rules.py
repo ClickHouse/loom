@@ -1,5 +1,5 @@
 """A derived rule's pure rules: the registration refusals in order, inverse spellings,
-where a path may end, and the stored form."""
+where a path may end (only its last steps optional), and the stored form."""
 
 from __future__ import annotations
 
@@ -59,6 +59,19 @@ def test_an_optional_first_step_is_refused() -> None:
     reason, field, message = _refused(Step("frobs", "out", optional=True))
     assert (reason, field) == ("first_step_optional", "derived.path[0].optional")
     assert message == "Not registered: the first step of a path cannot be optional."
+
+
+def test_an_optional_step_a_required_one_follows_is_refused_before_its_relations() -> None:
+    # `[a, b?, c]` could end only after c: the optional b would change nothing.
+    steps = (Step("fixes", "out"), Step("frobs", "out", True), Step("deploys", "out"))
+    assert _refused(*steps) == (
+        "optional_before_required",
+        "derived.path[1].optional",
+        "Not registered: derived.path[1] is optional but a required step follows it; only "
+        "the last steps of a path can be optional.",
+    )
+    tail = (Step("fixes", "out"), Step("deploys", "out", True), Step("fixes", "in", True))
+    assert _parse(*tail).path == tail
 
 
 @pytest.mark.parametrize("relation", ["frobs", "closes", "shuts"])

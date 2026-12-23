@@ -6880,8 +6880,9 @@ issues a change fixes, and their parent issues" is `fixes` followed out, then
 `parent_of` followed in. An admin registers one with `namespace.register_ontology`,
 `kind: "relation_verb"` and `derived`: its `path` of 1 to
 `knowledge_derived_rule_max_path` steps (default 3), each a stored relation with
-`direction` `out` or `in` and, after the first, `optional` to let the path end before
-it; and `project`, a facet field of the linked items to return, or none.
+`direction` `out` or `in`, the last steps after the first optionally `optional` to let
+the path end before them; and `project`, a facet field of the linked items to return,
+or none.
 
 ```bash
 loom call namespace.register_ontology kind=relation_verb name=fix_scope \
@@ -6896,7 +6897,8 @@ the document as an edge under the rule's name, with `derived: true`, `via` (the
 addresses the path passed), `hop` (its length) and, for a rule that projects a facet,
 `projected` with up to 32 of the item's values of it. A path passes only items you may
 read, so a derived link never names or goes through one you cannot. `links.relations`
-names the rules to walk; unset walks the first 16 by name. Nothing is stored: each read
+names the rules to walk; unset walks the first 16 by name. A paged read carries the
+derived links on its first page. Nothing is stored: each read
 computes the links again, so a changed or deleted link or item changes the next answer.
 `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or

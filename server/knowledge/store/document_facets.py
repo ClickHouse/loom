@@ -323,16 +323,17 @@ async def field_values(
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
     """`source_uri` -> its live values of `field`, sorted, at most `per`, for each of
-    `uris` stored in `namespace` that holds one: one keyed read; none for no URI."""
-    if not uris:
-        return {}
-    rows = await (ch or _default_client()).query_all(
-        _FIELD_VALUES,
-        params={"org": org, "ns": namespace, "uris": sorted(set(uris)), "field": field, "per": per},
-    )
+    `uris` stored in `namespace` that holds one: one keyed read per form field's worth of
+    URIs; none for no URI."""
+    client = ch or _default_client()
     out: dict[str, list[str]] = {}
-    for r in rows:
-        out.setdefault(str(r["source_uri"]), []).append(str(r["value"]))
+    for part in ch_params.chunks(sorted(set(uris))):
+        rows = await client.query_all(
+            _FIELD_VALUES,
+            params={"org": org, "ns": namespace, "uris": part, "field": field, "per": per},
+        )
+        for r in rows:
+            out.setdefault(str(r["source_uri"]), []).append(str(r["value"]))
     return out
 
 
