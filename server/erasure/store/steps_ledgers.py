@@ -1540,7 +1540,9 @@ async def scrub_entity_pairs_by_user(
             raise BackendUnavailableError("the server clock read answered no row; retry erasure")
         read = await ch.query_one(f"SELECT count() AS n FROM {_PAIRS} FINAL WHERE {where}", params)
         expected = int(read["n"]) if read else 0
-        written = await ch.execute(ENTITY_PAIRS_SCRUB, params) if expected else 0
+        # No deduplication token: a retry after a cut attempt selects other rows, and a
+        # token would drop its first blocks.
+        written = await ch.execute(ENTITY_PAIRS_SCRUB, params, dedup=False) if expected else 0
     if written != expected:
         raise BackendUnavailableError(
             f"the entity pair scrub wrote {written} of {expected} rows; retry erasure"

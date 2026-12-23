@@ -4,11 +4,11 @@ suggestion pass writes and the decisions namespace admins make on entity address
 
 A pair's key is `(org, namespace, kind, left_address, right_address, decision_id)`, its
 two canonical ends lesser first: `decision_id` '' is the pair's suggestion row, any other
-one of its decisions. A read by either end is two branches under `UNION ALL`, the left
-end on the sort key and the right on `idx_right`: an `OR` across the two columns would
-use neither and read the whole kind. Every read takes FINAL. The pass's watermark is one
-`loom.code_index_state` row per namespace (`STATE_KEY`). The builders take the time and
-version from their caller.
+one of its decisions. A read of known pairs takes the sort key by both ends. A read by
+either end is two branches under `UNION ALL`, the left end on the sort key and the right
+on `idx_right`: an `OR` across the two columns would use neither and read the whole kind.
+Every read takes FINAL. The pass's watermark is one `loom.code_index_state` row per
+namespace (`STATE_KEY`). The builders take the time and version from their caller.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
@@ -26,7 +27,7 @@ from server.memory.domain.entity_suggest import PairCut, PairEvidence, PairRow
 TABLE: Final = "loom.entity_pairs"
 STATE_TABLE: Final = "loom.code_index_state"
 STATE_KEY: Final = "entity_resolution:cursor"
-PAIRS_READ_MAX: Final = 5_000  # not a setting: the rows one read by ends serves
+PAIRS_READ_MAX: Final = 2_000  # not a setting: the pairs one read of known pairs binds
 DECISIONS_READ_MAX: Final = 1_000  # not a setting: the decisions one resolution reads
 FORMS_READ_MAX: Final = 1_000  # not a setting: the addresses one suggestion probe serves
 
@@ -68,21 +69,25 @@ _SCOPE: Final = "org = {org:String} AND namespace = {ns:String} AND kind = {kind
 _OPEN: Final = "decision_id = '' AND state = 'open'"
 
 
-def _by_ends(where: str) -> str:
-    """The rows matching `where` that name one of `{ends}`: the left branch on the sort
-    key, the right on `idx_right` leaving out what the left one served."""
-    return (
-        f"SELECT * FROM (SELECT {_PAIR} FROM {TABLE} FINAL WHERE {where} "
-        "AND left_address IN {ends:Array(String)} "
-        "UNION ALL "
-        f"SELECT {_PAIR} FROM {TABLE} FINAL WHERE {where} "
-        "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}) "
-        f"LIMIT {PAIRS_READ_MAX}"
-    )
-
-
-PAIRS_OF: Final = _by_ends(_SCOPE)
-OPEN_FOR_MENTIONS: Final = _by_ends(f"{_SCOPE} AND {_OPEN}")
+# Of each of `pairs`, its suggestion row and one decision in force, if it has them: the
+# sort key by both ends, so the answer is bounded by the pairs asked and none is cut.
+PAIR_ROWS: Final = (
+    f"SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} "
+    "AND (left_address, right_address) IN {pairs:Array(Tuple(String, String))} "
+    "AND (decision_id = '' OR revoked_at IS NULL) "
+    "ORDER BY left_address, right_address, decision_id "
+    "LIMIT 2 BY left_address, right_address LIMIT {n:UInt32}"
+)
+# The open suggestion rows naming one of `{ends}`, by ends: the left branch on the sort
+# key, the right on `idx_right` leaving out what the left one served.
+OPEN_NAMING: Final = (
+    f"SELECT * FROM (SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} AND {_OPEN} "
+    "AND left_address IN {ends:Array(String)} "
+    "UNION ALL "
+    f"SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} AND {_OPEN} "
+    "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}) "
+    "ORDER BY left_address, right_address LIMIT {n:UInt32}"
+)
 DECISIONS_AMONG: Final = (
     f"SELECT {_PAIR} FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
@@ -136,11 +141,12 @@ READ_WATERMARK: Final = (
 
 
 class Watermark(NamedTuple):
-    """The newest `item_links` and `entity_records` versions a namespace's pass has
-    read; 0 before its first pass."""
+    """Where a namespace's pass has read to: the `(version, address)` of the last mention
+    address and the `(version, kind, key)` of the last record it read; zeros before its
+    first pass."""
 
-    links_version: int = 0
-    records_version: int = 0
+    links: tuple[int, str] = (0, "")
+    records: tuple[int, str, str] = (0, "", "")
 
 
 def pair_row(
@@ -239,31 +245,55 @@ def _row(r: Mapping[str, Any]) -> PairRow:
     )
 
 
-async def _by_end_chunks(
-    sql: str, params: dict[str, Any], ends: Sequence[str], ch: _CHClient | None
+async def rows_of_pairs(
+    org: str,
+    namespace: str,
+    kind: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[PairRow]:
-    if not ends:
-        return []
+    """Of each of `pairs` (`pair_ends` keys) in the namespace's kind, its suggestion row
+    and one unrevoked decision, where it has them: one read per PAIRS_READ_MAX pairs, or
+    fewer where they outgrow a form field. Bounded by the pairs, so a pair is never cut."""
     client = ch or _default_client()
     out: list[PairRow] = []
-    for part in ch_params.chunks(sorted(set(ends))):
-        out += map(_row, await client.query_all(sql, params={**params, "ends": part}))
+    for batch in batched(sorted(set(pairs)), PAIRS_READ_MAX):
+        for part in ch_params.chunks(batch):
+            params = {"org": org, "ns": namespace, "kind": kind, "pairs": part, "n": 2 * len(part)}
+            out += map(_row, await client.query_all(PAIR_ROWS, params=params))
     return out
 
 
-async def pairs_of(
-    org: str, namespace: str, kind: str, ends: Sequence[str], *, ch: _CHClient | None = None
-) -> list[PairRow]:
-    """Every row, suggestion and decision, naming one of `ends` in the namespace's kind."""
-    return await _by_end_chunks(PAIRS_OF, {"org": org, "ns": namespace, "kind": kind}, ends, ch)
+class Naming(NamedTuple):
+    """The open suggestion rows a read by ends served, and whether a read reached its
+    bound, so rows past it are missing."""
+
+    rows: list[PairRow]
+    capped: bool
 
 
-async def open_for_mentions(
-    org: str, namespace: str, kind: str, mentions: Sequence[str], *, ch: _CHClient | None = None
-) -> list[PairRow]:
-    """The open suggestion rows naming one of the name-only addresses `mentions`."""
-    params = {"org": org, "ns": namespace, "kind": kind}
-    return await _by_end_chunks(OPEN_FOR_MENTIONS, params, mentions, ch)
+async def open_naming(
+    org: str,
+    namespace: str,
+    kind: str,
+    ends: Sequence[str],
+    *,
+    per_end: int,
+    ch: _CHClient | None = None,
+) -> Naming:
+    """The open suggestion rows naming one of `ends` in the namespace's kind, at most
+    `per_end` times the ends of each read: one read per form field's worth of ends."""
+    client = ch or _default_client()
+    out: list[PairRow] = []
+    capped = False
+    for part in ch_params.chunks(sorted(set(ends))):
+        n = per_end * len(part)
+        params = {"org": org, "ns": namespace, "kind": kind, "ends": part, "n": n}
+        rows = await client.query_all(OPEN_NAMING, params=params)
+        capped = capped or len(rows) >= n
+        out += map(_row, rows)
+    return Naming(out, capped)
 
 
 async def decisions_among(
@@ -348,23 +378,36 @@ async def expired_dropped(
     ]
 
 
+def _cut_key(c: PairCut) -> str:
+    return f"{c.kind}\n{c.left}\n{c.right}"
+
+
+def _cut_widths(c: PairCut) -> tuple[int, int, int]:
+    """What one cut adds to the delete's `pairs`, `pair_keys` and `cuts`."""
+    return (
+        ch_params.rendered_width((c.kind, c.left, c.right)),
+        ch_params.rendered_width(_cut_key(c)),
+        ch_params.rendered_width(c.version),
+    )
+
+
 async def delete_suggestions(
     org: str, namespace: str, cuts: Sequence[PairCut], *, ch: _CHClient | None = None
 ) -> None:
     """Every version of each of `cuts`' suggestion rows up to its cut: one lightweight
-    delete."""
-    if not cuts:
-        return
-    await (ch or _default_client()).execute(
-        DELETE_SUGGESTIONS,
-        {
-            "org": org,
-            "ns": namespace,
-            "pairs": [(c.kind, c.left, c.right) for c in cuts],
-            "pair_keys": [f"{c.kind}\n{c.left}\n{c.right}" for c in cuts],
-            "cuts": [c.version for c in cuts],
-        },
-    )
+    delete per form field's worth of cuts."""
+    client = ch or _default_client()
+    for part in ch_params.chunks_multi(cuts, widths=_cut_widths):
+        await client.execute(
+            DELETE_SUGGESTIONS,
+            {
+                "org": org,
+                "ns": namespace,
+                "pairs": [(c.kind, c.left, c.right) for c in part],
+                "pair_keys": [_cut_key(c) for c in part],
+                "cuts": [c.version for c in part],
+            },
+        )
 
 
 async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -381,7 +424,9 @@ async def read_watermark(org: str, namespace: str, *, ch: _CHClient | None = Non
     )
     try:
         doc = json.loads(str(row["detail"])) if row else {}
-        return Watermark(int(doc.get("links_version", 0)), int(doc.get("records_version", 0)))
+        v, address = doc.get("links", Watermark().links)
+        rv, kind, key = doc.get("records", Watermark().records)
+        return Watermark((int(v), str(address)), (int(rv), str(kind), str(key)))
     except (ValueError, TypeError, AttributeError):
         return Watermark()
 
@@ -390,10 +435,7 @@ async def write_watermark(
     org: str, namespace: str, w: Watermark, *, ch: _CHClient | None = None
 ) -> None:
     """A new version of the namespace's watermark row."""
-    detail = json.dumps(
-        {"links_version": w.links_version, "records_version": w.records_version},
-        separators=(",", ":"),
-    )
+    detail = json.dumps({"links": w.links, "records": w.records}, separators=(",", ":"))
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [

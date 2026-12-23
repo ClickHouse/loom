@@ -849,6 +849,7 @@ deterministic, and a pair is never derived from two other pairs
 Limits:
 
 - A pass reads at most 2,000 new mention links and 2,000 changed records a namespace; the rest wait for the next pass.
+  A link or record written in the last 2 minutes waits for a later pass too.
 - A verified key joins at most 8 records, each from a different origin. A key held by more is a shared address, and
   its holders stay leads.
 - A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.

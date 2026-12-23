@@ -396,13 +396,18 @@ async def entity_aliases_by_key(
     return out
 
 
-# The entity mention addresses of a namespace's live links written after a version, each
-# with its newest version, oldest first: the entity suggestion pass's window (`idx_version`).
+# The entity mention addresses of a namespace's live links, each with its newest version
+# up to `upto`, past the position `(version, address)` in that order: the entity suggestion
+# pass's window. One write gives its links one version, so the position names the last
+# address read and not its version alone; the version is bound apart too, so
+# `idx_version` prunes.
 MENTION_FORMS_SINCE: Final = (
     f"SELECT to_address, max(version) AS v FROM {LINK_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND relation = 'mentions' "
-    "AND removed = 0 AND version > {v:UInt64} AND startsWith(to_address, 'entity:') "
-    "GROUP BY to_address ORDER BY v LIMIT {limit:UInt32}"
+    "AND removed = 0 AND version >= {v:UInt64} AND version <= {upto:UInt64} "
+    "AND startsWith(to_address, 'entity:') "
+    "GROUP BY to_address HAVING (v, to_address) > ({v:UInt64}, {address:String}) "
+    "ORDER BY v, to_address LIMIT {limit:UInt32}"
 )
 CO_MENTIONS_MAX: Final = 1_000  # not a setting: a pair's co-mentions are counted up to it
 # The items of a namespace that mention both ends of each pair, read by `end_key`, the
@@ -422,13 +427,28 @@ CO_MENTIONS: Final = (
 
 
 async def mention_forms_since(
-    org: str, namespace: str, after_version: int, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    after: tuple[int, str],
+    *,
+    upto: int,
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, int]]:
     """`(to_address, newest version)` of the namespace's live `mentions` links to entity
-    addresses written after `after_version`, oldest first, at most `limit`."""
+    addresses, the version at most `upto`, past `after`, a `(version, address)` position,
+    by position, at most `limit`."""
+    v, address = after
     rows = await (ch or _default_client()).query_all(
         MENTION_FORMS_SINCE,
-        params={"org": org, "ns": namespace, "v": after_version, "limit": limit},
+        params={
+            "org": org,
+            "ns": namespace,
+            "v": v,
+            "address": address,
+            "upto": upto,
+            "limit": limit,
+        },
     )
     return [(str(r["to_address"]), int(r["v"])) for r in rows]
 

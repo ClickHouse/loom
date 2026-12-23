@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 
 from server.memory.domain.entity_kinds import EntityRecord
-from server.memory.domain.entity_score import candidates, name_score, name_tokens
+from server.memory.domain.entity_score import FormCache, candidates, name_score, name_tokens
 
 T0 = datetime(2026, 5, 1)
 
@@ -81,3 +81,15 @@ def test_the_order_does_not_follow_the_pools() -> None:
         shuffled = pool[:]
         rng.shuffle(shuffled)
         assert candidates(["billing api"], shuffled, limit=5, floor=0.3) == first
+
+
+def test_a_form_cache_scores_as_the_names_do() -> None:
+    """A pass keeps each record's compared forms across the names it scores: the
+    candidates and the score of two records are what the names alone give."""
+    pool = [_record(f"svc-{i:02}", f"billing api {i % 3}", "gateway") for i in range(12)]
+    forms = FormCache()
+    for names in (["billing api 1"], ["gateway"], ["billing"]):
+        assert candidates(names, pool, limit=4, floor=0.3, forms=forms) == candidates(
+            names, pool, limit=4, floor=0.3
+        )
+    assert forms.score(pool[0], pool[4]) == name_score(pool[0].names, pool[4].names)

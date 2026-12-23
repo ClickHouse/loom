@@ -30,13 +30,20 @@ from server.memory.domain.entity_kinds import (
     parse_address,
     verified_join,
 )
-from server.memory.domain.entity_score import candidates, name_score
+from server.memory.domain.entity_score import FormCache, candidates
 
 POOL_MAX: Final = 500  # not a setting: the records read to score one mention or record
 PAIRS_PER_PASS_MAX: Final = 2_000  # not a setting: one namespace's window of a pass
+# not a setting: the open suggestions a read by ends serves per end; a mention holds at
+# most `knowledge_entity_name_candidates_max` of them
+OPEN_PER_END_MAX: Final = 50
 # not a setting: how long a dropped suggestion keeps its pair from opening again; past it
 # the pair may open again from new evidence
 DROPPED_KEEP_DAYS: Final = 90
+# not a setting: a clock margin, how far a row's version may trail when it becomes
+# visible (a slow insert, a replica behind); a window reads no newer row, which waits
+# for the next pass
+SETTLE_S: Final = 120
 
 # The actor of every suggestion row the pass writes.
 ACTOR: Final = "process:entity-resolution"
@@ -117,22 +124,6 @@ class PairCut:
     version: int
 
 
-@dataclass(frozen=True, slots=True)
-class Cursor:
-    """Where the pass walks: the last `(org, namespace)` it finished; empty at the start."""
-
-    org: str = ""
-    namespace: str = ""
-
-    @classmethod
-    def parse(cls, text: str) -> Cursor:
-        org, sep, namespace = text.partition("\0")
-        return cls(org, namespace) if sep else cls()
-
-    def text(self) -> str:
-        return f"{self.org}\0{self.namespace}" if self.org else ""
-
-
 def _pair(
     kind: str,
     a: str,
@@ -157,7 +148,13 @@ def _pair(
 
 
 def plan_mention(
-    mention: str, kind: str, spec: EntitySpec, pool: Sequence[EntityRecord], *, limit: int
+    mention: str,
+    kind: str,
+    spec: EntitySpec,
+    pool: Sequence[EntityRecord],
+    *,
+    limit: int,
+    forms: FormCache | None = None,
 ) -> list[PairEvidence]:
     """The pairs of the name-only `mention` (`entity:<kind>/<value>`): the records of
     `pool` whose names score at least the kind's floor against the value, best first, at
@@ -165,7 +162,7 @@ def plan_mention(
     ref = parse_address(mention)
     if ref is None:
         return []
-    found = candidates([ref.key], pool, limit=limit, floor=spec.suggest_min_score)
+    found = candidates([ref.key], pool, limit=limit, floor=spec.suggest_min_score, forms=forms)
     return [
         _pair(
             kind,
@@ -188,12 +185,14 @@ def plan_record(
     key_holders: Mapping[str, Sequence[EntityRecord]],
     *,
     limit: int,
+    forms: FormCache | None = None,
 ) -> list[PairEvidence]:
     """The pairs of `record`: each record of `name_pool` whose names score at least the
     kind's floor with no match key in common (best first, at most `limit`), and for each
     of its match keys whose holders (`key_holders`, the record among them) are not one
     identity, each other holder, those of the record's own origin first, then by name
     score, at most `limit` a key. A pair found both ways names every shared key."""
+    cache = forms or FormCache()
     own = set(record.match_keys)
     shares = {
         r.address: sorted(own & set(r.match_keys))
@@ -205,6 +204,7 @@ def plan_record(
         [r for r in name_pool if r.address != record.address and r.address not in shares],
         limit=limit,
         floor=spec.suggest_min_score,
+        forms=cache,
     )
     found: dict[str, PairEvidence] = {}
     for c in twins:
@@ -228,7 +228,7 @@ def plan_record(
         rest.sort(
             key=lambda h: (
                 h.origin != record.origin,
-                -name_score(record.names, h.names),
+                -cache.score(record, h),
                 h.address,
             )
         )
@@ -242,7 +242,7 @@ def plan_record(
             record.address,
             h,
             "record_record",
-            name_score(record.names, h.names),
+            cache.score(record, h),
             sorted(names),
             (*record.person_keys, *h.person_keys),
         )

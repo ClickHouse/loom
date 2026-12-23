@@ -2,17 +2,21 @@
 its evidence, under the pass's own actor; a rerun of the same window writes nothing; a
 decided or dropped pair stays shut until its drop ages out, every version of it then
 deleted; the open suggestions are capped; the watermark is written last and only when it
-moved; the walk leaves out refused orgs, resumes past the last namespace it finished and
-stops behind at its deadline; nothing is written before the fleet holds the table; and a
-window of changed records takes a few statements per kind, never one per record."""
+moved, at the last row a window read, so rows that share one version are all read; the
+walk leaves out refused orgs, resumes past the last namespace it finished, stops behind
+at its deadline, passes a namespace that fails and starts again once done; nothing is
+written before the fleet holds the table; and a window of changed records takes a few
+statements per kind, never one per record."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 import time
 from collections.abc import Iterator, Sequence
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,7 +28,7 @@ from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, pair_end
 from server.memory.domain.entity_suggest import (
     ACTOR,
     DROPPED_KEEP_DAYS,
-    Cursor,
+    PAIRS_PER_PASS_MAX,
     PairCut,
     PairRow,
 )
@@ -33,6 +37,7 @@ from server.memory.store import entity_records as records_store
 from server.memory.workers import entity_resolution
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.supervisor_fake import Passes
 
 ORG = "acme"
 T0 = datetime(2026, 12, 1)
@@ -47,6 +52,7 @@ def _record(
     origin: str = "catalog:people/list",
     match: Sequence[str] = (),
     version: int = 1,
+    name_keys: Sequence[str] = (),
 ) -> EntityRecord:
     return EntityRecord(
         namespace=ns,
@@ -55,7 +61,7 @@ def _record(
         origin=origin,
         partition="",
         names=names or (k,),
-        name_keys=(),
+        name_keys=tuple(name_keys),
         aliases=(),
         match_keys=tuple(match),
         attributes={},
@@ -90,7 +96,7 @@ class World:
             return list(self.refused)
 
         async def next_entity_namespace(
-            org: str, ns: str, refused: Sequence[str]
+            org: str, ns: str, refused: Sequence[str], **kw: Any
         ) -> tuple[str, str] | None:
             return next(
                 (at for at in sorted(self.namespaces) if at > (org, ns) and at[0] not in refused),
@@ -101,17 +107,17 @@ class World:
             return self.kinds
 
         async def mention_forms_since(
-            org: str, ns: str, after: int, *, limit: int
+            org: str, ns: str, after: tuple[int, str], *, upto: int, limit: int, **kw: Any
         ) -> list[entity_link_reads.MentionForm]:
             newest: dict[str, int] = {}
             for n, a, v in self.mentions:
-                if n == ns and v > after:
+                if n == ns and after[0] <= v <= upto:
                     newest[a] = max(v, newest.get(a, 0))
-            ordered = sorted(newest.items(), key=lambda kv: (kv[1], kv[0]))[:limit]
-            return [entity_link_reads.MentionForm(a, v) for a, v in ordered]
+            past = sorted((v, a) for a, v in newest.items() if (v, a) > after)[:limit]
+            return [entity_link_reads.MentionForm(a, v) for v, a in past]
 
         async def entity_alias_rows(
-            org: str, keys: Sequence[int], readable: Sequence[str]
+            org: str, keys: Sequence[int], readable: Sequence[str], **kw: Any
         ) -> list[entity_link_reads.AliasRow]:
             return [
                 entity_link_reads.AliasRow(key(org, a), "eng", a, a, a, "external_key")
@@ -120,12 +126,12 @@ class World:
             ]
 
         async def owned_alias_addresses(
-            org: str, ns: str, owners: Sequence[str]
+            org: str, ns: str, owners: Sequence[str], **kw: Any
         ) -> dict[str, list[str]]:
             return {}
 
         async def co_mentions_many(
-            org: str, ns: str, pairs: Sequence[tuple[Sequence[int], Sequence[int]]]
+            org: str, ns: str, pairs: Sequence[tuple[Sequence[int], Sequence[int]]], **kw: Any
         ) -> list[int]:
             by_key = {key(org, a): a for ends in self.co for a in ends}
             return [
@@ -134,15 +140,21 @@ class World:
             ]
 
         async def changed_since(
-            org: str, ns: str, after: int, *, limit: int, **kw: Any
+            org: str, ns: str, after: tuple[int, str, str], *, upto: int, limit: int, **kw: Any
         ) -> list[EntityRecord]:
-            rows = [r for r in self.records if r.namespace == ns and r.version > after]
-            return sorted(rows, key=lambda r: r.version)[:limit]
+            def at(r: EntityRecord) -> tuple[int, str, str]:
+                return (r.version, r.kind, r.key)
+
+            rows = [
+                r for r in self.records if r.namespace == ns and r.version <= upto and at(r) > after
+            ]
+            return sorted(rows, key=at)[:limit]
 
         async def by_keys(
             org: str, nss: Sequence[str], kind: str, keys: Sequence[str], **kw: Any
         ) -> list[EntityRecord]:
-            return [r for r in self.records if r.namespace in nss and r.key in keys]
+            asked = set(keys)
+            return [r for r in self.records if r.namespace in nss and r.key in asked]
 
         async def by_name_keys(
             org: str, ns: str, kind: str, queries: Sequence[Sequence[str]], **kw: Any
@@ -175,19 +187,26 @@ class World:
                 assert set(r) == set(pairs_store.COLUMNS)
             self.versions += [dict(r) for r in rows]
 
-        async def pairs_of(
-            org: str, ns: str, kind: str, ends: Sequence[str], **kw: Any
+        async def rows_of_pairs(
+            org: str, ns: str, kind: str, pairs: Sequence[tuple[str, str]], **kw: Any
         ) -> list[PairRow]:
-            return [r for r in self.rows(ns) if r.left in ends or r.right in ends]
-
-        async def open_for_mentions(
-            org: str, ns: str, kind: str, mentions: Sequence[str], **kw: Any
-        ) -> list[PairRow]:
+            asked = set(pairs)
             return [
                 r
-                for r in await pairs_of(org, ns, kind, mentions)
-                if not r.decision_id and r.state == "open"
+                for r in self.rows(ns)
+                if r.ends in asked and (not r.decision_id or r.revoked_at is None)
             ]
+
+        async def open_naming(
+            org: str, ns: str, kind: str, ends: Sequence[str], *, per_end: int, **kw: Any
+        ) -> pairs_store.Naming:
+            asked = set(ends)
+            rows = [
+                r
+                for r in self.rows(ns)
+                if (r.left in asked or r.right in asked) and not r.decision_id and r.state == "open"
+            ]
+            return pairs_store.Naming(rows, False)
 
         async def open_total(org: str, ns: str, **kw: Any) -> int:
             return len([r for r in self.rows(ns) if not r.decision_id and r.state == "open"])
@@ -231,8 +250,8 @@ class World:
             (pairs_store, "read_watermark", read_watermark),
             (pairs_store, "write_watermark", write_watermark),
             (pairs_store, "insert", insert),
-            (pairs_store, "pairs_of", pairs_of),
-            (pairs_store, "open_for_mentions", open_for_mentions),
+            (pairs_store, "rows_of_pairs", rows_of_pairs),
+            (pairs_store, "open_naming", open_naming),
             (pairs_store, "open_total", open_total),
             (pairs_store, "oldest_open", oldest_open),
             (pairs_store, "expired_dropped", expired_dropped),
@@ -298,7 +317,9 @@ async def test_a_pass_writes_each_pair_with_its_evidence_as_its_own(world: World
     assert {v["actor"] for v in world.versions} == {ACTOR}
     assert {v["source_class"] for v in world.versions} == {"derived"}
     assert done.opened == len(got) == 3
-    assert world.marks["eng"] == pairs_store.Watermark(5, 11)
+    assert world.marks["eng"] == pairs_store.Watermark(
+        (5, "entity:service/billing api"), (11, "service", "billing-v2")
+    )
 
 
 async def test_a_rerun_of_the_same_window_writes_nothing(world: World) -> None:
@@ -321,6 +342,26 @@ async def test_new_evidence_writes_a_version_that_keeps_when_it_opened(world: Wo
     done = await _pass(world)
     row = world.suggestions()[pair_ends(a.address, b.address)]
     assert (row.co_mentions, row.opened_at, done.refreshed) == (2, opened, 1)
+
+
+async def test_an_open_pair_takes_its_records_person_keys_when_they_move(world: World) -> None:
+    """A changed record whose pair is not planned again still restates the open pair
+    with the person keys of both its records, the other one read by its key."""
+    a, b = _twins(world)
+    await _pass(world)
+    [row] = world.suggestions().values()
+    assert row.person_keys == ()
+    world.records[:] = [
+        dataclasses.replace(a, names=("Ledger",), person_keys=("pk:ada",), version=20),
+        dataclasses.replace(b, person_keys=("pk:bo",)),
+    ]
+    await _pass(world)
+    got = world.suggestions()[row.ends]
+    assert (got.state, got.person_keys, got.opened_at) == (
+        "open",
+        ("pk:ada", "pk:bo"),
+        row.opened_at,
+    )
 
 
 async def test_a_decided_or_dropped_pair_is_not_opened_again(world: World) -> None:
@@ -444,40 +485,115 @@ async def test_a_pass_cut_before_its_watermark_writes_the_same_rows_again(
     assert world.rows() == first
 
 
-async def test_a_kind_the_namespace_cannot_read_is_skipped(world: World) -> None:
+async def test_a_namespace_with_no_entity_kind_writes_nothing(world: World) -> None:
     _twins(world)
     world.kinds = {}
     assert await _pass(world) == sp.NamespaceOutcome()
     assert world.versions == [] and world.marks_written == []
 
 
+async def test_rows_that_share_one_version_are_all_read_past_a_full_window(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One write gives a chunk of records, and a write of links their addresses, one
+    version: a window full of rows at that version stops at the last row it read, and
+    the next pass reads on from there, so every row is planned once."""
+    n = PAIRS_PER_PASS_MAX + 500
+    world.records = [_record(f"svc-{i:04}", version=7) for i in range(n)]
+    world.mentions = [("eng", f"entity:service/app {i:04}", 9) for i in range(n)]
+    planned: list[str] = []
+
+    def plan_record(r: EntityRecord, *_: Any, **__: Any) -> list[Any]:
+        planned.append(r.address)
+        return []
+
+    def plan_mention(a: str, *_: Any, **__: Any) -> list[Any]:
+        planned.append(a)
+        return []
+
+    async def no_pools(*_: Any, queries: Sequence[Any] = (), **__: Any) -> list[list[Any]]:
+        return [[] for _ in queries]
+
+    monkeypatch.setattr(sp, "plan_record", plan_record)
+    monkeypatch.setattr(sp, "plan_mention", plan_mention)
+    monkeypatch.setattr(
+        records_store,
+        "by_name_keys",
+        lambda org, ns, kind, queries, **kw: no_pools(queries=queries),
+    )
+    passes = [await _pass(world) for _ in range(3)]
+    assert [(d.records, d.mentions, d.full) for d in passes] == [
+        (PAIRS_PER_PASS_MAX, PAIRS_PER_PASS_MAX, True),
+        (500, 500, False),
+        (0, 0, False),
+    ]
+    every = {r.address for r in world.records} | {a for _, a, _ in world.mentions}
+    assert sorted(planned) == sorted(every)
+
+
+async def test_a_row_newer_than_the_settle_bound_waits_for_a_later_pass(world: World) -> None:
+    """A row may land behind one already read for as long as its version trails the
+    clock: a window reads none newer than the settle bound, nor moves past it."""
+    _twins(world)
+    world.records.append(_record("zeta", version=time.time_ns()))
+    assert (await _pass(world)).records == 2
+    assert world.marks["eng"].records == (11, "service", "billing-v2")
+
+
 # --- the walk -------------------------------------------------------------------------------
 
 
-async def test_the_walk_leaves_out_refused_orgs_and_resumes_past_the_last_done(
-    world: World,
-) -> None:
-    world.namespaces = [(ORG, "eng"), (ORG, "ops"), ("other", "eng")]
-    world.refused = ["other"]
+def _walk(world: World, monkeypatch: pytest.MonkeyPatch, seconds: float = 0.0) -> list[str]:
+    """The namespaces each `namespace_pass` reaches, in order; each one takes `seconds`
+    of the walk's clock."""
     seen: list[str] = []
-    real = sp.namespace_pass
+    clock = [0.0]
 
     async def spy(ch: Any, org: str, ns: str) -> sp.NamespaceOutcome:
         seen.append(f"{org}/{ns}")
-        return await real(ch, org, ns)
+        clock[0] += seconds
+        return sp.NamespaceOutcome()
 
-    sp.namespace_pass = spy  # type: ignore[assignment]
-    try:
-        got = await sp.run(None, Cursor(ORG, "eng"), deadline=time.monotonic() + 60)  # type: ignore[arg-type]
-    finally:
-        sp.namespace_pass = real  # type: ignore[assignment]
+    monkeypatch.setattr(sp, "namespace_pass", spy)
+    monkeypatch.setattr(
+        sp, "time", SimpleNamespace(monotonic=lambda: clock[0], time_ns=time.time_ns)
+    )
+    return seen
+
+
+async def test_the_walk_leaves_out_refused_orgs_and_resumes_past_the_last_done(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.namespaces = [(ORG, "eng"), (ORG, "ops"), ("other", "eng")]
+    world.refused = ["other"]
+    seen = _walk(world, monkeypatch)
+    passes = Passes(entity_resolution.WORKER, cursor=json.dumps([ORG, "eng"]))
+    got = await passes.run(lambda: sp.run(None, deadline=60))  # type: ignore[arg-type]
     assert seen == ["acme/ops"]
-    assert got.cursor == Cursor() and not got.behind
+    assert not got.behind and passes.cursor == "[]"
+
+
+async def test_a_walk_cut_at_its_deadline_goes_on_from_there_and_then_starts_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supervisor keeps the last cursor a pass left, an empty one ignored: a walk
+    cut at its deadline goes on from there, and once done the next starts at the first
+    namespace, so none is left out after a cut."""
+    world.namespaces = [(ORG, "a"), (ORG, "b"), (ORG, "c")]
+    seen = _walk(world, monkeypatch, seconds=10)
+    passes = Passes(entity_resolution.WORKER)
+    cut = await passes.run(lambda: sp.run(None, deadline=15))  # type: ignore[arg-type]
+    assert cut.behind and seen == ["acme/a", "acme/b"]
+    assert passes.cursor == json.dumps([ORG, "b"])
+    done = await passes.run(lambda: sp.run(None, deadline=1_000))  # type: ignore[arg-type]
+    assert not done.behind and seen[2:] == ["acme/c"] and passes.cursor == "[]"
+    await passes.run(lambda: sp.run(None, deadline=2_000))  # type: ignore[arg-type]
+    assert seen[3:] == ["acme/a", "acme/b", "acme/c"]
 
 
 async def test_a_walk_past_its_deadline_is_behind(world: World) -> None:
-    got = await sp.run(None, Cursor(), deadline=time.monotonic() - 1)  # type: ignore[arg-type]
-    assert got.behind and got.namespaces == 0 and got.cursor == Cursor()
+    got = await sp.run(None, deadline=time.monotonic() - 1)  # type: ignore[arg-type]
+    assert got.behind and got.namespaces == 0
 
 
 async def test_a_transient_error_is_retried_then_the_namespace_skipped(
@@ -495,9 +611,40 @@ async def test_a_transient_error_is_retried_then_the_namespace_skipped(
     monkeypatch.setattr(sp, "namespace_pass", flaky)
     monkeypatch.setattr(sp, "_BACKOFF_S", 0.0)
     monkeypatch.setattr(sp.pass_context, "note_failure", lambda e, what="": noted.append(what))
-    got = await sp.run(None, Cursor(), deadline=time.monotonic() + 60)  # type: ignore[arg-type]
+    got = await sp.run(None, deadline=time.monotonic() + 60)  # type: ignore[arg-type]
     assert len(tries) == 3 and noted == ["entity_resolution.namespace"]
     assert got.namespaces == 0
+
+
+async def test_a_namespace_that_fails_is_noted_and_the_walk_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused statement, or any other error that is not transient, fails its
+    namespace once: the walk notes it and goes on, so one namespace cannot stop it."""
+    world.namespaces = [(ORG, "a"), (ORG, "b")]
+    seen: list[str] = []
+
+    async def failing(ch: Any, org: str, ns: str) -> sp.NamespaceOutcome:
+        seen.append(ns)
+        if ns == "a":
+            raise RuntimeError("Field value too long")
+        return sp.NamespaceOutcome()
+
+    monkeypatch.setattr(sp, "namespace_pass", failing)
+    passes = Passes(entity_resolution.WORKER)
+    ctx: list[Any] = []
+
+    async def body() -> sp.Progress:
+        ctx.append(sp.pass_context.current())
+        return await sp.run(None, deadline=time.monotonic() + 60)  # type: ignore[arg-type]
+
+    got = await passes.run(body)
+    assert seen == ["a", "b"] and got.namespaces == 1
+    assert ctx[0].count == 1 and ctx[0].failures[0][:2] == (
+        "entity_resolution.namespace",
+        "RuntimeError",
+    )
+    assert passes.cursor == "[]"
 
 
 async def test_the_worker_waits_for_the_fleet_and_writes_nothing(
@@ -519,21 +666,49 @@ async def test_the_worker_waits_for_the_fleet_and_writes_nothing(
 
 
 def test_every_read_by_ends_takes_two_index_branches_and_no_or_across_the_ends() -> None:
-    for sql in (pairs_store.PAIRS_OF, pairs_store.OPEN_FOR_MENTIONS):
-        flat = " ".join(sql.split())
-        assert flat.count("UNION ALL") == 1
-        assert "left_address IN {ends:Array(String)}" in flat
-        assert "right_address IN {ends:Array(String)} AND left_address NOT IN" in flat
-        assert flat.startswith("SELECT * FROM (") and flat.endswith(
-            f"LIMIT {pairs_store.PAIRS_READ_MAX}"
-        )
+    flat = " ".join(pairs_store.OPEN_NAMING.split())
+    assert flat.count("UNION ALL") == 1
+    assert "left_address IN {ends:Array(String)}" in flat
+    assert "right_address IN {ends:Array(String)} AND left_address NOT IN" in flat
+    assert flat.startswith("SELECT * FROM (") and flat.endswith("LIMIT {n:UInt32}")
     for sql in (
-        pairs_store.PAIRS_OF,
-        pairs_store.OPEN_FOR_MENTIONS,
+        pairs_store.PAIR_ROWS,
+        pairs_store.OPEN_NAMING,
         pairs_store.OPEN_SUGGESTION_FORMS,
         pairs_store.DECISIONS_AMONG,
     ):
         assert not re.search(r"left_address IN [^)]* OR right_address", sql)
+
+
+def test_a_read_of_known_pairs_takes_both_ends_and_is_never_cut() -> None:
+    """The filter reads each planned pair by its two ends, the sort key, at most its
+    suggestion row and one decision: a decided pair's rows cannot fall past a bound and
+    the pair open again."""
+    flat = " ".join(pairs_store.PAIR_ROWS.split())
+    assert "(left_address, right_address) IN {pairs:Array(Tuple(String, String))}" in flat
+    assert "LIMIT 2 BY left_address, right_address LIMIT {n:UInt32}" in flat
+
+
+async def test_reads_and_deletes_bind_their_lists_a_form_field_at_a_time() -> None:
+    """A list a statement binds is cut where it outgrows one form field: the pairs a
+    filter reads and the rows an age-out deletes."""
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    long = "entity:service/" + "x" * 200
+    pairs = [(f"{long}-{i:05}", f"{long}-{i:05}z") for i in range(800)]
+    cuts = [PairCut("service", a, b, i) for i, (a, b) in enumerate(pairs)]
+    ch = RecordingCH().on("FROM loom.entity_pairs FINAL", [])
+    await pairs_store.rows_of_pairs(ORG, "eng", "service", pairs, ch=ch)  # type: ignore[arg-type]
+    await pairs_store.delete_suggestions(ORG, "eng", cuts, ch=ch)  # type: ignore[arg-type]
+    reads = ch.statements("FROM loom.entity_pairs FINAL")
+    deletes = ch.statements("DELETE FROM loom.entity_pairs")
+    assert len(reads) > 1 and len(deletes) > 1
+    for stmt in [*reads, *deletes]:
+        for name, value in stmt.params.items():
+            if isinstance(value, list):
+                assert sum(map(rendered_width, value)) <= FIELD_BYTES, name
+    assert sum(len(s.params["pairs"]) for s in reads) == len(pairs)
+    assert sum(len(s.params["cuts"]) for s in deletes) == len(cuts)
 
 
 def test_aged_out_rows_are_deleted_up_to_their_own_cut_and_decisions_never() -> None:
@@ -546,10 +721,9 @@ def test_aged_out_rows_are_deleted_up_to_their_own_cut_and_decisions_never() -> 
 async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """2,000 changed records, each holding a key three records of one origin share: the
-    pools take one statement per 200 records, the holders one per 1,000 keys, the
-    co-mentions one per 500 pairs, and each record's pool is what a one-query read
-    serves it."""
+    """2,000 changed records, each holding a key three records of one origin share: per
+    200 records one pool statement and one holders statement, and one co-mention count
+    per 500 pairs, never a statement a record."""
     recs = [
         _record(f"svc-{i:04}", f"svc {i:04}", match=[f"email:{i // 3:04}"], version=i + 1)
         for i in range(2_000)
@@ -579,13 +753,17 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
     async def none(*_: Any, **__: Any) -> list[Any]:
         return []
 
+    async def no_open(*_: Any, **__: Any) -> pairs_store.Naming:
+        return pairs_store.Naming([], False)
+
     async def kinds(*_: Any) -> dict[str, EntitySpec]:
         return {"service": SPEC}
 
     monkeypatch.setattr(sp.namespace_ontology, "load_entity_kinds", kinds)
     monkeypatch.setattr(records_store, "changed_since", changed)
     monkeypatch.setattr(entity_link_reads, "mention_forms_since", none)
-    monkeypatch.setattr(pairs_store, "pairs_of", none)
+    monkeypatch.setattr(pairs_store, "rows_of_pairs", none)
+    monkeypatch.setattr(pairs_store, "open_naming", no_open)
     monkeypatch.setattr(pairs_store, "read_watermark", lambda *a, **k: _zero())
     monkeypatch.setattr(pairs_store, "write_watermark", none)
     monkeypatch.setattr(pairs_store, "insert", none)
@@ -599,11 +777,84 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
 
     # 667 keys, 1,999 pairs (three of each key's three holders, one of the last two)
     assert count("ARRAY JOIN {queries") == 10
-    assert count("arrayIntersect(match_keys, {mks") == 1
+    assert count("arrayIntersect(match_keys, {mks") == 10
     assert count("FROM loom.item_link_ends FINAL") == 4
     assert count("FROM loom.address_alias_owners FINAL") == 4
     [first] = [c for c in ch.calls if "ARRAY JOIN {queries" in c.sql][:1]
     assert len(first.params["queries"]) == records_store.NAME_QUERIES_MAX
+
+
+async def test_co_mentions_bind_a_form_field_of_keys_at_a_time() -> None:
+    """Pairs whose ends own many aliases outgrow one form field before 500 pairs: the
+    count is cut into more statements, and each answer goes back to its own pair."""
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    pairs = [([i * 1_000 + j for j in range(60)], [10**12 + i]) for i in range(300)]
+
+    def count(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # each pair's count is the least key of its left end, so a wrong index shows
+        firsts: dict[int, int] = {}
+        for p, side, k in params["ends"]:
+            if side == 1:
+                firsts[p] = min(k, firsts.get(p, k))
+        return [{"p": p, "n": k} for p, k in firsts.items()]
+
+    ch = RecordingCH().on("FROM loom.item_link_ends FINAL", count)
+    got = await entity_link_reads.co_mentions_many(ORG, "eng", pairs, ch=ch)  # type: ignore[arg-type]
+    assert got == [i * 1_000 for i in range(300)]
+    assert len(ch.calls) > 1
+    for stmt in ch.calls:
+        assert sum(map(rendered_width, stmt.params["keys"])) <= FIELD_BYTES
+        assert sum(map(rendered_width, stmt.params["ends"])) <= FIELD_BYTES
+
+
+def _pool_read(stored: Sequence[EntityRecord]) -> Any:
+    """Answer `by_name_keys`' statement as ClickHouse does: per query, the records holding
+    one of its keys, most keys in common first and then by key, `pool` of each
+    (`LIMIT {pool} BY qi`), `limit` in all."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = []
+        for qi, keys in params["queries"]:
+            held = [(len(set(r.name_keys) & set(keys)), r) for r in stored]
+            ranked = sorted((h for h in held if h[0]), key=lambda h: (-h[0], h[1].key))
+            rows += [
+                {"qi": qi, **dataclasses.asdict(r), "overlap": n}
+                for n, r in ranked[: params["pool"]]
+            ]
+        return rows[: params["limit"]]
+
+    return answer
+
+
+async def test_a_batched_pool_read_serves_each_name_what_a_one_name_read_does() -> None:
+    """The blocking read of many names, cut into statements of NAME_QUERIES_MAX names and
+    of a form field's keys, gives each name the pool a read of that name alone gives it,
+    a name with no key none."""
+    stored = [
+        _record(f"r-{i:03}", name_keys=[f"k:{i % 7}", f"k:{i % 11}", f"w:{i % 5}"])
+        for i in range(60)
+    ]
+    queries = [[f"k:{i % 7}", f"w:{i % 3}"] if i % 9 else [] for i in range(450)]
+    queries[1] = [f"k:{'x' * 40}{j}" for j in range(2_000)]  # past one form field alone
+    ch = RecordingCH().on("ARRAY JOIN {queries", _pool_read(stored))
+
+    async def read(qs: Sequence[Sequence[str]]) -> list[list[EntityRecord]]:
+        return await records_store.by_name_keys(
+            ORG,
+            "eng",
+            "service",
+            qs,
+            history_days=30,
+            pool=5,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    batched = await read(queries)
+    statements = len(ch.calls)
+    alone = [(await read([q]))[0] for q in queries]
+    assert batched == alone and any(batched) and batched[0] == []
+    assert statements > len(queries) // records_store.NAME_QUERIES_MAX
 
 
 async def _zero() -> pairs_store.Watermark:

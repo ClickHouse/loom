@@ -480,7 +480,8 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
     # A links read of `knowledge.get`, by depth, and per read the share of its served
-    # links of each relation whose other end is an entity no item answers.
+    # links of each relation whose other end is an entity address that resolves to no
+    # record strongly.
     _link_read_seconds = meter.create_histogram(
         name="loom.links.read",
         description="Seconds one links read took, by depth",

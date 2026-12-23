@@ -29,7 +29,6 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.core.repo_base import _default_client
     from server.memory.app.entity_suggest_pass import run
     from server.memory.domain.entity_kinds import ENTITY_PAIRS_MIGRATION
-    from server.memory.domain.entity_suggest import Cursor
 
     ch = ch or _default_client()
     with record_pass(WORKER) as rec:
@@ -37,10 +36,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
             rec.outcome = {"waiting": "fleet"}
             pass_context.mark_idle()
             return rec.outcome
-        # The walk wraps around, so the newest cursor is where it stands; a namespace a
-        # stale one passes over keeps its watermark and is read on the next lap.
-        cursor = Cursor.parse(pass_context.resume_cursor())
-        progress = await run(ch, cursor, deadline=time.monotonic() + MAX_PASS_SECONDS)
+        progress = await run(ch, deadline=time.monotonic() + MAX_PASS_SECONDS)
         outcome = {
             "waiting": progress.waiting,
             "namespaces": progress.namespaces,
@@ -51,6 +47,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
             "outranked": progress.outranked,
             "dropped_over_cap": progress.dropped_over_cap,
             "aged_out": progress.aged_out,
+            "capped": progress.capped,
             "behind": progress.behind,
         }
         rec.outcome = outcome

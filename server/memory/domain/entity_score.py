@@ -5,7 +5,8 @@ Two names score 1.0 when their compact forms are equal (they differ only in case
 `_` or spaces), else the share of words they have in common (token Jaccard), a word being
 a run of letters and digits, so "Lovelace, Ada" and "Ada Lovelace" share both. A record's
 score against a set of names is the best over every pair. No model and no randomness: a
-pool scores and orders the same whatever order it arrives in, ties broken by address.
+pool scores and orders the same whatever order it arrives in, ties broken by address. A
+pass that scores one record against many names keeps its compared forms in a `FormCache`.
 
 Pure: no I/O.
 """
@@ -36,11 +37,35 @@ def name_tokens(name: str) -> frozenset[str]:
     return frozenset(_WORD.findall(normalize_name(name)))
 
 
-def _forms(names: Sequence[str]) -> list[tuple[str, frozenset[str]]]:
-    return [(compact_canonical(normalize_name(n)), name_tokens(n)) for n in names]
+# Names in their compared forms: each name's compact form and its words.
+Forms = tuple[tuple[str, frozenset[str]], ...]
 
 
-def _score(a: list[tuple[str, frozenset[str]]], b: list[tuple[str, frozenset[str]]]) -> float:
+def _forms(names: Sequence[str]) -> Forms:
+    return tuple((compact_canonical(normalize_name(n)), name_tokens(n)) for n in names)
+
+
+class FormCache:
+    """The compared forms of each record's names by address, worked out once: a pass
+    scores one record against the names of many mentions and records."""
+
+    __slots__ = ("_by_address",)
+
+    def __init__(self) -> None:
+        self._by_address: dict[str, Forms] = {}
+
+    def of(self, record: EntityRecord) -> Forms:
+        forms = self._by_address.get(record.address)
+        if forms is None:
+            forms = self._by_address[record.address] = _forms(record.names)
+        return forms
+
+    def score(self, a: EntityRecord, b: EntityRecord) -> float:
+        """`name_score` of the names of two records."""
+        return _score(self.of(a), self.of(b))
+
+
+def _score(a: Forms, b: Forms) -> float:
     best = 0.0
     for compact_a, words_a in a:
         for compact_b, words_b in b:
@@ -59,11 +84,16 @@ def name_score(a: Sequence[str], b: Sequence[str]) -> float:
 
 
 def candidates(
-    names: Sequence[str], pool: Sequence[EntityRecord], *, limit: int, floor: float
+    names: Sequence[str],
+    pool: Sequence[EntityRecord],
+    *,
+    limit: int,
+    floor: float,
+    forms: FormCache | None = None,
 ) -> list[Scored]:
     """The records of `pool` whose names score at least `floor` against `names`, best
     first and then by address, the first `limit`."""
-    wanted = _forms(names)
-    scored = [Scored(r, s) for r in pool if (s := _score(wanted, _forms(r.names))) >= floor]
+    wanted, cache = _forms(names), forms or FormCache()
+    scored = [Scored(r, s) for r in pool if (s := _score(wanted, cache.of(r))) >= floor]
     scored.sort(key=lambda c: (-c.score, c.record.address))
     return scored[:limit]

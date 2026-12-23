@@ -81,12 +81,16 @@ _BY_MATCH_KEYS: Final = (
     "AND hasAny(match_keys, {mks:Array(String)}) "
     f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk, namespace"
 )
-# The suggestion pass's window: the namespace's rows written after its watermark, oldest
-# first (`idx_version`), retired ones too.
+# The suggestion pass's window: the namespace's rows past its position `(version, kind,
+# key)` up to a version, in that order, retired ones too. One write gives a chunk of rows
+# one version, so the position names the last row read and not its version alone; the
+# version is bound apart too, so `idx_version` prunes.
 _CHANGED_SINCE: Final = (
     f"SELECT {_RECORD} FROM {TABLE} FINAL "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND version > {v:UInt64} "
-    "ORDER BY version LIMIT {limit:UInt32}"
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND version >= {v:UInt64} AND version <= {upto:UInt64} "
+    "AND (version, kind, key) > ({v:UInt64}, {kind:String}, {key:String}) "
+    "ORDER BY version, kind, key LIMIT {limit:UInt32}"
 )
 # The blocking read of many names in one statement: each query `(index, keys)` keeps its
 # `pool` records with the most keys in common, the union of every query's keys on
@@ -284,14 +288,35 @@ async def by_match_keys(
 
 
 async def changed_since(
-    org: str, namespace: str, after_version: int, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    after: tuple[int, str, str],
+    *,
+    upto: int,
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[EntityRecord]:
-    """The namespace's records written after `after_version`, oldest first, at most
-    `limit`, retired ones too."""
+    """The namespace's records past `after`, a `(version, kind, key)` position, with a
+    version of at most `upto`, by position, at most `limit`, retired ones too."""
+    v, kind, key = after
     rows = await (ch or _default_client()).query_all(
-        _CHANGED_SINCE, params={"org": org, "ns": namespace, "v": after_version, "limit": limit}
+        _CHANGED_SINCE,
+        params={
+            "org": org,
+            "ns": namespace,
+            "v": v,
+            "kind": kind,
+            "key": key,
+            "upto": upto,
+            "limit": limit,
+        },
     )
     return [_record(r) for r in rows]
+
+
+def _query_widths(query: tuple[int, list[str]]) -> tuple[int, int]:
+    """What one query adds to `queries` and, at most, to their key union `qk`."""
+    return ch_params.rendered_width(query), sum(map(ch_params.rendered_width, query[1]))
 
 
 async def by_name_keys(
@@ -306,26 +331,28 @@ async def by_name_keys(
 ) -> list[list[EntityRecord]]:
     """For each of `queries`, a name's blocking keys, the served records of `kind` in the
     namespace filed under one of them, the `pool` with most keys in common first and then
-    by key: one statement per NAME_QUERIES_MAX queries, none for a query with no key."""
+    by key: one statement per NAME_QUERIES_MAX queries, or fewer where their keys outgrow
+    a form field, none for a query with no key."""
     client = ch or _default_client()
     out: list[list[EntityRecord]] = [[] for _ in queries]
     asked = [(i, sorted(set(q))) for i, q in enumerate(queries) if q]
-    for part in batched(asked, NAME_QUERIES_MAX):
-        rows = await client.query_all(
-            _BY_NAME_KEYS,
-            params={
-                "org": org,
-                "ns": namespace,
-                "kind": kind,
-                "queries": list(part),
-                "qk": sorted({k for _, keys in part for k in keys}),
-                "history_days": history_days,
-                "pool": pool,
-                "limit": pool * len(part),
-            },
-        )
-        for r in rows:
-            out[int(r["qi"])].append(_record(r))
+    for batch in batched(asked, NAME_QUERIES_MAX):
+        for part in ch_params.chunks_multi(batch, widths=_query_widths):
+            rows = await client.query_all(
+                _BY_NAME_KEYS,
+                params={
+                    "org": org,
+                    "ns": namespace,
+                    "kind": kind,
+                    "queries": part,
+                    "qk": sorted({k for _, keys in part for k in keys}),
+                    "history_days": history_days,
+                    "pool": pool,
+                    "limit": pool * len(part),
+                },
+            )
+            for r in rows:
+                out[int(r["qi"])].append(_record(r))
     return out
 
 
@@ -341,22 +368,23 @@ async def holders_by_match_key(
 ) -> dict[str, list[EntityRecord]]:
     """Match key -> the served records of `kind` in the namespace that hold it, by key, at
     most `pool` of each; a key no record holds is absent. One statement per
-    HOLDER_KEYS_MAX keys."""
+    HOLDER_KEYS_MAX keys, or fewer where they outgrow a form field."""
     client = ch or _default_client()
     out: dict[str, list[EntityRecord]] = {}
-    for part in batched(sorted(set(match_keys)), HOLDER_KEYS_MAX):
-        rows = await client.query_all(
-            _HOLDERS_BY_MATCH_KEY,
-            params={
-                "org": org,
-                "ns": namespace,
-                "kind": kind,
-                "mks": list(part),
-                "history_days": history_days,
-                "pool": pool,
-                "limit": pool * len(part),
-            },
-        )
-        for r in rows:
-            out.setdefault(str(r["mk"]), []).append(_record(r))
+    for batch in batched(sorted(set(match_keys)), HOLDER_KEYS_MAX):
+        for part in ch_params.chunks(batch):
+            rows = await client.query_all(
+                _HOLDERS_BY_MATCH_KEY,
+                params={
+                    "org": org,
+                    "ns": namespace,
+                    "kind": kind,
+                    "mks": part,
+                    "history_days": history_days,
+                    "pool": pool,
+                    "limit": pool * len(part),
+                },
+            )
+            for r in rows:
+                out.setdefault(str(r["mk"]), []).append(_record(r))
     return out

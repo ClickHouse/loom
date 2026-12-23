@@ -9,21 +9,27 @@ without being one identity. A pair already decided, dropped or under a decision 
 an open pair with the same evidence is left as it is, and one with new evidence gets a
 new version that keeps when it opened. The open suggestions of a namespace are capped,
 the oldest dropped past it, and a suggestion dropped more than DROPPED_KEEP_DAYS ago is
-deleted, so its pair may open again. The watermark is written last: a pass cut before it
-plans the same window again, and writes the same rows.
+deleted, so its pair may open again. The watermark, the position of the last mention and
+record read, is written last: a pass cut before it plans the same window again, and writes
+the same rows. A window reads no row newer than SETTLE_S, which may still land behind
+one it read, and plans its records and mentions a pool read at a time, off the event
+loop.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from itertools import batched
 from typing import Any, Final
 
 from server.core import org_registry
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
@@ -33,12 +39,14 @@ from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import passing
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, parse_address
+from server.memory.domain.entity_score import FormCache
 from server.memory.domain.entity_suggest import (
     ACTOR,
     DROPPED_KEEP_DAYS,
+    OPEN_PER_END_MAX,
     PAIRS_PER_PASS_MAX,
     POOL_MAX,
-    Cursor,
+    SETTLE_S,
     PairEvidence,
     PairRow,
     keep_open,
@@ -74,13 +82,14 @@ class NamespaceOutcome:
     aged_out: int = 0
     # whether a window was full, so the namespace has more to read
     full: bool = False
+    # whether a read of open suggestions by ends reached its bound, so some were not seen
+    capped: bool = False
 
 
 @dataclass
 class Progress:
-    """What one walk did, and where it stopped."""
+    """What one walk did."""
 
-    cursor: Cursor
     namespaces: int = 0
     mentions: int = 0
     records: int = 0
@@ -89,6 +98,8 @@ class Progress:
     outranked: int = 0
     dropped_over_cap: int = 0
     aged_out: int = 0
+    # the namespaces whose read of open suggestions by ends reached its bound
+    capped: int = 0
     waiting: str = ""
     behind: bool = False
 
@@ -101,57 +112,74 @@ class Progress:
         self.outranked += done.outranked
         self.dropped_over_cap += done.dropped_over_cap
         self.aged_out += done.aged_out
+        self.capped += done.capped
         self.behind = self.behind or done.full
 
 
-async def run(ch: _CHClient, cursor: Cursor, *, deadline: float) -> Progress:
-    """The walk from `cursor` until the last namespace or `deadline`, leaving out the
-    orgs the registry refuses; the cursor is saved past each namespace done."""
-    progress = Progress(cursor)
+async def run(ch: _CHClient, *, deadline: float) -> Progress:
+    """The walk from past the namespace the last pass reached until the last namespace or
+    `deadline`, leaving out the orgs the registry refuses. The cursor is saved past each
+    namespace, a failed one too, and once the walk is done it names none, so the next
+    pass starts at the first."""
+    progress = Progress()
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         progress.waiting = "org_registry"
         return progress
-    at = cursor
+    # The walk wraps around, so the newest cursor is where it stands; a namespace a
+    # stale one passes over keeps its watermark and is read on the next lap.
+    org, ns = pass_context.resume_pair() or ("", "")
     while True:
         if time.monotonic() >= deadline:
+            # The rest of the walk follows after the behind interval, after a failed
+            # namespace too: the cursor is past it.
+            pass_context.mark_behind(despite_failures=True)
             progress.behind = True
-            break
+            return progress
         pass_context.check_stop()
-        found = await namespace_ontology.next_entity_namespace(at.org, at.namespace, refused)
+        found = await namespace_ontology.next_entity_namespace(org, ns, refused, ch=ch)
         if found is None:
-            at = Cursor()
             break
         org, ns = found
         if org_registry.takes_work(org, refused):
-            done = await _retried(ch, org, ns, deadline)
+            done = await _attempted(ch, org, ns, deadline)
             if done is not None:
                 progress.add(done)
-        at = Cursor(org, ns)
-        pass_context.set_cursor(at.text())
-    progress.cursor = at
-    pass_context.set_cursor(at.text())
+        pass_context.set_cursor(json.dumps([org, ns]))
+    # "[]" names no namespace: an empty cursor would keep the last pass's.
+    pass_context.set_cursor("[]")
+    # A namespace that failed waits for the next walk, as one an earlier pass failed does.
+    pass_context.skip_partial_retry()
     if progress.behind:
-        pass_context.mark_behind()
-    else:  # the walk reached its end
+        pass_context.mark_behind(despite_failures=True)
+    else:
         pass_context.mark_idle()
     return progress
 
 
-async def _retried(
+async def _attempted(
     ch: _CHClient, org: str, namespace: str, deadline: float
 ) -> NamespaceOutcome | None:
     """`namespace_pass`, tried again on a transient store error while the pass has time;
-    None once it gave up, the failure noted."""
+    None once it gave up, or on any other error, the failure noted."""
     for attempt in range(1, _ATTEMPTS + 1):
         try:
             return await namespace_pass(ch, org, namespace)
         except BackendUnavailableError as e:
             if attempt == _ATTEMPTS or time.monotonic() + _BACKOFF_S * attempt >= deadline:
-                pass_context.note_failure(e, "entity_resolution.namespace")
+                _skipped(org, namespace, e)
                 return None
             await asyncio.sleep(_BACKOFF_S * attempt)
+        # PassStopped and a cancel are BaseExceptions: they still end the pass.
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the walk
+            _skipped(org, namespace, e)
+            return None
     return None
+
+
+def _skipped(org: str, namespace: str, e: Exception) -> None:
+    log.warning("entity_resolution: %s/%s skipped", org, namespace, exc_info=e)
+    pass_context.note_failure(e, "entity_resolution.namespace")
 
 
 @dataclass
@@ -159,12 +187,12 @@ class _Plan:
     """One kind's pairs planned in a namespace, and the open rows they outrank."""
 
     kind: str
-    planned: list[PairEvidence]
-    outranked: list[PairRow]
-    # the addresses of the window's changed records of the kind
-    window: list[str]
-    # record address -> the record, for each record the window read
-    known: dict[str, EntityRecord]
+    planned: list[PairEvidence] = field(default_factory=list)
+    outranked: list[PairRow] = field(default_factory=list)
+    # the window's changed records of the kind: address -> person keys
+    window: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # whether the read of open rows by ends reached its bound
+    capped: bool = False
 
 
 async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOutcome:
@@ -177,50 +205,57 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
     with pipeline_actor(ACTOR):
         actor = writer_actor()
         w = await entity_pairs.read_watermark(org, namespace, ch=ch)
-        forms = await entity_link_reads.mention_forms_since(
-            org, namespace, w.links_version, limit=PAIRS_PER_PASS_MAX
-        )
-        changed = await records.changed_since(
-            org, namespace, w.records_version, limit=PAIRS_PER_PASS_MAX, ch=ch
-        )
+        upto = time.time_ns() - SETTLE_S * 1_000_000_000
+        with sequential_reads():
+            forms = await entity_link_reads.mention_forms_since(
+                org, namespace, w.links, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
+            )
+            changed = await records.changed_since(
+                org, namespace, w.records, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
+            )
         out.full = len(forms) >= PAIRS_PER_PASS_MAX or len(changed) >= PAIRS_PER_PASS_MAX
         plans = await _mention_plans(ch, org, namespace, kinds, [f.address for f in forms])
         out.mentions = len(forms)
         live = [r for r in changed if r.kind in kinds and r.state == "live"]
         out.records = len(live)
         for kind, plan in (await _record_plans(ch, org, namespace, kinds, live)).items():
-            held = plans.setdefault(kind, _Plan(kind, [], [], [], {}))
+            held = plans.setdefault(kind, _Plan(kind))
             held.planned += plan.planned
-            held.window += plan.window
-            held.known |= plan.known
+            held.window |= plan.window
         rows, opened, refreshed = await _rows(ch, org, namespace, list(plans.values()), actor)
         await entity_pairs.insert(rows, ch=ch)
         out.opened, out.refreshed = opened, refreshed
         out.outranked = sum(len(p.outranked) for p in plans.values())
+        out.capped = any(p.capped for p in plans.values())
         out.dropped_over_cap = await _cap(ch, org, namespace, actor)
         out.aged_out = await _age_out(ch, org, namespace)
+        # Each window is read in position order: its last row is where the next starts.
         moved = entity_pairs.Watermark(
-            _advanced(w.links_version, [f.version for f in forms]),
-            _advanced(w.records_version, [r.version for r in changed]),
+            (forms[-1].version, forms[-1].address) if forms else w.links,
+            (changed[-1].version, changed[-1].kind, changed[-1].key) if changed else w.records,
         )
         if moved != w:
             await entity_pairs.write_watermark(org, namespace, moved, ch=ch)
+    if out.capped:
+        log.info("entity_resolution: %s/%s read open suggestions to their bound", org, namespace)
     metrics.record_entity_suggestions("open", opened)
     metrics.record_entity_suggestions("dropped", out.outranked + out.dropped_over_cap)
     return out
 
 
-def _advanced(old: int, versions: Sequence[int]) -> int:
-    """The watermark past a window of `versions`, read oldest first. A full window may
-    have cut rows of its newest version, which one write shares, so it stops one short
-    of it and the next pass reads that version again, rewriting nothing; unless that
-    would not move it at all."""
-    if not versions:
-        return old
-    newest = max(versions)
-    if len(versions) < PAIRS_PER_PASS_MAX or newest - 1 <= old:
-        return max(old, newest)
-    return newest - 1
+def _plan_mentions(
+    mentions: Sequence[str],
+    kind: str,
+    spec: EntitySpec,
+    pools: Sequence[Sequence[EntityRecord]],
+    limit: int,
+    forms: FormCache,
+) -> list[PairEvidence]:
+    return [
+        e
+        for a, pool in zip(mentions, pools, strict=True)
+        for e in plan_mention(a, kind, spec, pool, limit=limit, forms=forms)
+    ]
 
 
 async def _mention_plans(
@@ -232,7 +267,8 @@ async def _mention_plans(
 ) -> dict[str, _Plan]:
     """kind -> the pairs of the name-only mentions among `addresses`: those of a kind of
     the namespace that no alias row and no record key there answers. One alias read,
-    then per kind one key read, one pool read per 200 mentions and one open-row read."""
+    then per kind one key read, one pool read per NAME_QUERIES_MAX mentions, each
+    scored off the event loop and let go, and one read of their open rows."""
     refs = {}
     for a in addresses:
         ref = parse_address(a)
@@ -243,7 +279,7 @@ async def _mention_plans(
     aliased = {
         r.alias_address
         for r in await entity_link_reads.entity_alias_rows(
-            org, sorted({key(org, a) for a in refs}), [namespace]
+            org, sorted({key(org, a) for a in refs}), [namespace], ch=ch
         )
     }
     by_kind: dict[str, list[str]] = defaultdict(list)
@@ -251,40 +287,57 @@ async def _mention_plans(
         if a not in aliased:
             by_kind[ref.kind].append(a)
     limit = settings.knowledge_entity_name_candidates_max
+    days = settings.knowledge_entity_catalog_history_days
     out: dict[str, _Plan] = {}
     for kind, mentions in sorted(by_kind.items()):
         held = {
             r.key
             for r in await records.by_keys(
-                org,
-                [namespace],
-                kind,
-                [refs[a].key for a in mentions],
-                history_days=settings.knowledge_entity_catalog_history_days,
-                ch=ch,
+                org, [namespace], kind, [refs[a].key for a in mentions], history_days=days, ch=ch
             )
         }
         names = [a for a in mentions if refs[a].key not in held]
         if not names:
             continue
-        pools = await records.by_name_keys(
-            org,
-            namespace,
-            kind,
-            [name_query_keys([refs[a].key]) for a in names],
-            history_days=settings.knowledge_entity_catalog_history_days,
-            pool=POOL_MAX,
-            ch=ch,
+        forms = FormCache()
+        planned: list[PairEvidence] = []
+        for batch in batched(names, records.NAME_QUERIES_MAX):
+            pools = await records.by_name_keys(
+                org,
+                namespace,
+                kind,
+                [name_query_keys([refs[a].key]) for a in batch],
+                history_days=days,
+                pool=POOL_MAX,
+                ch=ch,
+            )
+            planned += await asyncio.to_thread(
+                _plan_mentions, batch, kind, kinds[kind], pools, limit, forms
+            )
+            pass_context.check_stop()  # the scoring ran on past a lost lease
+        existing = await entity_pairs.open_naming(
+            org, namespace, kind, names, per_end=OPEN_PER_END_MAX, ch=ch
         )
-        planned = [
-            e
-            for a, pool in zip(names, pools, strict=True)
-            for e in plan_mention(a, kind, kinds[kind], pool, limit=limit)
-        ]
-        existing = await entity_pairs.open_for_mentions(org, namespace, kind, names, ch=ch)
-        write, drop = keep_open(existing, planned, limit=limit)
-        out[kind] = _Plan(kind, write, drop, [], {})
+        write, drop = keep_open(existing.rows, planned, limit=limit)
+        out[kind] = _Plan(kind, write, drop, capped=existing.capped)
     return out
+
+
+def _plan_records(
+    recs: Sequence[EntityRecord],
+    kind: str,
+    spec: EntitySpec,
+    pools: Sequence[Sequence[EntityRecord]],
+    holders: Mapping[str, Sequence[EntityRecord]],
+    limit: int,
+    forms: FormCache,
+) -> list[PairEvidence]:
+    """The pairs of `recs`, each with its own pool and the holders of its own keys."""
+    planned: list[PairEvidence] = []
+    for r, pool in zip(recs, pools, strict=True):
+        mine = {m: holders.get(m, ()) for m in r.match_keys}
+        planned += plan_record(r, kind, spec, pool, mine, limit=limit, forms=forms)
+    return planned
 
 
 async def _record_plans(
@@ -294,8 +347,9 @@ async def _record_plans(
     kinds: Mapping[str, EntitySpec],
     changed: Sequence[EntityRecord],
 ) -> dict[str, _Plan]:
-    """kind -> the pairs of the `changed` records: per kind, one pool read per 200
-    records and one holder read per 1,000 match keys, never two reads a record."""
+    """kind -> the pairs of the `changed` records: per kind and per NAME_QUERIES_MAX
+    records, one pool read and one read of the holders of their match keys, scored off
+    the event loop and let go, never two reads a record."""
     by_kind: dict[str, list[EntityRecord]] = defaultdict(list)
     for r in changed:
         by_kind[r.kind].append(r)
@@ -303,32 +357,32 @@ async def _record_plans(
     days = settings.knowledge_entity_catalog_history_days
     out: dict[str, _Plan] = {}
     for kind, recs in sorted(by_kind.items()):
-        pools = await records.by_name_keys(
-            org,
-            namespace,
-            kind,
-            [name_query_keys(r.names) for r in recs],
-            history_days=days,
-            pool=POOL_MAX,
-            ch=ch,
-        )
-        holders = await records.holders_by_match_key(
-            org,
-            namespace,
-            kind,
-            sorted({m for r in recs for m in r.match_keys}),
-            history_days=days,
-            pool=POOL_MAX,
-            ch=ch,
-        )
-        planned: list[PairEvidence] = []
-        known: dict[str, EntityRecord] = {r.address: r for r in recs}
-        for r, pool in zip(recs, pools, strict=True):
-            mine = {m: holders.get(m, []) for m in r.match_keys}
-            planned += plan_record(r, kind, kinds[kind], pool, mine, limit=limit)
-            known |= {p.address: p for p in pool}
-            known |= {h.address: h for hs in mine.values() for h in hs}
-        out[kind] = _Plan(kind, planned, [], [r.address for r in recs], known)
+        plan = _Plan(kind, window={r.address: r.person_keys for r in recs})
+        forms = FormCache()
+        for batch in batched(recs, records.NAME_QUERIES_MAX):
+            pools = await records.by_name_keys(
+                org,
+                namespace,
+                kind,
+                [name_query_keys(r.names) for r in batch],
+                history_days=days,
+                pool=POOL_MAX,
+                ch=ch,
+            )
+            holders = await records.holders_by_match_key(
+                org,
+                namespace,
+                kind,
+                sorted({m for r in batch for m in r.match_keys}),
+                history_days=days,
+                pool=POOL_MAX,
+                ch=ch,
+            )
+            plan.planned += await asyncio.to_thread(
+                _plan_records, batch, kind, kinds[kind], pools, holders, limit, forms
+            )
+            pass_context.check_stop()  # the scoring ran on past a lost lease
+        out[kind] = plan
     return out
 
 
@@ -353,17 +407,19 @@ async def _rows(
     rows: list[dict[str, Any]] = []
     opened = refreshed = 0
     for plan in plans:
-        ends = sorted({end for e in plan.planned for end in e.ends} | set(plan.window))
-        stored = await entity_pairs.pairs_of(org, namespace, plan.kind, ends, ch=ch)
+        planned = list(dict.fromkeys(plan.planned))
+        stored = await entity_pairs.rows_of_pairs(
+            org, namespace, plan.kind, [e.ends for e in planned], ch=ch
+        )
         suggestions = {r.ends: r for r in stored if not r.decision_id}
-        decided = {r.ends for r in stored if r.decision_id and r.revoked_at is None}
+        decided = {r.ends for r in stored if r.decision_id}
         wanted = []
-        for e in dict.fromkeys(plan.planned):
+        for e in planned:
             row = suggestions.get(e.ends)
             # a decision, or a decided or kept dropped suggestion, holds the pair
             if e.ends not in decided and (row is None or row.state == "open"):
                 wanted.append(e)
-        counts = await _co_mentions(org, namespace, wanted)
+        counts = await _co_mentions(ch, org, namespace, wanted)
         for e, n in zip(wanted, counts, strict=True):
             row = suggestions.get(e.ends)
             if row is not None and _same_evidence(row, e, n):
@@ -384,10 +440,11 @@ async def _rows(
                 opened += 1
             else:
                 refreshed += 1
-        written = {e.ends for e in wanted}
         for r in plan.outranked:
             rows.append(_restated(org, r, "dropped", "outranked", now_ns, actor))
-        rows += _person_keys_moved(org, stored, plan.known, written, now_ns, actor)
+        # a row written above already says what it should, an outranked one included
+        written = {e.ends for e in wanted} | {r.ends for r in plan.outranked}
+        rows += await _person_keys_moved(ch, org, namespace, plan, written, now_ns, actor)
     return rows, opened, refreshed
 
 
@@ -405,24 +462,42 @@ def _restated(
     )
 
 
-def _person_keys_moved(
+async def _person_keys_moved(
+    ch: _CHClient,
     org: str,
-    stored: Sequence[PairRow],
-    known: Mapping[str, EntityRecord],
+    namespace: str,
+    plan: _Plan,
     written: Collection[tuple[str, str]],
     now_ns: int,
     actor: str,
 ) -> list[dict[str, Any]]:
-    """The open suggestion rows not written again whose ends are records the window read
-    and whose person keys those records no longer hold alike, restated with them."""
+    """The open suggestion rows naming the window's records, not written again, whose
+    person keys their records no longer hold alike, restated with them: one read of the
+    rows by ends and one key read of the other records they name."""
+    if not plan.window:
+        return []
+    naming = await entity_pairs.open_naming(
+        org, namespace, plan.kind, list(plan.window), per_end=OPEN_PER_END_MAX, ch=ch
+    )
+    plan.capped = plan.capped or naming.capped
+    stale = [r for r in naming.rows if r.ends not in written]
+    known = dict(plan.window)
+    others = {e for r in stale if r.pair_kind == "record_record" for e in r.ends} - known.keys()
+    held = await records.by_keys(
+        org,
+        [namespace],
+        plan.kind,
+        [ref.key for a in sorted(others) if (ref := parse_address(a)) is not None],
+        history_days=settings.knowledge_entity_catalog_history_days,
+        ch=ch,
+    )
+    known |= {r.address: r.person_keys for r in held}
     out = []
-    for r in stored:
-        if r.decision_id or r.state != "open" or r.ends in written:
-            continue
+    for r in stale:
         ends = [known[end] for end in r.ends if end in known]
         if len(ends) < (1 if r.pair_kind == "mention_record" else 2):
             continue
-        keys = tuple(sorted({k for e in ends for k in e.person_keys}))
+        keys = tuple(sorted({k for e in ends for k in e}))
         if keys != tuple(r.person_keys):
             out.append(_restated(org, replace(r, person_keys=keys), "open", "", now_ns, actor))
     return out
@@ -435,7 +510,9 @@ def _end_keys(org: str, end: str, mention: str, owned: Mapping[str, Sequence[str
     return [key(org, a) for a in names]
 
 
-async def _co_mentions(org: str, namespace: str, pairs: Sequence[PairEvidence]) -> list[int]:
+async def _co_mentions(
+    ch: _CHClient, org: str, namespace: str, pairs: Sequence[PairEvidence]
+) -> list[int]:
     """Per pair, the namespace's items that mention both ends: one alias read and one
     count per CO_MENTION_PAIRS_MAX pairs."""
     out: list[int] = []
@@ -443,7 +520,7 @@ async def _co_mentions(org: str, namespace: str, pairs: Sequence[PairEvidence]) 
     for start in range(0, len(pairs), step):
         part = pairs[start : start + step]
         owners = sorted({end for e in part for end in e.ends if end != e.mention})
-        owned = await entity_link_reads.owned_alias_addresses(org, namespace, owners)
+        owned = await entity_link_reads.owned_alias_addresses(org, namespace, owners, ch=ch)
         out += await entity_link_reads.co_mentions_many(
             org,
             namespace,
@@ -454,6 +531,7 @@ async def _co_mentions(org: str, namespace: str, pairs: Sequence[PairEvidence]) 
                 )
                 for e in part
             ],
+            ch=ch,
         )
     return out
 

@@ -37,12 +37,19 @@ def test_the_scrub_works_out_its_flags_in_the_inner_query() -> None:
 class _Short(RecordingCH):
     """A store whose rewrite writes one row fewer than the count read."""
 
-    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> int:  # type: ignore[override]
+    dedup: list[bool]
+
+    async def execute(  # type: ignore[override]
+        self, sql: str, params: dict[str, Any] | None = None, *, dedup: bool = True, **_: Any
+    ) -> int:
         self._read("execute", sql, params)
+        self.dedup = [*getattr(self, "dedup", []), dedup]
         return 1
 
 
 async def test_a_rewrite_that_wrote_other_than_it_read_fails_the_step() -> None:
+    """The rewrite goes without a deduplication token, since a retry after a cut attempt
+    selects other rows; one that wrote fewer rows than it read fails the step."""
     ch = (
         _Short()
         .on("SELECT toUInt64(toUnixTimestamp64Nano(now64(9))) AS v", [{"v": 5}])
@@ -51,6 +58,7 @@ async def test_a_rewrite_that_wrote_other_than_it_read_fails_the_step() -> None:
     )
     with pytest.raises(BackendUnavailableError):
         await steps_ledgers.scrub_entity_pairs_by_user("acme", ["ana@example.com"], ch=ch)  # type: ignore[arg-type]
+    assert ch.dedup == [False]
     assert not any("DELETE" in c.sql for c in ch.calls)
 
 

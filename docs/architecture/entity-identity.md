@@ -290,7 +290,7 @@ Each link then resolves in this order:
    hold is two records, its address named once.
 5. **Names.** An address no alias or record answers is a name-only mention. It never resolves to a
    record: it is `suggested` when an open suggestion names it in a readable namespace, else
-   `unresolved`. Only a namespace admin sees the suggested records.
+   `unresolved`. Suggestions are stored for a namespace admin, and no answer names their records.
 
 A resolution names at most 10 records, by strength, namespace and address; a tie past that is
 cut there and the answer carries `entity_targets_capped`. Every link counts once in
@@ -315,7 +315,12 @@ runs migration 364. Each pass walks the namespaces that hold an entity kind, fro
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
-(`entity_resolution:cursor`) holding the newest link and record versions it read:
+(`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
+mention address it read and the `(version, kind, key)` of the last record. One write gives many
+rows one version, so a window ends at a row, not at a version, and the next pass reads on from
+that row. A window leaves out rows less than 2 minutes old, since such a row may still land
+behind one already read (a slow insert, a replica behind); they wait for a later pass. Both
+windows read with sequential consistency:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
    watermark, at most 2,000 a pass. An address that an alias row or a record key of the
@@ -327,10 +332,12 @@ A namespace's pass reads from its watermark, a `code_index_state` row
 2. **Records.** The records written since the watermark, at most 2,000 a pass. A record pairs
    with each record whose names score at or above the floor and that shares no match key with
    it, and with the other holders of each match key it shares without one identity (a reused
-   key, or more than 8 holders): those of its own origin first, then by name score.
+   key, or more than 8 holders): those of its own origin first, then by name score. Per 200
+   records one statement reads their name pools and one the holders of their match keys.
 3. **Filter.** A pair a decision holds, or whose suggestion was decided or dropped, is left. An
    open suggestion with the same evidence is left as it is; new evidence writes a new version
-   that keeps when it opened.
+   that keeps when it opened. The planned pairs' rows are read by both ends, the sort key, so
+   no bound cuts a decided pair out of the read.
 4. **Evidence.** Each pair carries its name score, the match key names it shares, and the items
    that mention both ends, counted up to 1,000: a record end is named by its address and the
    live aliases it owns, one count per 500 pairs.
@@ -339,19 +346,24 @@ The scorer is deterministic and runs no model: two names score 1 when their comp
 equal, else the share of words they hold in common, the best over every pair of names, ties
 broken by address. A pair is planned only between a mention and a record, or between two records
 that share a name key or a match key, never from two other pairs, so suggestions never chain.
+Each pool is scored off the event loop, a batch of 200 at a time, each record's compared names
+worked out once a kind, and let go before the next batch is read.
 
 A mention keeps its best open suggestions; one a better candidate outranks is dropped. The open
 suggestions of a namespace are capped at `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000):
 past it the oldest are dropped and counted. A dropped suggestion keeps its pair from opening again
 for 90 days; then the pass deletes every version of it, and new evidence may open it again.
 Decisions are never aged. The watermark is written last and only when it moved, so a pass cut
-before it plans the same window again and writes the same rows.
+before it plans the same window again and writes the same rows. A namespace that fails is noted
+and passed, after three tries on a transient store error, so one cannot stop the walk; it waits
+for the next walk.
 
 `loom.entity_pairs` is a `ReplacingMergeTree(version)` keyed `(org, namespace, kind,
 left_address, right_address, decision_id)`. Its two ends are canonical addresses, the lesser on the
 left, so a pair has one key whichever end the pass started from. A suggestion row has
 `decision_id` ''; a read by either end runs two branches, the left on the sort key and the right on
-`idx_right`, never an `OR` across the two columns.
+`idx_right`, never an `OR` across the two columns. Every list a statement binds is cut where it
+outgrows one form field.
 
 ## Erasure and upgrades
 
@@ -369,9 +381,9 @@ force or revoked as it was. The suggestion rows carry the pass's own actor.
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
 `UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
 `entity_spec` and the two entity tables; no spec or record is written until every live replica
-runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that predates entity pairs
+runs migration 325 ([rule 598](rolling-upgrades.md#the-rules)). A build that predates entity pairs
 answers links without `entity` and never reads `loom.entity_pairs`; no suggestion is written until
-every live replica runs migration 364 ([rule 701](rolling-upgrades.md#the-rules)). What it does
+every live replica runs migration 364 ([rule 599](rolling-upgrades.md#the-rules)). What it does
 with decisions, and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

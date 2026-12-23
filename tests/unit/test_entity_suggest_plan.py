@@ -17,7 +17,6 @@ from server.memory.domain.entity_kinds import (
     verified_join,
 )
 from server.memory.domain.entity_suggest import (
-    Cursor,
     PairRow,
     keep_open,
     name_query_keys,
@@ -175,8 +174,3 @@ def test_the_cap_names_the_excess() -> None:
 def test_a_name_reads_the_keys_a_reordered_name_is_filed_under() -> None:
     filed = {f"{k.kind}:{k.key}" for k in name_keys("ada lovelace")}
     assert filed & set(name_query_keys(["Lovelace, Ada"]))
-
-
-def test_the_cursor_round_trips() -> None:
-    assert Cursor.parse(Cursor("acme", "eng").text()) == Cursor("acme", "eng")
-    assert Cursor.parse("") == Cursor() and Cursor().text() == ""
