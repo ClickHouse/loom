@@ -700,9 +700,9 @@ before each restrictive record of the row whose replay may version the row after
 change. Any other row is decided by its values, so a second run of the same restore lists
 every change the first did, and as superseded a change the first found held in a row that
 a later restriction's replay then wrote. The event names a set's members only where every
-reader of its scope sees them, and counts any other set's, a namespace among them; one that
-would name a namespace to an org's admins (a change of a namespace the restore lacks, a
-sign-in link) is filed on the deployment. An applied run also writes its
+reader of its scope sees them, and counts any other set's, a namespace among them. The event
+of a change of a namespace the restore lacks is filed on the deployment, naming its org,
+since the org's admins may not read that namespace. An applied run also writes its
 outcome as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse`
 or `last_restore:postgres`), which the reported readiness check `restore_recovery_target`
 and the `loom doctor` line `last_restore` read

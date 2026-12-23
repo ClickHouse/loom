@@ -20,13 +20,13 @@ made in.
 
 A change's event is filed on its namespace, its org (`-` namespace) or the deployment (`-`,
 `-`), as its record was, so `audit.list` shows it to whoever may read that scope (`filing`).
-One that would name a namespace to an org's admins, who may not read it, is filed on the
-deployment, which the report lists for the operator. Its request id is the restore's id
-(`restore_id`) and the row's place, so a second run of the same restore finds the events
-the first wrote and writes none again. The subject names ids only (`ids`): the row's key
-but the scope the event is filed on, the record and its change, and the members a set
-gained where every reader of the event's scope sees them (`_NAMED`); any other set's
-members are counted, never shown.
+One filed on a namespace the restore lacks is filed on the deployment, naming its org, since
+the org's admins may not read that namespace; the report lists it for the operator. Its
+request id is the restore's id (`restore_id`) and the row's place, so a second run of the
+same restore finds the events the first wrote and writes none again. The subject names ids
+only (`ids`): the row's key but the scope the event is filed on, the record and its change,
+and the members a set gained where every reader of the event's scope sees them (`_NAMED`);
+any other set's members are counted, never shown.
 
 It also names the windows in which a change may be in no record: a governed field that
 joined the journal after its table group's replay start (`coverage`).
@@ -202,15 +202,12 @@ def held(
 def filing(record: Opened, restored: set[tuple[str, str]]) -> tuple[str, str, str]:
     """The (org, namespace) a record's event is filed on, and the namespace it was filed on
     when the restore lacks it ('' otherwise). An event is filed where its record was, but
-    on the deployment where it would name a namespace to the org's admins, who may not read
-    it: a record of a namespace the restore lacks, whose readers went with it, and an org's
-    record keyed by a namespace (a sign-in link, which a platform admin makes again)."""
+    one of a namespace the restore lacks on the deployment, naming its org: that
+    namespace's readers went with it, and the org's admins may not read it."""
     filed_on = record.doc.get("filed_on")
     if filed_on == "deployment":
         return "-", "-", ""
     if filed_on == "org" or not record.namespace:
-        if "namespace" in TABLE_KEYS[f"loom.{record.kind}"].names:
-            return "-", "-", ""
         return record.org or "-", "-", ""
     if (record.org, record.namespace) not in restored:
         return "-", "-", record.namespace
@@ -230,7 +227,8 @@ def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[st
     """The ids an event filed on `filed` (org, namespace) names: the row's key but the org
     and namespace it is filed on, and the members each set gained, counted unless `_NAMED`
     lists the set."""
-    key, (org, namespace) = entry.get("key"), filed
+    org, namespace = filed
+    key = entry.get("key")
     out = {
         str(k): str(v)
         for k, v in (key if isinstance(key, Mapping) else {}).items()
@@ -379,7 +377,7 @@ async def report_widening(
 class _Lost:
     """One row of a widening record the restored store lacks."""
 
-    n: int  # its place in the record
+    place: int  # its index in the record's rows
     entry: Mapping[str, Any]
     edits: list[_Edit]  # the restrictive records' changes of the row
 
@@ -397,11 +395,11 @@ def _lacking(
     for record in records:
         table, at = f"loom.{record.kind}", record.committed_at
         rows = []
-        for n, entry in enumerate(_rows(record)):
+        for place, entry in enumerate(_rows(record)):
             row_edits = _row_edits(edits, table, entry)
             trusted = _trusted_until(at, row_edits, until)
             if not held(table, entry, heads, restored=restored, at=at, until=trusted):
-                rows.append(_Lost(n, entry, row_edits))
+                rows.append(_Lost(place, entry, row_edits))
         if rows:
             out.append((record, rows))
     return out
@@ -437,27 +435,26 @@ async def _listed(
                 "widening part" if change_id in parts else "whole"
             )
             for row in rows:
-                entry = row.entry
-                fields = frozenset(entry.get("fields") or ())
-                redo = redo_of(record.kind, entry.get("key") or {})
+                fields = frozenset(row.entry.get("fields") or ())
+                redo = redo_of(record.kind, row.entry.get("key") or {})
                 reverses, superseded_by = _related(row.edits, record, change_id, fields)
-                request_id = f"{restore}:{record.record_id}:{row.n}"
+                request_id = f"{restore}:{record.record_id}:{row.place}"
                 out = NotReapplied(
                     restore_id=restore,
                     record_id=record.record_id,
-                    entry=row.n,
+                    entry=row.place,
                     seq=record.seq,
                     kind=record.kind,
                     change_id=change_id,
                     committed_at=record.committed_at,
                     fields=sorted(fields),
-                    ids=ids(table, entry, (org, namespace)),
+                    ids=ids(table, row.entry, (org, namespace)),
                     label=redo.label,
                     control=redo.control,
                     redo=redo.how,
                     self_service=redo.self_service,
                     part=part,
-                    checked=checkable(table, entry),
+                    checked=checkable(table, row.entry),
                     reverses=reverses,
                     superseded_by=superseded_by,
                     namespace_missing=missing,
@@ -473,8 +470,8 @@ async def _listed(
                 if reverses:
                     reversals[(record.record_id, reverses)] = None
                 if record.kind in _DIRECTORY:
-                    _count_directory(scim, record, entry)
-                where = f"{record.kind} {record.record_id}#{row.n}"
+                    _count_directory(scim, record, row.entry)
+                where = f"{record.kind} {record.record_id}#{row.place}"
                 print(f"  {where}: not re-applied, event {out.event}")
     finally:
         # What was listed, also when a fault stopped the listing.

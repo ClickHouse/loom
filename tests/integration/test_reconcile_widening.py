@@ -2,9 +2,10 @@
 in this process under the ClickHouse authority on orgs of the test's own.
 
 A widening change the restored tables lack gets one `governance.restore_not_reapplied` audit
-event, read back from `loom.audit_log`: filed on its namespace, on its org (also for a
-namespace the restore lacks) or on the deployment, with ids in its subject and no value, and
-written once however often the same restore is reconciled. The decision is taken from the
+event, read back from `loom.audit_log`: filed on its namespace, on its org, or on the
+deployment, which also takes a change of a namespace the restore lacks (naming its org),
+with ids in its subject and no value, and written once however often the same restore is
+reconciled. The decision is taken from the
 restored table, never from the outbox: a drained outbox row whose grant the table lacks gets
 its event, and a grant the table holds gets none. A document move writes no widening record,
 so it gets no event. A backup from before the journal's coverage start names its window.

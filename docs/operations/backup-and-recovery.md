@@ -1665,11 +1665,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   namespace's readers and an org's event to the org's admins. No token's `audit.list` reads
   a deployment's event (a revocation lifted, a rate limit, budget or setting raised), as
   for every event filed on the deployment: the report of each run of the restore lists it
-  for the operator who ran it. An event that would name a namespace to the org's admins,
-  who may not read a restricted namespace or a repository members join by approval, is
-  filed on the deployment instead: a change filed on a namespace the restore lacks, which
-  names it in `namespace_missing`, and a sign-in link, which names its account's
-  namespace.
+  for the operator who ran it. A change filed on a namespace the restore lacks is filed on
+  the deployment instead, naming its org, and names the namespace in `namespace_missing`:
+  that namespace's readers went with it, and the org's admins may not read it. A sign-in
+  link's event is filed on its org and names its account's namespace, as the link's own
+  `auth.sso_linked` event does.
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
   record and its change, and the set members the change added or removed to widen access,
   never a value. Members are named only where every reader of the org sees them: a

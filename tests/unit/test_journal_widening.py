@@ -679,9 +679,10 @@ def test_a_record_of_several_rows_is_named_once_as_superseded_or_reversing(
 def test_each_event_is_filed_where_its_change_was(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A namespace's change on the namespace, an org's on the org, the deployment's on
-    neither. A change that would name a namespace to the org's admins is filed on the
-    deployment, naming its org: one of a namespace the restore lacks, and a sign-in link."""
+    """A namespace's change on the namespace, an org's on the org (a sign-in link among
+    them, keyed by its account's namespace as its own `auth.sso_linked` row names it), the
+    deployment's on neither. A change of a namespace the restore lacks is filed on the
+    deployment, naming its org, since the org's admins may not read that namespace."""
     at = T0 + timedelta(minutes=1)
     gone = {**GRANT_KEY, "namespace": "gone"}
     link = {"email": "eve@example.com", "org": "acme", "namespace": "vault", "linked": False}
@@ -706,7 +707,7 @@ def test_each_event_is_filed_where_its_change_was(
         ("namespace_grants", "-", "-"),
         ("org_admins", "acme", "-"),
         ("revoked_tokens", "-", "-"),
-        ("sso_links", "-", "-"),
+        ("sso_links", "acme", "-"),
     ]
     assert [w.namespace_missing for w in run.report.widening] == ["", "gone", "", "", ""]
     assert [w.ids for w in run.report.widening] == [
@@ -714,7 +715,7 @@ def test_each_event_is_filed_where_its_change_was(
         {"org": "acme", "namespace": "gone", "subject": "public"},
         {"subject": "eve"},
         {"jti": "t-1"},
-        {"email": "eve@example.com", "org": "acme", "namespace": "vault"},
+        {"email": "eve@example.com", "namespace": "vault"},
     ]
 
 
@@ -1146,12 +1147,20 @@ def test_a_restore_of_both_stores_keeps_the_miss_of_the_store_reconciled_first(
 def test_a_missed_restore_whose_time_is_unreadable_never_reads_as_met(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A time `record` did not write fails the check, which readiness reports as a warning,
-    rather than reading as a restore that met its target."""
+    """A time `record` did not write fails the check as the boot registers it, reported and
+    never required, rather than reading as a restore that met its target."""
+    from server import boot
+    from server.core import readiness
+    from server.settings import settings
+
     row = {**_missed("clickhouse", T0, "no genesis"), "at": "not a time"}
     _Config(monkeypatch, clickhouse=row)
-    with pytest.raises(ValueError):
-        asyncio.run(restore_state.check())
+    monkeypatch.setattr(readiness, "_CHECKS", {})
+    monkeypatch.setattr(settings, "ready_requires_mirrors", False)
+    boot.register_readiness_checks(object())
+    entry = readiness._CHECKS[restore_state.CHECK]
+    found = asyncio.run(readiness._run(entry))
+    assert (found.ok, found.reason, entry.required) == (False, "ValueError", False)
     with pytest.raises(ValueError):
         restore_state.verdict({"clickhouse": row}, {})
 
@@ -1297,6 +1306,11 @@ def test_the_doctor_line_reads_the_last_restore_as_readiness_does(
     later[0]["n"] = 1
     status, detail = doctor._doctor_last_restore_check(SimpleNamespace())[1:]
     assert status == doctor.PASS and "after the restore of postgres" in detail
+    # A missed restore whose time does not parse never reads as one that met its target.
+    stored["last_restore:postgres"] = {"value": json.dumps({**row, "at": "not a time"})}
+    name, status, detail = doctor._doctor_last_restore_check(SimpleNamespace())
+    assert (name, status) == ("last_restore", doctor.WARN)
+    assert detail.startswith("could not read the last restore: ")
     stored.clear()
     assert doctor._doctor_last_restore_check(SimpleNamespace()) == (
         "last_restore",
