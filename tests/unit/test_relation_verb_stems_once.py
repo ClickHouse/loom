@@ -113,6 +113,8 @@ async def test_an_extracted_ended_verb_moves_before_a_dated_value_as_a_point_wri
     [
         ("fixing", "TimeoutError", "fixes"),  # its stem reads as a fix
         ("patches", "TimeoutError", "fixes"),
+        ("null checks", "TimeoutError", "fixes"),  # null-check stems only its head
+        ("null_checking", "TimeoutError", "fixes"),
         ("hit", "TimeoutError", "causes"),
         ("imports", "requests", "imports"),  # an explicit code verb, as written
         ("uses", "requests", "references"),
@@ -210,7 +212,7 @@ class _BackfillClient:
 
 
 @pytest.mark.asyncio
-async def test_the_backfill_keeps_verbs_as_written_and_one_triple_per_stored_verb() -> None:
+async def test_the_backfill_keeps_verbs_as_written_and_one_triple_per_stored_triple() -> None:
     client = _BackfillClient(
         [
             {"i": 0, "s": "acme", "v": "founded  by", "o": "ann"},
@@ -255,19 +257,27 @@ async def test_a_first_pass_and_a_backfilled_fact_key_a_single_valued_verb_alike
     assert [f.memory_key for f in keyed] == ["user_lives_in", "user_lives_in"]
 
 
-def test_a_first_person_subject_keys_a_fact_as_the_triple_stores_it() -> None:
-    def fact(value: str, entities: list[str]) -> ExtractedFact:
-        stated = {"s": "I", "v": "lives in", "o": "Paris"}
-        reply = {"key": "home", "value": value, "entities": entities, "relations": [stated]}
-        (parsed,) = _parse_fact_list(json.dumps({"facts": [reply]}))
-        return parsed
-
-    # The triple writer stores the subject `I` as `user`, and the key names it so.
-    named = fact("I live in Paris.", ["I", "paris"])
-    # A value that only starts with the letter does not name the subject.
-    unnamed = fact("In 2020 I moved to Paris.", ["paris"])
-    keyed = apply_relation_keys([named, unnamed])
-    assert [f.memory_key for f in keyed] == ["user_lives_in", "home"]
+@pytest.mark.parametrize(
+    ("subject", "value", "entities", "key"),
+    [
+        # The triple writer stores `I` as `user`, and the key names it so.
+        ("I", "I live in Paris.", ["I", "paris"], "user_lives_in"),
+        # A subject the entities miss is named by a value that opens with it as written.
+        ("I", "I live in Paris.", ["paris"], "user_lives_in"),
+        ("the company", "The company lives in Paris.", ["paris"], "company_lives_in"),
+        ("O'Brien", "O'Brien lives in Paris.", ["paris"], "o_brien_lives_in"),
+        # A value that only starts with the letter does not name the subject.
+        ("I", "In 2020 I moved to Paris.", ["paris"], "home"),
+    ],
+)
+def test_a_relation_key_names_its_subject_as_the_triple_stores_it(
+    subject: str, value: str, entities: list[str], key: str
+) -> None:
+    stated = {"s": subject, "v": "lives in", "o": "Paris"}
+    reply = {"key": "home", "value": value, "entities": entities, "relations": [stated]}
+    (fact,) = _parse_fact_list(json.dumps({"facts": [reply]}))
+    (keyed,) = apply_relation_keys([fact])
+    assert keyed.memory_key == key
 
 
 async def _warnings(accepted: list[str], *verbs: str) -> list[str]:

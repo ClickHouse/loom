@@ -109,9 +109,11 @@ _SINGLE_VALUED_RELATIONS = {
 CODE_EDGE_RELATIONS = frozenset(
     {"imports", "modifies", "fixes", "causes", "blocked_by", "references", "touches"}
 )
-# The stems (`lemma_relation`) of the verbs that read as a fix: fix, resolve, patch and
-# null-check, whose spaced form keeps its tail (`null checked` is `null_checked`).
-_FIX_STEMS = frozenset({"fix", "resolv", "patch", "null_check", "null_checked"})
+# The stems (`lemma_relation`) of the verbs that read as a fix: fix, resolve and patch, and
+# each form of null-check, as only its head `null` is stemmed (`null checks` is `null_checks`).
+_FIX_STEMS = frozenset(
+    {"fix", "resolv", "patch", "null_check", "null_checks", "null_checked", "null_checking"}
+)
 
 # Code entity-node kinds. A facet string is tagged with one of these when
 # emitted as a graph node so traversal can scope by kind ("only file nodes

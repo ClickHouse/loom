@@ -215,7 +215,7 @@ def relation_canonical_key(
     """`<subject>_<relation>` when the fact carries exactly one
     typed relation, that relation holds one value at a time
     (`is_single_valued_relation`, seed list or the namespace's declaration)
-    and its subject is one of the fact's entities. None otherwise — a
+    and its subject is one of the fact's entities or opens its value. None otherwise — a
     multi-valued relation (`friend_of`) under one key would make
     supersession retire real facts, and two relations leave the attribute
     ambiguous."""
@@ -238,7 +238,13 @@ def relation_canonical_key(
     if not is_single_valued_relation(verb, declared):
         return None
     ents = {canonical_entity_text(str(e or "")) for e in (fact.entities or [])}
-    if subject not in ents and not fact.value.lower().lstrip('"').startswith(subject):
+    # A subject the entities miss counts when the value opens with it as a whole word,
+    # as written (`The company is ...`, `O'Brien ...`) or as stored: the letter `i` does
+    # not name `I` in `In 2020 ...`.
+    if subject not in ents and not re.match(
+        rf"(?:{re.escape(raw_subject)}|{re.escape(subject)})(?!\w)",
+        fact.value.lower().lstrip('"'),
+    ):
         return None
     # The key spells the relation as the model wrote it (not its stem), so it
     # matches the key a model writes for the same attribute when another

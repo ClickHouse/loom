@@ -37,22 +37,25 @@ def reply_payload(text: str) -> dict[str, Any]:
     return payload
 
 
+def stored_triple(s: str, v: str, o: str) -> tuple[str, str, str]:
+    """A triple as the triple writer stores it: the subject and object canonical
+    (articles, possessives and punctuation dropped: `the x` is `x`), the verb stemmed
+    once."""
+    return canonical_entity_text(s), lemma_relation(v), canonical_entity_text(o)
+
+
 def relation_triple(rel: dict[str, Any]) -> tuple[str, str, str] | None:
     """One `{"s", "v", "o"}` relation of a reply as a triple, or None where the triple
-    writer drops it, as a point write refuses it: a subject under two characters or no
-    object once canonical (articles, possessives and punctuation dropped: `the x` is `x`),
-    or a verb whose stored form is under two (a copula stores as nothing). The subject and
-    object are lower-cased; the verb is kept as written, whitespace normalised, since the
-    triple writer stems it once, as it does a point write's, and a stem stemmed again can
-    change (found -> find)."""
+    writer drops it, as a point write refuses it: a stored subject under two characters,
+    a stored verb under two (a copula stores as nothing) or no stored object. The subject
+    and object are lower-cased; the verb is kept as written, whitespace normalised, since
+    the triple writer stems it once, as it does a point write's, and a stem stemmed again
+    can change (found -> find)."""
     s = str(rel.get("s", "")).strip().lower()
     v = " ".join(str(rel.get("v", "")).split())
     o = str(rel.get("o", "")).strip().lower()
-    if (
-        len(canonical_entity_text(s)) < 2
-        or not canonical_entity_text(o)
-        or len(lemma_relation(v)) < 2
-    ):
+    subject, verb, obj = stored_triple(s, v, o)
+    if len(subject) < 2 or len(verb) < 2 or not obj:
         return None
     return s, v, o
 

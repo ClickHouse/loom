@@ -289,13 +289,9 @@ async def _verb_drafts(
                     "and a verb that is not a plain ASCII name (letters, digits, `_`, `.` "
                     "and `-`) is not drafted, so a verb in another script gets no draft. "
                     "Once the namespace accepts any verb, extraction answers the agents named "
-                    "here with an ontology warning for each verb it uses that is not accepted. "
-                    "It compares the form triples store each verb in with every accepted name, "
-                    "taken as written and stemmed, so accepting this draft ends the warning for "
-                    "each verb stored as it or as its stem (accepting `found_by` also accepts "
-                    "`found by`, stored as `find_by`). Stored triples can also hold a verb "
-                    "stemmed twice (`find_by` for `founded by`): accepting that form leaves the "
-                    "warning for `founded by`, which extraction stores as `found_by`."
+                    "here with an ontology warning for each verb it uses that is not accepted; "
+                    "accepting a verb stemmed twice (`find_by` for `founded by`) does not end "
+                    "the warning for `founded by`."
                 ),
                 refs=_VERB_REFS,
             )

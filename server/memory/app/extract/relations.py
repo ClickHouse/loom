@@ -13,8 +13,7 @@ from server.llm import customer
 from server.llm.client import LLMResult, get_llm_client
 from server.llm.json_text import strip_code_fence
 from server.memory.app.extract.models import ExtractedFact
-from server.memory.app.extract.parse import relation_triple
-from server.memory.domain.graph_quality import canonical_entity_text, lemma_relation
+from server.memory.app.extract.parse import relation_triple, stored_triple
 from server.observability import degradations
 from server.observability.genai import llm_stage
 
@@ -113,9 +112,7 @@ async def _backfill_relations(
             continue
         bucket = gained.setdefault(todo[n], {})
         if len(bucket) < 4:
-            s, v, o = triple
-            stored = (canonical_entity_text(s), lemma_relation(v), canonical_entity_text(o))
-            bucket.setdefault(stored, triple)
+            bucket.setdefault(stored_triple(*triple), triple)
     if not gained:
         return facts, result, 0
     out = list(facts)
