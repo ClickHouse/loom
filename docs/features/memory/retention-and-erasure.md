@@ -23,8 +23,9 @@ A row leaves the served set only when:
 
 - **its writer removes it**: `memory.delete`, a same-key rewrite that supersedes it,
   `memory.apply`, `memory.clear`, `conflicts.resolve`, `blacklist.add(sweep=true)`;
-- **its writer set an expiry**: `ttl_seconds` or `valid_to` on `memory.set`,
-  `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
+- **its writer set an expiry**: `ttl_seconds` or `valid_to` on `memory.set` or a
+  `memory.bulk_set` entry, `valid_to` on a `memory.import` entry, `memory.touch`,
+  `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's

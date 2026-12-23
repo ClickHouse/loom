@@ -890,18 +890,28 @@ _CAPITALS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("valid_at", "survivor"),
+    ("valid_at", "survivor", "valid_to"),
     [
-        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0),  # newest first; naive is UTC
-        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1),
-        ([None, None], 1),  # undated: the later in the request
-        (["2021-01-01T00:00:00Z", None], 1),  # an undated item counts as said now
-        ([None, "2021-01-01T00:00:00Z"], 0),
-        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1),
+        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0, None),  # newest first; naive is UTC
+        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1, None),
+        ([None, None], 1, None),  # undated: the later in the request
+        (["2021-01-01T00:00:00Z", None], 1, None),  # an undated item counts as said now
+        ([None, "2021-01-01T00:00:00Z"], 0, None),
+        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1, None),
+        # An undated item that has ended counts as said a second before its end, so the
+        # fact that replaced it stays the newest.
+        (["2024-06-01T00:00:00Z", None], 0, [None, "2021-01-01T00:00:00Z"]),
+        ([None, "2024-06-01T00:00:00Z"], 1, ["2021-01-01T00:00:00Z", None]),
+        # One that ends later than now counts as said now, as an undated one does.
+        (["2024-06-01T00:00:00Z", None], 1, [None, "2100-01-01T00:00:00Z"]),
     ],
 )
 async def test_an_import_keeps_the_newest_statement_of_an_attribute(
-    harness, monkeypatch, valid_at: list[str | None], survivor: int
+    harness,
+    monkeypatch,
+    valid_at: list[str | None],
+    survivor: int,
+    valid_to: list[str | None] | None,
 ) -> None:
     """Under newest_wins, entries stating one attribute differently: whatever order the
     source exported them in, only the newest stays active, and each result keeps its own
@@ -913,9 +923,10 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
     ch = _StoreCH()
     harness(ch)
+    ends = valid_to or [None] * len(valid_at)
     entries = [
-        {"value": value, "valid_at": at}
-        for value, at in zip(_CAPITALS[: len(valid_at)], valid_at, strict=True)
+        {"value": value, "valid_at": at, "valid_to": end}
+        for value, at, end in zip(_CAPITALS[: len(valid_at)], valid_at, ends, strict=True)
     ]
     out = await handle_memory_import(_input(*entries))
     assert [r.key for r in out.results] == [import_key(e["value"]) for e in entries]
@@ -1374,13 +1385,16 @@ def test_repeats_with_one_time_in_two_zone_spellings_are_the_same_entry() -> Non
     assert parsed.entries[0].valid_at == parsed.entries[1].valid_at == datetime(2024, 1, 1)
 
 
-def test_repeats_with_one_end_in_two_zone_spellings_are_the_same_entry() -> None:
+def test_repeats_with_one_stored_end_are_the_same_entry() -> None:
+    """Two zone spellings of one time, and a fraction of its second, which the column
+    does not hold, are one end."""
     entries = [
         {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T12:00:00+02:00"},
         {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00"},
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00.4Z"},
     ]
     parsed = MemoryImportInput(**_IDENT, entries=entries)
-    assert parsed.entries[0].valid_to == parsed.entries[1].valid_to == datetime(2024, 6, 1, 10)
+    assert {e.valid_to for e in parsed.entries} == {datetime(2024, 6, 1, 10)}
 
 
 def test_a_repeat_with_another_end_is_refused() -> None:

@@ -8,7 +8,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.datetimes import to_naive_utc, to_naive_utc_second
+from server.core.datetimes import to_naive_utc_second
 from server.memory.api.models_common import RecordTime, _Identity
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
@@ -56,21 +56,17 @@ class _MemoryImportEntry(BaseModel):
 
     @field_validator("valid_at", "valid_to")
     @classmethod
-    def _naive_utc(cls, v: datetime | None) -> datetime | None:
-        # As stored, so equal times compare equal however the client wrote the zone.
-        return to_naive_utc(v)
+    def _as_stored(cls, v: datetime | None) -> datetime | None:
+        # Naive UTC to the second, as the columns hold it, so times the store holds as one
+        # compare equal however the client wrote the zone or the fraction.
+        return None if v is None else to_naive_utc_second(v)
 
     @field_validator("valid_to")
     @classmethod
     def _ends_after_start(cls, v: datetime | None, info: ValidationInfo) -> datetime | None:
-        # Compared to the second, as the columns hold both: an interval empty once stored
-        # would be dropped by every read.
+        # An interval empty once stored would be dropped by every read.
         start = info.data.get("valid_at")
-        if (
-            v is not None
-            and start is not None
-            and to_naive_utc_second(v) <= to_naive_utc_second(start)
-        ):
+        if v is not None and start is not None and v <= start:
             raise ValueError("must be after valid_at")
         return v
 

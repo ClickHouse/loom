@@ -9,6 +9,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.identity.domain.read_scope import ReadFilters
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
 class _Recording:
@@ -60,3 +61,33 @@ async def test_a_namespace_token_reads_every_session_tombstones_and_statuses_inc
     # argMax skips a row whose argument is NULL: the tuple keeps the newest version's end,
     # an open one included, not an older version's.
     assert "argMax(tuple(valid_to), version).1 AS head_valid_to" in sql
+
+
+def _version(key: str, version: int, valid_to: str | None) -> str:
+    end = "NULL" if valid_to is None else f"'{valid_to}'"
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, status, valid_to) VALUES ('o', 'n', 'a', '-', 's',"
+        f" '{key}', 'semantic', 'v', {version}, 'active', {end})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_head_end_is_the_newest_versions_an_open_one_included() -> None:
+    """A newest version with no end above an older one with an end reads as open, and a
+    newest version's own end reads as it: memory.import compares the entry's end with
+    the head's."""
+    ch = LocalCH(
+        ddl("memory"),
+        _version("reopened", 1, "2024-06-01 10:00:00"),
+        _version("reopened", 2, None),
+        _version("ended", 1, None),
+        _version("ended", 2, "2024-06-01 10:00:00"),
+    )
+    scope = ReadFilters(scope="namespace", user_id="", session_id=None)
+    rows = await memory_repo.key_heads_across_sessions(
+        "o", "n", "a", "-", ["reopened", "ended"], scope=scope, ch=ch
+    )
+    ends = {r["memory_key"]: r["head_valid_to"] for r in rows}
+    assert ends == {"reopened": None, "ended": "2024-06-01 10:00:00"}

@@ -41,6 +41,7 @@ from server.memory.domain.memory_import import (
     Reason,
     category_note,
     repeat_outcome,
+    said_at,
     skip_reasons,
 )
 from server.memory.store import categories
@@ -149,10 +150,10 @@ async def _write(
     if not pending:
         return answers
     # The source exports in any order, and under newest_wins the later of two statements
-    # of one attribute in a batch retires the earlier: oldest first, an undated item
-    # counting as said now.
+    # of one attribute in a batch retires the earlier: oldest first (`said_at`).
     now = naive_utc_now()
-    pending.sort(key=lambda i: input.entries[i].valid_at or now)  # stable
+    entries = input.entries
+    pending.sort(key=lambda i: said_at(entries[i].valid_at, entries[i].valid_to, now))  # stable
     bulk = await handle_memory_bulk_set(
         _bulk_input(input, [(input.entries[i], keys[i]) for i in pending]),
         dry_run=input.dry_run,

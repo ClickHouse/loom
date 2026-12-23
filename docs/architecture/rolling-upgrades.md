@@ -399,10 +399,11 @@ in ClickHouse as before.
     without naming it in `ignored_args`: it writes the entry with no end, so searches and
     the context served to a session keep serving it, and its answer carries no
     `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
-    raise `NotAppliedError`. A re-run on N answers such an entry `skipped`
-    (`valid_to_kept`), and a `memory.set` of its key with the `valid_to` ends it. Both
-    builds write the column as `memory.set` does, so a rollback leaves nothing N-1 cannot
-    read.
+    raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
+    `stored` reads true, as it does for every op that is not read-only. A re-run on N
+    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
+    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
+    rollback leaves nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,

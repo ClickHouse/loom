@@ -621,9 +621,11 @@ the same entries. The import says `refused`, never `held`, for a suite's refusal
 means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
-keep only the newer: the later `valid_at` (an undated entry counts as said at the time of
-the import), then the later in the request. The other still answers `written`, and its row
-is stored `superseded`.
+keep only the newer: the later `valid_at`, then the later in the request. An entry with no
+`valid_at` whose `valid_to` has passed counts as said a second before that end, so the
+fact that replaced it stays; any other entry with no `valid_at` counts as said at the
+time of the import. The other still answers `written`, and its row is stored
+`superseded`.
 
 An entry with the same text as an earlier one must be identical to it (otherwise the
 request is a 422 naming both indexes), and answers as that entry did, except after a

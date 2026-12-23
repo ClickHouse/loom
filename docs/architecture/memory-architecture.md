@@ -741,9 +741,12 @@ through `memory/store/categories.py`, the statements `memory.assign_category` ru
 import reads the links of its keys before the write and adds only pairs never stored, so a
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
-row of keys and category names. It sends its entries to the bulk write oldest first (by
-`valid_at`, an undated one counting as now, then request order), because under `newest_wins`
-the later of two statements of one attribute in a batch retires the earlier. An entry's
+row of keys and category names. It sends its entries to the bulk write oldest first, then
+in request order (`said_at` in `memory/domain/memory_import.py`), because under
+`newest_wins` the later of two statements of one attribute in a batch retires the earlier.
+An entry counts by its `valid_at`; one with no `valid_at` whose `valid_to` has passed
+counts a second before that end, the date the conflict check gives it (`conflict_date`),
+so the fact that replaced it is later and stays active; any other as said now. An entry's
 `valid_to` reaches the bulk entry as it is, so the memory row and its embedding row carry
 it and the conflict check dates the entry by it, as for a `memory.set` with that
 `valid_to`. `valid_to_written` in the answer is the proof `applied_fields` names for
