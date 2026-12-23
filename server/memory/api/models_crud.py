@@ -48,7 +48,7 @@ from server.memory.api.models_trust import (
 )
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
-from server.memory.domain.code_change import CodeState
+from server.memory.domain.code_change import CodeState, DependencyChange
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
@@ -191,9 +191,26 @@ class CodeStateOptional(BaseModel):
     changed_since: str = ""
 
 
+class DependenciesOptional(BaseModel):
+    """The code a served memory's linked code relies on, where that changed. A model that
+    lists this base calls `without_unset_code_state` in its serializer."""
+
+    # The functions, methods and constants that the memory's linked code calls or reads and
+    # that changed since the memory was written: at most 5, the last recorded first. One
+    # hop, over the calls and reads the code index resolved, so an empty list does not say
+    # that nothing changed. Only memory.get answers it, and not while `code_state` is
+    # `changed`, `unresolved` or `missing`. Left out when empty.
+    dependencies_changed: list[DependencyChange] = Field(default_factory=list)
+    # How many more there are than `dependencies_changed` lists. Left out when 0.
+    dependencies_changed_more: int = 0
+    # The same as one sentence, with what to do about it. Left out when empty.
+    dependencies_note: Annotated[str, CONTENT] = ""
+
+
 def without_unset_code_state(data: dict[str, Any]) -> dict[str, Any]:
-    """`data` without the `CodeStateOptional` fields that are empty."""
-    for name in CodeStateOptional.model_fields:
+    """`data` without the `CodeStateOptional` and `DependenciesOptional` fields that are
+    empty."""
+    for name in (*CodeStateOptional.model_fields, *DependenciesOptional.model_fields):
         if not data.get(name):
             data.pop(name, None)
     return data
@@ -203,6 +220,7 @@ class MemoryGetOutput(
     ProjectedRow,
     PastTimeItem,
     CodeStateOptional,
+    DependenciesOptional,
     DecisionTrustOptional,
     KindStateOptional,
     AudienceEcho,
@@ -446,8 +464,8 @@ class MemoryGetOutput(
     # (memory_stage.said_by_of); "" for a row with neither.
     said_by: SaidBy = ""
     # decided | undecided | "" (memory_stage.stage_of): undecided is an idea put forward and
-    # never decided, which session start leaves out; "" for a row outside coding captures
-    # and decisions.
+    # never decided, which automatic recall (session start, prompts, file edits, the stack)
+    # leaves out; "" for a row outside coding captures and decisions.
     stage: MemoryStage = ""
     # The tags to write in place of `tags` when a person decides this row, which reads
     # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
@@ -565,8 +583,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Whether anyone decided it: `undecided` stores an idea nobody has settled, served with
-    # that label. A pin decides, so `undecided` with `pinned` is refused.
+    # Whether anyone decided it: `undecided` stores an idea nobody has settled, which a
+    # search serves with that label and automatic recall leaves out. A pin decides, so
+    # `undecided` with `pinned` is refused.
     stage: MemoryStage = Field(
         default="",
         description="`undecided` for an idea nobody has settled ('maybe', 'what if we'); "
@@ -774,10 +793,12 @@ class MemorySetOutput(AudienceEcho):
     # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
     # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
-    # session, branch or person, `still_undecided: ...` when a decided write merged into a
-    # memory nobody decided, and `ownerless_namespace: ...` when this first write registered
-    # the namespace with no owner. A line may begin with its code and a colon. The write
-    # succeeded regardless; this is advice, not a verdict.
+    # session, branch or person, `everywhere_kept: ...` when a restatement's `repo:` tag was
+    # not stored as the row applies in every repository, `repository_kept: ...` when it was not
+    # as a person stands behind the row, `still_undecided: ...` when a decided write merged
+    # into a memory nobody decided, and `ownerless_namespace: ...` when this first write
+    # registered the namespace with no owner. A line may begin with its code and a colon. The
+    # write succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
@@ -2006,9 +2027,9 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
-    # The memory's code showed as changed, unresolved or missing before this call, and every
-    # read now shows it as fresh until that code changes again. False when it showed no such
-    # mark, when its code links could not be read, and for a revoke.
+    # The memory's code showed as changed, unresolved or missing before this call, or code it
+    # relies on as changed, and no read shows that now until the code changes again. False
+    # when it showed no such mark, when its code links could not be read, and for a revoke.
     marks_cleared: bool = False
     # This was not a person's own call and a person's attestation binds this content: the
     # attestation stays as it was, its time included, and the marks are cleared. For a

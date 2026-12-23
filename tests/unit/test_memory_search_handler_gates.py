@@ -230,6 +230,50 @@ async def test_verdict_uses_the_retained_excerpt_when_bodies_are_omitted(search_
     assert not result.abstain
 
 
+@pytest.mark.parametrize("promoted", [False, True])
+async def test_a_packs_verdict_rests_on_the_hits_it_prints(
+    search_env, monkeypatch: pytest.MonkeyPatch, promoted: bool
+) -> None:
+    """Fails when the best match of a pack's query is an idea nobody decided, or the promoted
+    copy of one, and the weak rows left carry its confidence: the prompt hook injects a
+    section by that verdict."""
+    from server.memory.app.search import guidance, handle_memory_search
+    from server.memory.domain.fact_scope import ServeLine
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    idea = replace(_svc_hit("idea", sim=0.95), tags=["decision:proposed"])
+    if promoted:  # `loom.shared` holds no tags: the source's row says that nobody decided it
+        held = {"version": 42, "content_sha256": "a" * 64}
+        idea = replace(idea, tags=[], identity=(SHARED_AGENT, "-", "-"), **held)
+        source = dict(held, memory_type="decision", tags=["decision:proposed"], pinned=0)
+
+        async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+            return {("ns", "idea"): dict(held, promoted_from=["o/ns/a/-/-/idea"])}
+
+        async def heads(keys: Any) -> dict[Any, Any]:
+            return dict.fromkeys(keys, source)
+
+        monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+        monkeypatch.setattr(guidance, "guidance_heads", heads)
+    weak = _svc_hit("weak", sim=0.20)
+
+    async def packed(*hits: SearchHit) -> Any:
+        search_env.hits = list(hits)
+        asked = _input()
+        asked._serve_line = ServeLine()
+        return await handle_memory_search(asked)
+
+    alone, beside = await packed(weak), await packed(idea, weak)
+    assert [hit.memory_key for hit in beside.results] == ["weak"]
+    assert alone.abstain and beside.abstain
+    assert beside.calibration_explanation == alone.calibration_explanation
+    assert beside.retrieval_confidence == alone.retrieval_confidence
+    # An explicit search serves the idea, and is judged on it.
+    explicit = await _run(search_env)
+    assert [hit.memory_key for hit in explicit.results] == ["idea", "weak"]
+    assert not explicit.abstain
+
+
 async def test_belief_support_binds_exact_namespace_and_key_pairs(monkeypatch) -> None:
     from server.memory.app.search import evidence_support
 

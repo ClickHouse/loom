@@ -45,6 +45,7 @@ from server.memory.app.search.tiers import (
     _prepend_recent,
 )
 from server.memory.app.search_tag_filter import tagged_row_hit
+from server.memory.app.serve_line import drop_unsettled
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
@@ -529,6 +530,10 @@ async def _select_served_hits(
         final_hits = _kinds_first(final_hits, input, ctx.actual_work)
 
     guided_hits = await attach_search_guidance(input, final_hits)
+    if input._serve_line is not None:
+        # Before the verdict is settled and the taken-up copies are told: neither may rest
+        # on an idea a pack does not print.
+        drop_unsettled(guided_hits, input._repo_tags, surface="context_pack")
     return guided_hits, len(guided_hits) < len(final_hits)
 
 

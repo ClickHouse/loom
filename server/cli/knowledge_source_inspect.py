@@ -389,9 +389,9 @@ def _waiting_line(channel: dict[str, Any]) -> str:
 
 def _profile_block(out: dict[str, Any]) -> list[str]:
     """The link profile block of a source the server syncs: its version, a line per list
-    key that holds rules with their count, the edge switches, then where the whole
-    profile is. Never a line of the profile's own text. Nothing for an answer that holds
-    no profile."""
+    key that holds rules with their count, whether a container rule is set or none, the
+    edge switches, then where the whole profile is. Never a line of the profile's own
+    text. Nothing for an answer that holds no profile."""
     profile = out.get("profile")
     if not isinstance(profile, dict):
         return []
@@ -401,6 +401,8 @@ def _profile_block(out: dict[str, Any]) -> list[str]:
             lines.append(
                 f"  {_one_line(str(key))}: {len(rules)} rule{'' if len(rules) == 1 else 's'}"
             )
+    if "container" in profile:  # an older server's answer names none
+        lines.append(f"  container: {'set' if isinstance(profile['container'], dict) else 'none'}")
     for key in ("link_edges", "person_edges"):
         if isinstance(profile.get(key), bool):
             lines.append(f"  {key}: {'on' if profile[key] else 'off'}")

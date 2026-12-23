@@ -147,6 +147,26 @@ def test_definition_keeps_arguments_and_no_secrets(
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_definition_that_runs_the_module_without_safe_path_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Without `-P` the supervisor would import from the directory the service manager
+    starts it in: a unit whose command has that form is not read as a Lite service."""
+    monkeypatch.setattr(sys, "platform", platform)
+    unsafe = [sys.executable, "-m", "server.cli", "lite"]
+    monkeypatch.setattr(service, "_executable", lambda: unsafe)
+    target = service._Config(home / "data", 9123)
+    manager = service._manager()
+    manager.path.parent.mkdir(parents=True)
+    manager.path.write_text(manager.definition(target), encoding="utf-8")
+    # The unit itself is well formed: the refusal is of its command.
+    read = manager.arguments(manager.path.read_text(encoding="utf-8"))
+    assert read == [*unsafe, "--path", str(target.data), "--port", "9123"]
+    with pytest.raises(service.ServiceError, match="Cannot read"):
+        service._installed(manager)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_user_service_lifecycle(
     home: Path, monkeypatch: pytest.MonkeyPatch, platform: str, capsys: pytest.CaptureFixture[str]
 ) -> None:

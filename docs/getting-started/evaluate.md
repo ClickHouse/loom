@@ -50,15 +50,15 @@ quality.
 
 1. [Boot the local stack](quickstart.md#1-boot-the-stack) and confirm `/v1/health` reports
    `status: ok`.
-2. [Write and search a fact](quickstart.md#4-first-memory-over-http).
+2. Run [`loom evaluate memory`](../guides/evaluate-team-memory.md): two agents share a fact,
+   correct it, read what was believed before, and ask a question no memory answers.
 3. [Connect a coding agent](connect-a-coding-agent.md), tell it a durable preference, open
-   a fresh session and ask for that preference.
-4. Correct the fact, then confirm the dashboard shows its source and version history.
-5. Run `loom demo` with a document and confirm the returned chunks cite that document
+   a fresh session and ask for that preference. The dashboard shows its source and history.
+4. Run `loom demo` with a document and confirm the returned chunks cite that document
    ([document smoke test](quickstart.md#optional-ask-a-question-about-a-document)).
 
-Pass only when the new session recalls the fact, the correction replaces the current
-answer, an unrelated question abstains, and the dashboard shows the writer and history.
+Pass only when the command exits 0, the new session recalls the preference, and the
+dashboard shows its writer and history.
 The result says nothing about production recall while health reports `fake_embedding` or
 `fake_llm`. With `llm_jobs_enabled: false` (`LOOM_LLM_PROVIDER=none`) the server extracts no
 facts, so recall rests on stored turns, explicit `memory.set` writes and the few facts a

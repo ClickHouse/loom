@@ -736,6 +736,8 @@
  "knowledge_derived_from_max": 50,
  "knowledge_document_purge_behind_interval_seconds": 30,
  "knowledge_entity_catalog_history_days": 180,
+ "knowledge_extractor_matches_per_item_max": 500,
+ "knowledge_extractors_per_source_max": 64,
  "knowledge_fetch_fresh_max_items": 10,
  "knowledge_fetch_max_items": 20,
  "knowledge_gaps_enabled": false,

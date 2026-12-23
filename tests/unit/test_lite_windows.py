@@ -588,6 +588,24 @@ def test_invalid_windows_service_does_not_launch_a_command(
         service._installed(manager)
 
 
+def test_a_windows_definition_without_safe_path_is_refused(
+    manager: windows.WindowsService, tmp_path: Path
+) -> None:
+    """The stored command is checked and never run. It has one form, the one an install
+    writes, so the same command without `-P` is no Lite service."""
+    config = service._Config(tmp_path / "store", 7512)
+    written = json.loads(manager.definition(config))
+    assert manager.arguments(json.dumps(written)) == written
+    unsafe = [arg for arg in written if arg != "-P"]
+    flags = ["--path", str(config.data), "--port", "7512"]
+    assert unsafe == [sys.executable, "-m", "server.cli", "lite", *flags]
+    with pytest.raises(ValueError, match="unexpected Windows service command"):
+        manager.arguments(json.dumps(unsafe))
+    write_private(manager.path, json.dumps(unsafe))
+    with pytest.raises(service.ServiceError, match="Cannot read"):
+        service._installed(manager)
+
+
 @pytest.mark.parametrize("conflict", [True, False])
 def test_failed_registration_preserves_the_previous_install(
     manager: windows.WindowsService,

@@ -3744,3 +3744,68 @@ def test_an_item_s_links_are_followed_page_by_page_on_the_builds_in_turn(
     assert [len(old.calls), len(new.calls)] == [3, 4]
     assert expected[0] == ("kb://tasks/299.md", "strong") and expected[-1][1] == "lead"
     assert ("kb://changes/7.md", "strong") in expected and len(expected) == 301
+
+
+_PROFILE_WITHOUT_EXTRACTORS = "class SourceProfile(ClosedModel):\n    links: list = []\n"
+_PREVIEWED = {"preview": {"sampled": 0, "rules": {"extractors": {"added": ["url_references"]}}}}
+
+
+@pytest.mark.parametrize(
+    ("model", "refused", "previewed", "failures"),
+    [
+        pytest.param(_PROFILE_WITHOUT_EXTRACTORS, 422, _PREVIEWED, 0, id="base-refuses"),
+        pytest.param(_PROFILE_WITHOUT_EXTRACTORS, 200, _PREVIEWED, 1, id="base-serves"),
+        pytest.param(_PROFILE_WITHOUT_EXTRACTORS, 422, {}, 1, id="n-answers-no-preview"),
+        pytest.param(
+            _PROFILE_WITHOUT_EXTRACTORS + "    extractors: list = []\n",
+            200,
+            {},
+            0,
+            id="base-takes-extractors",
+        ),
+        pytest.param("", 200, {}, 0, id="base-has-no-profile"),
+    ],
+)
+def test_a_profile_with_extractors_is_checked_as_the_base_build_reads_profiles(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    refused: int,
+    previewed: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when a base build whose profile takes no extractors serves a change that
+    sends them, or when N does not preview it; nothing is sent beside a base build with
+    no profile or one that takes extractors."""
+    if model:
+        path = tmp_path / "server" / "knowledge" / "domain" / "source_profile.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(model)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    sent: list[tuple[str, dict[str, object]]] = []
+    inserted: list[str] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "knowledge.source.update")
+        sent.append((build, body))
+        return previewed
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op) == ("N-1", "knowledge.source.update")
+        sent.append((build, body))
+        return refused, {"code": "VALIDATION_ERROR"} if refused == 422 else {}
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, query: inserted.append(query) or "")
+    scenario.profile_extractors_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    runs = "extractors" not in model and bool(model)
+    assert [build for build, _ in sent] == (["N-1", "N"] if runs else [])
+    for _, body in sent:
+        assert body["dry_run"] is True
+        assert body["profile"] == {"extractors": [{"default": "url_references"}]}
+    assert len(inserted) == (1 if runs else 0)

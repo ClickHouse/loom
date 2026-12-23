@@ -5,7 +5,7 @@ hash of a symbol.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from itertools import batched, zip_longest
 from typing import Any
 
@@ -320,6 +320,29 @@ class SymbolsMixin(CodeRepoBase):
             )
             for r in rows:
                 out[(str(r["qualified_name"]), str(r["symbol_id"]))] = str(r["kind"])
+        return out
+
+    async def ids_defined_outside(
+        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+    ) -> set[str]:
+        """The symbol ids of `keys` ((qualified_name, symbol_id)) that either tier defines in
+        a file not in `paths`. The key is the table's sort key under the tier, so the primary
+        index serves the read; it holds one path a tier for a key, so `paths`, which can be
+        thousands of deleted files, is compared here and never bound."""
+        out: set[str] = set()
+        for batch in _batched(keys, 500):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT symbol_id, path FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier IN ('treesitter', 'scip') AND {key_match}
+                  AND tombstoned_at IS NULL
+                LIMIT 1000
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in paths)
         return out
 
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:

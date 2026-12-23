@@ -100,6 +100,10 @@ class SearchQuery:
     tags_every: bool = False
     # Rows carrying any of these tags are not eligible, whatever `tags_soft` says.
     exclude_tags: list[str] = field(default_factory=list)
+    # Internal, never on the wire: the `repo:` tags of the request's checkout, or of the
+    # capture that looks for what is stored. Rows tagged only with other repositories are
+    # not eligible. Empty = every repository's rows.
+    repo_tags: tuple[str, ...] = ()
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing

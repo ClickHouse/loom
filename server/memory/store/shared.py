@@ -199,7 +199,7 @@ async def repair_shared_embeddings(
 
 
 # What `guidance_heads` reads of each row beside its key.
-_GUIDANCE_COLUMNS = ("value", "version", "superseded_by", "tombstoned_at")
+_GUIDANCE_COLUMNS = ("value", "version", "superseded_by", "tombstoned_at", "promoted_from")
 
 
 async def guidance_heads(

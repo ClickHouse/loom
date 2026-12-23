@@ -3,12 +3,14 @@ import type { EventRef, MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { eventPhrase } from "./eventPhrase";
 import {
+  clearedMarks,
   coverageLine,
   coverageTip,
   NO_EVENT_REFS,
   OUT_OF_DATE_UNREAD,
   outOfDateChip,
   outOfDateLines,
+  type StandingMarks,
   stillTrueMessage,
 } from "./outOfDate";
 
@@ -118,18 +120,38 @@ describe("outOfDateLines", () => {
 
 describe("stillTrueMessage", () => {
   const signs = "This signs the memory as checked by you after the event.";
+  const event = { event: true, code: false };
 
   it("says it will count as verified by another person when the writer is someone else", () => {
-    expect(stillTrueMessage("human:ana", "human:bob")).toBe(
+    expect(stillTrueMessage("human:ana", "human:bob", event)).toBe(
       `${signs} Because ana wrote it, it will count as verified by another person.`,
     );
-    expect(stillTrueMessage("", "human:bob")).toBe(
+    expect(stillTrueMessage("", "human:bob", event)).toBe(
       `${signs} Because no writer is recorded on it, it will count as verified by another person.`,
     );
   });
 
   it("says nothing more on the signer's own memory", () => {
-    expect(stillTrueMessage("human:bob", "human:bob")).toBe(signs);
+    expect(stillTrueMessage("human:bob", "human:bob", event)).toBe(signs);
+  });
+
+  it("signs against the code for a code mark, and says both for both", () => {
+    const message = (marks: StandingMarks) => stillTrueMessage("human:bob", "human:bob", marks);
+    expect(message({ event: false, code: true })).toBe(
+      "This signs the memory as checked by you against the code as it is now.",
+    );
+    expect(message({ event: true, code: true })).toBe(
+      "This signs the memory as checked by you after the event and against the code as it is now.",
+    );
+  });
+});
+
+describe("clearedMarks", () => {
+  it("names each mark that stood", () => {
+    expect(clearedMarks({ event: true, code: false })).toBe("the out-of-date label is cleared");
+    expect(clearedMarks({ event: false, code: true })).toBe("the code mark is cleared");
+    expect(clearedMarks({ event: true, code: true })).toBe("the out-of-date label and the code mark are cleared");
+    expect(clearedMarks({ event: false, code: false })).toBe("");
   });
 });
 

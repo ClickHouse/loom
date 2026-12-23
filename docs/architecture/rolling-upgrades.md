@@ -15950,64 +15950,91 @@ in ClickHouse as before.
      `GRANT_BUSY`, with nothing registered, where the entry's repository, remote, token
      or git proxy identity changed meanwhile, where another instance took over its index
      or the stem its branches are named with changed, and where the entry's account
-     claim is not free within the claim wait of 10 seconds. N's `code.repo.set_access`
-     reads the registry before it resolves the namespace and answers 503 `GRANT_BUSY`
-     where that read fails, or where a branch a trunk call lists resolves to no entry.
-     It decides an entry's access by its directory row and its registry row, and by the
-     replica's copy of the entry only for an operator entry with no registry row. On a
-     trunk it reads the registry again under the trunk's claims and answers 503
-     `GRANT_BUSY`, before it writes the trunk, where the trunk has a branch the call did
-     not find. A narrowing of a trunk that N serves tries every branch of the trunk and
-     writes each one that takes the trunk's readers by its two rows, read under its
-     claims: the classification snapshot and the replica's copy of the registry may be
-     older than a change another replica made. A restriction also restricts a branch
-     that holds the value yes and stands standard under a stricter join rule, which that
-     branch keeps. Before it writes the trunk it reads every branch's two rows again and
-     answers 503 `GRANT_BUSY` where one it reaches stands with another access than the
-     one written there. A branch the call would have to open is left as it is and opened
-     only by a call of its own, and one removed while the call ran is passed over. Every
-     write of an access change that N serves holds the trunk's account claim, with the
-     branch's own for a branch: each write of a trunk call, a call on a branch, which
-     decides whether it sets the branch apart by the trunk's rows read under that claim,
-     and a call that has a branch take its trunk's readers, which decides by both
-     entries' rows read under the two claims. A call that stops a branch taking them
-     holds the branch's claim alone. N's refresher decides an undecided branch's value
-     under the trunk's account claim and the branch's, by the two rows of each entry
-     read under them, as an access change reads them. Where the claims of a branch's
-     write stay busy for the claim wait, N answers 503 `GRANT_BUSY`. Where they cannot
-     be taken, or the branch's change does not finish in time, N answers 503
-     `BACKEND_UNAVAILABLE`, with `outcome_unknown` where the change was cut off at a
-     write. Each of these refusals of a trunk call names the trunk alone. An N-1 replica
-     makes none of these reads and gives none of these answers. Each of its writes holds
-     the account claim of the namespace it writes and no other. It reads an entry as
-     restricted where its copy of the entry or the directory row says so. Its narrowing
-     writes the branches its classification snapshot says take the trunk's readers. Its
-     refusal for a branch's claim names the branch, and so does its `NOT_A_REPO` for a
-     branch removed while the call ran. Its `code.repo.add_branch` reads what the branch
-     takes before it asks the remote and holds no claim of the entry: the branch it
-     registers keeps the access its entry had at that read, whatever change of the entry
-     either build served since, and a trunk change that N serves meanwhile does not find
-     it. So the order of a branch add with its entry's access changes and removal holds
-     for a branch added through a replica of build N, and for every branch once every
-     replica runs N. The order of a trunk's narrowing with a change of one of its
-     branches holds where N serves both, and for every change once every replica runs N:
-     a change of a branch that an N-1 replica serves holds no claim of the trunk, so a
-     narrowing does not wait for it. An N-1 replica that holds the decide lease decides
-     a branch's value under the branch's claim alone, so until every replica runs N a
-     yes can be decided beside a restriction of the trunk. The access change, the
-     removal and the registrar of either build hold the entry's account claim, so a
-     branch add N serves is ordered with each of them, whichever build serves it. A
-     branch add cut off at its write leaves every claim it holds to expire, the entry's
-     among them, since the insert may still land with the access it read: for up to 60
-     seconds after the add took the claim, an access change or a removal of that entry
-     by either build, and a branch add from it by N, answers 503 `GRANT_BUSY`. So does
-     an access change N serves on a branch of that entry, where the entry is the trunk,
-     except one that stops the branch taking the trunk's readers. An access change that
-     N serves writes its rows to their end within its claims and, cut off at that write,
-     leaves them to expire the same way, and so does a decision of N's refresher. One
-     that an N-1 replica serves or decides is cut off at its bound and releases its
-     claims while its statement can still land. A call is answered by the build of the
-     replica it reaches. Nothing is stored, so a rollback needs no step.
+     claim is not free within the claim wait of 10 seconds. It stores the branch's value
+     undecided, for the refresher to decide, where the call asks for yes and the entry
+     is another entry on `master` or `main` than the trunk or a branch whose own value
+     is not yes, or the branch is registered classified otherwise than its trunk or
+     under a stricter join rule, by the trunk's two rows read at the add. N's
+     `code.repo.set_access` reads the registry before it resolves the namespace and
+     answers 503 `GRANT_BUSY` where that read fails, or where a branch a trunk call
+     lists resolves to no entry. It decides an entry's access by its directory row and
+     its registry row, and by the replica's copy of the entry only for an operator entry
+     with no registry row. On a trunk it reads the registry again under the trunk's
+     claims and answers 503 `GRANT_BUSY`, before it writes the trunk, where the trunk
+     has a branch the call did not find. A narrowing of a trunk that N serves tries
+     every branch of the trunk and writes each one that takes the trunk's readers by its
+     two rows, read under its claims: the classification snapshot and the replica's copy
+     of the registry may be older than a change another replica made. A restriction also
+     restricts a branch that holds the value yes and stands standard under a stricter
+     join rule, which that branch keeps. Before it writes the trunk it reads every
+     branch's two rows again and answers 503 `GRANT_BUSY` where one it reaches stands
+     with another access than the one written there. A branch the call would have to
+     open is left as it is and opened only by a call of its own, and one removed while
+     the call ran is passed over. Every write of an access change that N serves holds
+     the trunk's account claim, with the branch's own for a branch: each write of a
+     trunk call, a call on a branch, which decides whether it sets the branch apart by
+     the trunk's rows read under that claim, and a call that has a branch take its
+     trunk's readers, which decides by both entries' rows read under the two claims. A
+     call that stops a branch taking them holds the branch's claim alone. A change of
+     the value that N serves writes the registry row no wider than either of the
+     branch's two rows holds: restricted where either says so, under the stricter of
+     their join rules, and never `open` where restricted. N's refresher decides an
+     undecided branch's value under the trunk's account claim and the branch's, by the
+     two rows of each entry read under them, as an access change reads them. Where the
+     claims of a branch's write stay busy for the claim wait, N answers 503
+     `GRANT_BUSY`. Where they cannot be taken, or the branch's change does not finish in
+     time, N answers 503 `BACKEND_UNAVAILABLE`, with `outcome_unknown` where the change
+     was cut off at a write. Each of these refusals of a trunk call names the trunk
+     alone. An N-1 replica makes none of these reads and gives none of these answers.
+     Each of its writes holds the account claim of the namespace it writes and no other.
+     It reads an entry as restricted where its copy of the entry or the directory row
+     says so. Its narrowing writes the branches its classification snapshot says take
+     the trunk's readers. Its refusal for a branch's claim names the branch, and so does
+     its `NOT_A_REPO` for a branch removed while the call ran. Its
+     `code.repo.add_branch` reads what the branch takes before it asks the remote and
+     holds no claim of the entry: the branch it registers keeps the access its entry had
+     at that read, whatever change of the entry either build served since, and a trunk
+     change that N serves meanwhile does not find it. So the order of a branch add with
+     its entry's access changes and removal holds for a branch added through a replica
+     of build N, and for every branch once every replica runs N. The order of a trunk's
+     narrowing with a change of one of its branches holds where N serves both, and for
+     every change once every replica runs N: a change of a branch that an N-1 replica
+     serves holds no claim of the trunk, so a narrowing does not wait for it. An N-1
+     replica that holds the decide lease decides a branch's value under the branch's
+     claim alone, so until every replica runs N a yes can be decided beside a
+     restriction of the trunk. A change of the value that an N-1 replica serves writes
+     the registry row with the classification and join rule that row stored, whatever
+     the directory row holds, and an N-1 replica's `code.repo.add_branch` stores yes for
+     a branch it registers set apart from its trunk, and for one it adds from another
+     entry on `master` or `main` than the trunk or from a branch whose own value is not
+     yes. The rows an N-1 replica wrote keep their values once every replica runs N: a
+     branch stored yes that its classification or join rule sets apart, a branch stored
+     yes that was added from such an entry, and a registry row written with the access
+     that row held. `code.repos` lists a branch stored yes and set apart with
+     `inherits_trunk_access` true, `inheritance` `off` and `inheritance_blocked_by`
+     `classification` or `join_policy`. It lists a branch stored yes that was added from
+     such an entry as any other branch that takes its trunk's readers. The registrar of
+     either build brings a directory row to a registry row newer than it at a process's
+     first pass for the entry, and `code.repos` lists the access the directory row then
+     holds. A `code.repo.set_access` that N serves on a branch, sent with the
+     classification the branch is to hold, and with `join_policy` `approval` or `closed`
+     where `code.repos` lists it restricted under `open`, writes the branch's directory
+     row and registry row with that access, and turns the value off where that access
+     sets the branch apart from its trunk. One sent with `inherits_trunk_access` false
+     turns the value off whatever the branch's access. The access change, the removal
+     and the registrar of either build hold the entry's account claim, so a branch add N
+     serves is ordered with each of them, whichever build serves it. A branch add cut
+     off at its write leaves every claim it holds to expire, the entry's among them,
+     since the insert may still land with the access it read: for up to 60 seconds after
+     the add took the claim, an access change or a removal of that entry by either
+     build, and a branch add from it by N, answers 503 `GRANT_BUSY`. So does an access
+     change N serves on a branch of that entry, where the entry is the trunk, except one
+     that stops the branch taking the trunk's readers. An access change that N serves
+     writes its rows to their end within its claims and, cut off at that write, leaves
+     them to expire the same way, and so does a decision of N's refresher. One that an
+     N-1 replica serves or decides is cut off at its bound and releases its claims while
+     its statement can still land. A call is answered by the build of the replica it
+     reaches. No stored form changes, so a rollback needs no step.
      `tests/unit/test_code_repo_self_service.py`,
      `tests/unit/test_set_access_inheritance.py` and
      `tests/unit/test_inheritance_decide.py` check N's side; the mixed-version gate does
@@ -16724,7 +16751,35 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
      digest and N's pages; the mixed-version gate does not check this rule.
 
-724. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+724. **A tracker source's client follows the source's row in every process** (no
+     migration; no stored form; no wire change). N builds a source's client again at the
+     first read after its process holds another address or credential for the source,
+     and its registry refresh closes the client of a source it no longer holds. A
+     `tracker.source.rotate` or a `tracker.source.remove` that one replica served
+     reaches every N replica at its next registry refresh
+     (`LOOM_TRACKER_SOURCES_REFRESH_SECONDS`). N-1 drops a source's client only in the
+     process that served the rotation or the removal: each of its other processes signs
+     in to the source with the credential its client was built from until it restarts. A
+     rotation made during the rollout reaches such a process when N replaces it.
+     Rollback: nothing stored. `tests/unit/test_qa_intel_client.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+725. **Automatic recall leaves out undecided memories and other repositories'** (no
+     migration). On N, `context.pack`, `memory.stack` and `memory.for_file` leave out an
+     undecided memory and one tagged only with repositories the request does not name
+     (`serve_line.drop_unsettled`). N-1 serves an undecided memory, labelled, in a pack for
+     a prompt and before an edit, ignores `X-Loom-Repo-Ids` and serves every repository's
+     memories. While both serve, what a session gets depends on the replica that answers.
+     A save on N-1 still folds into another repository's memory of the same words, and one
+     under that memory's key replaces its `repo:` tags; saved again on N, it is served in
+     both repositories. The exception is a row N-1 stored as a `duplicate` of the other
+     repository's: a capture or `memory.bulk_set` that repeats it under its key leaves it
+     one, and `memory.set` stores it as `active`. No row takes a new form, so a rollback
+     needs no step.
+     `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+726. **An erasure rewrites the `args` entries of a ledger row by the list of the build
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose

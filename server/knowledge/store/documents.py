@@ -34,6 +34,7 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.domain import hidden_text, list_order
+from server.knowledge.domain.addresses import MIRROR_SUFFIX
 from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
@@ -349,6 +350,46 @@ async def get_many_by_uris(
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
     ]
+
+
+# Each mirror suffix at an address's end, with the blanks before it, as
+# `addresses.canonical` strips them, in RE2.
+_MIRROR_SUFFIXES_RE = rf"(?:\s*{MIRROR_SUFFIX})+$"
+
+
+async def highest_number(
+    org: str,
+    namespace: str,
+    prefix: str,
+    pattern: str,
+    group: int,
+    *,
+    ch: _CHClient | None = None,
+) -> int | None:
+    """The highest number group `group` (1-based) of the RE2 `pattern` reads from the
+    address of any document stored under `prefix` in the namespace, a mirrored copy's
+    with its `#<source id>` suffixes stripped first; None when no document is stored under
+    it. A key-prefix range read of each address as stored: in canonical form it would
+    lose the range. It reads every stored version with no FINAL: numbers only grow, so
+    the maximum over every version is the answer. `pattern` is one
+    `reference_rules.compile_pattern` accepted, and ClickHouse reads it with the same RE2."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT max(toUInt64OrZero(extractGroups(replaceRegexpOne(source_uri, "
+        "{suffix:String}, ''), {pattern:String})[{group:UInt8}])) AS n, count() AS seen "
+        "FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) SETTINGS max_execution_time = 5",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": prefix,
+            "suffix": _MIRROR_SUFFIXES_RE,
+            "pattern": pattern,
+            "group": group,
+        },
+    )
+    if row is None or not int(row["seen"]):
+        return None
+    return int(row["n"])
 
 
 # What a read that only asks whether a source has a document selects; and with the label

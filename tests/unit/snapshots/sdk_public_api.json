@@ -1776,6 +1776,10 @@
               "body",
               "options"
             ],
+            "clean_up": [
+              "body",
+              "options"
+            ],
             "clear": [
               "body",
               "options"
@@ -3667,6 +3671,9 @@
               "body"
             ],
             "ratelimit_set": [
+              "body"
+            ],
+            "request_alerts": [
               "body"
             ],
             "reset_model_configuration": [

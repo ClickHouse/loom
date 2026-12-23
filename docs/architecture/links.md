@@ -13,7 +13,8 @@ how `knowledge.get` [reads an item's links](#reading-links); and how
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
-No sync or op runs them, so no link is stored from them.
+A source profile's [reference extractors](#reference-extractors) run them in the sync's
+derive, which stores the links and mentions they find.
 
 ## Reference rules
 
@@ -210,6 +211,35 @@ the bound, or cap the text a scan reads (a rule within every compile bound took 
 stopped at the bound, or the text past the cap, as `saturated`: the references past
 that point are unknown, not absent, so it removes no link the item held.
 
+`match` caps the text when the caller passes it `Reads`, the characters the scans that
+share it may read of one item: the text each searches and each candidate's negation
+window and negative-pattern window, paid in text order as the scan reads them, the text
+up to a candidate, then its windows. Before each search the scan's stop moves back to
+where the characters left run out, at the last blank, line end or list separator
+(ASCII or CJK) before that point, so the characters read never pass the reads; a scan
+also stops at a window it cannot pay for. A text with no such place within the reads
+stops where they run out, inside a word: RE2 reads the text past a stop as context, so
+a pattern that ends at `\b` finds no reference cut there, and a match that reaches such
+a stop is not read, since the reference may run on past it. So a long item's first
+references are read with their windows, and the references past the stop are unknown.
+The places a stop may fall are found once a scan, and each move is a binary search; a
+scan of one section of a long item converts its offsets to UTF-8 from the nearest
+offset an earlier scan of that item converted, so the sections of an item cost its
+length once, whatever the rules. The sync's
+[reference extractors](#reference-extractors) pass one per item, of 8,192 characters
+(`extraction.DEPLOYMENT_SCAN_CHARS`, about 110 ms at that rate), shared by the rules a
+deployment wrote, each of which pays for the title and body it scans, so only the first
+of them in profile order read a long item whole: at most two read an item of 4,096
+characters whole, and past 8,192 the first is cut short and the later ones read little
+or nothing. An extractor whose scan stops short reads nothing more of the item, and one
+left no reads runs no scan, so an item of many sections costs scans up to the reads,
+not one a section and rule. Each extractor whose scan of an item stops short is
+counted under it (`read_in_part`). Loom's shipped rules are measured above and read
+each item whole. A dry run reads at most 200 items, so its rules of a deployment read
+at most 1.6 MiB, about 22 s at that rate, within the update op's 60 s budget. The
+extractors run in the derive's worker thread however short the wave's text, so no rule
+holds the event loop.
+
 ### Shipped rules
 
 Loom's defaults ship as data in `server/knowledge/domain/reference_rules_defaults.json`,
@@ -283,12 +313,32 @@ its aliases) belongs to one relation in a namespace: a registration that spells 
 another relation of any status spells, a seed relation included, or that lists its own
 inverse as an alias, is refused `relation_alias_conflict`, naming the other relation.
 
-The grammar and the spelling checks apply only to an entry with relation fields, its
-own or, for a seed name, the seed's it takes, so a memory verb may keep a name outside
-that grammar. A memory verb, an entry with no relation fields, claims no spelling: its
-name reads as the verb only where no relation with fields spells it, and a registration
-never conflicts with it. A memory verb `fixed_by`, whatever its status, leaves `fixed_by`
-the inverse of `fixes`, and an override of `fixes` may still name `fixed_by` its inverse.
+The name grammar and `relation_alias_conflict` apply only to an entry with relation
+fields, its own or, for a seed name, the seed's it takes, so a memory verb may keep a name
+outside that grammar. A memory verb, an entry with no relation fields, claims no spelling
+in the relation map, which reads facts: its name reads as the verb only where no relation
+with fields spells it. The stored-form check below covers memory verbs on both sides: a
+memory verb's name is checked when it is saved, and a live memory verb's name keeps a
+relation from a spelling stored in the same form.
+
+Facts store a verb in the form the namespace's relation map gives it, so each stored
+form belongs to one verb. A registration of a spelling, a name, an alias or an inverse,
+that another accepted or pending relation of the namespace stores (a memory verb's name
+included) is refused `relation_spelling_taken`, naming that relation and the role the
+spelling has there; one stored as one character or none is refused
+`relation_name_unstorable`, which suggests `instance_of` or `kind_of` for a spelling that
+starts with a form of "be", as `is_a`. A spelling the stored entry already has is not
+checked again, and a retire checks nothing, so a collision stored before the check blocks
+no edit. A live memory verb `fixed_by` keeps `fixes` from storing `fixed_by` as its
+inverse until it is retired: an override that names it, and a first save of `fixes` that
+does not send `inverse`, such as one that sends only a description or only aliases, which
+takes the seed's inverse. A refusal over a spelling the save takes from the seed, in a
+field it does not send, says the spelling comes from the seed and names both ways out,
+retiring `fixed_by` or giving `fixes` an inverse of its own; a spelling the save sends is
+refused as its own, even when it equals the seed's. A seed relation whose inverse is its
+only relation field, as `caused_by`, follows the seed again when saved with an empty
+inverse and no other relation field, so its refusal asks for another inverse unless
+another relation field is set.
 
 ```bash
 loom call namespace.register_ontology --data @relation.json
@@ -501,22 +551,24 @@ strong links first, and counts the rest as capped.
 | a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
 
 A derive reads each written source item's stored row, never a fetch: its contributors
-(`Contributor`) read the stored text, tags and fields with the source's profile, and a
-text step over 16,384 characters runs off the event loop (`anchoring.off_loop`). Two are
-registered, both of the `links` class: field rules (`field:` asserters) and URLs in the
-text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also
-writes the item's lookup alias and its derivation record. The lookup alias maps the
-canonical form of the item's address to its stored address, so a link that names the
-canonical form finds a mirrored copy. A derive never fails the document write it
-follows: a failed wave is logged and counted (`loom.links.derive_deferred`), and its
-items' records read `pending`. The next sync turn the server runs for the source that
-wrote an item takes its `pending` record up again (`catch_up`, below): it derives a live
-item from its stored text and retracts a deleted one by its record. A source assigned to
-a worker subject has no such turn, since its turns run through the worker's ops
-(`source_worker_turns`). Its live item is derived again at its next write, and a deleted
-one keeps its rows until its address is written again or purged. A document no source
-wrote gets its lookup alias and record at its next write; one deleted in a failed wave,
-like a deleted document whose `pending` mark failed too, keeps its rows until its
+(`Contributor`) read the stored text, tags and fields with the source's profile, and
+run off the event loop for a wave over 16,384 characters (`anchoring.off_loop`) or
+whose items run extractors. Three are registered: field rules (`field:` asserters) and
+URLs in the text (`stated:`), both of the `links` class, as
+[profiles and trust](#profiles-and-trust) says, and the profile's reference extractors
+(`extractor:`, the `extractors` class), as [reference extractors](#reference-extractors)
+says. A derive also writes the item's lookup alias and its derivation record. The lookup
+alias maps the canonical form of the item's address to its stored address, so a link
+that names the canonical form finds a mirrored copy. A derive never fails the document
+write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
+and its items' records read `pending`. The next sync turn the server runs for the source
+that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
+live item from its stored text and retracts a deleted one by its record. A source
+assigned to a worker subject has no such turn, since its turns run through the worker's
+ops (`source_worker_turns`). Its live item is derived again at its next write, and a
+deleted one keeps its rows until its address is written again or purged. A document no
+source wrote gets its lookup alias and record at its next write; one deleted in a failed
+wave, like a deleted document whose `pending` mark failed too, keeps its rows until its
 address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
@@ -745,27 +797,30 @@ its relation alone made strong.
 
 **Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
 registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
-switches, the field rules, the version and the digest) and `trust` (one row per entry,
-its position kept), both in `PROFILE_RULE_KINDS`, which the exclusion reader skips. A
-source with no row of its id runs the defaults at version 0. A reader takes the rows of
-the source's own id alone, as an exclusion rule's reader does, so rows a retired source
-left under its name are no later source's, which starts from the defaults, and an apply
-writes them removed. An apply runs under the namespace's sources lease: it reads the
-live rows, merges the patch, checks it against the namespace's relation registry
+switches, the field rules, the container rule, the version and the digest), `trust`
+(one row per entry, its position kept) and `reference` (one row per extractor, its
+canonical JSON and position), all in `PROFILE_RULE_KINDS`, which the exclusion reader
+skips. A source with no row of its id runs the defaults at version 0. A reader takes the
+rows of the source's own id alone, as an exclusion rule's reader does, so rows a retired
+source left under its name are no later source's, which starts from the defaults, and an
+apply writes them removed. An apply runs under the namespace's sources lease: it reads
+the live rows, merges the patch, checks it against the namespace's relation registry
 (`source_profile.validate`: a reserved id, a person rule while `person_edges` is off, a
 rule that names people without `to` person, a template, an unknown or retired relation,
-ends the relation's types refuse, an attribute it does not define), audits `knowledge.source.profile_changed` with each rule's id and
-hash and no rule text, and writes the rows at the next version. A profile equal to the
-stored one writes nothing. Keys and kinds of a later build are kept as read; a row of a
-kind this build runs that it cannot decode refuses an apply and a dry run (409
-`profile_unreadable`, naming the row), since a change merged over the defaults would
-drop what that row holds. A governance drop of the source writes its profile rows
-removed with its rules.
+ends the relation's types refuse, an attribute it does not define), audits
+`knowledge.source.profile_changed` with each rule's id and hash and no rule text, and
+writes the rows at the next version. A profile equal to the stored one writes nothing.
+Keys and kinds of a later build are kept as read; a row of a kind this build runs that
+it cannot decode refuses an apply and a dry run (409 `profile_unreadable`, naming the
+row), since a change merged over the defaults would drop what that row holds. A
+governance drop of the source writes its profile rows removed with its rules.
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
 kept for the sync pass), and each derivation record keeps the profile version and a
-digest per class it ran (`links=<16 hex>`, over the class's fields and `trust`).
+digest per class it ran (`links=<16 hex>`, over the class's fields and `trust`;
+`extractors=<16 hex>`, over the effective extractors, the container rule and `trust`,
+empty while the profile runs none).
 `behind` marks a copy whose record's digest differs from the stored profile's for the
 classes this build runs, so a profile change derives unchanged copies again from their
 stored text; a class another build runs is not compared, and a build that runs no class
@@ -787,7 +842,15 @@ and runs the writer's plan on each with the candidate profile (`preview_plan`), 
 nothing. It answers the rule changes by key, the sums over the sample, and up to 50 items
 with up to 20 links of each side: `added` (a key the item does not hold), `changed` (a
 key it holds whose authority, trust entry or attributes the change rewrites, shown as
-it would be stored) and `removed`.
+it would be stored) and `removed`. With extractors, each listed item also holds its
+first 10 matches, each extractor's in the title, then in the body, in text order, each
+with its span, its text and up to 60 characters either side, the end it asserted and its
+outcome, and the sums gain `matched`, `read_in_part` (the items an extractor read in
+part) and `match_<reason>` for each drop reason. A range check reads the highest
+number among the drawn items the caller may read, never the stored highest, which would
+count the items hidden from the caller. The answer carries the titles and match context
+of the items it lists, so the dry run is receipted as a read of each listed item at the
+revision it read ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
@@ -813,6 +876,88 @@ its source's removal, but its derive owns no `field:` or `stated:` link: those l
 stop following their items' edits, so a URL taken out of a text or a changed field value
 keeps its link until the item is deleted, its source is removed, or this build serves
 again and derives every copy whose record holds no digest.
+
+### Reference extractors
+
+A profile's `extractors` (`server/knowledge/domain/extraction.py`) run reference rules
+over each item's title and body in the derive, as the `extractors` contributor, under
+`extractor:<source key>/<id>@<version>`:
+
+- **Entries.** `{"default": "<id>"}` runs the rule Loom ships under that id at its
+  shipped version, so a new shipped version runs without a profile change and its
+  digest marks the copies behind; an inline rule runs as given.
+  `source_profile.extractor_specs` resolves them in profile order; a default this build
+  does not ship runs nothing (see compiled rules, below). At most
+  `knowledge_extractors_per_source_max` run (default 64), each id once.
+- **Container.** `container` names the pattern that reads an item's own container
+  fields and `number` from its address, and the prefix those fields fill. A bare
+  reference (`#12`) takes the container fields of the item it is in, and a `range`
+  validator reads the highest number stored under the prefix
+  (`documents.highest_number`, a key-prefix read of every stored version, cached 300 s
+  per prefix), or the item's own number when it is larger. A failed read leaves the
+  check abstaining (`range_unchecked`). The stored read matches the prefix and the
+  pattern against each address as the source stored it, a mirrored copy's suffixes
+  stripped, while an item's own container is read from its canonical address (scheme
+  and host lower-cased, a fragment dropped): for a source whose stored addresses
+  differ from that form, the pattern must match both and the prefix the stored form,
+  or the stored numbers are not counted. Read in canonical form, the statement would
+  lose its key-prefix range. A dry run reads no stored highest: it takes the highest
+  number among the sampled items its caller may read (`extraction.highest_numbers`).
+- **Matches.** The extractors run in profile order and share the item's
+  `knowledge_extractor_matches_per_item_max` distinct matches (default 500; the rest are
+  `capped`) and its scan budget, and the rules a deployment wrote share its 8,192
+  characters of reads ([linear time](#linear-time)). Each accepted match asserts a link
+  of its rule's relation to its address, or a `mentions` link to the entity a mention
+  names (`entity:<kind>/<value>`), strong where the trust policy names its origin (the
+  rule id, the field, the item's container and author) and a lead elsewhere. An
+  extractor reads its strong fields first and matches a reference once over the item's
+  fields and sections, so one in the title and the body is one assertion, at the better
+  authority, and one match. An end that holds a contact is dropped (`contact_dropped`),
+  and so is one that names a person while `person_edges` is off (`person_edges_off`). A
+  `key` output is not written yet. An extractor whose scan stops at the scan budget or
+  the reads reads nothing more of the item: it is counted `read_in_part` once, plain
+  and under its label, and its asserter is held, so the write keeps the live links it
+  did not state again as stored.
+- **Checks.** An apply, a dry run and an add refuse an id two entries take
+  (`extractor_duplicate`), an unknown default, more extractors than the deployment runs,
+  an id a field rule has, a rule or container rule that does not compile, a key output,
+  an output naming people while `person_edges` is off, and a relation the registry does
+  not hold, has retired or whose ends do not fit, each with its `field` and `extractor`;
+  a refused part of a rule is named by its path (`profile.extractors[0].validators[1]`).
+  A change that sends neither `extractors` nor `container` checks only what its other
+  keys can fail: an id a field rule takes and an output naming people. The stored
+  extractors passed when they were stored, and checked again, a rule a later build
+  admits or a count past a lowered `knowledge_extractors_per_source_max` would refuse a
+  change that does not touch them; its preview holds the links of a stored rule this
+  build cannot compile, as the derive does.
+- **Counts.** A derive counts every candidate it does not assert by reason, per item
+  and per extractor (`<origin>/<id>@<version>:<reason>`), and the record keeps the
+  drops (`matches_dropped`). A sync turn adds each extractor's matched, linked and
+  dropped counts, and the items it read in part (`read_in_part`, apart from the drops,
+  which count candidates), to its source's sync state under the label of the version
+  that ran;
+  a label the profile no longer runs is dropped, so a new version starts at zero.
+  `knowledge.source.list` answers them per source as `extractors`, zero where the
+  caller is not shown the source's sync counts, and `extractor_defaults`, the rules Loom
+  ships.
+- **Compiled rules.** `reference_rules.compiled_json` is the one cache of compiled
+  rules, by each rule's canonical JSON, so profiles that run one rule share it whatever
+  their trust policies. A derive and a dry run take their extractors' rules from it,
+  and the container rule from `extraction.container_of`, in a worker thread, read the
+  known numbers on the event loop, and hand all three to the derive's worker thread in
+  `DeriveInput`, so the contributor reads no cache; a profile check compiles in a
+  worker thread too, so no compile holds the event loop. Nothing else keeps a compiled
+  rule once its wave or dry run ends, so the cache's bound of 64 rules holds every rule
+  a replica keeps compiled, whatever the dry runs its writers send. Past 64 distinct
+  rules between a replica's sources, the cache can miss every rule a wave runs, and the
+  wave compiles each again: 0.2 to 3.5 ms a rule for a ticket key rule and the shipped
+  rules, in that worker thread. A default this build does not ship and a stored rule it
+  cannot compile (a later build's) run nothing: each derive counts them
+  `extractor_unloadable` in `loom.extractor.matches`, they are logged once per source
+  and digest with the org, the source and the id, never the text, and the derive holds
+  every version of their asserter (`extractor:<source key>/<id>@`), so the links a
+  later build wrote stay as stored. Nothing is read or written for the extractors while
+  `link_edges` is off.
 
 ## Reading links
 
@@ -1228,6 +1373,22 @@ census, the erasure steps and the purge already cover the tables, so a row a lat
 writes is erased by this one ([rule 602](rolling-upgrades.md#the-rules)). A build that
 predates `links` names the field in `ignored_args` and answers no graph.
 
+A shipped extractor's version is part of every build's `extractors` digest and of the
+`extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every
+`extractor:` asserter. Two builds that ship different versions of one default would
+each tombstone the other's links of that default and read the other's records as
+behind on `extractors`, so the copies of every source that names it would be derived
+again at each turn until the roll ended, 2,000 copies a turn per source. A build that
+does not run a rule a profile names, a default it does not ship or an inline rule a
+later build's looser compile bound admits, holds every version of that rule's asserter,
+so it undoes none of the other build's links. An inline rule is digested alike by both
+builds, so its copies are not derived again; a default this build does not ship is left
+out of its digest, so a profile naming a new default reads behind on both builds and
+its copies are derived again at each turn the same way. So a change to a shipped rule's
+version and a new shipped rule each ship with a fleet gate, as a migration marker gates
+the link writers, under which a build runs the change only once every live replica
+ships it. Every shipped rule is at version 1, and no such gate exists yet.
+
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
 move retracts nothing, and the earlier build retracts nothing either. The rows those
@@ -1296,11 +1457,15 @@ crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
   `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
   `preview_plan`.
 - `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
-  `TrustEntry`, `merge`, `digest`, `class_digests`, `digest_current`, `encode`, `decode`.
+  `TrustEntry`, `ExtractorSpec`, `extractor_specs`, `merge`, `digest`, `class_digests`,
+  `digest_current`, `encode`, `decode`.
+- `server/knowledge/domain/extraction.py`: `CompiledExtractor`, `ContainerSpec`,
+  `container_of`, `item_facts`, `highest_numbers`, `mention_address`, `contribute`.
 - `server/knowledge/domain/declared_links.py`: `declared`, `stated`.
 - `server/knowledge/domain/trust_policy.py`: `Origin`, `origin_of`, `decide`.
-- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `validate`, `apply`,
-  `preview`.
+- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `validate`,
+  `validate_extractors`, `compiled_extractors`, `extraction_contributor`,
+  `known_numbers`, `apply`, `preview`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,
