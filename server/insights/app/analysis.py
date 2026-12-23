@@ -450,7 +450,7 @@ async def reprobe() -> None:
         if not problem:
             _probe_failed(f"checking for row policies {_LOOM_DID_NOT_WRITE} failed", e)
             return
-        detail = f"{detail}; the repair or its re-check did not finish: {error_line(e)}"
+        detail = f"{detail}; the repair or its re-check did not finish: {quoted_line(e)}"
     fix = ""
     if problem and repairable and not manages:
         # The write that repairs it never comes from this server.
@@ -574,12 +574,12 @@ def _probe_failed(what: str, e: BaseException) -> None:
         return
     if not _no_answer(e):
         cause, fix = shown_cause(e)
-        _set_problem(f"{what}: {cause}", error_line(e), fix)
+        _set_problem(f"{what}: {cause}", quoted_line(e), fix)
         return
     kind = error_kind(e)
     if kind != _unreached_kind:
         _unreached_kind = kind
-        log.warning("the analysis probe got no answer (%s): %s", kind, _scrubbed(error_line(e)))
+        log.warning("the analysis probe got no answer (%s): %s", kind, quoted_line(e))
     if _ready is False:
         return  # a finding stands until a probe that runs clears it
     now = time.monotonic()
@@ -640,20 +640,20 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, bool, str]:
             raise  # no answer about the key
         if error_code(e) == _AUTHENTICATION_FAILED:
             if settings.ch_analyst_host and await _serving_accepts_login(password, extra):
-                return _ANALYST_HOST_LOGIN, False, error_line(e)
+                return _ANALYST_HOST_LOGIN, False, quoted_line(e)
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
                 "or its password is not the one this replica holds; a write never changes "
                 "an existing user's password, so drop the user "
                 f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
                 True,
-                error_line(e),
+                quoted_line(e),
             )
         cause, _ = shown_cause(e)
         return (
             f"the canary read as {boundary.ANALYST_USER} failed with {cause}",
             True,
-            error_line(e),
+            quoted_line(e),
         )
     return "the analyst's policies do not accept this replica's key", True, ""
 
@@ -704,9 +704,16 @@ def _set_problem(problem: str, detail: str = "", fix: str = "") -> None:
 
 
 def _scrubbed(text: str) -> str:
-    """The text with any `unhex('…')` literal cut out: a policy's raw text
-    holds the key, and an older policy its pads."""
+    """The text with any `unhex('…')` literal cut out: the form a policy's raw
+    text holds the key and its pads in."""
     return boundary.KEY_LITERAL.sub("unhex(…)", text)
+
+
+def quoted_line(e: BaseException, limit: int = 200) -> str:
+    """ClickHouse's first line as Loom quotes it, in a 422, the log or the CLI: its
+    `unhex('…')` literals cut out before the line is cut to `limit`, so no part of
+    one is left."""
+    return _scrubbed(error_line(e, None))[:limit]
 
 
 async def _probe() -> tuple[str, bool, str]:
@@ -756,7 +763,7 @@ async def _probe() -> tuple[str, bool, str]:
                 f"{t.name}'s count in the probe's empty scope failed with {cause}: "
                 f"{boundary.ANALYST_USER} may have no scope policy on it",
                 True,
-                error_line(e),
+                quoted_line(e),
             )
         if admitted:
             # Seen as the analyst, a missing policy (under the server default a
@@ -780,7 +787,7 @@ async def _probe() -> tuple[str, bool, str]:
             return (
                 f"{boundary.ANALYST_USER} was not refused {shown}: {cause}",
                 False,
-                error_line(e),
+                quoted_line(e),
             )
         return f"{boundary.ANALYST_USER} may read {shown}: its grants are too wide", True, ""
     for table in [*(t.name for t in boundary.TABLES), boundary.CANARY_TABLE]:
@@ -830,26 +837,35 @@ def _json_value(value: Any) -> Any:
 
 def _refusal(e: BaseException) -> ValidationError | None:
     """A 422 quoting ClickHouse for an error the statement caused, else None.
-    A message that names the scope settings may quote a row policy, whose
-    text holds the scope key, so it is never quoted."""
+    A message that names one of Loom's analysis settings (any `<prefix>loom_`
+    name) may quote a row policy, so it is never quoted; any other is quoted
+    without its `unhex('…')` literals. ClickHouse quotes the statement as well,
+    so only a refusal of a setting change that names a scope setting or a
+    profile's stamp says the statement set one of Loom's analysis settings."""
     code = error_code(e)
     if code not in _STATEMENT_CODES:
         return None
     # A 241 here is the statement's own memory cap: the client answers the server's or the
     # user's memory running short as OverloadedError.
     text = str(e)
-    quotes_scope = any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES)
-    if quotes_scope or boundary.KEY_LITERAL.search(text):
+    if boundary.refused_setting(code, text) in _names().every:
+        cause, _ = shown_cause(e)
         return ValidationError(
-            f"ClickHouse refused the statement (code {code}) while checking the analysis "
-            "scope; a statement must not set the scope settings"
+            f"ClickHouse refused the statement with {cause}: a statement must not set "
+            "Loom's analysis settings"
+        )
+    if any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES):
+        cause, _ = shown_cause(e)
+        return ValidationError(
+            f"ClickHouse refused the statement with {cause}; Loom does not quote a "
+            "message that names Loom's analysis settings"
         )
     if code in {158, 159, 241, 307, 396}:
         return ValidationError(
             f"the statement needs more rows, time or memory than one analysis may use "
-            f"({error_line(e)}); add a time or key filter, aggregate, or lower the limit"
+            f"({quoted_line(e)}); add a time or key filter, aggregate, or lower the limit"
         )
-    return ValidationError(f"ClickHouse refused the statement: {error_line(e, 400)}")
+    return ValidationError(f"ClickHouse refused the statement: {quoted_line(e, 400)}")
 
 
 async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutput:

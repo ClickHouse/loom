@@ -1051,6 +1051,25 @@ A branch's row and its answer copy the entry's remote as written, so an operator
 whose remote the registry cannot hold takes no branch
 ([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
 
+The URL of a network remote is shown in the same places and written to the server log,
+so an operator entry whose `git_remote` holds a user name under `https://`, or a
+password under `https://` or `ssh://`, is not read
+(`server/code/domain/index/repos.py`, `_credential_in_remote`). The configuration error
+names the entry and no part of the URL, and nothing cuts the user info to keep the
+entry. The error of an array entry with no namespace names the entry's index and its
+keys, and none of its values (`_unnamed_entry`). No other configuration runs under
+the skipped entry's namespace: the scalar entry does not stand in for it, and a
+`loom code` command that reads the entry, run for that namespace, exits with the
+reason (`server/cli/code_run.py`, `_repo_cfg`). A token goes in the entry's
+`github_token`, which git receives as an
+`http.<url>.extraheader` and which no argv, remote URL, stored git config or
+`repo_remote` state holds (`server/code/app/index/gitrepo.py`, `auth_env`).
+No clone and no fetch starts for such a URL, whichever entry holds it
+(`server/code/app/index/sandbox.py`, `unread_remote_refusal`). `code.index_status` and
+`code.repos` return the `repo_remote` state and the remote of the `cloning` stage, and
+`loom code stats` prints that state, without the user info of a URL
+(`server/code/domain/index/state.py`, `shown_value`), whichever build stored the row.
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist
@@ -1754,7 +1773,7 @@ its policy generation.
 
 A namespace's `memory_protection` (`loom.namespaces.memory_protection`: `''` is off, and
 any other stored value, `people` among them, reads as on) keeps a memory a person stands
-behind from every caller but a person. No op sets it. The admission of a memory commit
+behind from every caller but a person. The admission of a memory commit
 enforces it beside the review rule, under either authority, whoever the row belongs to
 and in every scope.
 
@@ -1778,7 +1797,8 @@ and in every scope.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
-  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in `skipped_pinned`.
+  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in
+  `skipped_protected`.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
@@ -1790,8 +1810,8 @@ and in every scope.
   protected row as a duplicate of a near one (`protection.undemoted`). A `memory.bulk_set`
   entry that repeats the text and changes no pin, expiry, sensitivity, scope or stage writes
   no row, whatever repository it names. One that changes any of them is stored as sent,
-  except that one with no scope keeps the row's `repo:` tags, and under the rule the commit
-  refuses the batch when that weakens the row.
+  except that one with no scope keeps the row's `repo:` tags, and under the rule one that
+  weakens the row is left out of the batch.
 - **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
   theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
   that keeps the text (`memory.move`), `decision.outcome` and a correction in
@@ -1804,15 +1824,39 @@ and in every scope.
 - **Before the first write.** The commit reads both rules in one statement an organisation
   (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
   fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
-  store a review record first, so they ask before it (`protection_gate.refuse_early`): a
-  stored record is judged, and the review worker writes what it says inside
-  `protection.exempt("review_record")`. The sensitivity sweep labels what its detector reads
-  as a secret inside `protection.exempt("sensitivity")`; nothing else is exempt.
+  store a review record first, so they ask before it (`protection_gate.refuse_early`), and
+  so do a delete, which journals its removal first, `memory.move` and
+  `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
 - **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
   read before their commit to it (`review_policy.known`), so one answer judges the write.
   Under Postgres they take the policy generations before that read, so a rule changed after
   it stops the commit.
-- **Sign-in off.** No call can be told from a person's, so the rule judges none.
+- **Skip and count.** An operation or a worker over many memories asks once
+  (`protection_gate.skipper`) and leaves each protected row, counted in
+  `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
+  commit stays behind it: a row that turns protected in between refuses its batch there.
+  The batch is then read and judged again (`protection_gate.rejudged`; every supersession
+  goes through `RetirementTracker.retire`, which calls it), and the row is one more row
+  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
+  `ADMISSION_CONTENDED`, with the batches before it written.
+- **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
+  by a store function, for one of seven causes: what a stored review record says
+  (`review_record`), the label of a secret the sensitivity sweep's detector reads
+  (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
+  expiry (`retention`), the import of an exported instance (`restore`) and the removal of
+  a source (`source_purge`).
+- **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
+  that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
+  that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
+  or a module it does not name.
+- **Turning it on and off** (`namespace.admit_person_rule`, which also judges the review
+  rule). Only the person's own call changes it: a token they made for an agent would
+  otherwise turn it off and then change what it protects. `people` waits until every live
+  process runs `MEMORY_PROTECTION_MIGRATION`
+  ([rolling-upgrade rule 705](rolling-upgrades.md#the-rules)). The write, its audit row
+  (`namespace.memory_protection`) and the generations it moves are the review rule's.
+- **Sign-in off.** No call can be told from a person's, so the rule judges none, and the
+  server logs at start the namespaces whose stored rule rests.
 - **The cost** is the review rule's read, also for the commits that rule does not cover: a
   private write, a person's write through an agent, and an agent's or a worker's delete,
   rejection or proposal. Under Postgres those commits hold the policy generation too, so a
@@ -4912,6 +4956,19 @@ be read; its public part stays, so every earlier note still verifies. `credentia
 lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
 after a rotation, the one waiting to sign, without its private part; a retired key is not
 listed.
+
+With a governance journal store, the key history a note is checked against is the
+journal's genesis and rotation records, which a write to `loom.audit_keys` cannot change,
+and a key signs only once that history lists it (`server/insights/app/audit_signing.py`,
+through which every audit note is signed and checked): the checkpoint leg seals unsigned,
+and an evidence pack export is refused with 503 `evidence_unavailable`, until the drainer
+has recorded a new key's rotation. A key rotated for compromise is trusted for the journal
+records up to its `compromised_after` seq, so `loom compliance verify-chain --journal`
+reports a checkpoint it signed past that seq as a `signature` break, which covers no
+unsigned window, and the key signs nothing again, not even after a restore of
+`loom.audit_keys` to before its rotation. It takes a window sealed again as restored only
+after a `restore.reconciled` record whose note the same history verifies, so a writer of
+the governance outbox cannot excuse a checkpoint row it deleted or rewrote.
 
 ### Credential inventory
 

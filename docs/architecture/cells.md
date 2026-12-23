@@ -1494,6 +1494,8 @@ read-only scope, lists any tenancy row the directory does not place.
   `loom provider-lock clear` write through the schema runner's own client and are not gated,
   except that `loom migrate --discard-failed-model-change` runs the write gate before it
   takes the provider lock, since the discard writes settings and copies.
+  `loom backup restore --apply` is not gated either: its restore step runs on a client of
+  its own (`run_restore_step`) in the fresh database its first migrate created.
   A census test fails on a connect that declares neither, on an org-free one that does not
   say which kind it is, on a connect under `server/cli/` outside `_ch.py`, and on a
   `loom code` command that resolves its org without connecting for it. A holder of the
@@ -2154,6 +2156,17 @@ would then refuse its reactivation too.
   view is older than the stale bound. A platform-admin read that names no org is a call
   in no one org: it keeps the rows of a suspended org that admits its caller, and the same
   read naming the org answers 403 `ORG_SUSPENDED`.
+- **Sign-ins.** A sign-in in the org mints nothing either, and just-in-time provisioning
+  writes no account in it: each reads the org's state as a call does
+  (`login.refuse_unadmitted_org`; JIT through `tenancy.ensure_held`), with no router from
+  the deployment's own directory. A password sign-in (`/v1/auth/login`) answers 403
+  `ORG_SUSPENDED` with the message a call gets, and an MCP client's password form answers
+  `access_denied` with it. A sign-in through the identity provider (the dashboard's, a
+  device's, an MCP client's) or a device sign-in with a password shows a denied page with
+  that message and, for a device, ends its grant. Such a sign-in also writes an
+  `auth.signin_denied` row whose reason is `org not active` or `org not registered`, whether
+  the check or JIT refused it. Every sign-in answers 503 when the state cannot be read, as a
+  call does.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback

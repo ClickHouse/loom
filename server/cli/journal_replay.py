@@ -20,31 +20,36 @@ that store is verified from its own anchor through the record the genesis names,
 records are opened before the journal's own. A journal whose coverage starts after the
 earliest replay start all the same, or that holds no genesis, leaves the recovery target
 not met: a change in between is in no record. A control or evidence record
-(`governance_journal.EVIDENCE_KINDS`) changes nothing and is never made again.
+(`governance_journal.EVIDENCE_KINDS`) changes nothing and is never made again; the run
+reads the erasure receipts among them.
 
 Governed writes run before removals, so holds and revocations are in force before anything
 is removed. A selected record is made again in the store that was restored:
 - a governed write's record through `governance_replay`, which writes a version only over
   a restored row written before the record and not holding its values, on a ClickHouse
   head or a Postgres head with the ClickHouse table's key and a version column;
-- an erasure through `erasure_replay.replay`, then its residue census on a deployment with
-  no Postgres authority; a redaction through `replay_redaction`; a `memory.clear` through
-  `bulk_tombstone_scope` bounded by the clear's time;
+- an erasure through `erasure_replay.replay` under its `erasure.receipt`'s requester and
+  times, then its residue census on a deployment with no Postgres authority, where a
+  speaker erasure finds its decisions again (`discover`) from its preview record; one with
+  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`);
+  a redaction through `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope`
+  bounded by the clear's time;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the republication rewrites from their Postgres heads (`REPUBLISHED`)
   is carried by it;
 - any other is listed `re-issue`: a removal with no replay step here (a delete of a memory
   or a document retires what was derived from it, which only its own path does), a row
   created with its key alone, a Postgres head keyed apart from its record or holding no
-  version, and with no Postgres authority a redaction of a version that is the restored
-  live head again, which a redaction refuses. The operator makes it again before serving,
-  and the recovery target is not met (exit 3).
+  version, with no Postgres authority a redaction of a version that is the restored live
+  head again, which a redaction refuses, and a speaker erasure whose preview record is gone
+  or too old to copy (`speaker_saga.preview_lost`). The operator makes it again before
+  serving, and the recovery target is not met (exit 3).
 
 A legal hold this run does not make again is not in the restored store, and an erasure's
 steps keep only the documents the holds they read name: every erasure of the hold's org
-the journal holds, whose record holds no completion time, and each of the erasure ledger's
-that completed after the hold, is listed for the operator instead of run. A hold covers
-documents alone, so a redaction or a clear runs.
+that completed after the hold, by its receipt or the erasure ledger's entry, or that holds
+no completion time, is listed for the operator instead of run. A hold covers documents
+alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
@@ -90,10 +95,11 @@ if TYPE_CHECKING:
 Restored = Literal["clickhouse", "postgres", "both"]
 
 ERASURE: Final = "erasure.request"
+RECEIPT: Final = "erasure.receipt"
 REDACTION: Final = "memory.redact"
 CLEAR: Final = "memory.clear"
 LEGAL_HOLDS: Final = "legal_holds"
-# not a setting: the restored outbox rows one read of this command returns
+# not a setting: the outbox rows one read of this command returns
 OUTBOX_PAGE: Final = 5_000
 # not a setting: the record ids one `holds` call of this command checks
 HOLDS_BATCH: Final = 1_000
@@ -105,6 +111,10 @@ PG_JOURNAL_RESTORED: Final = (
 )
 REISSUE: Final = "a restrictive change this run did not make again: make each one listed again"
 JOURNAL_BROKEN: Final = "the governance journal does not verify: no record was replayed"
+PREVIEW_LOST: Final = (
+    "the preview record the speaker erasure erases by is gone or too old to copy, and the "
+    "saga holds no copy of it: preview the person again and erase again"
+)
 # What a drain that stopped once its append began wrote, by the report's `drain`. The next
 # run reads the rows the journal took back as journal records.
 _DRAINED: Final[Mapping[str, str]] = {
@@ -272,7 +282,19 @@ class Opened:
         return list(groups_of(self.kind))
 
 
+def used(kind: str) -> bool:
+    """Whether the run uses a record of `kind`: a governed write or a removal, which it may
+    make again when restrictive and lists when widening (`journal_widening`), and an
+    erasure's receipt, which the erasure runs again under. Every other control and evidence
+    record changes nothing."""
+    return family(kind) in CHANGES or kind == RECEIPT
+
+
 def selected(record: Opened, points: Sequence[GroupPoint]) -> bool:
+    """Whether the run makes `record` again: a change committed from its replay start. An
+    evidence record changes nothing, and has no table group."""
+    if family(record.kind) == "evidence":
+        return False
     return record.committed_at >= cutoff(record.kind, points)
 
 
@@ -307,6 +329,9 @@ class JournalRun:
     heads: Heads | None = None
     replays: bool = False  # whether the journal is replayed into the restored store
     erased: list[dict[str, Any]] = field(default_factory=list)  # the erasures run again
+    # the erasures and redactions made again or left to the recovery worker, as a restore's
+    # record counts them
+    tallied: Counter[str] = field(default_factory=Counter)
     unplaced: list[Unplaced] = field(default_factory=list)  # the holds not made again
     uncovered: bool = False  # a change after the earliest replay start may be in no record
     listed: list[str] = field(default_factory=list)  # the changes to make again by hand
@@ -314,6 +339,12 @@ class JournalRun:
     @property
     def kind(self) -> str:
         return self.store.kind if self.store is not None else ""
+
+    def counts(self) -> dict[str, int]:
+        """The erasures the replay runs again (with a receipt) or leaves to the recovery
+        worker (with none), and the redactions it runs again, as a `restore.reconciled`
+        record counts them: an erasure listed for re-issue is in neither."""
+        return {k: self.tallied[k] for k in ("erasures", "open_erasures", "redactions")}
 
     def exit_code(self, code: int) -> int:
         """`code` as the run ends it: 3 for a run that otherwise passed while the recovery
@@ -442,6 +473,7 @@ class JournalRun:
                         print(_unknown("outbox row", p.record_id, kind), file=sys.stderr)
                         return 2
                 self.report.drained = dict(Counter(str(p.record["kind"]) for p in pending))
+                _count_evidence(self.report, (str(p.record["kind"]) for p in pending))
                 # Only into a journal that holds its genesis, which the drainer appends first.
                 appends = not self.read_only and await st.head() is not None
                 if appends and apply and pending:
@@ -464,9 +496,7 @@ class JournalRun:
             done = _DRAINED.get(self.report.drain, "")
             return self.unreachable(st, e, "did not take the outbox", done)
         self.records += [
-            _pending(p)
-            for p in pending
-            if _restrictive(p) and family(str(p.record["kind"])) in CHANGES
+            _pending(p) for p in pending if _restrictive(p) and used(str(p.record["kind"]))
         ]
         self.widening += [_pending(p) for p in pending if not _restrictive(p)]
         return 0
@@ -518,6 +548,8 @@ class JournalRun:
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
+            receipts=receipts(self.records),
+            tallied=self.tallied,
             # An apply's replay reads them from the store, which holds them by then.
             ahead={} if apply else brought,
         )
@@ -591,6 +623,20 @@ class JournalRun:
                     file=sys.stderr,
                 )
         return found
+
+
+def _count_evidence(report: RestoreReport, kinds: Iterable[str]) -> None:
+    """The evidence records among `kinds` added to the report's count of each kind: they
+    change nothing, and an erasure's receipt alone is read."""
+    counts = Counter(report.evidence)
+    counts.update(kind for kind in kinds if family(kind) == "evidence")
+    report.evidence = dict(sorted(counts.items()))
+
+
+def receipts(records: Iterable[Opened]) -> dict[tuple[str, str], Opened]:
+    """The erasure receipts among `records`, by org and erasure id. A receipt's id is its
+    erasure's, so there is one of each."""
+    return {(r.org, str(r.body.get("erasure_id") or "")): r for r in records if r.kind == RECEIPT}
 
 
 def _unknown(what: str, record_id: str, kind: str) -> str:
@@ -722,6 +768,7 @@ async def _verified(run: JournalRun, st: journal_store.JournalStore, restored: s
     if not checked.ok:
         return _broken(run, st, checked)
     report.chain = _verified_chain(st, checked)
+    _count_evidence(report, (r.kind for r in kept))
     head = await st.head()
     if head is None:  # nothing appended yet, not even the genesis
         run.not_covered(NO_GENESIS)
@@ -748,6 +795,9 @@ async def _verified(run: JournalRun, st: journal_store.JournalStore, restored: s
                 return before
             report.journal.previous_store = followed.store
             start, coverage = before.coverage_start, [*before.coverage, *coverage]
+            # A record the drainer appended to both stores is counted once.
+            ours = {r.record_id for r in kept}
+            _count_evidence(report, (r.kind for r in before.kept if r.record_id not in ours))
     report.journal.coverage_start = start
     if not start:
         run.not_covered(NO_GENESIS)
@@ -797,11 +847,12 @@ def _followed(named: Any) -> _Followed | None:
 
 
 class _Before(NamedTuple):
-    """What the store the journal followed adds to a run: its coverage start and coverage
-    records."""
+    """What the store the journal followed adds to a run: its coverage start, its coverage
+    records and the records it kept (`_chain`)."""
 
     coverage_start: str
     coverage: list[journal_store.StoredRecord]
+    kept: list[journal_store.StoredRecord]
 
 
 async def _previous(run: JournalRun, followed: _Followed, replay_from: datetime) -> _Before | int:
@@ -827,7 +878,7 @@ async def _previous(run: JournalRun, followed: _Followed, replay_from: datetime)
     if code:
         return code
     start = journal_store.control_body(genesis).get("coverage_start") if genesis else ""
-    return _Before(start if isinstance(start, str) else "", coverage)
+    return _Before(start if isinstance(start, str) else "", coverage, kept)
 
 
 async def _chain(
@@ -905,16 +956,15 @@ async def _opened(
     verified: ChainOut,
     source: Source = "journal",
 ) -> int:
-    """Each record of `st` opened, before anything is applied: a kind this build does not
-    know refuses (exit 2), a destroyed month data key stops the run (exit 4). `verified` is
-    the store's verified chain."""
+    """Each record of `st` the run uses (`used`) opened, before anything is applied: a kind
+    this build does not know refuses (exit 2), a destroyed month data key stops the run
+    (exit 4). `verified` is the store's verified chain."""
     keys = _Keys(st)
     for record in records:
-        kind = family(record.kind)
-        if kind is None:
+        if family(record.kind) is None:
             print(_unknown("journal record", record.record_id, record.kind), file=sys.stderr)
             return 2
-        if kind not in CHANGES:
+        if not used(record.kind):
             continue
         try:
             doc = await journal_store.open_body(keys, record)
@@ -1007,6 +1057,8 @@ class _Run:
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()
     erased: list[dict[str, Any]] = field(default_factory=list)
     unplaced: list[Unplaced] = field(default_factory=list)
+    receipts: Mapping[tuple[str, str], Opened] = field(default_factory=dict)
+    tallied: Counter[str] = field(default_factory=Counter)
     types: dict[str, dict[str, str]] = field(default_factory=dict)
     # (table, key) -> the version this run planned for the key, which every later entry
     # of the key is planned over (`governance_replay.plan`'s `own`).
@@ -1143,7 +1195,16 @@ class _Run:
         return "re-issue", NO_STEP
 
     async def erasure(self, record: Opened) -> RecordOutcome:
+        """An erasure's record, with its receipt when the journal holds one: run again as
+        completed under the receipt's requester and times; with none, the saga did not
+        complete, and its entry is left to the recovery worker. On a deployment with no
+        Postgres authority, a speaker erasure finds its decisions again: the restore took
+        back the items its saga recorded, which no other store holds. Its saga erases by
+        the preview record, so one whose record is gone or too old to copy, with no copy
+        of the saga's, is listed for re-issue rather than run or left to the recovery
+        worker."""
         from server.erasure.app import replay as erasure_replay
+        from server.erasure.app import speaker_saga
         from server.erasure.store.steps_pg import threads_copy_unchecked
 
         body = record.body
@@ -1154,15 +1215,31 @@ class _Run:
             return "skipped", "run from the erasure ledger"
         if "scope_value" not in body:
             return "re-issue", "the record holds the scope by its digest: erase it again"
-        # The record is written as the saga starts and holds no completion time.
-        if why := held_back(self.unplaced, record.org):
+        receipt = self.receipts.get((record.org, erasure_id))
+        entry = erasure_replay.entry_from_journal(
+            record.doc, receipt.doc if receipt is not None else None
+        )
+        completed = entry["completed_at"]
+        if why := held_back(self.unplaced, record.org, completed):
             return "re-issue", why
-        entry = _erasure_entry(record)
-        shown = f"erasure {erasure_id} ({entry['scope_type']})"
+        scope_type = entry["scope_type"]
+        discover = scope_type == "speaker" and not pg.enabled()
+        if discover and await speaker_saga.preview_lost(
+            record.org, erasure_id, entry["scope_value"]
+        ):
+            return "re-issue", PREVIEW_LOST
+        self.tallied["erasures" if completed is not None else "open_erasures"] += 1
+        point = earliest(self.points)
+        if completed is None:
+            if self.apply:
+                await erasure_replay.requeue(entry, self.restored, point)
+            shown = f"erasure {erasure_id} ({scope_type}): no receipt, left to the recovery worker"
+            return self.done(), shown
+        shown = f"erasure {erasure_id} ({scope_type}{', discover' if discover else ''})"
         if not self.apply:
             return "would apply", shown
         with threads_copy_unchecked():
-            status = await erasure_replay.replay(entry, self.restored, earliest(self.points))
+            status = await erasure_replay.replay(entry, self.restored, point, discover=discover)
         if status != "completed":
             return "failed", f"{shown}: {status}"
         self.erased.append(entry)
@@ -1185,6 +1262,7 @@ class _Run:
         # was lost): a redaction refuses it.
         if self.memory_store == "clickhouse" and await _live_head(record.org, memory_id, version):
             return "re-issue", REDACTED_HEAD
+        self.tallied["redactions"] += 1
         if not self.apply:
             return "would apply", f"memory {memory_id} v{version}"
         await self._read_registry()
@@ -1224,7 +1302,11 @@ class _Run:
                 written_before=before,
                 ch=self.ch,
             )
-        return "applied", f"{counts.get('loom.memory', 0)} memory rows tombstoned"
+        done = f"{counts.get('loom.memory', 0)} memory rows tombstoned"
+        if left := counts.get("skipped_protected", 0):
+            # The record does not say whether a person cleared, whose clear took these too.
+            return "re-issue", f"{done}, {left} that only a person changes left"
+        return "applied", done
 
     async def _read_registry(self) -> None:
         """A redaction checks the code registry (`require_registry_read`), which only a
@@ -1264,25 +1346,6 @@ async def _live_head(org: str, memory_id: str, version: int) -> bool:
         identity, target.memory_key, fresh=True, strong=True
     )
     return head is not None and head.version == version
-
-
-def _erasure_entry(record: Opened) -> dict[str, Any]:
-    """An erasure record as the erasure replay takes a ledger's entry. The record is
-    written as the saga starts, before its first step, so its commit stands for when the
-    erasure was recorded and completed: the replay's steps and its census erase and count
-    what the user wrote by then, and what they wrote after asking stays theirs."""
-    from server.erasure.app.replay import REPLAY_ACTOR
-
-    body = record.body
-    return {
-        "id": str(body.get("erasure_id") or ""),
-        "org": record.org,
-        "scope_type": str(body.get("scope_type")),
-        "scope_value": str(body["scope_value"]),
-        "requester": REPLAY_ACTOR,
-        "requested_at": record.committed_at,
-        "completed_at": record.committed_at,
-    }
 
 
 def republished(tables: Iterable[str]) -> bool:

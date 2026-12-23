@@ -40,6 +40,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
     QuoteOut,
@@ -248,6 +249,9 @@ class MemoryGetOutput(
             data.pop("events", None)
         if not self.next:
             data.pop("next", None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         # A row whose writer stated no evidence class pays no tokens for it.
         if not self.evidence_class:
             data.pop("evidence_class", None)
@@ -258,6 +262,7 @@ class MemoryGetOutput(
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        without_names_replaced(data)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         # The verdict and its item fields only on an answer for another time; the
@@ -379,6 +384,14 @@ class MemoryGetOutput(
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # What this memory names that a decision was about, when that decision was replaced or
+    # set aside after the memory was written or last confirmed: at most 3, newest first. A
+    # fact to check, not a verdict; `text` says it in a line and names the memory to open.
+    # Left out when there is none. It goes when the text is corrected, or when the person
+    # says to keep it and you send memory.verify.
+    names_replaced: list[NamesReplaced] = Field(default_factory=list)
+    # How many more there are than `names_replaced` lists.
+    names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
     # `source_gone`, for a row that is no decision.
@@ -460,6 +473,9 @@ class MemoryGetOutput(
     # human | process: attested and unchanged since; stale: the content changed
     # after the attestation; none.
     verification: str = "none"
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Who said it, from the row's `source_role:user` and `source_role:assistant` tags
     # (memory_stage.said_by_of); "" for a row with neither.
     said_by: SaidBy = ""
@@ -781,7 +797,8 @@ class MemorySetOutput(AudienceEcho):
     # A short machine hint naming the op to reach for: memory.update(key) on a
     # conflict, the key to read on a merge into another key, memory.set with
     # pinned=true on a merge the store has seen before, who decides a row stored as a
-    # proposal, "" otherwise.
+    # proposal, who can protect an agent's pin where only people change protected
+    # memories, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -827,9 +844,9 @@ class MemoryDeleteVersionInput(_Identity):
     # True withdraws the version: its tombstone, check, derived rows and removal record
     # are written as for any delete, and no refusal is recorded, so the same text can be
     # written again and the version restored. For a caller removing its own copy of a
-    # source. The name holds the word `version` on purpose: a server a release behind
-    # refuses the call as a misspelling of `version`, where it would serve any other name
-    # as a refusing delete.
+    # source, as `loom import --prune` does. The name holds the word `version` on purpose:
+    # a server a release behind refuses the call as a misspelling of `version`, where it
+    # would serve any other name as a refusing delete.
     withdraw_version: bool = False
 
     @field_validator("version")
@@ -1052,6 +1069,9 @@ class MemoryClearOutput(BaseModel):
     total: int  # sum across all tables
     # Live rows in scope that carried a lock in force and were left alone.
     locked_skipped: int = 0
+    # Live rows in scope that were left because a person pinned or verified them and the
+    # namespace's `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
 class MemoryTouchInput(_Identity):
@@ -1091,7 +1111,8 @@ class MemoryTouchInput(_Identity):
 
 class MemoryTouchResult(BaseModel):
     memory_key: str
-    touched: bool  # False when the key doesn't exist (or is tombstoned)
+    # False when the key doesn't exist (or is tombstoned), or is one of `skipped_protected`.
+    touched: bool
     version: int | None = None
     expires_at: datetime | None = None
 
@@ -1107,6 +1128,10 @@ class MemoryTouchOutput(BaseModel):
     results: list[MemoryTouchResult] = Field(default_factory=list)
     # With `memory_keys`, how many keys were touched; 0 for one key.
     touched_count: int = 0
+    # With `memory_keys`, the keys left as they are: the new expiry would end a memory a
+    # person pinned or verified sooner, which the namespace's `memory_protection` lets only
+    # a person's own call do. A call for one key answers 423 LOCKED instead.
+    skipped_protected: list[str] = Field(default_factory=list)
 
 
 class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
@@ -1217,8 +1242,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `instruction_refs`, the scope fields and the code
-    # state. Empty = every field. See MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields
+    # and the code state. Empty = every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1246,6 +1271,9 @@ class _MemoryListEntry(
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         without_unset_trust(data, self)
@@ -1276,6 +1304,9 @@ class _MemoryListEntry(
     pinned: bool = False
     verified_by: str = ""
     verification: str = "none"  # human | process | stale | none
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Who said it and whether anyone decided it, as on memory.get; derived from `tags`,
     # `memory_type`, `pinned` and `verification`. `stage` rides every projected entry.
     said_by: SaidBy = ""
@@ -1454,6 +1485,7 @@ class MemoryGetByIdOutput(
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        without_names_replaced(data)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
         without_unset_code_state(data)
@@ -1531,6 +1563,12 @@ class MemoryGetByIdOutput(
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # What this memory names that a replaced or set-aside decision was about, as on
+    # memory.get. Left out when there is none. It goes when the text is corrected, or when
+    # the person says to keep it and you send memory.verify.
+    names_replaced: list[NamesReplaced] = Field(default_factory=list)
+    # How many more there are than `names_replaced` lists.
+    names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
     # `source_gone`, for a row that is no decision.

@@ -80,10 +80,18 @@ document text: `canonical` refuses a `content`, `text`, `title`, `summary`, `que
 `prompt` key at any depth, a list of more than 500 items and a body over 16 KB. A removal
 over a long list writes one record per page of at most 200 ids, fewer when long names
 would take the page over 16 KB (`paged`). A document is named by
-the SHA-256 of its address. A free-text value, an erasure's scope or a blacklist pattern,
-is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_field`):
-the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
-id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
+the SHA-256 of its address. A free-text value is recorded as given up to its bound as
+JSON, else by its SHA-256 and length (`text_field`): a blacklist pattern up to 4 KB, which
+the pattern's row keeps whole. An erasure's request (`erasure.request`) may pass the body
+bound (`BODY_BOUNDS`): it keeps its scope whole up to 1,032,192 bytes of JSON, 1 MiB less
+the 16 KB the rest of its body stays under, so a replay after a restore runs it again. A
+speaker scope selecting one label in a document takes the document's address and 76
+bytes, so one that selects in each of the 5,000 documents its wire contract allows fits
+while their addresses average up to 130 characters. A longer scope is recorded by its
+digest, the erasure ledger keeps it, and a replay lists its erasure for the operator. An
+erasure's record has the id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for
+every run of its saga, and names the requester, which the journal seals, and the urgency,
+so an erasure a restore took back before it completed resumes under both.
 It is also the id of the record `loom reconcile` writes before it runs an erasure again
 or requeues it. The record of a `memory.delete_version` that withdraws its version
 (`withdraw_version`) says so in its body (`withdrawn: true`), since that removal refuses
@@ -302,7 +310,9 @@ The stored rows are read at sequential consistency, from the Postgres head where
 the table, and only when a journal store is configured: without one nothing reads them and
 nothing is recorded. A caller that holds the rows it just read passes them (`stored`), a
 table whose Postgres head keys its rows otherwise passes the reader of its own head, and an
-in-place update passes the columns it sets (`sets`) and the keys.
+in-place update passes the columns it sets (`sets`) and the keys. Under the Postgres
+authority `stored_rows` refuses such a table: a write to it passes `stored`, since its
+ClickHouse rows are not the head, and a narrowing compared with them could record nothing.
 
 ### Governed settings
 
@@ -385,24 +395,68 @@ widens nothing, and a restore never applies one. Each has an id derived from wha
 records (`stable_record_id`), so every attempt at it writes the same id, and the journal
 keeps the first record written under it; `evidence_change` builds each one.
 
-| Kind                 | Written by                                                                                                              | Filed on                      | Body                                                                                                                                                                                                                                                                                                                                                                           | Order                                                                                                                                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `audit.checkpoint`   | the audit verifier's checkpoint leg ([audit](../features/observability/audit.md#checkpoints-in-the-governance-journal)) | the deployment                | the window as epoch seconds and its checkpoint row: counts, digests, hashes, the signed note and its key id                                                                                                                                                                                                                                                                    | after the checkpoint row; the next run hands a record the outbox refused                                                                                                                     |
-| `compliance.export`  | an evidence pack's stream ([evidence pack](../features/observability/evidence-pack.md#exporting))                       | the org                       | the export id, the window, the sections, the manifest's SHA-256 and the key id                                                                                                                                                                                                                                                                                                 | before `manifest.json`, naming the manifest whether or not the pack then completes: the export row, `done` or `failed`, says which; a refused record stops the pack (`evidence_unavailable`) |
-| `erasure.receipt`    | an erasure saga that completes                                                                                          | where its request's record is | the erasure id, scope type, urgency, request and completion times, the steps completed, the residue, the mirror mark and the stores reached                                                                                                                                                                                                                                    | before the completed ledger row; a refused record leaves the saga `in_progress`, its attempt given back, for the recovery worker                                                             |
-| `restore.reconciled` | an applied `loom reconcile` other than a `--journal-read-only` drill, at its end                                        | the deployment                | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them or had no other store to list them from), how many of those, the journal's records it made again and the index reset did not complete, and whether every step completed | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
+| Kind                 | Written by                                                                                                              | Filed on                      | Body                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Order                                                                                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audit.checkpoint`   | the audit verifier's checkpoint leg ([audit](../features/observability/audit.md#checkpoints-in-the-governance-journal)) | the deployment                | the window as epoch seconds and its checkpoint row: counts, digests, hashes, the signed note and its key id                                                                                                                                                                                                                                                                                                                                                                                                                                       | after the checkpoint row; the next run hands a record the outbox refused                                                                                                                     |
+| `compliance.export`  | an evidence pack's stream ([evidence pack](../features/observability/evidence-pack.md#exporting))                       | the org                       | the export id, the window, the sections, the manifest's SHA-256 and the key id                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | before `manifest.json`, naming the manifest whether or not the pack then completes: the export row, `done` or `failed`, says which; a refused record stops the pack (`evidence_unavailable`) |
+| `erasure.receipt`    | an erasure saga that completes                                                                                          | where its request's record is | the erasure id, scope type, requester (sealed), urgency, request and completion times, the steps completed, the residue, the mirror mark and the stores reached                                                                                                                                                                                                                                                                                                                                                                                   | before the completed ledger row; a refused record leaves the saga `in_progress`, its attempt given back, for the recovery worker                                                             |
+| `restore.reconciled` | an applied `loom reconcile` other than a `--journal-read-only` drill, at its end                                        | the deployment                | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them; with no other store, those of the journal), how many of those, the journal's records it made again and the index reset did not complete, whether every step completed, the journal head the run verified (none when it read no journal), when the run ended, and the audit key's note over the run, its point and its end with the key id | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
 
 An erasure's receipt follows its request's record (`erasure:` + id) under the id
 `uuid5(OUTBOX_NS, "erasure.receipt:" + erasure_id)`, and names the actor of the
-completed row. It leaves out the requester and the reference, free text the ledger row
-keeps: the journal is append-only. Each store reached is `[store, rows, residue]`: the
-ledger row's `copies_reached` without its steps, notes and times, which keeps a namespace
-scope's every census table within a record body's bound. The stores and the residue are
-null when the census left a store uncounted. A run that writes the receipt and stops
-before its completed row leaves its own receipt: the run that completes the erasure later
-writes the same id, so the receipt keeps the first run's completion time, steps and
-counts, a time that can be earlier than the ledger row's and the `erasure.completed`
-audit row's. A replay after a restore completes an erasure without a second receipt.
+completed row. It carries the requester, which the journal seals under the month's data
+key as it seals the actor, so a replay after a restore that lost the ledger row runs the
+erasure again under its own requester; it leaves out the reference, free text the ledger
+row keeps. A requester over 4 KB of JSON goes by its SHA-256 and length, sealed too, in
+the receipt as in the request's record, so neither body passes its bound, and a replay
+runs that erasure under the reconcile's actor. Each store reached is `[store, rows,
+residue]`: the ledger row's `copies_reached` without its steps, notes and times, which
+keeps a namespace scope's every census table within a record body's bound. The stores and
+the residue are null when the census left a store uncounted. A run that writes the receipt
+and stops before its completed row leaves its own receipt: the run that completes the
+erasure later writes the same id, so the receipt keeps the first run's completion time,
+steps and counts, a time that can be earlier than the ledger row's and the
+`erasure.completed` audit row's. A replay after a restore completes an erasure without a
+second receipt.
+
+Two readers check the evidence records against the stores. `loom compliance verify-chain`
+matches each checkpoint row against the journal's latest `audit.checkpoint` record of its
+window, and takes a window sealed again as restored only when a `restore.reconciled`
+record lies between its records whose earliest point precedes the earlier record's
+commit and whose run ended after it, so that the restore may have taken back the earlier
+row. A row of an earlier record is restored only when such a record lies after the
+latest one: a later restore brought it back
+([verifying the audit log](../operations/backup-and-recovery.md#verifying-the-audit-log-after-a-restore)).
+The outbox takes a record from any writer, under the ClickHouse authority anyone who can
+write ClickHouse, so verify-chain relies on a restore record only when its note verifies
+under the journal's key history, by a key trusted at the record's seq, over the run id,
+the earliest point and the run's end the body names. The audit key's private part is
+sealed outside the outbox, so such a writer can neither hand the journal a restore that
+excuses a checkpoint row it deleted or rewrote, nor make a copy of a past restore's record
+excuse a window recorded after that run ended. A run whose audit key does not sign writes
+its record without a note, and verify-chain takes no window sealed again after it as
+restored. A signed record of a later run excuses only the windows sealed again after it,
+so the run asks for `loom reconcile --apply` again before the deployment starts when a
+store did not answer. A key the history does not list yet, or marks rotated for
+compromise, signs only once the drainer records a rotation, with the deployment running,
+so the windows sealed again before the next signed record read `journal_rewrite`. A row
+waits for its record only while the outbox holds that record, its kind and body the
+row's, under an id the journal does not hold yet, committed no earlier than the journal
+head's commit less ten hold-backs. The drainer reads the outbox again from its watermark
+less ten hold-backs, and its watermark is at or after the head's commit. The outbox keeps
+a row until the journal holds its whole day, and the drainer appends an older row only
+when that day leaves, so a row of another kind or body under the id, one the drainer
+would drop, or a backdated one defers no match. verify-chain reads the journal's head
+after asking it which of those ids it holds and before reading its key history, and
+verifies the journal to that head, so a record the drainer appends meanwhile neither
+reads `journal_missing` nor fails under a rotation the history does not list. A record of
+a window with no row, committed after the rows were read, is left out until the next run.
+`loom reconcile` joins each `erasure.request` it makes again with its `erasure.receipt`
+([below](#replay-after-a-restore)). The restore mark is written at the end of the run
+rather than before its outbox drain: its counts are known only then, and the outbox rows
+the drain appends predate the restore, so the mark follows them in the journal and
+precedes every checkpoint the audit verifier seals again once the workers start. A drill
+run with `--journal-read-only` writes none.
 
 Only the outbox must take a record: with the journal store down, the checkpoint leg,
 the export and the saga go on, and their records wait in the outbox.
@@ -496,14 +550,15 @@ body parsed. Three control kinds hold no person data:
 
 ## Sealing
 
-The person fields of a record (actor, user and subject ids, emails, scope values, a
-blacklist pattern and the org-salted person hashes, at any depth of the body) are sealed
-before signing: each value becomes `s1:<YYYY-MM>:<base64url of nonce and AES-256-GCM
-ciphertext>`, bound to the record id and the field's name, under the data key of the month
-the record is appended in. `'-'`, empty values and the other fields stay plain. The data key
-is 32 random bytes, created on a month's first append and sealed under the sealing root.
-Destroying a month's key leaves its notes whole, so the chain still verifies, and its sealed
-values unreadable; a read then names the month (`DataKeyDestroyed`).
+The person fields of a record (actor, user and subject ids, emails, an erasure's or a
+source rule's requester, scope values, a blacklist pattern and the org-salted person hashes,
+at any depth of the body) are sealed before signing: each value becomes
+`s1:<YYYY-MM>:<base64url of nonce and AES-256-GCM ciphertext>`, bound to the record id and
+the field's name, under the data key of the month the record is appended in. `'-'`, empty
+values and the other fields stay plain. The data key is 32 random bytes, created on a
+month's first append and sealed under the sealing root. Destroying a month's key leaves its
+notes whole, so the chain still verifies, and its sealed values unreadable; a read then
+names the month (`DataKeyDestroyed`).
 
 `loom backup run` destroys a month's key once no restorable backup needs it
 (`server/core/governance_journal_keys.py`). A reconcile after a restore replays from the
@@ -673,24 +728,30 @@ authority a version that is the restored live head again (the write that replace
 lost) is listed, since a redaction refuses a live head and no other store scrubs it;
 `memory.clear` through the bulk tombstone, bounded to rows whose version stamp falls at or
 before the clear's recorded time, to the microsecond, and weighing each lock at that time's
-second, so a row a lock kept from the clear stays once the lock has lapsed. Under the
-Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows are all
-projections the reconcile writes again from their Postgres heads (memory rows with their
-search documents and vectors: a blacklist sweep) is carried by that republication. A
-document's chunks live in ClickHouse alone, so no document removal is. Every other removal
-(a memory or version delete, which retires a procedure's run ledger too, a document deletion
-or move, which takes its datasets, a held value's or an opted-out person's purge, a source
-removal or retirement) retires what was derived from its rows through its own path, has no
-replay here, and is listed.
+second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
+again under the requester, times and mirror mark of its `erasure.receipt`; one with no
+receipt did not complete, and is left to the recovery worker, which runs its saga again
+under the requester and urgency its request record names. Without the Postgres authority,
+a speaker erasure run again finds its decisions again (`discover`): the restore took back
+the items its saga recorded, which no other store holds. It finds them from the preview
+record its saga erases by, so one whose preview record the restore took back too is listed
+for re-issue. The evidence records change nothing and are never selected; the report
+counts each kind the run read. Under the Postgres authority after a ClickHouse restore, a
+removal whose ClickHouse rows are all projections the reconcile writes again from their
+Postgres heads (memory rows with their search documents and vectors: a blacklist sweep) is
+carried by that republication. A document's chunks live in ClickHouse alone, so no
+document removal is. Every other removal (a memory or version delete, which retires a
+procedure's run ledger too, a document deletion or move, which takes its datasets, a held
+value's or an opted-out person's purge, a source removal or retirement) retires what was
+derived from its rows through its own path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
-its key alone) would let an erasure of its org delete them. Every erasure of that org the
-journal records is therefore listed instead of run, since its record holds no completion
-time and the erasure may have been running when the hold was placed, and so is each of the
-erasure ledger's under the Postgres authority that completed after the hold: the operator
-places the hold again, then makes those erasures again. A hold covers documents alone, so a
-redaction or a clear runs.
+its key alone) would let an erasure of its org delete them. Every erasure of that org that
+completed after the hold, by its receipt or by the erasure ledger under the Postgres
+authority, or that has no receipt and may have been running when the hold was placed, is
+therefore listed instead of run: the operator places the hold again, then makes those
+erasures again. A hold covers documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second
@@ -750,10 +811,23 @@ drainer appends the genesis only from that fleet check on, when no N-1 runs, so 
 journal's coverage starts there: a record lost in the window is one more of the records
 N-1 never writes. The journal's Postgres tables are new and N-1 never reads them.
 
-N-1 writes no evidence record: an erasure it completes has no receipt and a pack it
-exports no record. Its audit verifier writes its progress row without
-`journalled_through` and `journalled_record`, so N's next checkpoint leg walks from the
-oldest checkpoint again, handing each record under the id it had.
+N-1 writes no evidence record: an erasure it completes has no receipt, so a reconcile
+after a restore leaves it to the recovery worker, and a pack it exports has no record.
+N-1's erasure request record names no requester or urgency, so an erasure it requested
+that the recovery worker resumes from the journal names the reconcile as its requester and
+runs at normal urgency. A
+restore N-1 reconciles leaves no `restore.reconciled` record, so `verify-chain` reports a
+window sealed again after it as `journal_rewrite`. N-1's audit verifier writes its
+progress row without `journalled_through` and `journalled_record`, so N's next checkpoint
+leg walks from the oldest checkpoint again, handing each record under the id it had. N
+keeps an erasure's scope whole up to the request's bound where N-1 named a scope over 4 KB
+by its digest; either build's reconcile reads both forms.
+
+The drainer seals `requester`, which an erasure's request and receipt and a source rule's
+governed-write record carry, by the sealed fields of its own build. The journal store
+first ships in the release after 1.4, whose upgrade is a full stop, so no drainer of a
+build that leaves `requester` plain appends beside N, and a rollback is the full stop's
+restore: no build that would read a sealed requester as text reconciles from the journal.
 
 ## Related
 

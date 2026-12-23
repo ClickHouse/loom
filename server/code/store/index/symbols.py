@@ -21,9 +21,7 @@ from server.code.store.index.symbol_rank import (
     SYMBOL_NOISE_PATH_RE,
     _prefer_scip,
     collapse_outline_rows,
-    demote_generated_paths,
-    demote_member_rows,
-    demote_noise_paths,
+    rank_named,
     return_type_from_signature,
 )
 from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths, rendered_width
@@ -31,15 +29,36 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+# What can enclose a line that sits in no function; the lane languages' containers too
+ENCLOSING_KINDS: tuple[str, ...] = (
+    "class",
+    "struct",
+    "enum",
+    "interface",
+    "type",
+    "const",
+    "suite",
+    "module",
+    "trait",
+    "impl",
+    "type_extension",
+    "model",
+    "macro",
+)
+# not a setting: the rows of both tiers one `symbols_by_name` read takes, before it joins the
+# two tiers' rows of one definition
+NAME_ROWS = 50
 # not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
 # latency budget counts
 TYPE_READ_S = 10
 # not a setting: the keys one `type_rows_by_key` statement binds, CALLER_COUNT_IDS_MAX's
 # size for the same reason
 TYPE_ROW_KEYS_MAX = 800
-# not a setting: the definitions one `ids_at_paths` statement asks for
+# not a setting: the definitions one `ids_at_paths` statement asks for, fewer when they do not
+# fit a field; the read asks for every place in as many statements as that takes
 IDS_PLACES = 500
-# not a setting: the ids one page of that statement returns
+# not a setting: the ids one page of `ids_at_paths` returns; the read pages past it, so no
+# answer depends on it
 IDS_PAGE = 5_000
 
 # The callers note names three marked paths; a bounded read returns one more, so the
@@ -398,7 +417,7 @@ class SymbolsMixin(CodeRepoBase):
         return calls, reads
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = 50, path: str = ""
+        self, org: str, ns: str, name: str, *, limit: int = NAME_ROWS, path: str = ""
     ) -> list[dict[str, Any]]:
         """Exact/suffix symbol lookup, both tiers. `name` may be bare
         (`insert`), qualified (`DB::IColumn::insert`), or partially
@@ -509,9 +528,7 @@ class SymbolsMixin(CodeRepoBase):
                 "generated": SYMBOL_GENERATED_PATH_RE,
             },
         )
-        if "::" not in name:  # a bare name answers its top-level declaration first
-            rows = demote_member_rows(rows)
-        return _prefer_scip(demote_generated_paths(demote_noise_paths(rows)))
+        return _prefer_scip(rank_named(rows, name))
 
     async def functions_for_paths(
         self,
@@ -768,22 +785,7 @@ class SymbolsMixin(CodeRepoBase):
             ns,
             paths,
             limit=limit,
-            # The lane languages' containers enclose lines too
-            kinds=(
-                "class",
-                "struct",
-                "enum",
-                "interface",
-                "type",
-                "const",
-                "suite",
-                "module",
-                "trait",
-                "impl",
-                "type_extension",
-                "model",
-                "macro",
-            ),
+            kinds=ENCLOSING_KINDS,
             with_extent_only=True,
             with_revision=with_revision,
         )

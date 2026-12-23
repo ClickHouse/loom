@@ -182,3 +182,7 @@ reconfiguration; see
 For an inaccessible host holding unknown legacy identities, positively terminate
 or fence the exact runtime before the documented
 [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
+
+A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
+`LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)).

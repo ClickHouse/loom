@@ -1,10 +1,10 @@
 """The restore report `loom reconcile --report <file>` writes: the points and replay starts
 it ran from, the governance journal's verification, the outbox rows it found the journal
-lacking and whether it appended them, every restrictive record it selected with what became
-of it, every widening change the restored store lacks with the audit event that lists it or
-as made again by the deployment's configuration, the windows no record covers, the erasure
-residue census, the document vector indexes it reset, and what the operator does before
-serving when the recovery target is not met.
+lacking and whether it appended them, the evidence records it read, every restrictive record
+it selected with what became of it, every widening change the restored store lacks with the
+audit event that lists it or as made again by the deployment's configuration, the windows no
+record covers, the erasure residue census, the document vector indexes it reset, and what the
+operator does before serving when the recovery target is not met.
 
 It names ids, kinds, scopes' orgs and namespaces and counts, never a value: a record's
 fields, a scope value or a pattern stay in the journal. The JSON and its text rendering are
@@ -200,6 +200,9 @@ class RestoreReport(_Out):
     recovery_target_reasons: list[str] = []
     drained: dict[str, int] = {}  # kind -> outbox rows the journal lacked
     drain: Drain = "not appended"
+    # kind -> the evidence records read after the anchor, from the journal and those
+    # rows; they change nothing
+    evidence: dict[str, int] = {}
     restrictive: list[RecordOut] = []
     widening: list[NotReapplied] = []
     widening_by_kind: dict[str, int] = {}
@@ -265,6 +268,8 @@ def render_text(report: RestoreReport) -> str:
         )
     for kind, n in sorted(report.drained.items()):
         lines.append(f"  outbox rows the journal lacked, {report.drain}: {kind} {n}")
+    for kind, n in sorted(report.evidence.items()):
+        lines.append(f"  evidence records read: {kind} {n}")
     if report.restrictive:
         lines.append("restrictive records:")
         for r in report.restrictive:

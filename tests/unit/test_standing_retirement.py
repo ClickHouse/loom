@@ -12,7 +12,8 @@ import pytest
 
 from server.memory.app import auto_resolution as ar
 from server.memory.app import standing as row_standing
-from server.memory.domain import standing
+from server.memory.domain import protection, standing
+from server.memory.store import protection_gate
 from tests.unit.test_auto_resolution import (
     _CH,
     _fake_supersede,
@@ -304,6 +305,36 @@ def test_a_locked_pinned_or_retired_row_is_left_without_a_review() -> None:
     ):
         assert t.skip(row) is True
     assert t.outranked == []
+
+
+async def test_a_batch_refused_for_a_row_protected_since_retires_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person verifies `kept` between the read of the rows and the commit. The second pass
+    leaves it, retires `old`, and names the outranked row once."""
+    passes: list[str] = []
+
+    async def skipper(*_: Any, **__: Any) -> Any:
+        passes.append("pass")
+        verified = {"kept"} if len(passes) > 1 else set()
+        return lambda row: row.memory_id in verified
+
+    async def write(*, skip: Any, on_written: Any, **_: Any) -> int:
+        rows = [_stored("kept", "external"), _stored("old", "external"), _stored("hi", "asserted")]
+        written = [{"memory_id": r.memory_id} for r in rows if not skip(r)]
+        if {"memory_id": "kept"} in written:
+            raise protection.MemoryProtectedError(
+                "k", "verification", "retire", memory_id="kept", version=1
+            )
+        on_written(written)
+        return len(written)
+
+    monkeypatch.setattr(protection_gate, "skipper", skipper)
+    external = standing.class_standing("external")
+    t = ar.RetirementTracker(behind=dict.fromkeys(("kept", "old", "hi"), external))
+    assert await t.retire(write, org="o", namespace="ns", ch=None) == 1
+    assert (len(passes), t.ids, t.protected) == (2, {"old"}, {"kept"})
+    assert [r.memory_id for r in t.outranked] == ["hi"]
 
 
 def test_a_row_already_under_review_beside_its_successor_is_not_recorded_again() -> None:

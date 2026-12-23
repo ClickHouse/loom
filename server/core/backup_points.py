@@ -2,6 +2,9 @@
 run` takes (`server/cli/backup.py`): one `running` row when a backup of a group starts at
 its point, then one `completed` or `failed` row with the same (table_group, point). A read
 takes argMax(status, finished_at) on that pair, and only the rows of the three table groups.
+`loom restore-drill record` adds one `drill` row per restore drill (`server/cli/restore_drill.py`),
+`completed` for a drill that passed and `failed` for one that did not, which only the drill
+reads take.
 
 Deployment-wide and without tenant data, like `loom.instances`.
 """
@@ -29,6 +32,8 @@ from server.core.retention_stamps import EPOCH, read_time
 
 TABLE: Final = "loom.backup_points"
 PointStatus = Literal["completed", "failed", "running"]
+# The table group of a restore drill's row.
+DRILL: Final = "drill"
 
 # One (table_group, point) per row with its last status and detail.
 _LAST: Final = """
@@ -60,6 +65,19 @@ SELECT count() AS n FROM ({_LAST})
 WHERE s = 'running' AND point >= now64(3) - INTERVAL {int(RUNNING_STALE.total_seconds())} SECOND
   AND table_group = {{g:String}}
 """
+
+# The newest restore drill recorded, by its end; no row with none.
+_LATEST_DRILL: Final = """FROM loom.backup_points
+WHERE table_group = 'drill'
+ORDER BY finished_at DESC
+LIMIT 1
+"""
+# Its end is rendered in UTC, as `RESTORABLE_SQL`'s times are.
+LATEST_DRILL_SQL: Final = (
+    f"SELECT status, toTimeZone(finished_at, 'UTC') AS finished_at, detail {_LATEST_DRILL}"
+)
+# Its status alone, which the alert's gauge reads: no detail to parse.
+LATEST_DRILL_STATUS_SQL: Final = f"SELECT status {_LATEST_DRILL}"
 
 # The oldest replay start of a completed backup a restore could still take: the point, or
 # the creation of the oldest mutation in flight while it was taken.
@@ -121,6 +139,16 @@ class Attempt:
     detail: Mapping[str, Any]
 
 
+@dataclass(frozen=True)
+class Drill:
+    """The newest restore drill: whether it passed, when it ended, and its report without
+    the per-scope maps (`loom restore-drill record`)."""
+
+    passed: bool
+    finished_at: datetime
+    detail: Mapping[str, Any]
+
+
 async def record(row: PointRow, *, ch: _CHClient | None = None) -> None:
     ch = ch or _default_client()
     await ch.insert(TABLE, [row.row()], settings={"async_insert": 0})
@@ -146,6 +174,18 @@ def head_rows(rows: Iterable[Mapping[str, Any]]) -> list[HeadRow]:
         for r in rows
         if r["table_group"] in GROUPS
     ]
+
+
+def drill_of(rows: Iterable[Mapping[str, Any]]) -> Drill | None:
+    """`LATEST_DRILL_SQL`'s row, or None with no drill recorded."""
+    for r in rows:
+        detail = r.get("detail") or ""
+        return Drill(
+            passed=r["status"] == "completed",
+            finished_at=_time(r["finished_at"]),
+            detail=json.loads(detail) if detail else {},
+        )
+    return None
 
 
 async def restorable(ch: _CHClient | None = None) -> RestorableSet:

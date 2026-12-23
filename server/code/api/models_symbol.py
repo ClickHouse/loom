@@ -32,6 +32,8 @@ from server.code.api.models_common import (
     _PrPostImage,
     _ResultLessons,
     _trim_namespaces,
+    _WorkingTree,
+    _WorkingTreeOut,
 )
 from server.code.api.models_grep import GrepText
 from server.code.api.models_repo_groups import CrossRepoBlock
@@ -109,7 +111,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
 # ============================================================
 
 
-class CodeSymbolInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput):
+class CodeSymbolInput(_NamedNamespace, _WorkingTree, ReplyResume, PerItemInput, AudienceInput):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -299,7 +301,7 @@ class CodeEditReadSource(BaseModel):
     sites: list[CodeEditReadSite]
 
 
-class CodeSymbolOutput(AudienceEcho):
+class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # presence / summary (and the other optional blocks) ride only when
@@ -319,7 +321,7 @@ class CodeSymbolOutput(AudienceEcho):
             data.pop("names_not_read", None)
         if not data.get("names_not_listed"):
             data.pop("names_not_listed", None)
-        return _lead_first(data)
+        return _lead_first(_drop_unset_overlay(data))
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
     # first function, method, class or type definition outside test files and documents,
@@ -354,7 +356,8 @@ class CodeSymbolOutput(AudienceEcho):
     # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
     # edge.
     hierarchy: Annotated[dict[str, list[dict[str, Any]]], CONTENT] = Field(default_factory=dict)
-    # Source pointers when nothing resolved, or other hits outside a file-clue target.
+    # Source pointers when nothing resolved, or other hits outside a file-clue target. With
+    # `working_files`, first the definition that stands where the edits removed the one asked.
     candidates: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Estimated tokens of the answer: lead, definitions, uses, cited documents,
     # neighbours and hierarchy blocks together.
@@ -438,6 +441,14 @@ class CodeSymbolOutput(AudienceEcho):
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
+    # code.symbol only, on the wire when a working tree was sent: true = a definition of a
+    # file in `working_files` has its lines, signature and body from that text (tier
+    # `overlay`, no `body_hash`) and the ids of its index row, and one in `working_deleted`
+    # is not answered. The `lead` counts the callers of the sent text, and of the index in a
+    # file of `overlay_unused`; every other block describes the indexed code.
+    overlay: bool = False
+    # `working:` and a digest of what was sent.
+    overlay_head_sha: str = ""
 
 
 # ============================================================
@@ -446,7 +457,13 @@ class CodeSymbolOutput(AudienceEcho):
 
 
 class CodeCallersInput(
-    _CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
 ):
     # Bare, qualified or partly qualified name of the seed symbol, or `path:line` for the
     # innermost function containing that line.
@@ -582,7 +599,7 @@ class CodeCandidateSitesWire(BaseModel):
     note: str = ""
 
 
-class CodeCallersOutput(_LessonsOut, AudienceEcho):
+class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
@@ -601,13 +618,15 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     # Qualified names of the definitions the walk started from; empty when refused as
     # ambiguous.
     seed_symbols: Annotated[list[str], CONTENT]
-    # On the wire only when `pr_number` was given. `overlay` true = the PR's post-image
-    # was laid over the index (edges of tier `overlay` are the calls of the files it
-    # changes; a seed the PR adds has no index row); `overlay_head_sha` the head parsed;
-    # `overlay_added` how many functions the PR adds in its parsed files; `overlay_note`
-    # why the overlay is off or how many changed files a live one did not fully read.
+    # On the wire only when `pr_number` or `working_files` was given. `overlay` true = the
+    # PR's post-image, or the working tree, was laid over the index (edges of tier `overlay`
+    # are the calls of the files it changes; a seed it adds has no index row);
+    # `overlay_head_sha` the head parsed; `overlay_added` how many functions it adds in its
+    # parsed files; `overlay_note` why the overlay is off or how many changed files a live
+    # one did not fully read.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # The PR head commit whose post-image was parsed, `posted:` or `working:` and a digest of
+    # the text for one sent without its commit; "" when there is no overlay.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
@@ -700,7 +719,13 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
 
 
 class CodeImpactInput(
-    _CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
 ):
     """Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast
     radius. Diff-shaped is the CI/pre-commit question — "I changed these
@@ -756,7 +781,7 @@ class CodeImpactInput(
     repo_group: str = ""
 
 
-class CodeImpactOutput(_LessonsOut, AudienceEcho):
+class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -886,7 +911,7 @@ class CodeImpactOutput(_LessonsOut, AudienceEcho):
     # `overlay_added` counts the functions the PR adds in its parsed post-image files;
     # each is a `touched_symbols` seed.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # As on code.callers: the head parsed, or `working:` and a digest of the files sent.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0

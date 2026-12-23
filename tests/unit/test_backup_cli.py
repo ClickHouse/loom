@@ -886,7 +886,7 @@ def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(connected_restore, "offline_refusal", no_refusal)
     monkeypatch.setattr(instances, "read_live", no_beat)
     monkeypatch.setattr(backup, "_migrate", migrate)
-    monkeypatch.setattr(backup, "_run_step", lambda step: asyncio.run(step(world.ch)))
+    monkeypatch.setattr(backup, "run_restore_step", lambda step: asyncio.run(step(world.ch)))
     monkeypatch.setattr(preflight, "connect", lambda: world.no_database)
     return world
 
@@ -1280,7 +1280,7 @@ def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(backup, "_run_step", _never)
+    monkeypatch.setattr(backup, "run_restore_step", _never)
     monkeypatch.setattr(backup, "_migrate", _never)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     governance, memory = _path("governance", 5, since=10), _path("memory", 5)

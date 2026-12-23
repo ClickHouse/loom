@@ -11,13 +11,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.memory.api.models_apply import MemoryApplyInput
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.apply_ops import handle_memory_apply
@@ -26,7 +27,7 @@ from server.memory.domain.resolved_head import (
     ROW_CHANGED_DETAIL,
     ROW_CHANGED_SINCE_PREVIEW_DETAIL,
 )
-from server.memory.store import MemoryRow, key_write_lock
+from server.memory.store import MemoryRow, key_write_lock, protection_gate
 from server.settings import settings
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
@@ -1187,6 +1188,74 @@ async def test_an_applied_demote_row_carries_the_confidence_it_replaced_and_the_
     assert _confidences(out) == [("applied", 0.8, 0.4)]
     (written,) = _memory_rows(ch)
     assert written["confidence"] == 0.4
+
+
+# The end of a protected row: a whole second, as the column keeps it.
+_END = to_naive_utc_second(naive_utc_now()) + timedelta(days=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "applied"])
+@pytest.mark.parametrize(
+    ("action", "block", "enforced"),
+    [
+        ("expire", {"until": _END - timedelta(seconds=1)}, "refused"),
+        ("expire", {"until": _END.replace(tzinfo=UTC)}, "applied"),  # the end it has
+        ("expire", {"ttl_seconds": 11 * 86400}, "applied"),
+        ("demote", {"confidence_factor": 0.5}, "refused"),
+        ("demote", {"confidence_delta": 0.1}, "applied"),
+        ("demote", {"confidence_factor": 1.0}, "noop"),
+    ],
+)
+async def test_an_agents_action_leaves_a_protected_row_only_where_it_weakens_it(
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    block: dict[str, Any],
+    enforced: str,
+    dry_run: bool,
+) -> None:
+    async def people(org: str, namespace: str, **_: Any) -> frozenset[tuple[str, str]]:
+        return frozenset({(org, namespace)})
+
+    monkeypatch.setattr(protection_gate, "of", people)
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", pinned=True, expires_at=_END)}, ch)
+    asked = {"action": action, "reason": "r", "dry_run": dry_run, action: block}
+    out = await handle_memory_apply(MemoryApplyInput(**_ID, target=_rows("a"), **asked))
+    (row,) = out.rows
+    left = enforced == "refused"
+    status = "would_apply" if dry_run and not left else enforced
+    assert (row.status, row.detail) == (status, "memory_protected" if left else "")
+    assert (out.refused, out.skipped_protected) == ((1, 1) if left else (0, 0))
+    written = _memory_rows(ch)
+    assert len(written) == (status == "applied")
+    # No sooner than asked, which the commit would refuse for the end the row has.
+    assert all(to_naive_utc_second(r["expires_at"]) >= _END for r in written)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "enforced"])
+@pytest.mark.parametrize(
+    "block", [{"ttl_seconds": 10**12}, {"until": "9999-12-31T23:59:59-01:00"}], ids=["ttl", "until"]
+)
+async def test_an_end_past_the_last_year_fails_its_row_and_not_the_call(
+    monkeypatch: pytest.MonkeyPatch, block: dict[str, Any], dry_run: bool
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a"), "b": _row("b")}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a", "b"),
+            action="expire",
+            reason="r",
+            expire=block,
+            dry_run=dry_run,
+        )
+    )
+    assert [r.status for r in out.rows] == ["failed", "failed"]
+    assert out.rows[0].detail.startswith("OverflowError: see the server log")
+    assert (out.failed, _memory_rows(ch)) == (2, [])
 
 
 @pytest.mark.asyncio

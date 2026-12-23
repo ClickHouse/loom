@@ -8,7 +8,10 @@ fresh tier, the rows a writer stored with no centroids to assign them, which eve
 probes. A generation of centroids is written whole and never changed. A first training
 numbers its clusters above every id the copy holds (`next_cid`), and a retrain of a
 clustered scope keeps the ids of its clusters, so a writer that still assigns by the
-generation before finds its rows under the same ids.
+generation before finds its rows under the same ids. An erasure's re-centre keeps them
+too (`recentred`): each cluster that held an erased row moves to the mean of the rows
+left in it. A split of an oversized cluster (`split_centres`) keeps the cluster's id for
+the rows nearer its first centre and numbers the new one with `next_cid`.
 
 A copy row's partition is its table's `part_key` default: the namespace's one of 64
 shared buckets, or `band + cid % 8` for a scope that holds a band. A band is allocated
@@ -288,6 +291,34 @@ def recentre(sample: np.ndarray, cids: np.ndarray, ids: np.ndarray) -> np.ndarra
             rows = unit_rows(sample[start : start + BATCH][some])
             sums += _sums(rows, at[start : start + BATCH][some], len(ids))[0]
     return unit_rows(sums)
+
+
+def recentred(
+    ids: np.ndarray, matrix: np.ndarray, means: Mapping[int, np.ndarray | None]
+) -> np.ndarray:
+    """A generation's centroids (`matrix`, one row per id of `ids`) with each id of
+    `means` moved to its unit mean, or to a zero row for None: a cluster with no row
+    left, which every read probes, since a writer that assigns by the generation before
+    may still put a row there. Every other centroid, and every id, stays, so no row
+    moves. An id the generation does not hold is passed over."""
+    out = np.array(matrix, dtype=np.float32, copy=True)
+    at = {int(c): i for i, c in enumerate(np.asarray(ids))}
+    for cid, mean in means.items():
+        row = at.get(int(cid))
+        if row is None:
+            continue
+        out[row] = 0.0 if mean is None else unit_rows(np.asarray(mean, dtype=np.float32)[None])[0]
+    return out
+
+
+def split_centres(
+    sample: np.ndarray, *, seed: int, deadline: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Two unit centres of one cluster's `sample` (2-means, as `train`): the cluster
+    keeps the rows nearer the first, and the rows nearer the second move to a new
+    cluster. A sample of one distinct row gives one centre twice, which moves none."""
+    matrix = train(sample, 2, seed=seed, deadline=deadline).centroids
+    return matrix[0], matrix[1]
 
 
 def assign(vectors: np.ndarray, centroids: np.ndarray, ids: np.ndarray | None = None) -> np.ndarray:

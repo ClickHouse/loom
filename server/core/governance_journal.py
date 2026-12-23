@@ -83,17 +83,27 @@ BODY_PAGE_IDS: Final = 200
 # its SHA-256 and length (`text_field`).
 # not a setting: as BODY_MAX_BYTES, which it keeps a body under
 TEXT_RECORD_MAX: Final = 4096
+# The kinds whose body may pass BODY_MAX_BYTES, in bytes: an erasure's request keeps its
+# scope whole up to this bound less BODY_MAX_BYTES (`text_field`), since a replay after a
+# restore runs the erasure again from it. A speaker scope selecting one label in a
+# document takes the document's address and 76 bytes, so 5,000 such documents fit while
+# their addresses average up to 130 characters.
+# not a setting: as BODY_MAX_BYTES
+BODY_BOUNDS: Final[Mapping[str, int]] = {"erasure.request": 1_048_576}
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
 # Keys whose values name a person, sealed at any depth of a record under the month key of
 # its append once the journal takes it (`governance_journal_store`): ids, the governance
-# tables' columns that name who made, holds or owns a row, an erasure's scope, a blacklist
-# pattern, and the person columns of a keep-out entry's row record. A person hash is salted
-# by the org alone, so a guessed email would reverse it; sealed, it reads only while its
-# month key exists.
+# tables' columns that name who made, holds or owns a row, a requester (an erasure's, a
+# source rule's) and the digest a long one is named by (`text_field`), an erasure's scope,
+# a blacklist pattern, and the person columns of a keep-out entry's row record. A person
+# hash is salted by the org alone, so a guessed email would reverse it; sealed, it reads
+# only while its month key exists.
 SEALED_KEYS: Final = frozenset(
     {
         "actor",
+        "requester",
+        "requester_sha256",
         "user_id",
         "subject",
         "subjects",
@@ -663,6 +673,19 @@ _PATHS: dict[str, PathRule] = {
             "past it again"
         ),
     ),
+    # The upkeep of a clustered document copy (`vector_ivf_maintenance`), and the
+    # generations an erasure's re-centre leaves unserved.
+    "knowledge.vector_upkeep": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "moves coded-copy rows into another cluster, each deleted row's key held under "
+            "the cluster it moved to; drops a moved row whose source a purge took meanwhile, "
+            "the copies a stopped split made of rows still in place, and the centroid "
+            "generations no read routes by"
+        ),
+    ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
@@ -1033,14 +1056,16 @@ def dumps(value: Any) -> str:
     return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
-def canonical(body: Mapping[str, Any]) -> str:
+def canonical(body: Mapping[str, Any], kind: str = "") -> str:
     """The body as stored: sorted keys, no spaces, UTF-8. Refuses a content key at any
-    depth, a list of more than BODY_MAX_IDS items and more than BODY_MAX_BYTES: a
-    ValueError, a caller's bug, since bodies are built from ids."""
+    depth, a list of more than BODY_MAX_IDS items and more bytes than the kind's bound
+    (`BODY_BOUNDS`, else BODY_MAX_BYTES): a ValueError, a caller's bug, since bodies are
+    built from ids."""
+    max_bytes = BODY_BOUNDS.get(kind, BODY_MAX_BYTES)
     _check_body(body)
     text = dumps(body)
-    if len(text.encode()) > BODY_MAX_BYTES:
-        raise ValueError(f"a governance record body is over {BODY_MAX_BYTES} bytes")
+    if len(text.encode()) > max_bytes:
+        raise ValueError(f"a governance record body is over {max_bytes} bytes")
     return text
 
 
@@ -1081,11 +1106,14 @@ def _pages(items: Sequence[Any], shell: Any) -> list[list[Any]]:
     return pages
 
 
-def text_field(key: str, value: str) -> dict[str, Any]:
+def text_field(key: str, value: str, kind: str = "") -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
-    or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
-    under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(dumps(value).encode()) <= TEXT_RECORD_MAX:
+    or for one over its bound as JSON, its SHA-256 and length in characters under
+    `<key>_sha256` and `<key>_length`. JSON, since a control character takes six. The bound
+    is TEXT_RECORD_MAX, and for a record of a `BODY_BOUNDS` kind its body's bound less
+    BODY_MAX_BYTES, which the rest of its body stays under."""
+    limit = BODY_BOUNDS[kind] - BODY_MAX_BYTES if kind in BODY_BOUNDS else TEXT_RECORD_MAX
+    if len(dumps(value).encode()) <= limit:
         return {key: value}
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
@@ -1175,7 +1203,7 @@ def _row(change: Change, n: int) -> dict[str, Any]:
         "change_id": change_id,
         "actor": change.actor,
         "config_generation": change.config_generation,
-        "body": canonical(change.body),
+        "body": canonical(change.body, change.kind),
         "agent": change.agent,
         "user_id": change.user_id,
         "session_id": change.session_id,
@@ -1457,13 +1485,29 @@ def _kind(table: str) -> str:
     return table.removeprefix("loom.")
 
 
+def refuse_keyed_apart(table: str) -> None:
+    """Under the Postgres authority, refuse the table's own stored-row read of a table whose
+    head keys its rows apart from the ClickHouse table (in `PG_GOVERNANCE_TABLES`, not
+    `in_postgres`): its caller passes the head's rows (`governed_write`'s `stored`). Its
+    ClickHouse rows are not the head: a narrowing compared with them could be read as no
+    change, and its restrictive record never written. The unit suite's stand-in for the
+    read refuses by this too (`tests/unit/conftest.py`)."""
+    if pg.enabled() and table in PG_GOVERNANCE_TABLES and not TABLE_KEYS[table].in_postgres:
+        raise RuntimeError(
+            f"{table}'s Postgres head keys its rows apart from its ClickHouse table: "
+            "pass the head's rows as the governed write's stored rows"
+        )
+
+
 async def stored_rows(
     table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any = None, *, client: Any = None
 ) -> Sequence[Mapping[str, Any]]:
     """The stored rows of the keys `rows` name, read from the table's store at sequential
     consistency, never a cache: a Postgres head on the caller's connection when there is
-    one, else ClickHouse's newest version, through `client` when given."""
+    one, else ClickHouse's newest version, through `client` when given. Refused under the
+    Postgres authority for a head keyed apart (`refuse_keyed_apart`)."""
     spec = TABLE_KEYS[table]
+    refuse_keyed_apart(table)
     keys = list(rows_by_key(table, rows))
     if not keys:
         return []

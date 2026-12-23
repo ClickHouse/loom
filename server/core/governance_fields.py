@@ -29,6 +29,7 @@ from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
+from server.core.label_scope import LABEL_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -157,9 +158,11 @@ _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
 
 
-def _bot_flag(kind: FieldKind, **rule: Any) -> FieldRule:
+def _bot_flag(
+    kind: FieldKind, *, since: int = BOT_FLAG_COLUMNS_MIGRATION, **rule: Any
+) -> FieldRule:
     """A bot flag column's rule: filed on the bot's org, journalled from its migration."""
-    return FieldRule(kind, "org", _BOT_REDO, since=BOT_FLAG_COLUMNS_MIGRATION, **rule)
+    return FieldRule(kind, "org", _BOT_REDO, since=since, **rule)
 
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
@@ -459,6 +462,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "per_value", values={"": "restrictive", "consented": "widening"}, default=""
     ),
     ("loom.machine_identities", "public_client"): _bot_flag("flag_off_restrictive", default=False),
+    # A companion lets another bot continue this bot's runs, and a bot that declares what
+    # its writes derive from is trusted with that: naming either widens, clearing restricts.
+    # A bot name holds no comma, so the companion reads as a set of one, and a change of
+    # companion records both.
+    ("loom.machine_identities", "companion_writer"): _bot_flag(
+        "set_diff", items="comma", since=LABEL_MIGRATION
+    ),
+    ("loom.machine_identities", "declares_derivation"): _bot_flag(
+        "flag_off_restrictive", default=False, since=LABEL_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")

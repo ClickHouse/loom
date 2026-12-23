@@ -139,7 +139,7 @@ whether or not the index holds its merge.
 | `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
 | `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
 | an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                                | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
-| a change the caller sends: `pr_files` and `pr_diff` on those reads, `files` and `diff` on `code.conventions` and `code.test_gate`                                                                                                                                                                         | none: it is the caller's own, read as sent against the indexed head                                                                          |
+| a change the caller sends: `pr_files` and `pr_diff` on those reads, `working_files` on those, `code.verify_citations`, `code.symbol` and `code.outline`, `files` and `diff` on `code.conventions` and `code.test_gate`                                                                                    | none: it is the caller's own, read as sent against the indexed head                                                                          |
 
 The mirror keeps a PR's `refs/pull/N/head` after the merge, so a read of an unmerged
 change by `pr_number` first asks whether the PR was merged after the indexed head. It
@@ -1328,8 +1328,11 @@ other receipts
 kept per person, code namespace and scope, so `src/` and `src/billing/` have one each, and
 it never moves back: the newest pull request a position names wins. An agent sets
 `remember` only when its person asks to mark the area as read, since a read on someone's
-behalf would move them past pull requests they never saw. `remembered` says whether the
-newest pull request listed is now your position, and `remember_cause` why not:
+behalf would move them past pull requests they never saw. The position is written once
+the list may leave: a list refused because its run's record of the namespaces read could
+not be stored ([run reads](../runs.md#run-reads-and-parent-runs)) keeps none.
+`remembered` says whether the newest pull request listed is now your position, and
+`remember_cause` why not:
 
 | `remember_cause`   | Meaning                                                                                                                  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ |

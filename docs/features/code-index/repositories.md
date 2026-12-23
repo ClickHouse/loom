@@ -218,8 +218,8 @@ Rules:
   `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
   `.` and more text, answers the provider of that host, `git` for a host other than
   GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
-  remote an earlier check refuses, as for brackets around a host name, a credential,
-  a dot segment in its path or a port that is no number, is read by its `repo`.
+  remote an earlier check refuses, as for brackets around a host name, a dot segment in
+  its path or a port that is no number, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
@@ -231,19 +231,21 @@ Rules:
   again. Where it has none, as a repository whose path holds a square bracket has none,
   keep the entry, whose index stays readable and takes no further commit, since no clone
   or fetch starts for it (the next rule), and ask the operator to list the repository
-  over a path on the server: such an entry takes a branch. User info that can
-  be a credential has a sentence of its own: a user name under `https`, a password under
-  `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
+  over a path on the server: such an entry takes a branch. An `@` in the authority of
+  a `file` URL, before which a credential can stand, has a sentence of its own. An
+  operator's entry whose remote holds a user name under `https`, or a password under
+  `https` or `ssh`, is not read at all
+  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)):
+  a branch of its namespace answers `NOT_A_REPO`, and `code.index_status`, `code.repos`
+  and `loom code stats` show a stored remote without the user info of its URL. Every
+  other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
   with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
   a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
 - A clone, a fetch or an `ls-remote` of an entry starts for a network remote only when
-  `code.repo.add` takes that remote. One more form starts a job, which an operator's
-  entry can hold: an `https://` URL that `code.repo.add` refuses for its user info
-  alone, and that URL is shown with its user info to the viewers of the entry's
-  namespace. For an entry whose network remote is any other, no clone and no fetch
-  starts, and the entry shows the fixed reason
+  `code.repo.add` takes that remote. For an entry whose network remote is any other,
+  no clone and no fetch starts, and the entry shows the fixed reason
   `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
   The remote is read as the entry holds it, and one that holds a character that does
   not print, a tab among them, starts no job and shows the same reason.

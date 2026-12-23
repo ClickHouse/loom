@@ -185,6 +185,18 @@ describe("Outline", () => {
   });
 });
 
+// A typed edge read from its relation's inverse is named with that inverse, as the Canvas
+// readout names it, in the row's name and in its visible line.
+describe("Outline of a typed walk", () => {
+  it("names the inverse the edge that reached a row is read from", () => {
+    const bob = node("bob", { via_relation: "owns", via_direction: "in", via_inverse: true, read_from: "owned_by" });
+    mount([bob], { typed: true });
+    const row = screen.getByRole("treeitem", { name: /^bob/ });
+    expect(row).toHaveAccessibleName("bob · hop 1 · owns (incoming, read from owned by)");
+    expect(row).toHaveTextContent("owns (read from owned by) with loom");
+  });
+});
+
 // A closure is drawn as a walk: a tree by hop, the seed its root. Each row's metadata names
 // the chain of facts behind it (`via:`) in place of the edge that reached it, in the facts'
 // own direction, and the tree keeps its keys.

@@ -472,8 +472,11 @@ async def _call_tool(
     telemetry → the response. The early rate charge and an org token's in-flight slot come
     before all of these (`mcp._charged_call`). Every phase that can end the call returns
     its response and this function returns it at once, so no gate runs after a refusal.
-    After the handler nothing refuses: `gates.handled` writes the restricted-access audit
-    row of the namespace the handler's own check admitted the caller on."""
+    Around the handler, `gates.handled` records a content reply's namespaces as its run's
+    reads: what refuses a call whatever its answer is decided before the handler, and
+    after it only a read by a bot that can write whose record was not stored is refused.
+    It then writes the restricted-access audit row of the namespace the handler's own
+    check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -489,9 +492,9 @@ async def _call_tool(
     if isinstance(op, dict):
         return op  # loom_activate's answer, or the not-available refusal
 
-    refused = await _session_content_refusal(req_id, op, auth) or await _another_cells_org(
-        req_id, op, arguments, auth
-    )
+    refused = await _session_content_refusal(
+        req_id, op, auth, arguments
+    ) or await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
     # A scope the call names, which a retry example (made of the rest) would drop.
@@ -745,10 +748,12 @@ def gate_unavailable(req_id: Any, op_name: str, error: BackendUnavailableError) 
     )
 
 
-async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dict[str, Any] | None:
+async def _session_content_refusal(
+    req_id: Any, op: Operation, auth: Any, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
     """Refuse session content before identity, validation, replay or implicit writes."""
     try:
-        await gates.session_content(op, auth)
+        await gates.session_content(op, auth, arguments)
     except SessionProtectionRequiredError as error:
         return _ok(req_id, refusal_result(error))
     except BackendUnavailableError as error:

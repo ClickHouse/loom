@@ -104,8 +104,14 @@ class VectorIvfStatus(BaseModel):
     # multiple of its candidates: the larger of the setting and the build's recall check.
     probes: int = 0
     codes_multiplier: int = 0
-    # Rows in the fresh tier, which every search reads, when the generation was served.
+    # Rows of no cluster, which every search reads (the fresh tier): from the hourly
+    # count, or from when the generation was served when that is newer.
     fresh_rows: int = 0
+    # Whether upkeep of the clusters is under way or due: a split not finished, a cluster
+    # past twice vector_ivf_target_cluster_rows at the last count, a cluster a purge took
+    # rows from not re-centred yet, or a generation older than the serving one not
+    # deleted yet.
+    recentre_due: bool = False
     # recall@10 of the clusters against the exact scan of the copy, counting ties and
     # strictly by key, from the check of the serving generation or of a build under way
     # or failed; null before one, and while a ready build serves no generation.

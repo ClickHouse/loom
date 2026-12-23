@@ -96,6 +96,8 @@ _SETTLING_STATES = frozenset({"removed", "purged", "cancelled"})
 class RemoveResult:
     removed: list[str] = field(default_factory=list)
     deferred: list[str] = field(default_factory=list)
+    # Addresses whose head is no longer the document `expected` named: left alone.
+    moved: list[str] = field(default_factory=list)
 
 
 def _unique(uris: Sequence[str], limit: int, what: str) -> list[str]:
@@ -233,6 +235,7 @@ async def privacy_remove(
     decided: Decided,
     rule_id: str = "",
     change_id: str = "",
+    expected: Mapping[str, str] | None = None,
 ) -> RemoveResult:
     """Record first, then tombstone through the document funnel, which takes the
     documents out of every read at once; the purge worker then deletes every version and
@@ -242,7 +245,11 @@ async def privacy_remove(
     `rule_id` when given: the rule that removes it is the one a released deferral asks
     about. A new record names `decided`; one written over keeps how it was decided, and
     takes `decided` only when it names nothing. Idempotent per (change or pass, address).
-    Writes the `knowledge.document.removed` and `.deferred` audit rows."""
+    With `expected` (address -> the doc_id the caller read at its head), an address whose
+    head is now another document, or that `expected` does not name, is left alone and
+    answered in `moved`: what was written there since is not what the caller decided to
+    remove. One it names with no row left is removed as without it. Writes the
+    `knowledge.document.removed` and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -250,6 +257,20 @@ async def privacy_remove(
     if not wanted:
         return result
     heads = await document_state.head_facts(org, namespace, wanted)
+    if expected is not None:
+        result.moved = [
+            u
+            for u in wanted
+            if u not in expected
+            or (
+                (h := heads.get(u)) is not None
+                and record_doc_id(h.doc_id) != record_doc_id(expected[u])
+            )
+        ]
+        moved = set(result.moved)
+        wanted = [u for u in wanted if u not in moved]
+        if not wanted:
+            return result
     hashes = {uri: address_sha256(uri) for uri in wanted}
     prior = await store.records_of_cause(org, namespace, list(hashes.values()), cause)
     reused = {uri: r for uri in wanted if (r := _reusable(prior.get(hashes[uri]), heads.get(uri)))}

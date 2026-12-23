@@ -25,7 +25,8 @@ def test_catalogue_lists_every_served_code_op_with_its_request_fields() -> None:
     assert set(maturity.values()) <= {"stable", "experimental"}
     assert "mcp_core" in reach["code.search"] and maturity["code.search"] == "stable"
     assert (
-        reach["code.test_home"] == ["sdk_method"] and maturity["code.test_home"] == "experimental"
+        reach["code.test_home"] == ["plugin_hook", "sdk_method"]
+        and maturity["code.test_home"] == "experimental"
     )
     # additive: the toolsets whose listing carries each op
     assert set(toolsets) == registry
