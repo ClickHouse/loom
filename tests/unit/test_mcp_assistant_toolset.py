@@ -567,10 +567,10 @@ async def test_namespace_summary_counts_a_dashboard_write_but_no_inspector_read(
     from server.identity.api.models_namespace_catalog import NamespaceSummaryInput
     from server.identity.app import namespace_summary
 
-    def call(operation: str, agent: str, consumer: str) -> str:
+    def call(operation: str, agent: str, consumer: str, kind: str = "request") -> str:
         return (
-            "INSERT INTO loom.agent_events (org, namespace, agent, operation, consumer, ts) "
-            f"VALUES ('o', 'ns', '{agent}', '{operation}', '{consumer}', now())"
+            "INSERT INTO loom.agent_events (org, namespace, agent, operation, consumer, kind, ts) "
+            f"VALUES ('o', 'ns', '{agent}', '{operation}', '{consumer}', '{kind}', now())"
         )
 
     rows = [
@@ -581,6 +581,8 @@ async def test_namespace_summary_counts_a_dashboard_write_but_no_inspector_read(
         # The dashboard's and the assistant's reads only look at it.
         call("memory.search", "alice", "loom-ui"),
         call("memory.search", "helper", "loom-assistant"),
+        # What embedding a memory cost names the agent that saved it, whenever that was.
+        call("worker.embedding", "retired", "", kind="worker"),
     ]
 
     class _Local:

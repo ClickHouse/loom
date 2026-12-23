@@ -16082,7 +16082,163 @@ in ClickHouse as before.
      `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version
      gate does not check this rule.
 
-703. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+703. **An embedder without its key refuses to start** (no migration; `PROVIDER_REFUSED`
+     gains a cause): N's server and workers stop at boot when the served embedder's
+     provider needs a key the process lacks (`openai` without `OPENAI_API_KEY` and no
+     keyless inference gateway, `gemini` without `GEMINI_API_KEY` or `GOOGLE_API_KEY`),
+     and when a `local` model has no `fastembed`, unless model work is held, as it is on N
+     and N-1 alike, while the gateway check refuses the saved configuration or that
+     configuration is sealed under a sealing root the process does not hold (the key
+     manager has not unwrapped it, or the root it answered is refused). Where the
+     environment's embedder cannot embed, N's server refuses before it enrolls as a
+     provider participant (`boot.require_embedder_before_enrolling`) when it reads the
+     saved configurations and none is committed, a reset to the environment's is, or the
+     committed saved configuration's embedder cannot embed either, opened from its
+     envelope, so a refused boot leaves no participant row. A saved configuration whose
+     embedder cannot embed (another model without its key, the key saved empty, or a
+     `local` model without `fastembed`) beside an environment embedder that can, one
+     committed after that check, and, where that check could not read the configurations
+     (a failure other than a missing table or database), a served embedder that cannot
+     embed, the environment's or a saved configuration's, are refused once they load,
+     after enrolling, and the row such a boot leaves blocks the next model change until
+     it is retired
+     ([where a stopped participant can be retired](provider-reconfiguration.md#where-a-stopped-participant-can-be-retired)).
+     A call that reaches an embedder without its key at runtime answers 503
+     `PROVIDER_REFUSED` (`EmbedderKeyMissing`), as does one that reaches a `local` model
+     without `fastembed` (`EmbedderExtraMissing`); a `fastembed` that is installed but does
+     not import answers 500 `INTERNAL_ERROR`. N-1 serves the fake n-gram embedder for
+     the missing key and writes its rows under `fake-ngram-<LOOM_EMBEDDING_DIM>`, while
+     its code-index reads ask for the configured model's label (`served_model_label`) and
+     find none of them. A rolling upgrade of such a deployment stalls at N's first pod
+     while N-1 keeps serving and writing fake rows; under the `Recreate` strategy, on a
+     single Compose server or with one workers replica nothing serves until the key is set
+     ([upgrades](../operations/upgrades.md#embedding-key-at-boot)). The key changes no
+     embedding-space field, so N then rolls. `loom reembed`,
+     `loom code backfill --embed`, `loom rechunk --apply` per namespace and per mirrored
+     source (`--source <name>`) and a new `knowledge.ingest` of each file it names to
+     ingest again rebuild N-1's `fake-ngram-<dim>` memory, entity, conversation, code
+     chunk and document vectors. A mirrored source's copies live in the namespace's
+     mirror, which a namespace-wide `loom rechunk` does not read, and the source's sync
+     leaves an unchanged copy's chunks as they are; only a deployment with mirrored sources
+     (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) has such copies. No command rebuilds
+     N-1's memory chunks, session and entity summaries, categories, code summaries or
+     cached code answers, which stay out of a search by meaning until a write replaces
+     them under the served model.
+     `LOOM_EMBEDDING_MODEL=fake-ngram-<dim>` instead keeps serving every fake row and is
+     published as any other embedding-space change; a real embedder chosen after it in
+     Settings → Models & keys runs the provider rebuild, which embeds every store searched
+     by meaning again, the `fake-ngram-<dim>` rows included
+     ([rebuild staging](provider-reconfiguration.md#rebuild-staging)). N's `compatible`
+     embedder needs no key, where N-1 serves a keyless one with the fake: while both
+     serve, N-1 writes `fake-ngram-<dim>` rows and N writes under the endpoint's model
+     label, and a search on either build matches only the rows of its own label, so the
+     two spaces are never mixed; the same steps after the rollout rebuild the fake rows
+     they cover. A `local` model without the `fastembed` package stops N the same way
+     until the local-embedder extra is installed, while N-1 boots without the package,
+     fails each call that embeds, writes no `fake-ngram-<dim>` rows and shows
+     `fake_embedding: false` on `/v1/health`.
+     N calls that endpoint where N-1 never did: at a host that is not loopback, a
+     restricted namespace's embedding calls on N are refused (503
+     `MODEL_ENDPOINT_INSECURE` for a request, a held batch for a job) until
+     `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host or, at an https endpoint,
+     `LOOM_EMBEDDING_API_KEY` is set ([model endpoint posture](security.md#model-endpoint-posture)).
+     A keyless `compatible` configuration saved in Settings → Models & keys on N is
+     applied by N-1 the same way, so it waits for the rollout to end. N refuses with 409
+     a reset of a saved configuration to the environment's while the environment's
+     embedder lacks its key, or is a `local` model without `fastembed`, on the serving
+     process; N-1 applies it. A rollback to N-1 serves the fake again for a missing key and
+     writes nothing N cannot read.
+     `tests/unit/test_embedder_key_refusal.py`, `tests/unit/test_provider_reset.py` and
+     `tests/unit/test_health_problems.py` check N's side; the mixed-version gate, which
+     runs `fake-ngram-1024`, does not check this rule.
+
+704. **`audit.list` answers a platform admin the purges in a namespace's mirrors** (no
+     migration, no stored form; wire change): with `mirror_purges`, N adds the
+     `knowledge.document.purged` rows of every mirror the named namespace has had, each
+     under the namespace with `mirror: true`, and every row N answers carries `mirror`
+     unless a `fields` projection leaves it out. N-1 does not know the field: it answers
+     the namespace's rows alone, as though its mirrors held no purge, and names
+     `mirror_purges` in `ignored_args`. No client takes that page as a complete record:
+     `audit.list`'s `mirror_purges` is in `APPLIED_FIELDS`, so the SDKs raise their
+     not-applied error on it, and an HTTP caller reads `ignored_args`. Both builds write
+     the same purge rows, so N's read finds the rows N-1 wrote. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_audit_mirror_purges.py` checks N's side;
+     the mixed-version gate does not check this rule.
+705. **Who holds a memory, when its code changed and what a namespace protects**
+     (migrations `364_context_plane_columns.sql` and, on Postgres,
+     `153_namespace_governance.sql`): each column's default is what a row without it
+     means, so N reads every row N-1 writes. What N-1's writes do to a value N stored
+     depends on the table:
+     - `memory_protection` and `clean_up_auto` of `loom.namespaces`: under the ClickHouse
+       authority a `namespace.register` that N-1 serves writes the row without them, which
+       turns both off, as it does a curator mode (rule 80). Postgres keeps them. So set
+       them once every replica runs N, and check them after a rollback.
+     - `pinned_by`, `verified_via` and `confirmed_at` of a memory: ClickHouse rows keep
+       them (rule 2). N-1's rewrite of a Postgres head drops them: the pin and the
+       verification then read as a person's, and the text as never confirmed. In
+       ClickHouse N-1's own pin or verification over an agent's would keep the word
+       `agent`. N writes no `agent`, and a build that does waits until every live process
+       runs the migration (`server.core.ifc.HOLD_COLUMNS_MIGRATION`).
+     - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
+       `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
+       of a mark without one as the link's last check, and an empty `deps_checked_commit`
+       as not computed.
+     - `plugin_version`, `recall_mode` and `recall_arm` of `cost.record_turns`: N-1
+       ignores them (rule 12), so a turn it records, one N recorded before included, reads
+       `''`. N-1 also drops them, `recall_gate` and `subagents` when it cuts a run's
+       metadata.
+
+     The session index is read by either build. `tests/unit/test_memory_hold_columns.py`,
+     `tests/unit/test_memory_code_links_store.py`,
+     `tests/unit/test_namespace_governance_columns.py` and
+     `tests/unit/test_agent_turn_usage.py` check N's side; the mixed-version gate checks
+     the carry of an unknown column (rule 2) and no more of this rule.
+
+706. **A stale link names the commit that changed its code**
+     (`server/code/app/anchor_since.py`; no migration, no stored form): over a range of
+     several commits, N writes the commit that changed or removed the code in the
+     `changed_since` of a memory's link, a document's anchor and a vocabulary ref and in
+     the `first_commit` of a document's part, and the newest that changed the code in
+     the part's `latest_commit` and a ref's `last_change_commit`. N-1 writes the range's
+     head in `changed_since`, and in the others the newest commit that changed the file.
+     Either build checks a confirmation against the commit stored. N reads a link
+     `missing` where N-1 reads it `unresolved`: the removing commit added nothing that
+     could be its new form, or only definitions of another kind. One host rechecks a
+     repository at a time, so a range is read by one build. N settles an `unresolved`
+     link of N-1 at its next recheck within 30 days or when its file changes, and N-1
+     leaves a `missing` one as it is. A link already `changed` keeps the commit it names
+     under either. `since_walks` and `since_capped` are two more numbers in the pass
+     outcome, which every build serves as stored. No gate holds the rollout.
+     `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+707. **Embedding, distillation and extraction spend books to its namespace, session and
+     run** (no migration, no wire change): N writes a `kind = 'worker'` row for what each
+     embedding call and each session's distillation spent, `worker.embedding` and
+     `worker.observe_extract`, under the namespace, user and session it was for, and the
+     worker rows of memory work carry a run
+     ([worker spend](../features/observability/cost-and-usage.md#where-the-numbers-come-from)).
+     While both builds serve:
+     - N-1 books the spend of an embedding or distillation pass to the pass row under org
+       `-`, and names no run on any worker row. So a namespace's spend and its daily caps,
+       the user's among them, count the passes N ran and not those N-1 ran. The build that
+       ran a pass books it, so no spend is booked twice.
+     - N-1 reads any ledger row that names a run as a request for it. Its idle sweep keeps
+       a run a client opened, or a session run that records no token, open for the idle
+       window after the last worker row N wrote for it, and a client's run it then closes
+       lasts until that row. Its `namespace.summary` counts N's worker rows in
+       `distinct_agents` and `last_activity_at`, and its `cost.summary` by run or session
+       can take one for the start of a group that made calls (`started_at`,
+       `first_evidence_ms`). N leaves worker rows out of all of these, whichever build
+       wrote them.
+
+     A rollback needs no step: the rows N wrote stay, and N-1 reads them as above, so it
+     can close a run N worked on late. `tests/unit/test_worker_ledger_rows.py`,
+     `tests/unit/test_mcp_assistant_toolset.py` and
+     `tests/integration/test_session_run_ledger_live_ch.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+708. **An erasure rewrites the `args` entries of a ledger row by the list of the build
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose

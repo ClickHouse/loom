@@ -483,6 +483,7 @@ def recheck(
     carried: bool = False,
     cited: str = "",
     head: str,
+    since: str = "",
 ) -> Link:
     """The link once its code is read at `head`, where its file is `path_now` ('' when
     deleted) defining `here`: found (`locate`), or `unresolved` when `uncertain`, else
@@ -490,16 +491,18 @@ def recheck(
     it again. A file link's code is the lines its memory cites, `cited` their
     fingerprint at `head` (`cited_fingerprint`): it reads `changed` while they are not
     the ones it was written against, and one written against none takes the first it
-    finds as its baseline."""
+    finds as its baseline. `since` is the commit that changed or removed the code, '' for
+    `head`."""
+    since = since or head
     if not link.qualified_name:
         if not path_now:
-            return _in_state(link, "missing", head)
+            return _in_state(link, "missing", since)
         if link.body_hash and cited != link.body_hash:
             state = "changed"
         else:
             state = "moved" if link.moved_from_anchor(path_now, "") else "fresh"
         return replace(
-            _in_state(link, state, head),
+            _in_state(link, state, since),
             path=path_now,
             body_hash=link.body_hash or cited,
             checked_hash=cited,
@@ -507,7 +510,7 @@ def recheck(
         )
     d = locate(link, path_now, here, renamed=renamed, elsewhere=elsewhere)
     if d is None:
-        lost = _in_state(link, "unresolved" if uncertain else "missing", head)
+        lost = _in_state(link, "unresolved" if uncertain else "missing", since)
         path = path_now or link.path
         return replace(
             lost,
@@ -527,7 +530,7 @@ def recheck(
         carried=link.carried,
     )
     return replace(
-        _in_state(link, state, head),
+        _in_state(link, state, since),
         path=d.path,
         checked_path="",
         qualified_name=d.qualified_name,
@@ -551,9 +554,11 @@ _UNPRINTED: dict[str, Any] = {
 }
 
 
-def _in_state(link: Link, state: str, head: str) -> Link:
-    """`link` in `state`; `changed_since` is the commit it entered that state at."""
+def _in_state(link: Link, state: str, since: str) -> Link:
+    """`link` in `state`; `changed_since` is the commit it entered that state at: `since`,
+    unless it is in that state already."""
     if state in ("fresh", "moved"):
         return replace(link, state=state, changed_since="")
-    since = link.changed_since if link.state == state else head
+    if link.state == state:
+        since = link.changed_since
     return replace(link, state=state, changed_since=since)

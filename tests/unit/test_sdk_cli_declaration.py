@@ -496,6 +496,7 @@ _NO_JSON = {
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
     "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
+    "compliance verify": "checks a pack file offline and reads no answer",
 }
 
 
@@ -554,7 +555,6 @@ _NO_SESSION = {
     "cli_history_served._compare_body": _SENTENCE,
     "cli_instructions._check": _LOCAL,
     "cli_live._add_query": _SUBJECT,
-    "cli_live._query": _SUBJECT,
     "cli_live._refused": _SUBJECT,
     "cli_live._run_query": _SUBJECT,
     "cli_live._verb": _SUBJECT,

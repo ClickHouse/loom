@@ -34,6 +34,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
 | `term_kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only ontology audit rows of terms of this kind; default every row. |
 | `term_name` | `str \| None` | `None` | Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. |
+| `mirror_purges` | `bool` | `False` | Also the `knowledge.document.purged` rows of the namespace's mirrors, under it with `mirror: true`; needs `namespace` and a platform admin; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

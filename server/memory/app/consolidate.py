@@ -242,6 +242,7 @@ def _consolidation_canonical_row(
         # Pinned rows are excluded from the candidate query, so the merge
         # never swallows one; the canonical row starts unpinned.
         "pinned": 0,
+        "pinned_by": "",
         "run_id": "-",
         "entities": _union_preserving_order(cluster, "entities"),
         "memory_id": memory_id,
@@ -280,6 +281,8 @@ def _consolidation_canonical_row(
         "verified_by": "",
         "verified_at": None,
         "verified_sha256": "",
+        "verified_via": "",
+        "confirmed_at": None,
         # A consolidated row is synthesised from several sources: its grounding
         # is not any one fact's grade, so it starts ungraded.
         "grounding": "",

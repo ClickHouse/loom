@@ -3474,7 +3474,7 @@
         "embedding_model": {
           "default": "fake-ngram-3072",
           "type": "string",
-          "description": "Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change it together with `embedding_dim`; a new embedding space needs a full re-embed."
+          "description": "Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key and ranks by character overlap; the stack's env files name local (bge-small on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which the server refuses to start. Change it together with `embedding_dim`; a new embedding space needs a full re-embed."
         },
         "embedding_provider": {
           "default": "",
@@ -4392,6 +4392,13 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
+        },
+        "knowledge_links_expand_max": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off."
         },
         "knowledge_links_hub_degree": {
           "default": 200,
@@ -8579,7 +8586,7 @@
         "require_real_providers": {
           "default": false,
           "type": "boolean",
-          "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only). LOOM_LLM_PROVIDER=none is no fake and lists nothing."
+          "description": "A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. An embedder without its key refuses to start whatever this says. LOOM_LLM_PROVIDER=none is no fake and lists nothing. Never changes the HTTP code (503 is ClickHouse-only)."
         },
         "rerank_endpoint_options_json": {
           "default": "{}",

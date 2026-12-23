@@ -2125,18 +2125,39 @@ def test_a_failed_retention_read_leaves_the_retention_unknown(
     assert out.ledger_retention_days is None and "retention: RuntimeError" in out.skipped
 
 
-def test_an_embedder_that_fails_leaves_only_the_indexed_rung_uncounted(
+def test_a_model_label_that_cannot_be_read_leaves_only_the_indexed_rung_uncounted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def broken() -> Any:
-        raise RuntimeError("no embedder")
+    def broken(_name: str) -> str:
+        raise RuntimeError("no label")
 
-    monkeypatch.setattr(handler, "get_embedder", broken)
+    monkeypatch.setattr(handler, "served_model_label", broken)
     ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
     out = _brief(monkeypatch, ch)
     ladder = {e.rung: e.count for e in out.usage_evidence}
     assert ladder["indexed_write"] is None and ladder["attempt"] == 1
     assert out.skipped == ["indexed_writes: RuntimeError"]
+
+
+def test_the_indexed_rung_is_counted_under_the_served_label_without_the_embedders_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rung reads the served model's label, not its embedder, so `loom mentor` counts
+    it where building the embedder refuses for a missing key."""
+    from server.embedding import embedder
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    ch = _CH({**_EVIDENCE_ROWS, M_INDEXED: [{"n": 11}], M_RETENTION: [{"retention_days": 0}]})
+    out = _brief(monkeypatch, ch)
+    ladder = {e.rung: e.count for e in out.usage_evidence}
+    assert ladder["indexed_write"] == 11 and out.skipped == []
+    (read,) = [params for sql, params in zip(ch.sqls, ch.params, strict=True) if M_INDEXED in sql]
+    assert read["model"] == "text-embedding-3-large"
 
 
 def test_a_brief_about_no_agent_in_particular_has_no_ladder(
@@ -3099,7 +3120,11 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
     assert out["pending_judgement"]["unknown"] == 5
     assert out["resolver_judged"]["caller_written"] == 2
     assert out["cosine_only"]["plugin_captured"] == 3
-    assert ch.params[0] == {"org": "org-x", "ns": "ns-y"}
+    # The namespace condition of the label scope, which with no loader is the plain one:
+    # the conflicted rows by `ls_t0`, the embedding marks by the names list `lk_n`.
+    assert ch.params[0] == {"org": "org-x", "ls_t0": "ns-y", "lk_n": ["ns-y"]}
+    assert "(namespace = {ls_t0:String})" in ch.sqls[0]
+    assert "namespace IN {lk_n:Array(String)}" in ch.sqls[0]
     # A failed read leaves the split out and the brief still answers.
     assert asyncio.run(conflict_backlog("o", "n", ch=_CH({M_CONFLICT_BACKLOG: OSError()}))) is None
 

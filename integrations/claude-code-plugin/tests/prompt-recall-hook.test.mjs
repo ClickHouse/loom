@@ -17,6 +17,7 @@ import { changeCommit } from "../lib/session-memory.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { writeVocabularyStub } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
 
@@ -800,6 +801,29 @@ test("a subagent asks for nothing with no pending call of its type, off the reco
     const box = await fixture(t, PACK, "first", switches);
     assert.deepEqual(await ask(box), SILENT, JSON.stringify(switches));
     assert.equal(box.requests.length, 0);
+  }
+});
+
+test("a memory-free subagent sends nothing", async (t) => {
+  const lines = [agentCall("t1", "Review the diff", "code-reviewer"), agentCall("t2", "Fix the parser", "worker")];
+  const switches = { CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS: "code-reviewer, verifier" };
+  // With the recall off the task still goes out to match the session's team vocabulary.
+  for (const [mode, op] of [
+    ["first", "/v1/context.pack"],
+    ["off", "/v1/namespace.try_ontology"],
+  ]) {
+    const { requests, start, tmp } = await fixture(t, PACK, mode, switches);
+    withTmpdir(tmp, () => writeVocabularyStub("session"));
+    const transcript_path = parentTranscript(tmp, lines);
+    const started = (agent_type) =>
+      start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, agent_type, agent_id: agent_type });
+    assert.deepEqual(await started("code-reviewer"), SILENT, mode);
+    assert.deepEqual(requests, [], mode);
+    await started("worker");
+    assert.deepEqual(
+      requests.map((r) => r.url),
+      [op],
+    );
   }
 });
 

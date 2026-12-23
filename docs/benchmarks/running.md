@@ -290,7 +290,9 @@ only on the owner's request.
 
 A bench on fake providers measures nothing
 ([why](./methodology.md#fake-providers-make-scores-meaningless)). The stock `.env` pins
-fakes, so swap the provider block first:
+the fake LLM and the local embedder at 384 dimensions, so swap the provider block in
+before the first boot, or start from an empty ClickHouse (`make down-all`, or a fresh
+`dev/ci_start_clickhouse.sh` container): the tables keep the width they were created at.
 
 ```bash
 # .env — the provider block the published results ran under
@@ -299,7 +301,7 @@ LOOM_EMBEDDING_DIM=3072
 LOOM_LLM_PROVIDER=openai
 LOOM_LLM_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-...
-LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake or key-less provider makes /v1/health "degraded"
+LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake provider or a key-less LLM makes /v1/health "degraded"
 ```
 
 Start it (`make server` runs `:7777` from source; `make dev` builds the compose stack) and
@@ -466,7 +468,7 @@ export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
 export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
 export LOOM_LLM_MODEL=stub
 export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
-export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024
 export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
 export LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD)
 ```
@@ -1226,7 +1228,8 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
 private ClickHouse the run may load, and at a server from source with auth on,
-background workers off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`:
+background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
+`LOOM_EMBEDDING_DIM=3072`:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1892,7 +1895,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
 `bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
 per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
 plan and its check run offline and spend nothing; the synthetic inputs under
-`bench/fixtures/read_surface/` show the shape of each input file:
+`bench/fixtures/read_surface/` show the shape of each input file, but for a cohort's
+optional `arm_text`, a text that ends one arm's system prompt
+([method](./methodology.md#read-surface-against-per-system-tools)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
@@ -2097,22 +2102,21 @@ stops the run.
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
 in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
-its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
-`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
-text; the op's own default folds a copy into another hit's `alternates`, which carry no
-text. A search at a past time runs no literal
-passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
-document counts as present when Loom holds it now, and `--as-of` is refused. It still
-sends one search per namespace with `namespace_scope: "this"`, each with
-`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
-`source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and so is a query with no word: `search.query` refuses it (422
-`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
-(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
-failed, was cut off or was skipped stops the run, and so does one whose literal passes
-failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
-as the default's ranking. The identifier classes of such a run measure the default
-ranking against the baseline's identifier hits.
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`,
+the `knowledge.search` default, so each copy of a passage is a hit at its own rank with
+its own text; the op's own default folds a copy into another hit's `alternates`, which
+carry no text. A search at a past time runs no literal passes, so this replay reads at the
+present time: neither phase sends `known_as_of`, a document counts as present when Loom
+holds it now, and `--as-of` is refused. It still sends one search per namespace with
+`namespace_scope: "this"`, each with `coverage: "full"`, which keeps the knowledge leg's
+`literal`. It sends the recorded filters a `knowledge.search` replay sends, which
+`search.query` passes to its knowledge section. A query with no word is not comparable:
+`search.query` refuses it (422 `ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter,
+lists its documents newest first (`applied` names `order` served `recent`), which is no
+ranking. A knowledge section that failed, was cut off or was skipped stops the run, and so
+does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`), so
+no report scores a failed pass as the default's ranking. The identifier classes of such a
+run measure the default ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes

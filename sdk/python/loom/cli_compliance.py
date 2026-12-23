@@ -206,6 +206,8 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
             if args.check:
                 if args.json:
                     print(json.dumps(plan, indent=2))
+                else:
+                    cli_output.print_notes(plan)
                 return EXIT_OK
             exported = await agent.compliance.export(args.out or _filename(plan), plan=plan)
     except PackIncomplete as e:
@@ -220,6 +222,9 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(json.dumps(exported, indent=2))
     else:
+        # `verify` reads the file alone and takes no session option.
+        verify = cli_output.printed_command(["loom", "compliance", "verify", exported["path"]], [])
         print(f"Wrote {exported['path']} ({readable_bytes(exported['bytes'])}).")
-        print(f"Check it with: loom compliance verify {exported['path']}")
+        print(f"Check it with: {verify}")
+        cli_output.print_notes(exported)
     return EXIT_OK

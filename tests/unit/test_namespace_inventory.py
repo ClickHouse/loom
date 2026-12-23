@@ -282,7 +282,7 @@ def test_capabilities_say_what_serves_the_process(
 ) -> None:
     _ch().install(monkeypatch, *_GET_CLIENT)
     monkeypatch.setattr(namespace_inventory, "llm_is_fake", lambda: llm_fake)
-    monkeypatch.setattr(namespace_inventory, "embedder_is_fake", lambda: embedder_fake)
+    monkeypatch.setattr(namespace_inventory, "no_semantic_embedder", lambda: embedder_fake)
     enabled = {c.name: c.enabled for c in _run().capabilities}
     assert enabled == {"llm": not llm_fake, "embedder": not embedder_fake}
 
@@ -293,7 +293,7 @@ def test_a_server_with_no_llm_has_no_llm_capability(monkeypatch: pytest.MonkeyPa
     _ch().install(monkeypatch, *_GET_CLIENT)
     monkeypatch.setattr(settings, "llm_provider", "none")
     monkeypatch.setattr(settings, "llm_model", "")
-    monkeypatch.setattr(namespace_inventory, "embedder_is_fake", lambda: False)
+    monkeypatch.setattr(namespace_inventory, "no_semantic_embedder", lambda: False)
     assert {c.name: c.enabled for c in _run().capabilities} == {"llm": False, "embedder": True}
 
 

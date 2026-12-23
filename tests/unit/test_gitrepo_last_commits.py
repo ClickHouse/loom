@@ -1,9 +1,9 @@
-"""`gitrepo.last_commits`: per path, the newest first-parent commit of a range that changed
-it, with its author and its rank in the range; and `last_commit` for one path at a
-commit. A document mark names the commit that changed its code, and a mirrored
-document's close names the commit that last changed its file.
+"""`gitrepo.path_commits`: per path, the first-parent commits of a range that changed it,
+newest first, with their authors, parents and ranks in the range; and `last_commit` for
+one path at a commit. A stale link and a document mark name the commit that changed their
+code, and a mirrored document's close names the commit that last changed its file.
 
-A defect these fail on: a path matched to an older commit than the newest, a renamed
+A defect these fail on: a path matched to an older commit first, a renamed
 file found by one of its paths only, a deleted path with no commit, a merge's
 second-parent commits counted as the range's (their ranks and authors are not the
 trunk's), and a path git quotes in its line output read back as another name."""
@@ -54,13 +54,34 @@ def wt(tmp_path: Path) -> Path:
     return root
 
 
+def _newest(wt: Path, base: str, head: str, paths: list[str]) -> dict[str, gitrepo.CommitRef]:
+    found = asyncio.run(gitrepo.path_commits(str(wt / ".git"), base, head, paths))
+    return {path: refs[0] for path, refs in found.items()}
+
+
+def test_path_commits_newest_first_and_capped(wt: Path) -> None:
+    base = _commit(wt, {"a.py": "0\n", "b.py": "0\n"})
+    edits = [_commit(wt, {"a.py": f"{n}\n"}) for n in (1, 2, 3)]
+    head = _commit(wt, {"b.py": "1\n"})
+    git_dir = str(wt / ".git")
+    found = asyncio.run(gitrepo.path_commits(git_dir, base, head, ["a.py", "b.py"]))
+    assert [(ref.sha, ref.rank, ref.parent) for ref in found["a.py"]] == [
+        (edits[2], 1, edits[1]),
+        (edits[1], 2, edits[0]),
+        (edits[0], 3, base),
+    ]
+    assert [ref.sha for ref in found["b.py"]] == [head]
+    capped = asyncio.run(gitrepo.path_commits(git_dir, base, head, ["a.py"], per_path=2))
+    assert [ref.sha for ref in capped["a.py"]] == edits[:0:-1]
+    root = asyncio.run(gitrepo.path_commits(git_dir, "", head, ["b.py"]))
+    assert [(ref.sha, ref.parent) for ref in root["b.py"]] == [(head, edits[2]), (base, "")]
+
+
 def test_each_path_takes_its_newest_commit_with_author_and_rank(wt: Path) -> None:
     base = _commit(wt, {"a.py": "1\n", "b.py": "1\n", "c.py": "1\n"})
     first = _commit(wt, {"a.py": "2\n", "b.py": "2\n"}, author="bob")
     second = _commit(wt, {"a.py": "3\n"}, author="cyd")
-    found = asyncio.run(
-        gitrepo.last_commits(str(wt / ".git"), base, second, ["a.py", "b.py", "c.py"])
-    )
+    found = _newest(wt, base, second, ["a.py", "b.py", "c.py"])
     assert (found["a.py"].sha, found["a.py"].author, found["a.py"].rank) == (second, "cyd", 0)
     assert (found["b.py"].sha, found["b.py"].author, found["b.py"].rank) == (first, "bob", 1)
     assert "c.py" not in found  # unchanged in the range
@@ -71,9 +92,7 @@ def test_a_rename_is_found_by_its_old_and_new_path_and_a_deletion_by_its_path(wt
     _git(wt, "mv", "old.py", "new.py")
     moved = _commit(wt, {})
     deleted = _commit(wt, {"gone.py": None}, author="bob")
-    found = asyncio.run(
-        gitrepo.last_commits(str(wt / ".git"), base, deleted, ["old.py", "new.py", "gone.py"])
-    )
+    found = _newest(wt, base, deleted, ["old.py", "new.py", "gone.py"])
     assert found["old.py"].sha == found["new.py"].sha == moved
     assert (found["gone.py"].sha, found["gone.py"].author) == (deleted, "bob")
 
@@ -83,11 +102,27 @@ def test_a_merge_counts_on_its_first_parent(wt: Path) -> None:
     _git(wt, "checkout", "-q", "-b", "topic")
     _commit(wt, {"a.py": "2\n"}, author="bob")
     _git(wt, "checkout", "-q", "main")
-    _commit(wt, {"other.py": "1\n"})
+    trunk = _commit(wt, {"other.py": "1\n"})
     _git(wt, "merge", "-q", "--no-ff", "-m", "merge topic", "topic", author="cyd")
     merge = _git(wt, "rev-parse", "HEAD")
-    found = asyncio.run(gitrepo.last_commits(str(wt / ".git"), base, merge, ["a.py"]))
+    found = _newest(wt, base, merge, ["a.py"])
     assert (found["a.py"].sha, found["a.py"].author, found["a.py"].rank) == (merge, "cyd", 0)
+    assert found["a.py"].parent == trunk  # the first of its two
+
+
+def test_a_commit_is_ranked_as_the_log_of_its_paths_ranks_it(wt: Path) -> None:
+    """Also a merge, and with commits of a merged branch after it, which are no steps."""
+    base = _commit(wt, {"a.py": "1\n"})
+    _git(wt, "checkout", "-q", "-b", "topic")
+    _commit(wt, {"a.py": "2\n"}, author="bob")
+    _git(wt, "checkout", "-q", "main")
+    edited = _commit(wt, {"b.py": "1\n"}, author="ada")
+    _git(wt, "merge", "-q", "--no-ff", "-m", "merge topic", "topic", author="cyd")
+    head = _commit(wt, {"c.py": "1\n"})
+    found = _newest(wt, base, head, ["a.py", "b.py"])
+    assert (found["b.py"].sha, found["b.py"].rank) == (edited, 2)
+    for ref in found.values():
+        assert asyncio.run(gitrepo.ranked_commit(str(wt / ".git"), ref.sha, head)) == ref
 
 
 def test_a_path_git_would_quote_finds_its_commit(wt: Path) -> None:
@@ -96,7 +131,7 @@ def test_a_path_git_would_quote_finds_its_commit(wt: Path) -> None:
     odd = ['say "hi".py', "back\\slash.py", "tab\there.py"]
     base = _commit(wt, dict.fromkeys(odd, "1\n"))
     changed = _commit(wt, dict.fromkeys(odd, "2\n"), author="bob")
-    found = asyncio.run(gitrepo.last_commits(str(wt / ".git"), base, changed, odd))
+    found = _newest(wt, base, changed, odd)
     assert {path: (ref.sha, ref.author) for path, ref in found.items()} == dict.fromkeys(
         odd, (changed, "bob")
     )

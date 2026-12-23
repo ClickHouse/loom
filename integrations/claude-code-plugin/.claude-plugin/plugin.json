@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.636",
+  "version": "1.2.639",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -61,6 +61,12 @@
       "title": "Memory recall with a prompt",
       "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. With either, so is each subagent's task at its start. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
       "default": "first"
+    },
+    "no_recall_agents": {
+      "type": "string",
+      "title": "Subagents without memory",
+      "description": "Subagent types that get no memory from Loom, separated by commas, for example `code-reviewer,verifier`; `all` for every subagent. Empty (default): subagents follow `prompt_recall`. Holds at the subagent's start, on its file reads and edits and after its `gh pr create` or `gh pr edit` (LOOM_NO_RECALL_AGENTS does the same). A subagent can still call Loom itself unless its `tools:` list leaves Loom out.",
+      "default": ""
     },
     "prompt_context": {
       "type": "boolean",

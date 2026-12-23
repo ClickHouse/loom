@@ -121,6 +121,8 @@ class _Held:
 
     sha: str = ""
     pinned: bool = False
+    pinned_by: str = ""
+    confirmed_at: datetime | None = None
     level: str = ""
     expires_at: datetime | None = None
     evidence_class: str = ""
@@ -535,6 +537,8 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
     return _Held(
         sha=state.existing_sha.get(memory_key, ""),
         pinned=bool(state.existing_pinned.get(memory_key)),
+        pinned_by=str(getattr(live, "pinned_by", "") or ""),
+        confirmed_at=getattr(live, "confirmed_at", None),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
         evidence_class=str(getattr(live, "evidence_class", "") or ""),
@@ -547,6 +551,8 @@ def _held_by(step: _Step) -> _Held:
     return _Held(
         sha=str(row["content_sha256"]),
         pinned=bool(row["pinned"]),
+        pinned_by=str(row.get("pinned_by") or ""),
+        confirmed_at=row.get("confirmed_at"),
         level=str(row.get("sensitivity") or ""),
         expires_at=row.get("expires_at"),
         evidence_class=str(row.get("evidence_class") or ""),
@@ -689,7 +695,10 @@ def _settle_step(
     _relabel(state, step, held)
     same_bytes = held.sha == row["content_sha256"]
     if same_bytes and held.pinned:
-        row["pinned"] = 1  # the same bytes keep the pin, as on memory.set
+        # the same bytes keep the pin and its mark, as on memory.set
+        row.update(pinned=1, pinned_by=held.pinned_by)
+    # built over the stored row: the key may hold another text by now
+    row["confirmed_at"] = held.confirmed_at if same_bytes else None
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     if same_bytes and not sets_ttl and level == held.level and bool(row["pinned"]) == held.pinned:

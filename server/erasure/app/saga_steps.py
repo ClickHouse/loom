@@ -1560,6 +1560,8 @@ async def beside_holds(
     user_id: str = "",
     held: HeldScope | None = None,
     spellings: Sequence[str] | None = None,
+    covered_before: datetime | None = None,
+    in_force_from: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Run a document step so that it skips the documents a legal hold covers: with no
@@ -1571,17 +1573,38 @@ async def beside_holds(
     scope): no held namespace, scope or directory is read then, and the pages take
     those spellings. The two come together, the spellings empty for a namespace's
     scope: TypeError with one alone.
+    `covered_before`: the bound of a replay after a ClickHouse restore. The step then
+    also skips the documents of the heads Postgres holds that the erasure covered
+    (`held_steps.covered_heads`), whatever holds are active: they are read after the
+    active holds and before the stored versions, and a scope with no active hold and no
+    such head runs as it always ran, with no read of the user's spellings. A read that
+    fails is HoldsUnreadable too. The scope is read here under it: TypeError with `held`.
+    `in_force_from` comes with it: the second before the erasure was requested, and a
+    hold released before it kept no head of the erasure, so the read counts none.
     `ch`: the client the step itself writes through."""
     if held is None:
         if spellings is not None:
             raise TypeError("spellings come with the held scope they were read under")
         holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
-        if not holders[0]:
+        covered = await held_steps.covered_heads(
+            org, scope_type, scope, before=covered_before, in_force_from=in_force_from
+        )
+        if not holders[0] and not covered:
             return await run()
         spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
         held = await held_steps.held_scope(
-            org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
+            org,
+            scope_type,
+            scope,
+            user_id=user_id,
+            spellings=spellings,
+            holders=holders,
+            covered=covered,
+            ch=ch,
         )
+    elif covered_before is not None:
+        # The caller's scope was read under no bound: it lacks the heads the bound covers.
+        raise TypeError("a held scope its caller read takes no bound of covered heads")
     elif spellings is None:
         # Read lazily, the pages of a large held set would run under other spellings
         # than the scope they are cut from.
@@ -1614,6 +1637,7 @@ async def record_held_waits(
     *,
     erasure_id: str,
     before: datetime | None = None,
+    in_force_from: datetime | None = None,
 ) -> int:
     """The `erasure_hold_waits.record` step: one wait row per held document of the scope
     that still holds a row in it, with the holds covering it, so the release leg finishes
@@ -1624,6 +1648,13 @@ async def record_held_waits(
     its text, its names and its first commit, or, for a user's scope, when another
     writer wrote it, it does not name the user and a row of the user's is stored at its
     address, in ClickHouse or as a delivery not yet settled in Postgres (`held_scope`).
+    Under the bound the record also reads the heads Postgres holds that the erasure
+    covered, whatever holds are active and whatever deliveries they owe
+    (`held_steps.covered_heads`, after the active holds, with `in_force_from`, the
+    second before the erasure was requested), and writes a row for each with
+    the active holds that cover it, an empty list when none does: the release leg runs
+    such a row on its next pass. With no active hold and no such head it writes none and
+    reads no spelling.
     The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
@@ -1631,7 +1662,10 @@ async def record_held_waits(
     user = scope_type == "user_id"
     kind = "user_id" if user else "namespace"
     holders = await held_steps.scope_holders(org, kind, scope)
-    if not holders[0]:
+    covered = await held_steps.covered_heads(
+        org, kind, scope, before=before, in_force_from=in_force_from
+    )
+    if not holders[0] and not covered:
         return 0
     user_id = str(scope) if user else ""
     spellings = await folded_spellings(org, user_id) if user else []
@@ -1642,6 +1676,7 @@ async def record_held_waits(
         user_id=user_id,
         spellings=spellings,
         holders=holders,
+        covered=covered,
         before=before,
     )
     written = 0

@@ -758,6 +758,24 @@ follows them as soon as its ingest pass ends:
 | `unresolved` | Its name is gone and a new definition in its place may be it, but none certainly is. Served, with a review signal. |
 | `missing`    | The code is gone: nothing new took its place. The link keeps its place, so a revert finds it again.                |
 
+`changed_since` is the commit on the indexed branch that changed or removed the code; for
+merged work, the merge. When a pass covers several commits, the worker reads the versions
+of the file between them, under each name the file had. Code changed more than once names
+the first change after the last version that held the text the link was last read with, so
+a change reverted and made again names the second one. The worker reads at most 32 versions
+for a link and 256 in a pass, where a version of a file that several links share counts
+once, but for links to the file itself. Past either bound, or when a version does not
+parse, `changed_since` is the newest commit that changed the file. A removal found in the
+versions before the one that does not parse still names its own commit. When git cannot
+read the history it is the indexed head.
+
+What a name became is looked for among definitions of its own kind: a constant or a class
+added to the file leaves no doubt about a function, while a function and a method, or a
+class and an interface, may become each other. A link whose only doubt is what else the
+file now holds is settled by the commit that removed its code. When that commit added
+nothing there that could be its new form, the link reads `missing`, whatever later commits
+added.
+
 A link to a file follows the lines of that file that hold a name the memory cites: the
 last part of each name above, of four or more characters, as a whole word. A name on
 more than eight lines of the file (`None`, `self`) is a word of that file and is not
@@ -849,27 +867,32 @@ that has the mirror takes both up. The pass outcome names what it left alone und
 of a pass.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
-files its own pass followed, not those a `code.refresh` call followed first. A `missing`
-link comes back only when its own name does. A definition moved to another file under its
-own name with an edit is followed there when its text is close to the one the link last
-read. A new definition left where it was stops that search only when it may be the old
-one under a new name: an export list or an unrelated function added beside it does not. A
-name gone from its file is looked for in the files changed since its last check as the
-mirror holds them, beside the index, so a definition moved by a commit the index has not
-taken in whole (past `code_ingest_max_files_per_commit`) is followed when the link is
-rechecked. When `memory_code_links_mirror_naming_files` or more of those files name it,
-or more than `memory_code_links_mirror_changed_files` changed under the entry's prefixes,
-or the diff cannot be read, or the paths are more than git takes in one command or
-searches in its time, the mirror adds nothing and the index decides. When git cannot run
-the search, or a definition it finds cannot be fingerprinted, a live link the index's
-namesakes do not settle is `unresolved`. Files the ingest would not index (outside the
-entry's `path_prefixes`, refused by its denylist, over the byte cap, binary) add no
-definition; a generated file, which the ingest declares without searching its text, does.
-A file the parser fails on keeps its links as they were until it parses. When the
-fingerprint rules change, every link is re-hashed from the commits its hashes were taken
-at. When its old text is gone from git, a link that matched it takes the text the next
-check finds and a changed one stays `changed`; one whose old text no longer parses keeps
-its last state, and the worker reports it.
+files its own pass followed, not those a `code.refresh` call followed first. It counts in
+`since_walks` the changes whose versions it read to find `changed_since`, and in
+`since_capped` those it gave their file's newest commit because they had more versions than
+it may read.
+
+A `missing` link comes back only when its own name does. A definition moved to another
+file under its own name with an edit is followed there when its text is close to the one
+the link last read. A new definition left where it was stops that search only when it
+may be the old one under a new name: an export list or an unrelated function added
+beside it does not. A name gone from its file is looked for in the files changed since
+its last check as the mirror holds them, beside the index, so a definition moved by a
+commit the index has not taken in whole (past `code_ingest_max_files_per_commit`) is
+followed when the link is rechecked. When `memory_code_links_mirror_naming_files` or
+more of those files name it, or more than `memory_code_links_mirror_changed_files`
+changed under the entry's prefixes, or the diff cannot be read, or the paths are more
+than git takes in one command or searches in its time, the mirror adds nothing and the
+index decides. When git cannot run the search, or a definition it finds cannot be
+fingerprinted, a live link the index's namesakes do not settle is `unresolved`. Files
+the ingest would not index (outside the entry's `path_prefixes`, refused by its
+denylist, over the byte cap, binary) add no definition; a generated file, which the
+ingest declares without searching its text, does. A file the parser fails on keeps its
+links as they were until it parses. When the fingerprint rules change, every link is
+re-hashed from the commits its hashes were taken at. When its old text is gone from git,
+a link that matched it takes the text the next check finds and a changed one stays
+`changed`; one whose old text no longer parses keeps its last state, and the worker
+reports it.
 
 After a rename a memory's text still says the old name until it is revised, by the link
 pass where the swap is certain ([below](#a-memorys-text-after-a-rename)), whether or not

@@ -900,9 +900,14 @@ def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, ca
     err = capsys.readouterr().err.splitlines()
     assert err[0].startswith("loom token: ") and "sign in with your password" in err[0]
     assert err[-1] == (
-        "loom token create: --personal needs the session `loom login` stores, not a token "
-        "from LOOM_API_KEY or a file"
+        "loom token create: --personal needs a signed-in session, not a token from "
+        "LOOM_API_KEY or a file; run `loom login`"
     )
+    # The sign-in it names is at the run's server and profile, where the mint reads.
+    session = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["token", "create", "--personal", *session]) == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.endswith("; run `loom login --server https://loom.example --profile work`")
     # Any other refusal is the command's one line, with no word of `loom login`.
     wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant on docs"}}
     assert cli.main(["token", "create", "--personal", "--namespace", "docs"]) == 1
@@ -1663,6 +1668,25 @@ def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, 
     wire.body = ["memory.set", {"name": 5}, {"required_role": "ADMIN"}, {"name": "memory.get"}]
     assert cli.main(["call", "--list"]) == 0
     assert capsys.readouterr() == ("memory.get\n", "")
+
+
+def test_under_an_audience_no_line_names_the_route_of_an_op_this_sdk_lacks(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the refusal of an unknown name, or the `--list` row of an op this SDK
+    lacks, names `loom call /v1/<name>` while the run carries an audience, under which
+    that route is refused."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    lacks = "cannot be called by its route under an audience until the SDK knows it"
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "loom call: unknown operation 'memory.nosuch': `loom call --list` lists the "
+        f"server's operations; one this SDK lacks {lacks}\n",
+    )
+    wire.body = [{"name": "zeta.newer", "required_role": "ADMIN"}]
+    assert cli.main(["call", "--list"]) == 0
+    assert capsys.readouterr().out == f"{'zeta.newer':<40} admin  not in this SDK: {lacks}\n"
 
 
 def test_list_filters_by_prefix(wire, capsys) -> None:

@@ -246,6 +246,14 @@ read the mirror; a line it leaves keeps its copies, which removing the source or
 the namespace removes. The line names a switched source in `retiring`: the switch is
 retiring its copies, which need no action.
 
+The erasure's purges in an included mirror leave their `knowledge.document.purged` rows
+under the mirror, as its purges in a namespace leave theirs under the namespace, and the
+receipt counts the mirror's documents only on its line. A mirror's documents live only
+there, so no row under the namespace names them. A platform admin reads those rows with
+`audit.list` naming the namespace with `mirror_purges`, each answered under the
+namespace with `mirror: true`, and keeps the erasure's by their `pass_id`, the erasure
+id ([the mirror](document-sources.md#the-mirror)).
+
 ## Statements
 
 Every statement is in `server/knowledge/store/speaker_matches.py` and binds speaker keys,
