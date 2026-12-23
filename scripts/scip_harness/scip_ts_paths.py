@@ -69,8 +69,9 @@ class Files(Protocol):
 
     def is_dir(self, path: Path) -> bool: ...
 
-    def entries(self, directory: Path) -> list[tuple[str, bool]]:
-        """(name, whether it is a file) of each entry of `directory`, by name."""
+    def entries(self, directory: Path) -> Iterable[tuple[str, bool]]:
+        """(name, whether it is a file) of each entry of `directory`, by name, each read as
+        it is asked for: a read that stops at the first takes no more."""
         ...
 
 
@@ -83,8 +84,9 @@ class _Disk:
     def is_dir(self, path: Path) -> bool:
         return path.is_dir()
 
-    def entries(self, directory: Path) -> list[tuple[str, bool]]:
-        return [(entry.name, entry.is_file()) for entry in sorted(directory.iterdir())]
+    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
+        listed = sorted(os.scandir(directory), key=lambda entry: entry.name)
+        return ((entry.name, entry.is_file()) for entry in listed)
 
 
 _ON_DISK: Files = _Disk()
@@ -214,15 +216,15 @@ def package_tree(
     return PackageTree(out, sorted(linking), sorted(hidden))
 
 
-def _pattern_root(pkg_dir: Path, rel: str, files: Files) -> tuple[Path, list[str]] | None:
-    """The directory the rewrite expands a pattern target in, and what the `*` takes for
-    each entry there, for the target whose part before its `*` is `rel`, relative to the
-    package in `pkg_dir`: the name of each entry under a form of the target's directory
-    (`dist/src/features/*/index.js` → the dirs of `src/features/`), the first form that
-    `files` lists one in: for a target directly below a build directory, the package's
-    own directory last (`dist/*` → `dist/`, `src/`, then the package's own entries). An
-    empty `dist/`, or one that holds only a dot-file, lists none. None where no form
-    does."""
+def _pattern_dirs(pkg_dir: Path, rel: str, files: Files) -> Iterator[tuple[Path, Iterator[str]]]:
+    """Each directory `files` holds of the forms of a pattern target whose part before its
+    `*` is `rel`, relative to the package in `pkg_dir`, in order, with what the `*` takes
+    for each entry of it, read as it is asked for (`_stars`): the target's directory, and
+    for one directly below a build directory its source form, then the package's own
+    directory (`dist/*` → `dist/`, `src/`, then the package's own entries;
+    `dist/src/features/*/index.js` → `dist/src/features/`, then `src/src/features/` and
+    `src/features/`). The rewrite expands the pattern in the first that lists an entry
+    (`_expand_pattern`): an empty `dist/`, or one that holds only a dot-file, lists none."""
     segs = rel.rstrip("/").split("/") if rel.strip("/") else []
     roots = [rel]
     if segs and segs[0] in _BUILD_DIRS:
@@ -234,30 +236,41 @@ def _pattern_root(pkg_dir: Path, rel: str, files: Files) -> tuple[Path, list[str
         base = pkg_dir / root if root else pkg_dir
         parent = base if root.endswith("/") or not root else base.parent
         prefix = "" if root.endswith("/") or not root else base.name
-        if not files.is_dir(parent):
+        if files.is_dir(parent):
+            yield parent, _stars(files.entries(parent), prefix)
+
+
+def _stars(entries: Iterable[tuple[str, bool]], prefix: str) -> Iterator[str]:
+    """What a pattern's `*` takes for each of a directory's `entries` whose name starts with
+    `prefix`: the rest of the name, a file's without its extension, but none that is empty
+    or starts with a dot."""
+    for name, is_file in entries:
+        if prefix and not name.startswith(prefix):
             continue
-        stars = []
-        for name, is_file in files.entries(parent):
-            if prefix and not name.startswith(prefix):
-                continue
-            star = name[len(prefix) :]
-            star = re.sub(r"\.(d\.ts|tsx?|jsx?|mjs|cjs)$", "", star) if is_file else star
-            if star and not star.startswith("."):
-                stars.append(star)
-        if stars:
-            return parent, stars
-    return None
+        star = name[len(prefix) :]
+        star = re.sub(r"\.(d\.ts|tsx?|jsx?|mjs|cjs)$", "", star) if is_file else star
+        if star and not star.startswith("."):
+            yield star
+
+
+def _pattern_root(pkg_dir: Path, rel: str, files: Files) -> Path | None:
+    """The directory the rewrite expands a pattern target in (`_pattern_dirs`), read up to
+    its first entry the `*` takes; None where no form lists one."""
+    dirs = _pattern_dirs(pkg_dir, rel, files)
+    return next((parent for parent, stars in dirs if next(stars, None) is not None), None)
 
 
 def _expand_pattern(
     pkg_dir: Path, key: str, target: str, files: Files = _ON_DISK
 ) -> list[tuple[str, str]]:
     """Every concrete (subpath, target) a `*` export names, a star for each entry of the
-    directory the rewrite expands it in (`_pattern_root`)."""
+    directory the rewrite expands it in (`_pattern_dirs`)."""
     head = target.partition("*")[0]
-    found = _pattern_root(pkg_dir, head[2:] if head.startswith("./") else head.lstrip("/"), files)
-    stars = found[1] if found else []
-    return [(key.replace("*", star), target.replace("*", star)) for star in stars]
+    rel = head[2:] if head.startswith("./") else head.lstrip("/")
+    for _parent, stars in _pattern_dirs(pkg_dir, rel, files):
+        if found := list(stars):
+            return [(key.replace("*", star), target.replace("*", star)) for star in found]
+    return []
 
 
 def _relative(path: Path, base: Path, dotted: bool) -> str:
@@ -375,15 +388,14 @@ def resolution_candidates(
     reports it. Also the directories a pattern target's entries lie in, in the checkout or
     another tree of it (`base`, such as a window's base): the target's own, below which
     the compiler can take any entry, and the one the rewrite expands the pattern in, in
-    each tree, the first of those forms that lists an entry (`_pattern_root`), `src/` where
-    `dist/` is empty. A subpath import of
-    a package with no `exports` names no entry. Where `keys` is given, only the entries of
-    those keys (`export_entries`), `.` with the fields and the `index`, and each by the
-    target's own form alone, as the compiler reads it through a link in node_modules; for
-    a config the rewrite patches, a source of another form moves the alias it writes
-    instead (`_source_for`). Without `keys`, the forms the rewrite maps a target to count
-    as well: more than the compiler takes through a link, so a window rebuilds more,
-    never less."""
+    each tree, the first of its forms that lists an entry (`_pattern_root`), `src/` where
+    `dist/` is empty. A subpath import of a package with no `exports` names no entry.
+    Where `keys` is given, only the entries of those keys (`export_entries`), `.` with the
+    fields and the `index`, and each by the target's own form alone, as the compiler reads
+    it through a link in node_modules; for a config the rewrite patches, a source of
+    another form moves the alias it writes instead (`_source_for`). Without `keys`, the
+    forms the rewrite maps a target to count as well: more than the compiler takes
+    through a link, so a window rebuilds more, never less."""
     named = [
         leaf
         for key, target in export_entries(data)
@@ -396,15 +408,11 @@ def resolution_candidates(
             v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
         ]
     files: list[Path] = []
-    roots: list[Path] = []
-    trees = (_ON_DISK, base)
+    heads: dict[str, None] = {}  # a pattern target's part before its `*`, once each
     for rel in (r for target in named for r in _redirected(target, data)):
         head, star, _ = rel.partition("*")
         if star:
-            below = [pkg_dir / head.rpartition("/")[0]]
-            if keys is None:
-                below += [found[0] for t in trees if (found := _pattern_root(pkg_dir, head, t))]
-            roots += [path for path in below if any(t.is_dir(path) for t in trees)]
+            heads[head] = None
             continue
         stem = _MODULE_EXT.sub("", rel)
         segs = stem.split("/") if stem else []
@@ -419,6 +427,13 @@ def resolution_candidates(
         for form in forms:
             files += [pkg_dir / f"{form}{ext}" for ext in RESOLVED_EXTS]
             files += [pkg_dir / form / f"index{ext}" for ext in RESOLVED_EXTS]
+    roots: list[Path] = []
+    trees = (_ON_DISK, base)
+    for head in heads:
+        own = pkg_dir / head.rpartition("/")[0]
+        roots += [own] if any(t.is_dir(own) for t in trees) else []
+        if keys is None:
+            roots += [found for t in trees if (found := _pattern_root(pkg_dir, head, t))]
     return list(dict.fromkeys(files)), list(dict.fromkeys(roots))
 
 

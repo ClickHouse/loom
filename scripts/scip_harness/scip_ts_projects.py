@@ -3266,9 +3266,9 @@ class _ReadPaths:
         self.asked.add(path)
         return path.is_dir()
 
-    def entries(self, directory: Path) -> list[tuple[str, bool]]:
+    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
         self.asked.add(directory)
-        return [(entry.name, entry.is_file()) for entry in sorted(directory.iterdir())]
+        return ((entry.name, entry.is_file()) for entry in sorted(directory.iterdir()))
 
 
 def _reads_through(root: Path, relinked: frozenset[str], asked: Iterable[Path]) -> bool:
@@ -3418,19 +3418,22 @@ class _FilesAtBase:
     def is_dir(self, path: Path) -> bool:
         return bool(self._own(path) & self._held) or (path.is_dir() and not self._new(path))
 
-    def entries(self, directory: Path) -> list[tuple[str, bool]]:
-        found = {
-            entry.name: self.is_file(entry)
-            for entry in (directory.iterdir() if directory.is_dir() else ())
-            if not self._new(entry)
-        }
+    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
+        # what the window deleted there reads as it was; a checkout entry the base lacks
+        # (`_new`) is left out, read as it is asked for, which is the cost of a listing
+        deleted: dict[str, bool] = {}
         for name in self._own(directory):
             prefix = "" if name == "." else f"{name}/"
             for path in self._deleted:
                 if path.startswith(prefix):
                     first, below, _ = path[len(prefix) :].partition("/")
-                    found[first] = not below
-        return sorted(found.items())
+                    deleted[first] = not below
+        held = set(os.listdir(directory)) if directory.is_dir() else set()
+        return (
+            (name, deleted[name] if name in deleted else self.is_file(directory / name))
+            for name in sorted(held | deleted.keys())
+            if name in deleted or not self._new(directory / name)
+        )
 
 
 def _nearest_above(path: str, project: str, manifests: frozenset[str]) -> bool:

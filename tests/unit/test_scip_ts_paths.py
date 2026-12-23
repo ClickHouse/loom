@@ -7,6 +7,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -537,6 +538,51 @@ def test_a_pattern_target_s_roots_hold_the_directory_the_rewrite_expands_it_in(
     assert rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, {"./*"})[1] == [lib / "dist"]
     source = lib / ("dist/a.js" if dist == "built" else "src/a.ts")
     assert rewrite.package_sources("@x/lib", lib, data) == {"@x/lib/a": source}
+
+
+class _Tree:
+    """A tree of the files `paths` names below `top` (`scip_ts_paths.Files`), such as a
+    window's base, counting the entries a read takes (`taken`)."""
+
+    def __init__(self, top: Path, paths: list[str]) -> None:
+        self._files = {top / p for p in paths}
+        self._dirs = {d for f in self._files for d in f.parents}
+        self.taken = 0
+
+    def is_file(self, path: Path) -> bool:
+        return path in self._files
+
+    def is_dir(self, path: Path) -> bool:
+        return path in self._dirs
+
+    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
+        for path in sorted(p for p in self._files | self._dirs if p.parent == directory):
+            self.taken += 1
+            yield path.name, path in self._files
+
+
+@pytest.mark.parametrize("window", ["builds", "removes-the-build"])
+def test_a_pattern_target_s_roots_hold_where_the_rewrite_expands_it_at_either_end(
+    tmp_path: Path, window: str
+) -> None:
+    """`./*` exports `./dist/*.js`, and `dist/` holds a dot-file at both ends of a window
+    that adds `dist/b.js` and deletes `src/a.ts`, or the reverse: the rewrite expands the
+    pattern over `dist/` at the end that holds `b.js` and over `src/` at the other, so the
+    roots hold both. Each tree's read takes the first entry `*` takes in a directory, and
+    no more."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
+    built = ["dist/.gitkeep", "dist/b.js", "dist/c.js"]
+    source = ["dist/.gitkeep", "src/a.ts", "src/z.ts"]
+    head, base = (built, source) if window == "builds" else (source, built)
+    for path in head:
+        (lib / path).parent.mkdir(parents=True, exist_ok=True)
+        (lib / path).write_text("export const x = 1;\n")
+    at_base = _Tree(lib, base)
+    _, roots = rewrite.resolution_candidates(lib, data, at_base)
+    assert sorted(roots) == [lib / "dist", lib / "src"]
+    assert at_base.taken == 2  # `.gitkeep`, then `a.ts` or `b.js`
 
 
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(
