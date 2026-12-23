@@ -1,6 +1,7 @@
 """The erasure saga (server/erasure/store/): every step's
 count + mutation under the user and namespace scopes, as a single namespace and a
-namespace list, and under the session scope, lightweight vs part-rewrite; the census (the
+namespace list, and under the session scope, lightweight vs part-rewrite; the vector copy
+step's re-centre reads and its delete a namespace and model at a time; the census (the
 Substrate registry), the exports, the request ledger reads; under a legal hold, the reads
 of what it keeps, the document steps and counts under each filter mode, and the hold-wait
 rows."""
@@ -224,6 +225,60 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import steps_ledgers
 
     await steps_ledgers.delete_conversations_by_user(ORG, "alice", ch=ch)
+
+
+def _ivf_filter(mode: str) -> Any:
+    """The legal-hold filter a copy step runs under: none, or one that skips a held
+    document, leaves out a held namespace or keeps to a page's documents."""
+    from server.erasure.domain.held_scope import DocFilter
+
+    return {
+        "none": None,
+        "exclude": DocFilter(mode="exclude", doc_keys=((1,),), namespaces=("n",)),
+        "outside": DocFilter(mode="outside", namespaces=("n",)),
+        "include": DocFilter(mode="include", doc_keys=((2,),), docs=(("n", "doc://b"),)),
+    }[mode]
+
+
+def _ivf_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    # The means read holds "count()", which `_ROWS` answers with a count row.
+    return [] if "avgForEach" in sql else _ROWS(sql, params)
+
+
+async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vector copy step of a user's or a namespace's erasure, and its re-verify
+    (`before`, the rows written before the census): the (namespace, model) pairs that
+    hold an erased row, a namespace's clusters that hold one and the mean of each
+    cluster's rows left, then the delete of the rows a namespace and model at a time,
+    and for a user the namespaces where they wrote a document. A namespace's step with
+    no legal-hold filter deletes its rows whole (`delete_chunk_ivf_by_namespace`)."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory as memory
+    from server.knowledge.store import vector_copy
+
+    user = c["scope"] == "user_id"
+    before = datetime(2026, 1, 1) if c["before"] else None
+    if not user and c["filter"] == "none" and before is None:
+        return
+    scope = (
+        memory.chunk_ivf_of_user("alice", before=before)
+        if user
+        else memory.chunk_ivf_of_namespaces(["n", "n2"], before=before)
+    )
+    with (
+        erasure_mutations.saga_scope("erasure-corpus"),
+        erasure_mutations.doc_filter_scope(_ivf_filter(c["filter"])),
+    ):
+        erased = memory.erasable(scope)
+        where, params = erased.where, dict(erased.params)
+        await vector_copy.erased_namespaces(ORG, where=where, params=params, ch=ch)
+        await vector_copy.touched_clusters(ORG, "n", model="m", where=where, params=params, ch=ch)
+        await vector_copy.survivor_means(
+            ORG, "n", model="m", cids=[1, 2], where=where, params=params, rows={1: 1}, ch=ch
+        )
+        await memory.delete_chunk_ivf(ORG, "n", "m", scope, ch=ch)
+    if user:
+        await memory.with_documents_of(ORG, "alice", ["n", "n2"], ch=ch)
 
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -807,6 +862,17 @@ def cases() -> list[Case]:
             _conversations_by_user,
             {"storage_authority": ("postgres",)},
             rows=_ROWS,
+        ),
+        Case(
+            "erasure.chunk_ivf_recentre",
+            "server.erasure.store.steps_memory",
+            _chunk_ivf_recentre,
+            {
+                "scope": ("namespace", "user_id"),
+                "before": (False, True),
+                "filter": ("none", "exclude", "outside", "include"),
+            },
+            rows=_ivf_rows,
         ),
         Case(
             "erasure.steps_lineage",

@@ -28,7 +28,7 @@ vector or a namespace name does not make a new shape), and
 CLI (from the repo root, LOOM_CH_* pointing at a migrated ClickHouse):
 
     python -m tests.analyzer.corpus --report              # coverage table
-    python -m tests.analyzer.corpus --write               # rewrite shapes.txt
+    LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # rewrite shapes.txt
     python -m tests.analyzer.corpus --check [--import capture.jsonl ...]
 
 `LOOM_CH_CAPTURE_STATEMENTS=<path>` on a server appends one JSON line per
@@ -503,7 +503,7 @@ def shapes_text(heads: dict[str, str]) -> str:
     lines = [
         "# Statement shapes the analyzer corpus renders.",
         "# <shape12>\\t<first 200 chars, literals masked>; sorted. Regenerate with",
-        "#   python -m tests.analyzer.corpus --write",
+        "#   LOOM_ENV_FILE= python -m tests.analyzer.corpus --write",
         "# and review the diff: a new line is a new statement shape.",
     ]
     lines += [f"{s}\t{heads[s]}" for s in sorted(heads)]

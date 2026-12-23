@@ -494,9 +494,12 @@ a pull request that changes a statement's shape shows the new head in its diff.
 
 ```bash
 pytest tests/analyzer -q                              # what CI runs
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors
 ```
+
+`--write` needs no ClickHouse. `LOOM_ENV_FILE=` loads no `.env`, so a local one does not
+change what it renders.
 
 The [analyzer README](../../tests/analyzer/README.md) covers the case format, the
 migrated-target requirement and importing production shapes captured with
