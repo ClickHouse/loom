@@ -613,6 +613,34 @@ async def test_a_view_a_failed_read_cut_refuses_the_preview_as_the_servers(
     assert len(marks) == 2
 
 
+async def test_an_org_scope_a_failed_read_cut_refuses_a_star_preview_as_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `["*"]` searches an org scope a failed read cut, though the view read
+    whole: the scope reads the restricted namespaces, the repositories and the shares again,
+    and would search fewer namespaces than the caller reads. It refuses as a cut view does,
+    marked the server's."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+
+    marks: list[None] = []
+
+    async def cut_scope(org: str) -> auth_context.OrgScopeFilter:
+        fail_closed.note_unreadable()  # a read the scope needs failed
+        return auth_context.OrgScopeFilter(accessible=True, where="", params={}, hidden=())
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(sp, "note_answered_unverified", lambda: marks.append(None))
+    monkeypatch.setattr(auth_context, "every_namespace_scope", cut_scope)
+    world.admin_of = set()
+    world.discussion = ["eng"]
+    world.docs = [_ana("eng")]
+    with pytest.raises(AuthInsufficientError, match="your view of its namespaces cannot be read"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert len(marks) == 1
+
+
 async def test_a_namespace_admin_reads_no_org_wide_view(world: World) -> None:
     await _preview(world)
     assert world.hidden_asked == 0

@@ -67,7 +67,7 @@ def test_the_statements_take_the_view_in_one_form() -> None:
 async def test_the_view_is_the_org_wide_view_of_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[tuple[Any, str]] = []
 
-    async def org_wide_view(auth: AuthInfo, org: str) -> OrgWideView:
+    async def org_wide_view(auth: AuthInfo, org: str, **_: Any) -> OrgWideView:
         asked.append((auth, org))
         return VIEW
 
@@ -77,7 +77,7 @@ async def test_the_view_is_the_org_wide_view_of_the_caller(monkeypatch: pytest.M
     assert asked == [(caller, "acme")]
 
 
-async def _unasked(auth: AuthInfo, org: str) -> OrgWideView:
+async def _unasked(auth: AuthInfo, org: str, **_: Any) -> OrgWideView:
     raise AssertionError("a view read with no caller")
 
 
@@ -102,7 +102,7 @@ async def test_a_view_that_cannot_be_told_refuses(
     view of None (`none`). The caller is a platform admin, whose view reads no share and
     no repository gate: only a restricted namespace's grant read can cut it."""
 
-    async def org_wide_view(auth: AuthInfo, org: str) -> OrgWideView | None:
+    async def org_wide_view(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
         if not cut:
             return None
         fail_closed.note_unreadable()

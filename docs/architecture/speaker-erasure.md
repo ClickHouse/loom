@@ -46,8 +46,9 @@ and `["*"]` answers "cannot preview '{org}': namespace classification unavailabl
 a read the view needs fails without an outage, the view is cut (a sharing read that fails
 leaves only the caller's own collection): a named namespace the cut view leaves out is
 refused with the same words, `["*"]` answers "cannot preview '{org}': your view of its
-namespaces cannot be read yet", and either refusal counts as the server's failure. A
-named namespace the cut view reaches is still previewed. The erasure's own check
+namespaces cannot be read yet", as it does when the org's namespace scope it searches is
+cut the same way, and each refusal counts as the server's failure. A named namespace the
+cut view reaches is still previewed. The erasure's own check
 (`erasure.request`) reads the view without the repositories left out: deleting what the
 person wrote in a repository reads none of it. It refuses a namespace a cut view leaves
 out in the same way, as the server's failure.
@@ -452,12 +453,14 @@ several. Status and list show a speaker saga by one rule (`speaker_authz.saga_vi
 to a caller who administers at least one of its namespaces, org admins included, and
 whose view reaches every one of them. A restricted namespace hidden from the caller, or
 a collection the caller may not read, hides the saga from an org admin too. While the
-view cannot be told, or a read it needs failed and cut it, no speaker saga is shown:
-`erasure.status` answers as for an unknown id, `erasure.list` lists none, and a cut view's
-answer counts as the server's failure. A scope that does not parse is shown to org admins
-only. `erasure.list` with
-`person_email` finds the speaker sagas of one person by the email's hash; the ledger
-holds no email.
+view cannot be told, or a read it needs failed and cut it (a restricted namespace's grant,
+the service-account registry, a repository's check or the caller's shares), no speaker
+saga is shown by it: `erasure.status` answers as for an unknown id, `erasure.list` lists
+none, and a cut view's answer counts as the server's failure. A `*` claim that is no org
+admin's gets no saga of any type from `erasure.list` while its shares cannot be read,
+since the collections it reads filter its namespace sagas. A scope that does not parse is
+shown to org admins only. `erasure.list` with `person_email` finds the speaker sagas of
+one person by the email's hash; the ledger holds no email.
 
 ### Steps
 
@@ -728,7 +731,9 @@ entry, as no other figure counts a mirror. The requester is served only where
 `speaker_authz.saga_visible` admits the caller to that erasure, its rule applied to the
 page's scopes at once (`visible_scopes`: one view read, at most one `row_in_scope` per
 namespace): every namespace admin reads an entry's erasure id and reference, but the
-requester belongs to the saga's record, which `erasure.status` serves by that rule.
+requester belongs to the saga's record, which `erasure.status` serves by that rule. While
+the view cannot be told or a failed read cut it, the page lists every entry with no
+requester, and a cut view's page counts as the server's failure.
 
 `erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
 otherwise) and writes the entry's next version with every column copied, `state`

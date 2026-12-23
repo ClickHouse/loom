@@ -51,8 +51,7 @@ async def org_wide_view_read(
     it as a view that cannot be told, though a namespace it admits is still admitted. A
     failure noted earlier in the request stays noted, whether the view is read or raises
     (`fail_closed.noting_failures`)."""
-    read = org_wide_view(auth, org, erasing=True) if erasing else org_wide_view(auth, org)
-    return await fail_closed.noting_failures(read)
+    return await fail_closed.noting_failures(org_wide_view(auth, org, erasing=erasing))
 
 
 def admits_org_wide(ns: str, view: OrgWideView) -> bool:

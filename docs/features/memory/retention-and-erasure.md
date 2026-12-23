@@ -1571,9 +1571,10 @@ turns out of that namespace's later syncs and uploads. `erasure.suppressions_lis
 a namespace's entries, newest first, to its admins. An entry names the person by counts
 only ("a person (1 email, 1 name)"), never an identifier; its id, its erasure, the day it
 was written, the reference and the erasure's requester tell two apart. The requester is
-shown only to a caller who may read that erasure, and not once its record is past 90
-days. Each entry counts, from the namespace's `speaker.suppressed` audit rows, the turns
-it kept out and the documents they were in, each document once at its largest drop, and
+shown only to a caller who may read that erasure, not while what decides that cannot be
+read, and not once its record is past 90 days. Each entry counts, from the namespace's
+`speaker.suppressed` audit rows, the turns it kept out and the documents they were in,
+each document once at its largest drop, and
 how many of the person's change-history rows it wrote without their text: each merged
 change or issue once, and each review comment, in a GitHub repository the namespace
 indexes. Drops in a mirrored Drive source's copies are not counted. An entry holds the

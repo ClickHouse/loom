@@ -691,7 +691,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(org)
         return org in state["refused"]
 
-    async def org_wide_view(auth: Any, org: str) -> OrgWideView:
+    async def org_wide_view(auth: Any, org: str, **_: Any) -> OrgWideView:
         return OrgWideView(hidden=frozenset({"r"}), readable=None)
 
     async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
@@ -806,7 +806,7 @@ def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
     from server.auth import fail_closed
     from server.auth.org_view import OrgWideView
 
-    async def cut_in_o2(auth: Any, org: str) -> OrgWideView:
+    async def cut_in_o2(auth: Any, org: str, **_: Any) -> OrgWideView:
         if org == "o2":
             fail_closed.note_unreadable()  # a read the view needs failed
         return OrgWideView(hidden=frozenset({"r"}), readable=None)

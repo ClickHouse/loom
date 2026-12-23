@@ -9,8 +9,9 @@ or an outage of those reads would leave the SLOs green.
 from __future__ import annotations
 
 import functools
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
+from typing import Any
 
 from server.core import request_work
 
@@ -48,11 +49,12 @@ def unreadable() -> bool:
     return _unreadable.get()
 
 
-async def noting_failures[T](read: Awaitable[T]) -> tuple[T, bool]:
+async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
     """`read`'s answer, and whether a read it needs failed and was noted
     (`note_unreadable`) while it ran, so that it answered with less than it would
     have. A failure noted earlier in the request neither counts against `read` nor
-    is forgotten, whether `read` answers or raises."""
+    is forgotten, whether `read` answers or raises. `read` is a coroutine awaited in
+    this context: a task or a gather runs in a copy, whose notes never reach it."""
     noted = unreadable()
     reset()
     try:
