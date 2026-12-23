@@ -1,4 +1,4 @@
-// The line and actions under a deleted memory in Memories → Recently deleted. A decision
+// The line and actions under a deleted or expired memory in Memories → Recently deleted. A decision
 // the cascade deleted for good (its document was removed for privacy) offers nothing; one
 // it retired with its document offers that document's restore, which brings the decision
 // back with it, before a restore of the decision alone. A row whose text is refused (its
@@ -7,11 +7,12 @@
 // unavailable with that reason.
 import { Button } from "@clickhouse/click-ui/Button";
 import { useEffect, useState } from "react";
-import { listKnowledge, type KnowledgeEntry, type MemoryListEntry, restoreKnowledge, restoreMemory } from "../../api";
+import { listKnowledge, type KnowledgeEntry, type MemoryListEntry, restoreKnowledge } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Unavailable } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
+import { bringBack } from "../../lib/bringBack";
 import {
   cascadeKind,
   documentsOfDecisions,
@@ -118,14 +119,16 @@ export function DeletedMemoryFooter({
 
   const restoreDecision = async (confirmFirst: boolean) => {
     if (confirmFirst && !(await confirmAction(DECISION_ONLY_CONFIRM))) return;
-    let r: Awaited<ReturnType<typeof restoreMemory>>;
+    let r: Awaited<ReturnType<typeof bringBack>>;
     try {
       // The place carries only (org, namespace, agent): user_id and session_id ride beside
       // the key.
-      r = await restoreMemory({ ...place, agent: entry.agent || "-" }, entry.memory_key, {
-        user_id: entry.user_id || "-",
-        session_id: entry.session_id || "-",
-      });
+      r = await bringBack(
+        { ...place, agent: entry.agent || "-" },
+        entry.memory_key,
+        { user_id: entry.user_id || "-", session_id: entry.session_id || "-" },
+        entry.expired,
+      );
     } catch (e) {
       if (restoreRefused(e)) {
         setRefusedVersion(version);
@@ -184,13 +187,20 @@ export function DeletedMemoryFooter({
       <span>
         {line ?? (
           <>
-            Deleted <ListTime time={entry.tombstoned_at} quiet /> ·{" "}
+            {entry.tombstoned_at ? (
+              <>
+                Deleted <ListTime time={entry.tombstoned_at} quiet />
+              </>
+            ) : (
+              "Expired"
+            )}{" "}
+            ·{" "}
             {refused ? (
               REFUSED_LINE
             ) : (
               <>
-                {restoreText(entry.tombstoned_at)}
-                {UNLESS_REFUSED}
+                {restoreText(entry.tombstoned_at || entry.expires_at)}
+                {entry.tombstoned_at && UNLESS_REFUSED}
               </>
             )}
           </>

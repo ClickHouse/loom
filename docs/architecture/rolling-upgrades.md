@@ -17445,7 +17445,9 @@ in ClickHouse as before.
      `deleted_only` in `ignored_args` too and lists the live rows with the deleted ones. It
      answers the worklist kind `misleading_memory` in `unknown_kinds`, sends no `expired`,
      and shows a record of the clean-up in Auto-resolved with no Undo, since its entry names
-     no row it retired behind. After a rollback the memories the clean-up expired stay
+     no row it retired behind. N's dashboard reads the clean-up report from N-1 as not
+     available yet, and N-1 answers a load of `/clean-up` with its page for an address that
+     is no page. After a rollback the memories the clean-up expired stay
      expired or deleted, and N-1's sweep and `memory.restore` treat them as any other.
      `tests/unit/test_clean_up_pass.py` and `tests/integration/test_clean_up_auto.py` check
      N's side; the mixed-version gate does not check this rule.

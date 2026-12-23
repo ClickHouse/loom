@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
+  type CleanUpAuto,
   getNamespace,
   type MemoryProtection,
   type NamespaceInfo,
@@ -10,6 +11,7 @@ import {
   type ProposalPolicy,
   type ProtectedCounts,
 } from "../api";
+import { readCleanUp } from "../api/cleanUp";
 import { useAbortableEffect } from "../lib/hooks";
 import {
   COUNTING,
@@ -74,6 +76,13 @@ const USER_CORRECTIONS = [
   ["counted", "Counted (default)", true],
   ["off", "Off", false],
 ] as const;
+
+// A Select's value is never empty, and Off is stored as "".
+const CLEAN_UP_AUTO: ReadonlyArray<readonly [value: string, label: string, stored: CleanUpAuto]> = [
+  ["off", "Off", ""],
+  ["misleading", "Misleading only", "misleading"],
+  ["misleading_and_unused", "Misleading and no use reported", "misleading_and_unused"],
+];
 
 // Which writers the rule covers, as `loom proposals review-policy` says it.
 const REVIEW_COVERS =
@@ -302,8 +311,59 @@ function ProtectionEffect({
   );
 }
 
-/** A memory namespace's proposal policy, its review and protection rules and its coverage
- *  sweep, in the settings dialog. */
+/** What the daily clean-up expires here. It leaves alone a namespace that removes memories
+ *  by age, and the server refuses to turn it on there: Off is then read-only, with the
+ *  reason, while a choice stored before that can still be turned off. */
+function CleanUpAutoControl({
+  org,
+  info,
+  locked,
+  lockedReason,
+  save,
+}: Pick<Props, "org" | "locked" | "lockedReason" | "save"> & { info: NamespaceInfo }) {
+  const namespace = info.namespace;
+  const served = fieldServed(info, "clean_up_auto");
+  const current = CLEAN_UP_AUTO.find(([, , stored]) => stored === info.clean_up_auto) ?? CLEAN_UP_AUTO[0];
+  const [whyNot, setWhyNot] = useState("");
+  const changeable = served && lockedReason === null;
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!changeable) return;
+      // Unread, the choice stays open: the server says the same when it refuses the save.
+      const report = await readCleanUp({ org, namespace }, "misleading", { limit: 1, signal }).catch(() => null);
+      if (live() && report) setWhyNot(report.whyNot);
+    },
+    [org, namespace, changeable],
+  );
+  return (
+    <div>
+      <Select
+        label={NAMESPACE_FIELD_LABELS.clean_up_auto}
+        value={current[0]}
+        disabled={locked || !served || (whyNot !== "" && !info.clean_up_auto)}
+        triggerProps={{ "aria-describedby": `ns-clean-up-auto-hint${whyNot && " ns-clean-up-auto-reason"}` }}
+        onSelect={(v) => {
+          const next = CLEAN_UP_AUTO.find(([value]) => value === v);
+          if (next && next !== current) void save({ clean_up_auto: next[2] });
+        }}
+        options={CLEAN_UP_AUTO.map(([value, label]) => ({ value, label }))}
+      />
+      <p id="ns-clean-up-auto-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
+        Once a day Loom expires at most 50 memories that it captured itself, never one a person wrote. You can undo each
+        for 14 days in Review queue &gt; Auto-resolved.
+      </p>
+      {whyNot && (
+        <p id="ns-clean-up-auto-reason" className="mt-1 text-xs text-text-muted">
+          {whyNot}
+        </p>
+      )}
+      <NotServed info={info} field="clean_up_auto" />
+    </div>
+  );
+}
+
+/** A memory namespace's proposal policy, its review and protection rules, its coverage
+ *  sweep, its user corrections and its daily clean-up, in the settings dialog. */
 export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(function NamespacePolicyControls(
   { org, namespace, locked, lockedReason, save, saveReviewPolicy, saveMemoryProtection, rereadOr },
   ref,
@@ -468,6 +528,8 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         </p>
         <NotServed info={namespace} field="user_corrections" />
       </div>
+
+      <CleanUpAutoControl org={org} info={namespace} locked={locked} lockedReason={lockedReason} save={save} />
     </>
   );
 });

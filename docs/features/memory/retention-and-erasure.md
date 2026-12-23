@@ -2011,6 +2011,9 @@ at once. The expiry sweep then removes it, and for 14 days `memory.restore` brin
 memories by age and takes `--demote` only: `may_expire` is false there and `why_not` says
 why.
 
+In the dashboard, the [Clean up tab](../dashboard.md#clean-up) of Memories lists the same
+groups and expires the selected memories or lowers their confidence.
+
 A script does the same with `memory.apply`: send each row's `memory_key` and
 `version_text` in `target.rows` under the row's `agent`, `user_id` and `session_id`.
 
@@ -2028,6 +2031,9 @@ the namespace's `clean_up_auto`:
 ```bash
 loom namespace set team clean_up_auto=misleading --apply
 ```
+
+In the dashboard it is **Clean up automatically** in the namespace's settings, on the
+**General** tab.
 
 The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
 default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500

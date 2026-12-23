@@ -2152,6 +2152,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
         return json(suiteFixture(String(body.suite ?? "")));
+      case "/v1/memory.clean_up":
+        return json(cleanUpFixture(String(body.group)));
       case "/v1/memory.copy_rule.list":
         return json({ rules: COPY_RULES });
       case "/v1/memory.copy_rule.run":
@@ -3354,6 +3356,36 @@ export function suiteFixture(suite: string): Record<string, unknown> {
   };
 }
 
+/** `memory.clean_up` as the server answers it for one group: two misleading memories, one
+ *  written from a conversation, and no memory in the other two groups. */
+const cleanUpFixture = (group: string) => {
+  const rows =
+    group === "misleading"
+      ? ["deploy/window", "db/port"].map((memory_key, i) => ({
+          memory_key,
+          memory_id: `00000000-0000-4000-8000-00000000000${i}`,
+          version_text: `179000000000000012${i}`,
+          agent: "claude-code",
+          user_id: "-",
+          session_id: "-",
+          reason: "Misled 3 times, used once",
+          misled: 3,
+          used: 1,
+          served_days: 0,
+          last_served_on: "2026-09-10",
+          source_ref: i === 0 ? "conversation:t-1" : "",
+        }))
+      : [];
+  return {
+    groups: [{ group, total: rows.length }],
+    rows,
+    next_cursor: null,
+    may_expire: true,
+    why_not: "",
+    receipts_since: null,
+  };
+};
+
 /** `memory.copy_rule.list` as the server answers it, ordered by id: the signed-in person's
  *  own rule, enabled, and another person's, paused. */
 export const COPY_RULES = [
@@ -3456,6 +3488,7 @@ export const COPY_RULE_RUNS = [
 /** Every dashboard route, for the specs that sweep them all. */
 export const ROUTES = [
   "/memories",
+  "/clean-up",
   "/recall",
   "/copy-rules",
   "/settings",
