@@ -902,3 +902,39 @@ def test_the_check_of_this_deployment_s_version_reads_its_own_postgres_alone(
         instance_absorb.AbsorbRefused, match="this deployment is not at this command's Loom"
     ):
         instance_absorb._check_here_version(object(), "loom", side)
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["InvalidCatalogNameError", "InvalidPasswordError"],
+    ids=["database-dropped", "login-refused"],
+)
+def test_a_postgres_that_refuses_the_connection_is_refused_as_one_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """A source's Postgres that answers but whose database a move left behind was dropped,
+    or whose login was revoked, refuses as one that cannot be reached, so a moved-away
+    source keeps its own refusal (`_checked`). A failure after the connect is raised as
+    it is."""
+    import asyncpg
+
+    class Conn:
+        async def close(self) -> None:
+            pass
+
+    async def refused(dsn: str, password: str | None = None) -> Any:
+        raise getattr(asyncpg, error)("no")
+
+    async def opened(dsn: str, password: str | None = None) -> Any:
+        return Conn()
+
+    async def read(conn: Any) -> Any:
+        raise asyncpg.UndefinedTableError("relation does not exist")
+
+    monkeypatch.setattr(move_pg, "connect", refused)
+    with pytest.raises(instance_absorb.AbsorbRefused) as out:
+        instance_absorb._on_one("postgresql://pg/loom", None, "the source's Postgres", read)
+    assert str(out.value) == f"the source's Postgres refused the connection: {error}"
+    monkeypatch.setattr(move_pg, "connect", opened)
+    with pytest.raises(asyncpg.UndefinedTableError):
+        instance_absorb._on_one("postgresql://pg/loom", None, "the source's Postgres", read)

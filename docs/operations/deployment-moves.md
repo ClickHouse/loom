@@ -190,10 +190,13 @@ of those stores.
   (`--to-postgres` alone) copies no ClickHouse table and refuses `--allow-live`.
 - **Resume.** A run that stops (a lost connection, a full disk) is run again with the same
   arguments: it finds the move in the target's record and copies only what it did not
-  verify. Postgres is copied whole on each run; it holds the live state and is small
-  beside ClickHouse. A move that keeps the ClickHouse resumes past the authority record it
-  already wrote there: a switch to Postgres frozen or done, or the next epoch of a move of
-  the Postgres alone.
+  verify. Postgres is copied whole on each run until the move gives the target its next
+  epoch; it holds the live state and is small beside ClickHouse. From that epoch on the
+  target Postgres is the deployment's, and a rerun copies nothing into it; before it, a
+  rerun refuses while a process serves from the target Postgres. A move that keeps the
+  ClickHouse resumes past the authority record it already wrote there: a switch to
+  Postgres frozen or done, or the next epoch of a move of the Postgres alone. Until it
+  finishes, a run naming another target is refused.
 - **Parallelism.** `--parallel N` copies N tables at once (default 4). Each partition is
   read from the source and written to the target as it arrives, compressed; the move's
   host holds no copy.
@@ -255,6 +258,8 @@ same bucket settings.
 | `this deployment's Postgres records deployment <id> epoch <n>, its ClickHouse ...` | name the Postgres the deployment's servers use now; the refusal says when a move of the Postgres alone left this one behind              |
 | `this deployment's memory authority is <authority>`                                | set `LOOM_STORAGE_AUTHORITY` (and `LOOM_PG_DSN`) as the deployment's servers have them                                                   |
 | `this deployment's memory authority is being moved to Postgres`                    | a `loom authority switch` run outside a move stopped part way: finish it with `loom authority switch --apply`, or undo it with `--abort` |
+| `a move of this deployment to <target> stopped part way`                           | run the move again naming that target: it resumes there                                                                                  |
+| `processes serve from the target Postgres`                                         | stop them: the resumed move copies into that Postgres again, until it gives it the next epoch                                            |
 | `the source still serves`                                                          | stop every process, or pass `--allow-live` for a pre-copy pass                                                                           |
 | `this move keeps the ClickHouse`                                                   | stop every process of the source and run the move without `--allow-live`                                                                 |
 | `this deployment is not on this command's Loom version`                            | upgrade it in place first ([upgrades](upgrades.md)), then move it with the same build                                                    |

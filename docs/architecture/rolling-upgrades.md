@@ -16410,6 +16410,7 @@ in ClickHouse as before.
      Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
      digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
      checks N's side; the mixed-version gate does not check this rule.
+
 713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
      either field: it answers a task's first events again and names `since_seq` in

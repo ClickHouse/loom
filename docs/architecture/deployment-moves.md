@@ -241,7 +241,15 @@ the source's alone. Two fences keep two copies of one deployment from serving at
   a ClickHouse record of another authority than the command's configuration. While these
   stores hold an unfinished `target` row of a move of this source, they are that move's
   target, which already wrote the record it moves to (a switch's freeze, the next epoch):
-  the records are not compared, and the rerun resumes it.
+  the records are not compared, and the rerun resumes it. That row names the target, and
+  a run naming another is refused (`check_unfinished_target`): as a resume it would skip
+  the check that the target holds no other deployment, and empty another deployment's
+  Postgres. Once the target ClickHouse and Postgres hold the next epoch and the source
+  Postgres does not (`_epoch_taken`), the target Postgres is the deployment's: servers
+  named with it start and beat only there, so a resume runs the first boot steps and the
+  record, and copies nothing into it. Before that, the copy brings the source's record,
+  and a resume copies again only while no process beats on the target Postgres
+  (`_check_target_stopped`).
 
 Nothing is deleted from the source.
 

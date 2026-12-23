@@ -1409,11 +1409,16 @@ def _refuse_held_here(held: dict[str, int]) -> None:
 
 def _on_one(dsn: str, password: str | None, whose: str, work: Any) -> Any:
     """`work` run on one connection to the Postgres at `dsn`, closed after; refused, naming
-    `whose` Postgres it is, when that Postgres cannot be reached."""
+    `whose` Postgres it is, when that Postgres cannot be reached or refuses the connection:
+    its database was dropped, or its login refused (`_refused_connect`)."""
     from server.cli import move_pg
+    from server.core.errors import caller_text
 
     async def go() -> Any:
-        conn = await move_pg.connect(dsn, password=password)
+        try:
+            conn = await move_pg.connect(dsn, password=password)
+        except _refused_connect() as e:
+            raise AbsorbRefused(f"{whose} refused the connection: {caller_text(e)}") from None
         try:
             return await work(conn)
         finally:
@@ -1423,6 +1428,14 @@ def _on_one(dsn: str, password: str | None, whose: str, work: Any) -> Any:
         return asyncio.run(go())
     except OSError as e:
         raise AbsorbRefused(f"{whose} could not be reached: {e}") from None
+
+
+def _refused_connect() -> tuple[type[BaseException], ...]:
+    """What a Postgres that answers raises at connect when its database is gone or the
+    login is refused: no read of it can follow, as when it cannot be reached."""
+    import asyncpg
+
+    return (asyncpg.InvalidCatalogNameError, asyncpg.InvalidAuthorizationSpecificationError)
 
 
 @dataclass(frozen=True)
