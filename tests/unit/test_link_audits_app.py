@@ -7,9 +7,11 @@ read, a span cut from text of another revision or counted from the body alone, a
 receipt for an owner the answer does not show, a label of a sample the caller may not
 read answered otherwise than a missing one, a label of a sample whose text changed, a
 sample or label of a version the profile no longer runs, a mirrored source left out of
-its audit, waiting samples read past those a call answers, draw positions kept past the
-hour from the first draw or moved by a draw whose samples were not stored, a serving index
-read per source, an index that cannot be read serving extractor rows strong or saying
+its audit, waiting samples read past those a call answers, a sample whose owner or match
+is gone read again by every call, a link of a retired sample that a later draw cannot take
+again, draw positions kept past the hour from the first draw or moved by a draw whose
+samples were not stored, a serving index read per source or with no source to list, an
+index that cannot be read serving extractor rows strong or saying
 nothing of it, a downgrade bound past what one parameter holds as it is rendered, and a
 source list or worklist that names a version's audit wrongly."""
 
@@ -154,6 +156,8 @@ class World:
         self.candidate_calls: list[dict[str, Any]] = []
         self.scopes = 0
         self.text_reads = 0
+        # the owners each head read took
+        self.head_owners: list[list[str]] = []
         # the owners each text read took
         self.read_owners: list[list[str]] = []
         self.rows: dict[str, dict[str, Any]] = {}
@@ -226,7 +230,8 @@ class World:
 
         async def sample(*audit: Any) -> dict[str, Any] | None:
             *_, sample_id = audit
-            return dict(w.rows[sample_id]) if sample_id in w.rows else None
+            row = w.rows.get(sample_id)
+            return dict(row) if row is not None and not row["removed"] else None
 
         async def insert_samples(rows: list[dict[str, Any]]) -> None:
             if w.fail_insert and rows:
@@ -240,7 +245,7 @@ class World:
             w.rows[row["sample_id"]] = row
 
         async def label_counts(*audit: Any) -> tuple[int, int, int]:
-            labels = [r["label"] for r in w.rows.values()]
+            labels = [r["label"] for r in w.rows.values() if not r["removed"]]
             return labels.count("correct"), labels.count("incorrect"), labels.count("unlabelled")
 
         async def scope_for(org: str, namespace: str) -> Any:
@@ -250,6 +255,7 @@ class World:
         async def head_columns(
             org: str, ns: str, uris: list[str], cols: Any, *, deleted: bool
         ) -> dict:
+            w.head_owners.append(list(uris))
             return {
                 u: {
                     "title": w.docs[u].title,
@@ -551,7 +557,7 @@ async def test_a_link_whose_match_is_gone_is_not_drawn(world: World) -> None:
     assert answer.samples == [] and world.inserted == []
 
 
-async def test_a_revised_owner_is_cut_again_or_shown_last_with_no_text(world: World) -> None:
+async def test_a_revised_owner_is_cut_again_or_its_sample_retired(world: World) -> None:
     world.docs = {
         A: _doc(A, "Login fails", "Blocked by OPS-7."),
         B: _doc(B, "Slow page", "See OPS-7."),
@@ -569,7 +575,7 @@ async def test_a_revised_owner_is_cut_again_or_shown_last_with_no_text(world: Wo
     again = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
 
     # A is cut again from its text now; B's stale sample does not fill the count, so C is
-    # drawn beside it, and B is answered after them only when room is left.
+    # drawn beside it, and B, retired, leaves the unlabelled count.
     cut, drawn = again.samples
     assert (cut.sample_id, cut.owner_revision, cut.stale, cut.owner.state) == (
         "00000000000000a1",
@@ -582,15 +588,61 @@ async def test_a_revised_owner_is_cut_again_or_shown_last_with_no_text(world: Wo
     assert world.rows["00000000000000a1"]["version"] == store.SAMPLE_VERSION + 1
     assert drawn.sample_id == "00000000000000c1"
     assert {n[1] for n in world.noted} == {A, C}
+    retired = world.rows["00000000000000b1"]
+    assert (retired["removed"], retired["version"]) == (1, store.SAMPLE_VERSION + 1)
+    assert again.unlabelled == 2
+
+    # B asserts the link again; once the arms expire, a draw takes it above the retired row.
+    world.docs[B] = _doc(B, "Slow page", "Back to OPS-7.", revision=6)
+    link_audits._arms.clear()
     roomy = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=5))
-    stale = roomy.samples[-1]
-    assert (stale.sample_id, stale.span, stale.stale, stale.owner.state, stale.owner_revision) == (
-        "00000000000000b1",
-        None,
-        True,
-        "revised",
-        4,
+    assert [s.sample_id for s in roomy.samples] == [
+        f"00000000000000{n}" for n in ("a1", "c1", "b1")
+    ]
+    back = world.rows["00000000000000b1"]
+    assert (back["removed"], back["version"], back["owner_revision"]) == (
+        0,
+        store.SAMPLE_VERSION + 2,
+        6,
     )
+
+
+async def test_gone_samples_are_retired_and_a_call_reads_a_bounded_few(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Samples left unlabelled whose owner was deleted or whose match is gone are retired
+    by the call that finds them, the match gone answered last with no text while room is
+    left, so the next call does not read them again; samples the caller cannot read cost
+    a call at most one batch past those its count takes."""
+    monkeypatch.setattr(link_audits, "_TEXT_BATCH", 2)
+    deleted, edited, hidden, also_hidden, readable = (
+        f"https://tracker.example.com/OPS/{n}" for n in (11, 12, 13, 14, 15)
+    )
+    span = (len("Ticket\n\nBlocked by "), len("Ticket\n\nBlocked by OPS-7"))
+    for n, u in enumerate((deleted, edited, hidden, also_hidden, readable), 1):
+        world.docs[u] = _doc(u, "Ticket", "Blocked by OPS-7.")
+        drawn = _link(u, sample_id=f"00000000000000a{n}")
+        world.rows[drawn["sample_id"]] = _stored(drawn, 4, span)
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    del world.docs[deleted]
+    world.docs[edited] = _doc(edited, "Ticket", "Fixed, nothing to see.", revision=5)
+    world.hidden = {hidden, also_hidden}
+
+    first = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    # Two batches for a count of one: the readable sample behind them is not read.
+    assert world.head_owners == [[deleted, edited], [hidden, also_hidden]]
+    assert world.read_owners == [[edited]]
+    [stale] = first.samples
+    assert (stale.sample_id, stale.span, stale.stale) == ("00000000000000a2", None, True)
+    assert [world.rows[f"00000000000000a{n}"]["removed"] for n in range(1, 6)] == [1, 1, 0, 0, 0]
+    assert first.unlabelled == 3
+
+    world.head_owners.clear()
+    second = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    assert world.head_owners == [[hidden, also_hidden], [readable]]
+    assert [s.sample_id for s in second.samples] == ["00000000000000a5"]
 
 
 async def test_receipts_name_only_the_samples_answered(world: World) -> None:
@@ -861,6 +913,21 @@ async def test_serving_index_costs_three_statements(
         (NS, ASSERTER),
         ("ops", "extractor:board/closing_references@1"),
     }
+
+
+async def test_an_org_with_no_source_reads_no_label(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """With no active source that holds links the index lists nothing, so its labels go
+    unread, and the empty index is kept like any other."""
+    reads = IndexReads(monkeypatch, [], sources=())
+
+    index = await link_audits.serving_index(ORG)
+    again = await link_audits.serving_index(ORG)
+
+    assert reads.calls == ["sources"] and again is index
+    assert index is not None and (index.versions, index.strong) == ((), frozenset())
+    assert await link_audits.downgrade_for(ORG, [NS]) == StrongOnly(frozenset())
 
 
 async def test_a_mirrored_source_is_audited_under_its_mirror(

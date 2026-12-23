@@ -264,6 +264,20 @@ describe("The Review queue's Link audits tab", () => {
     expect(auditCalls(fetchMock)).toHaveLength(2);
   });
 
+  // Fails if a 404 from a server that does not run the op, as a replica of the previous
+  // build answers during a rolling upgrade, takes the card off as a missing sample.
+  it("keeps a card whose label a server without the op refuses", async () => {
+    const fetchMock = stubFetch([json(audit({ samples: [sample(1)] })), json({ detail: "Not Found" }, 404)]);
+    seed();
+    render(<LinkAuditsPanel />);
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    await userEvent.click(within(card(1)).getByRole("button", { name: "Correct" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't save the label", expect.anything()));
+    expect(toast).not.toHaveBeenCalled();
+    expect(card(1)).toBeInTheDocument();
+    expect(auditCalls(fetchMock)).toHaveLength(2);
+  });
+
   // Fails if the extractor the address names is not the one audited.
   it("audits the extractor the address names", async () => {
     window.history.replaceState(null, "", `${QUEUE}&audit_source=wiki&audit_extractor=page_refs`);

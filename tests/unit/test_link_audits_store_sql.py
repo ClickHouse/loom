@@ -3,11 +3,13 @@ key-range arms over `item_links`, the sample ids it hashes, and the samples, lab
 counts of `link_audit_labels`.
 
 A defect these fail on: an arm that reads another asserter, a retracted link or one
-drawn already, an arm that does not stop at its limit, arms answered out of the starts'
-order, a sample id that is not the
-16-digit hash of the link's key (or loses its leading zeros), a label that a sample drawn
-again replaces, counts read across extractor versions or from unlabelled samples, and an
-audit-table read that misses another replica's writes, or a draw that waits on them."""
+drawn already, drawn ids past one form field that fail the draw or are not left out, an
+arm that does not stop at its limit, arms answered out of the starts' order, a sample id
+that is not the 16-digit hash of the link's key (or loses its leading zeros), a label
+that a sample drawn again replaces, a retired sample answered, labelled or counted, or
+one a later draw cannot take again, counts read across extractor versions or from
+unlabelled samples, and an audit-table read that misses another replica's writes, or a
+draw that waits on them."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.core.ch import sequential_reads_active
 from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
 from server.knowledge.store import link_audits as store
@@ -98,6 +101,13 @@ async def test_a_draw_reads_each_arm_on_in_key_order_past_the_drawn(tmp_path: Pa
     on = await store.candidates(ORG, NS, X, [past], [], per=2, ch=ch)
     assert [r["sample_id"] for r in on] == [r["sample_id"] for r in every[2:4]]
 
+    # Drawn ids past what one form field carries are bound in more than one parameter,
+    # and every one of them is still left out.
+    many = [*(f"{i:016x}" for i in range(4_000)), first]
+    assert not ch_params.fits(many)
+    rest = await store.candidates(ORG, NS, X, at[:1], many, per=10, ch=ch)
+    assert [r["sample_id"] for r in rest] == [r["sample_id"] for r in every[1:]]
+
 
 def test_a_sample_id_keeps_its_leading_zeros() -> None:
     """`hex` drops a hash's leading zero bytes; the id is padded back to 16 digits."""
@@ -116,7 +126,9 @@ def test_a_sample_id_keeps_its_leading_zeros() -> None:
     assert row["small"] == "00000000000000ff"
 
 
-def sample(sample_id: str, *, version: int = 2, owner: str = OWNERS[0]) -> dict[str, Any]:
+def sample(
+    sample_id: str, *, version: int = 2, owner: str = OWNERS[0], retired: int = 0
+) -> dict[str, Any]:
     return store.sample_row(
         org=ORG,
         namespace=NS,
@@ -134,6 +146,7 @@ def sample(sample_id: str, *, version: int = 2, owner: str = OWNERS[0]) -> dict[
         },
         span=(3, 8),
         actor="process:sync",
+        retired=retired,
     )
 
 
@@ -186,6 +199,22 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
         "correct",
         4,
     )
+
+    # A sample whose match is gone, retired: no longer a sample to answer or label, nor
+    # counted, until a draw takes its link again above the retired row.
+    await store.insert_samples([store.retired_row(recut["00000000000000a2"])], ch=ch)
+    assert await store.sample(*audit, "00000000000000a2", ch=ch) is None
+    assert await store.label_counts(*audit, ch=ch) == (1, 0, 0)
+    retired = {r["sample_id"]: r for r in await store.samples(*audit, ch=ch)}
+    assert (retired["00000000000000a2"]["removed"], retired["00000000000000a1"]["removed"]) == (
+        1,
+        0,
+    )
+    above = int(retired["00000000000000a2"]["version"])
+    await store.insert_samples([sample("00000000000000a2", retired=above)], ch=ch)
+    again = await store.sample(*audit, "00000000000000a2", ch=ch)
+    assert again is not None and again["owner_revision"] == 4
+    assert await store.label_counts(*audit, ch=ch) == (1, 0, 1)
 
     counts = await store.org_label_counts(ORG, ch=ch)
     assert sorted((r["extractor_version"], r["correct"], r["incorrect"]) for r in counts) == [

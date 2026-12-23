@@ -1089,7 +1089,8 @@ active sources with its labels in three statements: the sources (their addresses
 and access, no secret, config or item), their profiles (`source_profile.read_org`, one
 statement for each 69 sources) and the label counts, and a fourth for the namespaces' live
 mirrors when a source is mirrored, whose versions are listed under the mirror that holds
-their copies. It is kept 30 s per replica, the reads that miss an org's entry at once
+their copies; an org with no source that can hold links reads the first alone. It is kept
+30 s per replica, the reads that miss an org's entry at once
 share one read, and a label drops the labelling replica's entry: the label counts are read
 on every replica's writes, so the next read holds the label. A source whose links are
 off, a worker's source and a mirrored source in a namespace with no mirror list nothing.
@@ -1107,7 +1108,8 @@ hour per source and replica: one read of the source's live documents, which took
 35 ms over 1,000,000 documents of one source in eleven parts on clickhouse-local, paid by
 the first draw of the hour. As many arms as samples are wanted, one from each start that has links left,
 each read up to four of the version's links past their position, in key order, past the
-samples already drawn, in one `UNION ALL` statement sorted by arm, then by key. An arm is
+samples already drawn (their ids bound once for every arm, in as many parameters as they
+fill), in one `UNION ALL` statement sorted by arm, then by key. An arm is
 read without FINAL, which would read its whole key range, so it stops once it holds its
 links: what it reads follows how densely the version asserts the namespace's links, not
 how many links the namespace holds. Where the version asserts most of them an arm reads
@@ -1138,11 +1140,15 @@ The sample records the match's characters and the owner's revision. Drawn rows c
 version 1 and every label a later one, so a draw repeated by a concurrent call never
 undoes a label. Unlabelled samples are answered again before new ones are drawn. One whose
 owner changed since is cut again from the owner's text now when the match is still there,
-stored as a later version that a label still outranks; one whose match is gone answers
-`stale` and no text, after the fresh samples, so stale samples never fill an answer. The
-unlabelled samples are read 50 at a time, in sample-id order, until the call holds as many
-with text as it answers, so a call reads what it answers rather than every sample
-waiting. An answer that serves a span records a read receipt for the owner, and only the
+stored as a later version that a label still outranks. One whose match is gone, or whose
+owner was deleted, is retired: a later version with `removed` set, which leaves the
+samples answered and the unlabelled count, and whose link a later draw may take again, one
+version above it. One whose match is gone answers `stale` and no text in the call that
+retires it, after the fresh samples, so stale samples never fill an answer. The unlabelled
+samples are read 50 at a time, in sample-id order, until the call holds as many with text
+as it answers, and never more than one batch past what its count takes, so a call reads
+what it answers, and samples the caller cannot read, which another admin may label, cost
+it at most that batch. An answer that serves a span records a read receipt for the owner, and only the
 samples answered are built, so no receipt names an owner whose text the answer leaves out.
 The reads of `link_audit_labels` read every replica's writes, so a call sees the samples
 and labels an earlier one wrote, and so does the liveness check of the found links, as the

@@ -82,8 +82,9 @@ class LinkAuditSample(BaseModel):
     relation: str
     from_: LinkAuditEnd = Field(..., alias="from")
     to: LinkAuditEnd
-    # null when the owner changed since the sample was drawn: `stale` is true, and no
-    # text of another revision is served.
+    # null when the owner changed since the sample was drawn and no longer holds the
+    # match: `stale` is true, the call retires the sample, and no text of another
+    # revision is served.
     span: LinkAuditSpan | None = None
     stale: bool = False
     label: Literal["unlabelled", "correct", "incorrect"]

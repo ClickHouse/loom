@@ -275,7 +275,8 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
       setAudit(await auditLinks(identity, source, extractor, request));
       leave(sample);
     } catch (e) {
-      const gone = e instanceof ApiError && e.status === 404;
+      // The server's missing sample, not a 404 from a server without the op.
+      const gone = e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND";
       if (gone || (e instanceof ApiError && e.detail.reason === "audit_sample_stale")) {
         // Not skipped: the next draw answers a changed sample again, cut from its text now.
         toast(gone ? LABEL_GONE : LABEL_STALE, "info");

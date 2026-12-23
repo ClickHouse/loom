@@ -51,16 +51,19 @@ SAMPLE_ID_SQL: Final = (
     "leftPad(lower(hex(cityHash64(namespace, owner_uri, asserter, relation, to_key, "
     "from_key))), 16, '0')"
 )
-# A drawn sample's version. Every label's is above it, so a sample drawn again by a
-# concurrent call never undoes a label.
+# A drawn sample's version, above a retired sample of the same link (`retired_row`).
+# Every label's is above it, so a sample drawn again by a concurrent call never undoes a
+# label.
 SAMPLE_VERSION: Final = 1
 # The columns a sample is shown and labelled from.
 _SAMPLE_COLUMNS: Final = ", ".join(c for c in COLUMNS if c not in {"removed", "labelled_at"})
-# One extractor version's rows: the key's prefix.
-_VERSION: Final = (
+# One extractor version's rows, retired ones included: the key's prefix.
+_KEY: Final = (
     "org = {org:String} AND namespace = {ns:String} AND source_name = {src:String} "
-    "AND extractor_id = {ext:String} AND extractor_version = {v:UInt32} AND removed = 0"
+    "AND extractor_id = {ext:String} AND extractor_version = {v:UInt32}"
 )
+# One extractor version's samples.
+_VERSION: Final = f"{_KEY} AND removed = 0"
 
 
 def _version_params(
@@ -80,18 +83,17 @@ class Position(NamedTuple):
     from_key: int = 0
 
 
-def _arm(i: int) -> str:
+def _arm(i: int, undrawn: str) -> str:
     """The `i`th arm of a draw: the asserter's links stored live past one position, in key
-    order, not yet drawn, each with the arm's number. Read without FINAL, which would read
-    the arm's whole key range, so it stops at its limit."""
+    order, where `undrawn` holds (not drawn yet), each with the arm's number. Read without
+    FINAL, which would read the arm's whole key range, so it stops at its limit."""
     return (
         f"(SELECT {i} AS arm, owner_uri, relation, from_address, to_address, to_key, "
         f"from_key, {SAMPLE_ID_SQL} AS sample_id FROM {LINK_TABLE} "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         f"AND owner_uri >= {{o{i}:String}} AND (owner_uri, relation, to_key, from_key) > "
         f"({{o{i}:String}}, {{r{i}:String}}, {{t{i}:UInt64}}, {{f{i}:UInt64}}) "
-        "AND asserter = {asserter:String} AND removed = 0 "
-        f"AND {SAMPLE_ID_SQL} NOT IN {{drawn:Array(String)}} "
+        f"AND asserter = {{asserter:String}} AND removed = 0 AND {undrawn} "
         "ORDER BY org, namespace, owner_uri, asserter, relation, to_key, from_key "
         "LIMIT {per:UInt32})"
     )
@@ -111,15 +113,18 @@ async def candidates(
     `drawn`, by arm in the order given, then in key order, each with its arm's index: one
     key-range arm per position, joined in one statement, each reading about two granules
     of each part that holds its range. Arms from near positions may answer a link twice,
-    and a version answered may be one a later version retracted (`live_samples`)."""
+    and a version answered may be one a later version retracted (`live_samples`). The
+    drawn ids are bound once for every arm, in as many parameters as they fill
+    (`ch_params.none_of`), however many samples the version holds."""
     if not arms:
         return []
+    undrawn, bound = ch_params.none_of(SAMPLE_ID_SQL, drawn, "drawn")
     params: dict[str, Any] = {
         "org": org,
         "ns": owner_namespace,
         "asserter": asserter,
-        "drawn": list(drawn),
         "per": per,
+        **bound,
     }
     for i, p in enumerate(arms):
         params |= {
@@ -129,7 +134,7 @@ async def candidates(
             f"f{i}": p.from_key,
         }
     # The arms' rows come back in no set order: the outer sort puts them back in order.
-    union = " UNION ALL ".join(_arm(i) for i in range(len(arms)))
+    union = " UNION ALL ".join(_arm(i, undrawn) for i in range(len(arms)))
     rows = await (ch or _default_client()).query_all(
         "SELECT arm, owner_uri, relation, from_address, to_address, to_key, from_key, sample_id "
         f"FROM ({union}) ORDER BY arm, owner_uri, relation, to_key, from_key",
@@ -184,9 +189,11 @@ def sample_row(
     link: Mapping[str, Any],
     span: tuple[int, int],
     actor: str,
+    retired: int = 0,
 ) -> dict[str, Any]:
     """The unlabelled row of one drawn link, with the span of the match that asserts it
-    in the owner's text at `owner_revision`, the revision that text was read at."""
+    in the owner's text at `owner_revision`, the revision that text was read at; above
+    `retired`, the version of a retired sample of the same link."""
     return {
         "org": org,
         "namespace": namespace,
@@ -208,7 +215,7 @@ def sample_row(
         "user_id": "-",
         "session_id": "-",
         "actor": actor,
-        "version": SAMPLE_VERSION,
+        "version": retired + SAMPLE_VERSION,
     }
 
 
@@ -222,6 +229,18 @@ def recut_row(row: Mapping[str, Any], owner_revision: int, span: tuple[int, int]
         "span_start": span[0],
         "span_end": span[1],
         "removed": 0,
+        "version": int(row["version"]) + 1,
+    }
+
+
+def retired_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """`row`, an unlabelled sample whose owner or match is gone, retired: a version above
+    the stored one and far below every label's, so a label given meanwhile stands. It
+    leaves the samples a call answers again and the unlabelled count, and a later draw
+    may take its link again (`sample_row`'s `retired`)."""
+    return {
+        **{c: row[c] for c in COLUMNS if c in row},
+        "removed": 1,
         "version": int(row["version"]) + 1,
     }
 
@@ -241,12 +260,13 @@ async def samples(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every sample of one extractor version, labelled or not, by sample id: those its
-    admins labelled, and those drawn and not labelled yet, which a call answers again
-    before it draws more. Read on every replica's writes, as are `sample` and
-    `label_counts`, so a call sees the samples and labels an earlier one wrote."""
+    admins labelled, those drawn and not labelled yet, which a call answers again before
+    it draws more, and those retired (`removed` 1), whose links a draw may take again.
+    Read on every replica's writes, as are `sample` and `label_counts`, so a call sees
+    the samples and labels an earlier one wrote."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT {_SAMPLE_COLUMNS} FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} "
+            f"SELECT {_SAMPLE_COLUMNS}, removed FROM {AUDIT_TABLE} FINAL WHERE {_KEY} "
             "ORDER BY sample_id",
             params=_version_params(org, namespace, source, extractor, version),
         )

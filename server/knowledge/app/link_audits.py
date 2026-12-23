@@ -17,13 +17,15 @@ below the floor across the deployment (`below_floor_count`).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+import math
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
-from itertools import batched
+from itertools import batched, islice
 from typing import Any, Final
 
 from server.auth.context import current_auth
@@ -217,33 +219,43 @@ async def read_index(org: str) -> ServingIndex:
     return await _serving_reads.run(org, lambda: _read_index(org))
 
 
+# The index of an org with no active source that holds links.
+_NO_VERSIONS: Final = ServingIndex((), frozenset())
+
+
 async def _read_index(org: str) -> ServingIndex:
     generation = _serving.generation
     with query_tag("knowledge.extractor_serving"):
         found = await sources_store.active_sources_of(org)
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
-        stored = await source_profile.read_org(org, sources)
-        labels = {
-            (
-                str(r["namespace"]),
-                str(r["source_name"]),
-                str(r["extractor_id"]),
-                int(r["extractor_version"]),
-            ): (int(r["correct"]), int(r["incorrect"]))
-            for r in await store.org_label_counts(org)
-        }
-    index = _audits(sources, stored, labels)
+        index = await _index_of(org, sources) if sources else _NO_VERSIONS
     _serving.put(org, index, generation=generation)
     return index
+
+
+async def _index_of(org: str, sources: Sequence[KnowledgeSource]) -> ServingIndex:
+    """The index of `sources`, the org's active sources that hold links: their profiles
+    and the org's labels, read."""
+    stored = await source_profile.read_org(org, sources)
+    labels = {
+        (
+            str(r["namespace"]),
+            str(r["source_name"]),
+            str(r["extractor_id"]),
+            int(r["extractor_version"]),
+        ): (int(r["correct"]), int(r["incorrect"]))
+        for r in await store.org_label_counts(org)
+    }
+    return _audits(sources, stored, labels)
 
 
 async def serving_index(org: str) -> ServingIndex | None:
     """Every current extractor version of the org's active sources and its audit: three
     statements (the sources, their profiles, the labels), the profiles one statement for
     each batch of sources `source_profile.read_org` takes, and one more for the mirrors
-    when a source is mirrored. None when it cannot be read, which a link read takes as
-    every extractor row a lead."""
+    when a source is mirrored; the first alone when no source can hold links. None when
+    it cannot be read, which a link read takes as every extractor row a lead."""
     try:
         return await read_index(org)
     except Exception as e:  # noqa: BLE001 — an unread index serves every extractor as a lead
@@ -454,15 +466,15 @@ async def _label(
     was cut at, the text the caller was shown; a sample it may not read is answered as a
     missing one."""
     row = await store.sample(*audit, str(input.sample_id))
-    heads: Mapping[str, Mapping[str, Any]] = {}
+    read = _Read({}, {}, {})
     if row is not None:
         scope = await item_links_read.scope_for(src.org, src.namespace)
-        heads, ends = await _readable(scope, str(row["owner_namespace"]), [row])
-        if not _Read(heads, ends, {}).shows(row):
+        read = await _readable(scope, str(row["owner_namespace"]), [row])
+        if not read.shows(row):
             row = None
     if row is None:
         raise NotFoundError("no such audit sample")
-    if int(heads[str(row["owner_uri"])].get("revision") or 0) != int(row["owner_revision"]):
+    if int(read.heads[str(row["owner_uri"])].get("revision") or 0) != int(row["owner_revision"]):
         raise PreconditionFailedError(
             "the sample's item changed since it was drawn; draw samples again to label it "
             "as it is now",
@@ -507,11 +519,13 @@ class _Cut:
 @dataclass(frozen=True, slots=True)
 class _Read:
     """What the caller may read of some samples' owners and ends: the live owners' heads
-    and the resolved ends by address, and the owners' live text."""
+    and the resolved ends by address, and the owners' live text; and the owners with no
+    live head, deleted since."""
 
     heads: Mapping[str, Mapping[str, Any]]
     ends: Mapping[str, item_links_read.Resolved]
     texts: Mapping[str, documents_store.DocumentRow]
+    gone: frozenset[str] = frozenset()
 
     def shows(self, row: Mapping[str, Any]) -> bool:
         """Whether the caller may read the row's owner and both its ends."""
@@ -535,8 +549,9 @@ async def _sample(
 ) -> list[LinkAuditSample]:
     """Up to `count` unlabelled samples the caller may read: those already drawn first,
     then new ones drawn from the version's live links, then those whose match is no
-    longer in their owner's text, which show no text. A mirrored source's are drawn from
-    its namespace's live mirror, and none while it has none."""
+    longer in their owner's text, which show no text and which the call retires. A
+    mirrored source's are drawn from its namespace's live mirror, and none while it has
+    none."""
     src = await mirrors.homed(src)
     if not domain.has_home(src):
         return []
@@ -554,12 +569,15 @@ async def _sample(
         await item_links_read.scope_for(src.org, src.namespace),
     )
     rows = await store.samples(src.org, src.namespace, src.name, ce.id, ce.version)
-    pending = [r for r in rows if r["label"] == "unlabelled"]
+    active = [r for r in rows if not r["removed"]]
+    pending = [r for r in active if r["label"] == "unlabelled"]
     current, stale = await _pending(cut, pending, input.count, input.context_chars)
     fresh: list[LinkAuditSample] = []
     if len(current) < input.count:
-        drawn = {str(r["sample_id"]) for r in rows}
-        fresh = await _draw(cut, tag, drawn, input.count - len(current), input.context_chars)
+        drawn = {str(r["sample_id"]) for r in active}
+        retired = {str(r["sample_id"]): int(r["version"]) for r in rows if r["removed"]}
+        want = input.count - len(current)
+        fresh = await _draw(cut, tag, drawn, retired, want, input.context_chars)
     return [*current, *fresh, *stale][: input.count]
 
 
@@ -569,18 +587,23 @@ async def _pending(
     """Up to `count` samples of `rows`, drawn and unlabelled, the caller may read, with
     their text: the owner still at the revision a sample was cut at, or changed and its
     match found again in the text now, which is stored as the sample's new cut; and apart,
-    up to `count` of those whose match is no longer there, with no text. `rows` are read
-    `_TEXT_BATCH` at a time, in their order, until `count` samples with text are held, so
-    a call reads what it answers rather than every sample waiting, and the samples with
-    no text come from the batches read. Only the samples answered are built, so no
-    receipt names an owner whose text the answer leaves out."""
+    up to `count` of those whose match is no longer there, with no text. A sample whose
+    owner was deleted or whose match is gone is retired (`store.retired_row`), so no later
+    call reads it again. `rows` are read `_TEXT_BATCH` at a time, in their order, until
+    `count` samples with text are held, and at most one batch past what `count` takes,
+    so a call reads what it answers, and samples the caller cannot read cost it at most
+    that batch. The samples with no text come from the batches read. Only the samples
+    answered are built, so no receipt names an owner whose text the answer leaves out."""
     current: list[tuple[Mapping[str, Any], _Read]] = []
     stale: list[tuple[Mapping[str, Any], _Read]] = []
-    recut: list[dict[str, Any]] = []
-    for part in batched(rows, _TEXT_BATCH):
+    written: list[dict[str, Any]] = []
+    # The batches `count` takes, and one more for samples the caller cannot read.
+    batches = math.ceil(count / _TEXT_BATCH) + 1
+    for part in islice(batched(rows, _TEXT_BATCH), batches):
         if len(current) >= count:
             break
         read = await _read(cut, part)
+        written += [store.retired_row(r) for r in part if str(r["owner_uri"]) in read.gone]
         shown = [r for r in part if read.shows(r)]
         # The owners that changed since a sample of theirs was cut, with their text now.
         moved = {
@@ -590,13 +613,16 @@ async def _pending(
         }
         spans = await _spans(cut, list(moved.values()))
         for r in shown:
-            doc = moved.get(str(r["owner_uri"]))
-            if doc is not None and not read.cut_now(r):
-                if (span := spans[doc.source_uri].get(_link_of(r))) is not None:
+            if not read.cut_now(r):
+                doc = moved.get(str(r["owner_uri"]))
+                span = spans[doc.source_uri].get(_link_of(r)) if doc is not None else None
+                if doc is not None and span is not None:
                     r = store.recut_row(r, doc.revision, span)
-                    recut.append(r)
+                else:  # the match, or the owner's text, is gone
+                    r = store.retired_row(r)
+                written.append(r)
             (current if read.cut_now(r) else stale).append((r, read))
-    await store.insert_samples(recut)
+    await store.insert_samples(written)
     return (
         [_sample_of(cut, r, read, context_chars) for r, read in current[:count]],
         [_sample_of(cut, r, read, context_chars) for r, read in stale[:count]],
@@ -610,17 +636,22 @@ def _position(at: Mapping[str, Position | None], start: str) -> Position | None:
 
 
 async def _draw(
-    cut: _Cut, tag: str, drawn: set[str], want: int, context_chars: int
+    cut: _Cut,
+    tag: str,
+    drawn: set[str],
+    retired: Mapping[str, int],
+    want: int,
+    context_chars: int,
 ) -> list[LinkAuditSample]:
-    """Up to `want` new samples, stored unlabelled: live links of the version not drawn
-    yet, read by arms from the first `want` starts with links left, each the caller may
-    read and with the match that asserts it in its owner's text now. Each link an arm
-    examines moves the arm past it, kept or left out (an owner or end the caller cannot
-    read, an end Loom does not store, a match no longer in the text), so a round reads
-    on past the round before, until `want` are kept, the arms run out or DRAW_ROUNDS have
-    read, and the next call within the hour from the first draw reads on from there. The
-    arms move once the samples kept are stored, so a failed insert leaves them where they
-    were."""
+    """Up to `want` new samples, stored unlabelled, each above the version of a retired
+    sample of its link in `retired`: live links of the version not drawn yet, read by
+    arms from the first `want` starts with links left, each the caller may read and with
+    the match that asserts it in its owner's text now. Each link an arm examines moves
+    the arm past it, kept or left out (an owner or end the caller cannot read, an end
+    Loom does not store, a match no longer in the text), so a round reads on past the
+    round before, until `want` are kept, the arms run out or DRAW_ROUNDS have read, and
+    the next call within the hour from the first draw reads on from there. The arms move
+    once the samples kept are stored, so a failed insert leaves them where they were."""
     org, owner_namespace, asserter = cut.src.org, cut.owner_namespace, cut.asserter
     starts = await _draw_starts(cut.src, owner_namespace, tag)
     arms_key = (org, owner_namespace, asserter)
@@ -676,6 +707,7 @@ async def _draw(
                     link=link,
                     span=span,
                     actor=writer_actor(),
+                    retired=retired.get(sample_id, 0),
                 )
                 rows.append(row)
                 out.append(_sample_of(cut, row, read, context_chars))
@@ -797,30 +829,31 @@ def _end_keys(org: str, rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
 
 async def _readable(
     scope: LinkScope, owner_namespace: str, rows: Sequence[Mapping[str, Any]]
-) -> tuple[dict[str, Mapping[str, Any]], dict[str, item_links_read.Resolved]]:
-    """The live owners of `rows` the caller may read, as their heads by address, and the
-    ends it may read, resolved, by address."""
+) -> _Read:
+    """The live owners of `rows` the caller may read, as their heads by address, the ends
+    it may read, resolved, by address, and the owners with no live head; no text."""
     uris = sorted({str(r["owner_uri"]) for r in rows})
     heads: dict[str, Mapping[str, Any]] = {}
     for part in batched(uris, _TEXT_BATCH):
         heads |= await documents_store.head_columns(
             scope.org, owner_namespace, list(part), ("title", "tags", "revision"), deleted=False
         )
+    gone = frozenset(uris).difference(heads)
     seen = await item_links_read.visible(scope.org, scope, heads.values())
     heads = {uri: h for uri, h in heads.items() if (owner_namespace, uri) in seen}
     keys = _end_keys(scope.org, rows)
     refs = {k: EndRef(address, owner_namespace, owner_namespace) for address, k in keys.items()}
     resolved = await item_links_read.resolve(scope, refs) if refs else {}
-    return heads, {address: resolved[k] for address, k in keys.items() if k in resolved}
+    ends = {address: resolved[k] for address, k in keys.items() if k in resolved}
+    return _Read(heads, ends, {}, gone)
 
 
 async def _read(cut: _Cut, rows: Sequence[Mapping[str, Any]]) -> _Read:
-    """What the caller may read of `rows`' owners and ends, and the live text of each
-    owner of a row it may read."""
+    """What the caller may read of `rows`' owners and ends, the live text of each owner
+    of a row it may read, and the owners deleted since."""
     if not rows:
         return _Read({}, {}, {})
-    heads, ends = await _readable(cut.scope, cut.owner_namespace, rows)
-    shown = _Read(heads, ends, {})
+    shown = await _readable(cut.scope, cut.owner_namespace, rows)
     uris = sorted({str(r["owner_uri"]) for r in rows if shown.shows(r)})
     texts: dict[str, documents_store.DocumentRow] = {}
     for part in batched(uris, _TEXT_BATCH):
@@ -830,7 +863,7 @@ async def _read(cut: _Cut, rows: Sequence[Mapping[str, Any]]) -> _Read:
                 cut.src.org, cut.owner_namespace, list(part)
             )
         }
-    return _Read(heads, ends, texts)
+    return dataclasses.replace(shown, texts=texts)
 
 
 def _end(r: item_links_read.Resolved) -> LinkAuditEnd:
