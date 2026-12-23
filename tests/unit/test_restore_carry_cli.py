@@ -1735,7 +1735,7 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     for apply in (False, True):
         assert applied(during, apply=apply, rc=3) == []
         out, err = capsys.readouterr()
-        assert "not carried: it completed before the backup's end and the clocks' skew" in out
+        assert "not carried: it first completed before the backup's end and the clocks' skew" in out
         assert "the copy holds 1 rows of its scope" in out
         again = "send `erasure.request` again for the scope its line in the record names"
         assert f"no step runs; {again}: that request deletes them all" in out
@@ -2425,14 +2425,19 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/semantic:30:{DELETED_AT}"]
 
 
-@pytest.mark.parametrize(("head", "own_type"), [(7, False), (5, True)])
-def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_an_earlier_delete(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, head: int, own_type: bool
+@pytest.mark.parametrize(
+    ("order", "head", "own_type"),
+    [("cleared last", 7, False), ("cleared last", 5, True), ("cleared first", 5, False)],
+)
+def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_another_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: str, head: int, own_type: bool
 ) -> None:
     """The store deleted k1's note at v6, wrote a decision at v7 and cleared it at v8. A
     copy whose head is the decision lost it to the clear alone, which closed no record and
     downgraded no summary: the carry retires by the note's delete and leaves the head's own
-    type. A copy whose head is older than v6 lost it to the note's delete, which did."""
+    type. A copy whose head is older than v6 lost it to the note's delete, which did. So
+    too, in the other order, a head a clear at v6 removed before a note's delete at v8
+    keeps its own type: the first removal above the head decides."""
     from server.memory.app import handlers
 
     asked: list[dict[str, Any]] = []
@@ -2443,12 +2448,15 @@ def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_an_earl
     copy = _Copy(monkeypatch, _copy())
     monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     copy.heads = {"k1": _head(head)}
-    note = _delete(AFTER, "k1", version=6)
-    cleared = _delete(AFTER + timedelta(seconds=2), "k1", version=8) | {"removed_types": []}
+    first, second = (6, 8)
+    clear = {"removed_types": []}
+    note_at, clear_at = (first, second) if order == "cleared last" else (second, first)
+    note = _delete(AFTER, "k1", version=note_at)
+    cleared = _delete(AFTER + timedelta(seconds=2), "k1", version=clear_at) | clear
     assert _run(_record(tmp_path, note, cleared), apply=True, ch=copy.ch) == 0
     ((kwargs),) = asked
     assert (kwargs["own_type"], kwargs["cleared"]) == (own_type, False)
-    assert kwargs["types"] == {"semantic": Removed(6, AFTER.replace(tzinfo=None))}
+    assert kwargs["types"] == {"semantic": Removed(note_at, AFTER.replace(tzinfo=None))}
 
 
 def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(

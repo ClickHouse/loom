@@ -1589,7 +1589,10 @@ again, and a later apply of the file finds the version redacted, or scrubs again
 last stopped before that row. Of a version the copy holds, the apply's `memory.redact`
 row names those shared copies and the key they were promoted from, which a later export
 reads beside the copy's shared tables: a backup that copied them before the promotion
-holds no row of a copy the redaction call scrubbed. A shared copy goes up to the earliest
+holds no row of a copy the redaction call scrubbed. The audit log keeps that row for its
+retention (`LOOM_RETENTION_AUDIT_LOG_DAYS`): an export of the copy after then names only
+the shared copies the copy's tables hold, so keep the first record for a restore of that
+backup again. A shared copy goes up to the earliest
 next version known of its key, the file's or a later one the copy's shared tables hold, a
 promotion of fresh text at the key since among them. The corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,

@@ -853,15 +853,31 @@ def redaction_removal(
     `memory_id` at `target`: one record, written before the block's first write, that
     names the target's namespace, agent, user and session and the writing principal,
     then the block's writes as quorum writes."""
+    who = (target.namespace, target.agent, target.user_id, target.session_id)
+    return redaction_removal_of(org, *who, memory_id, version)
+
+
+def redaction_removal_of(
+    org: str,
+    namespace: str,
+    agent: str,
+    user_id: str,
+    session_id: str,
+    memory_id: str,
+    version: int,
+) -> AbstractAsyncContextManager[list[str]]:
+    """`redaction_removal` of a version named by its identity, for `loom restore-carry`'s
+    scrub of a version a restored copy lacks, which holds no row of it to read a target
+    from."""
     return governance_journal.removal(
         "memory.redact",
         org=org,
-        namespace=target.namespace,
+        namespace=namespace,
         body={"ids": [memory_id], "version": version},
         actor=writer_actor(),
-        agent=target.agent,
-        user_id=target.user_id,
-        session_id=target.session_id,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
     )
 
 

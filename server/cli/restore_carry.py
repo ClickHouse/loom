@@ -1197,12 +1197,9 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
         carried.extend((source, str(k), int(v), int(after)) for k, v, after in redaction.shared)
     # The whole audit log's: the rows are an apply's, one a redaction.
     for r in await ch.query_all(_APPLY_SHARED, params={"org": org}):
-        try:
-            named = [(str(k), int(v), int(after)) for k, v, after in json.loads(r["shared"])]
-        except (TypeError, ValueError):
-            continue  # a row this build did not write
         source = (str(r["namespace"]), str(r["source"]))
-        carried.extend((source, k, v, after) for k, v, after in named)
+        named = json.loads(r["shared"])  # as `_redacted` wrote it
+        carried.extend((source, str(k), int(v), int(after)) for k, v, after in named)
     pairs = sorted({(source[0], k) for source, k, _, _ in carried})
     versions: dict[tuple[str, str], list[int]] = {}
     for r in await query_all_sliced(ch, _SHARED_KEY_VERSIONS, {"org": org, "keys": pairs}, "keys"):
@@ -1272,7 +1269,8 @@ def _delete_entry(
     the rows those deletes removed, each with the version and time of the last that
     removed one of it (`removed_types`), which its trace names: a copy's head of a later
     one is a rewrite the delete never removed, a row written after the delete and before
-    the apply is one too, and the tombstone keeps the type of the copy's head. One only a
+    the apply is one too, and the tombstone keeps the type of the copy's head; one over a
+    key only clears removed names no type, and its own time stands for theirs. One only a
     `memory.clear` proves (`cleared`) removed no type: a clear tombstones the row and its
     search rows alone (`bulk_tombstone_scope`), and a procedure's runs, which are the
     key's, stay. One that is not `proven` says so (`_proofs`)."""
@@ -2346,6 +2344,7 @@ async def apply_record(
             newest=newest,
             newest_rows=newest_rows,
             deleted=_deletes_of_keys(path),
+            removals=_removals_of_keys(path),
             **_key_carries(path),
             orgs=None if orgs is None else frozenset(orgs),
         )
@@ -2807,6 +2806,9 @@ class _Apply:
     # The keys whose delete this run carried under a later head without keeping its
     # tombstone, which an export of the copy then lacks (`_later_head`).
     unkept: set[tuple[str, ...]] = field(default_factory=set)
+    # The version of each of a key's deletes the record proves, ascending, with whether a
+    # clear's, which removed no type (`_removals_of_keys`).
+    removals: dict[tuple[str, ...], list[tuple[int, bool]]] = field(default_factory=dict)
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -2851,33 +2853,28 @@ async def _audit(
     await emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
 
-def _removing(run: _Apply, e: dict[str, Any], path: str) -> AbstractAsyncContextManager[Any]:
-    """The governed removal path an entry's carry writes under, as its op wrote: its
+def _removing(run: _Apply, e: dict[str, Any]) -> AbstractAsyncContextManager[Any]:
+    """The governed removal path a delete entry's carry writes under, as its op wrote: its
     record, filed under the entry's identity by the writing principal, is written before
     the block's first write, a refused one failing the entry (`governance_journal.removal`).
-    A backup from before the removal holds none of it. A redaction's (`path`
-    memory.redact) names the entry's memory id and version. A delete's names what the
-    carry removes, the record's newest proven delete of the key, whose tombstone it writes
-    (`_newest_deletes`): its memory id, under memory.clear when only clears removed the key
-    (`_cleared_only`), memory.delete_version with the version it checked, else
-    memory.delete; an unproven entry's own, for a key the record proves no delete of. The
-    dry run writes nothing, and no record."""
+    A backup from before the removal holds none of it. It names what the carry removes,
+    the record's newest proven delete of the key, whose tombstone it writes
+    (`_newest_deletes`): its memory id, under memory.delete_version with the version it
+    checked, else under memory.delete, a clear's too, whose tables that path's hold; an
+    unproven entry's own, for a key the record proves no delete of. The dry run writes
+    nothing, and no record."""
     from server.core import governance_journal
     from server.memory.app.provenance import writer_actor
     from server.memory.store.rows import identity_key
 
     if not run.apply:
         return nullcontext()
-    memory_id, version, checked = str(e["memory_id"]), int(e["version"]), e.get("checked")
-    key = identity_key(e)
-    if path != "memory.redact" and key in run.newest:
-        memory_id, (version, checked) = run.newest_rows[key][0], run.newest[key]
-        path = "memory.clear" if _cleared_only(run, key) else path
-    body: dict[str, Any] = {"ids": [memory_id]}
-    if path == "memory.redact":
-        body["version"] = version
-    elif path == "memory.delete" and checked is not None:
-        path, body["version"] = "memory.delete_version", int(checked)
+    memory_id, checked = str(e["memory_id"]), e.get("checked")
+    if (key := identity_key(e)) in run.newest:
+        memory_id, checked = run.newest_rows[key][0], run.newest[key][1]
+    path, body = "memory.delete", dict[str, Any](ids=[memory_id])
+    if checked is not None:
+        path, body = "memory.delete_version", body | {"version": int(checked)}
     return governance_journal.removal(
         path,
         org=str(e["org"]),
@@ -3263,6 +3260,21 @@ def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[s
     return deleted
 
 
+def _removals_of_keys(path: Path) -> dict[tuple[str, ...], list[tuple[int, bool]]]:
+    """The version of each delete of each key the record proves, ascending, with whether a
+    clear's, which names no type it removed (`_removed_types`): the first above a copy's
+    head is the removal of that head (`_carried`)."""
+    from server.memory.store.rows import identity_key
+
+    removals: dict[tuple[str, ...], list[tuple[int, bool]]] = {}
+    for e in _read(path, "memory_delete"):
+        if not e.get("unproven"):
+            removals.setdefault(identity_key(e), []).append(
+                (int(e["version"]), not _removed_types(e))
+            )
+    return {key: sorted(v) for key, v in removals.items()}
+
+
 def _later(a: Removed | None, b: Removed | None) -> Removed:
     """The later of two deletes of a type, by version and by time."""
     from server.memory.domain.delete_marks import Removed
@@ -3417,7 +3429,7 @@ async def _headless(
         return left
     if unproven:
         return await _unproven_rows(run, e, derived, summarized, left=left)
-    async with _removing(run, e, "memory.delete"):
+    async with _removing(run, e):
         if run.apply:  # first: a run again that finds the rows writes it again
             await _keep_delete(run, e)
         found = await handlers.retire_headless(
@@ -3510,7 +3522,7 @@ async def _unproven_rows(
         found -= await count(floor)
     retired = 0
     if summarized:
-        async with _removing(run, e, "memory.delete"):
+        async with _removing(run, e):
             retired = await memory_repo.retire_tombstoned_dependents(
                 key[0], key[1], key[5], ch=run.ch, apply=run.apply
             )
@@ -3559,7 +3571,7 @@ async def _later_head(
     if derived is None:
         kept = removes_head or await _keep_delete(run, e, below=int(head.version), write=False)
     else:
-        async with _removing(run, e, "memory.delete"):
+        async with _removing(run, e):
             # Below the later head; the dry run reads whether a version is free there.
             kept = removes_head or await _keep_delete(run, e, below=int(head.version))
             found = await handlers.retire_headless(
@@ -3599,13 +3611,12 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     # them may be of another type.
     before, types = run.deleted[identity_key(e)]
     cleared = _cleared_only(run, identity_key(e))
-    # A delete of a type after the copy's head, which an earlier apply's tombstone names,
-    # removed it; else a clear did, which left its own type's records and the summaries
-    # built from it.
+    # The first removal above the copy's head, which an earlier apply's tombstone names: a
+    # clear's left the head's own type's records and the summaries built from it.
     copied = restore_carry_copied(head.source_trace) if finish else int(head.version)
-    own_type = copied is None or any(d.version > copied for d in types.values())
-    own = {"cleared": cleared, "own_type": own_type}
-    async with _removing(run, e, "memory.delete"):
+    above = (clear for v, clear in run.removals.get(identity_key(e), []) if v > (copied or 0))
+    own = {"cleared": cleared, "own_type": copied is None or not next(above, False)}
+    async with _removing(run, e):
         if finish:
             await handlers.retire_tombstoned(head, before=before, types=types, **own)
         else:
@@ -3883,10 +3894,16 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
     keeps the version's row first (`_keep_redaction`), and a later one finds the version
     redacted, or scrubs again when this one stopped before its `memory.redact` row. What
     an earlier entry of this run took, or would have, is not counted again."""
-    from server.memory.app.curation import scrub_absent_version
+    from server.memory.app.curation import redaction_removal_of, scrub_absent_version
 
     org, memory_key = str(e["org"]), str(e["memory_key"])
-    async with _removing(run, e, "memory.redact"):
+    who = _entry_key(e)[1:5]
+    removal = (
+        redaction_removal_of(org, *who, str(e["memory_id"]), int(e["version"]))
+        if run.apply
+        else nullcontext()
+    )
+    async with removal:
         if run.apply:  # first: a run again finds it and scrubs again, until the row below
             await _keep_redaction(run, e)
         found, keys = False, set[str]()
@@ -4148,7 +4165,8 @@ async def _redacted(e: dict[str, Any], shared: Sequence[Sequence[Any]] = ()) -> 
     redaction ended, and a second apply trusts it. With the `shared` copies the record
     carried for its key, and the key they were promoted from, which an export of the copy
     reads (`_APPLY_SHARED`): a backup that copied the shared tables before the promotion
-    holds no row of them, and the version's own history row names none."""
+    holds no row of them, and the version's own history row names none. The audit log
+    keeps the row for its retention, forever by default."""
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.domain.promotion_source import promotion_source
 
@@ -4417,7 +4435,7 @@ def _since_backup(e: dict[str, Any]) -> str:
     when = (
         "a speaker's erasure fences no write, and it was requested"
         if e["scope_type"] == "speaker"
-        else "it completed"
+        else "it first completed"
     )
     return (
         f"{when} before the backup's end and the clocks' skew after it (--backup-end), so a "
