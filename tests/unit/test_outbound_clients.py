@@ -7,16 +7,20 @@ commands under server/cli/ run on an operator's machine, not in a server process
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - Outside a live engine, a pinned send (the `sni_hostname` extension), which the hook does
   not check again, is made only where the same function vetted its host (`pinned_target` or
-  `vet_host`). A live engine's pinned send is a client call whose URL argument reads the
-  base URL of a target it was passed, under that target's pin host. Only the engine's target
-  maker makes a target, from the pin it was passed and a base URL built on that pin's
-  address, and no class extends the target class or `Pinned`; the other target builders
-  pass their own pin on; each function that builds a target took the pin, once, from
-  `registrations.pin` or `checklist.reach`, which vet its host (`vet_host_addresses`), and
-  returns on a refused pin before building it. No pin is made, no `replace` changes a pin's
-  host or address or a target's pin or base, and no builder call sits outside a function.
-  The builders and the target class are only called and `Pinned` only annotates; none of
-  them, nor `replace`, is passed as a value or imported under another name. No other module
+  `vet_host`). A live engine's pinned send is a client call whose URL argument begins with
+  the base URL of a target it was passed, under that target's pin host. Only the engine's
+  target maker makes a target, from the pin it was passed and a base URL built on that pin's
+  address. The target class is a frozen dataclass with slots that holds only its fields,
+  and no class extends it or `Pinned`; the other target builders pass their own pin on;
+  each function that builds a target took the pin, once, from `registrations.pin` or
+  `checklist.reach`, which vet its host (`vet_host_addresses`), and returns on a refused pin
+  before building it. Those two modules are the ones imported from `server.live.app`, and
+  bound nowhere else. No pin is made, no `replace` changes a pin's host or address or a
+  target's pin or base, nothing writes or deletes those attributes, no call calls another
+  call's result or holds a type, no special method that makes or changes an object is used,
+  and no builder call sits outside a function. The builders and the target class are only
+  called and `Pinned` only annotates; none of them, nor `replace`, is passed as a value or
+  imported under another name. No other module
   reads the engine's private names, or writes or deletes any name of the engine or of a
   module that leads to it, through an import or any chain of module-level names other
   modules bind, or holds a module that leads to the engine other than to reach a name in it.
@@ -81,8 +85,11 @@ _SPECIAL_MAKERS = frozenset(
         "__replace__",
         "__set__",
         "__setattr__",
+        "__setstate__",
     }
 )
+# The attributes that say where a pinned send goes: a target's and a pin's.
+_PINNED_ATTRIBUTES = frozenset({"address", "base", "host", "pin"})
 # A client's sending methods, and those that take the method before the URL.
 _CLIENT_SENDS = _HELPERS | {"build_request"}
 _METHOD_FIRST = {"stream", "request", "build_request"}
@@ -253,9 +260,9 @@ def _starts_with(e: ast.expr, name: str, attr: str) -> bool:
 def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """Each place in a live engine that sets `sni_hostname` other than as
     `extensions={"sni_hostname": X.pin.host}` on a client call (`client.stream(..)` and the
-    other httpx senders, or `build_request`) whose URL argument begins with `X.base`, in a function
-    that takes `X` as a parameter annotated with the target class and binds it nowhere else:
-    a pinned send goes to the pinned address of a target it was passed."""
+    other httpx senders, or `build_request`) whose URL argument begins with `X.base`, in a
+    function that takes `X` as a parameter annotated with the target class and binds it
+    nowhere else: a pinned send goes to the pinned address of a target it was passed."""
     target_class = rule.target_class
     sound = set()
     for fn in ast.walk(tree):
@@ -434,10 +441,10 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     target maker; a builder call outside any function; a pin made, or a pin's host or
     address or a target's pin or base replaced; a class that extends the target class or
     `Pinned`; a call of a call's result (`type(x)(..)`), a type held other than to read an
-    attribute of it, or a special method that makes or changes an object
-    (`_SPECIAL_MAKERS`); and a builder, the target class, `Pinned` or
-    `replace` passed as a value, by name or as an attribute, or imported under another name,
-    which the checks above would not follow."""
+    attribute of it, a special method that makes or changes an object (`_SPECIAL_MAKERS`),
+    or a write or delete of an attribute a target or pin holds (`_PINNED_ATTRIBUTES`); and a
+    builder, the target class, `Pinned` or `replace` passed as a value, by name or as an
+    attribute, or imported under another name, which the checks above would not follow."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
@@ -491,6 +498,15 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         faults.append(
             f"line {special.lineno} uses {special.attr}, which can make or change a target"
         )
+    stored = (
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.ctx, ast.Store | ast.Del)
+        and n.attr in _PINNED_ATTRIBUTES
+    )
+    for attr in sorted(stored, key=lambda n: n.lineno):
+        faults.append(f"line {attr.lineno} {_ACCESS[type(attr.ctx)]} {attr.attr}")
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
             continue
@@ -569,18 +585,36 @@ def _value_of(fn: _Fn, e: ast.expr) -> ast.expr:
     return e
 
 
+def _frozen_with_slots(cls: ast.ClassDef) -> bool:
+    """Whether `cls` is decorated `@dataclass(frozen=True, slots=True)`, so no field of an
+    instance can be set or deleted, and it has no `__dict__` to write through."""
+    for d in cls.decorator_list:
+        if isinstance(d, ast.Call) and _call_name(d) == "dataclass":
+            on = {
+                k.arg
+                for k in d.keywords
+                if isinstance(k.value, ast.Constant) and k.value.value is True
+            }
+            if {"frozen", "slots"} <= on:
+                return True
+    return False
+
+
 def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
-    """In a live engine: a target class without a base and a pin, or with more than its
-    fields (a method could make or change a target); each target builder that
-    is missing, takes no one `Pinned` pin, binds it again or passes another pin on; and the
-    maker making no target, or one with another pin or on a base that does not read its
-    pin's address."""
+    """In a live engine: a target class without a base and a pin, that is not a frozen
+    dataclass with slots (`_frozen_with_slots`), or that holds more than a docstring and its
+    fields (a method could make or change a target); each target builder that is missing,
+    takes no one `Pinned` pin, binds it again or passes another pin on; and the maker making
+    no target, or one with another pin or on a base that does not read its pin's address."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     fields = _fields(tree, target_class)
     shaped = {"base", "pin"} <= set(fields)
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == target_class:
+            if not _frozen_with_slots(node):
+                frozen = "a frozen dataclass with slots"
+                faults.append(f"line {node.lineno}: class {target_class} is not {frozen}")
             faults += [
                 f"line {stmt.lineno}: class {target_class} holds more than its fields"
                 for i, stmt in enumerate(node.body)
@@ -946,10 +980,10 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 # before its refusal, behind a refusal that goes on, from a pin taken again, shadowed,
 # captured by a match or declared global, made outside its maker, or at module level; a pin
 # made, or a target's pin and base swapped, named or forwarded; a call of a call's result,
-# a type held, or a special method that makes or changes a target, though `super()` and a
-# type's name pass; a class extending the target's or `Pinned`; and a builder, the target
-# class and `replace` passed as a value, by name or as an attribute, or `replace` imported
-# under another name.
+# a type held, a special method that makes or changes a target, though `super()` and a
+# type's name pass, or a target's or pin's attribute written or deleted; a class extending
+# the target's or `Pinned`; and a builder, the target class and `replace` passed as a
+# value, by name or as an attribute, or `replace` imported under another name.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -1070,6 +1104,9 @@ def remade(target: _Target, other):
 def retyped(target: _Target, other):
     cls = type(target)
     object.__setattr__(target, "pin", other)
+    target.__setstate__([other, {}, other])
+    target.base = other
+    del target.pin.host
     return cls, target.__class__, type(other).__name__, super().__init__()
 """
 
@@ -1100,7 +1137,10 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 116 calls a call's result",
         "line 119 holds an object's type",
         "line 120 uses __setattr__, which can make or change a target",
-        "line 121 uses __class__, which can make or change a target",
+        "line 121 uses __setstate__, which can make or change a target",
+        "line 124 uses __class__, which can make or change a target",
+        "line 122 writes base",
+        "line 123 deletes host",
         "line 61 extends _Target",
         "line 61 extends Pinned",
         "line 66 passes _row_target as a value",
@@ -1113,9 +1153,10 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
 
 # Each fault the builder rule must find: a target made with another pin, or on a base built
 # on the pin's host; a pin replaced on its way to the maker; a renamed target class; a pin
-# taken again; a target class holding more than its docstring and fields; and a builder
-# that takes no pin, or is missing.
+# taken again; a target class that is not a frozen dataclass with slots, or holds more than
+# its docstring and fields; and a builder that takes no pin, or is missing.
 _PLANTED_BUILDERS = """
+@dataclass(frozen=True, slots=True)
 class _Target:
     base: str
     headers: dict
@@ -1145,6 +1186,7 @@ def _row_target(row, pin):
     return _target(row.opts, pin)
 """
 _PLANTED_METHOD = """
+@dataclass(frozen=True)
 class _Target:
     \"\"\"A target.\"\"\"
 
@@ -1170,12 +1212,12 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
     planted = ast.parse(_PLANTED_BUILDERS)
     assert _live_builder_faults(planted, rule) == [
-        "line 11 makes a target with a pin other than _target's",
-        "line 12 makes a target on a base off its pin's address",
-        "line 15 passes on a pin other than _row_target's",
+        "line 12 makes a target with a pin other than _target's",
+        "line 13 makes a target on a base off its pin's address",
+        "line 16 passes on a pin other than _row_target's",
     ]
     assert _live_target_faults(planted, rule) == [
-        "line 15 makes a pin or address no live vetter returned"
+        "line 16 makes a pin or address no live vetter returned"
     ]
     assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), rule) == [
         "no class _Target holds a base and a pin",
@@ -1190,12 +1232,47 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
     ]
     method = ast.parse(_PLANTED_METHOD)
     assert _live_builder_faults(method, rule) == [
-        "line 7: class _Target holds more than its fields",
-        "line 9: class _Target holds more than its fields",
+        "line 3: class _Target is not a frozen dataclass with slots",
+        "line 8: class _Target holds more than its fields",
+        "line 10: class _Target holds more than its fields",
         "no function _row_target",
         "no function _target",
     ]
-    assert _live_target_faults(method, rule) == ["line 10 calls a call's result"]
+    assert _live_target_faults(method, rule) == ["line 11 calls a call's result"]
+
+
+# One binding of `pin` on each line that names it, in each form `_binding_sites` counts,
+# then a line that reads it and writes an attribute of it, which binds nothing.
+_PLANTED_BINDINGS = """
+pin = 1
+for pin in ():
+    pass
+def f(pin):
+    def pin(): pass
+    class pin: pass
+    nonlocal pin
+    global pin
+    try: pass
+    except E as pin: pass
+    match x:
+        case [*pin]: pass
+        case {**pin}: pass
+        case P(pin): pass
+    import pin
+    from m import a as pin
+    with c as pin: pass
+    (pin := 2)
+    lambda pin: 0
+    import pin.sub
+    pin.x, other = pin, pin
+"""
+
+
+def test_every_form_that_binds_a_name_is_counted() -> None:
+    sites = _binding_sites(ast.parse(_PLANTED_BINDINGS), "pin")
+    assert sorted(getattr(n, "lineno", 0) for n in sites) == [
+        2, 3, 5, 6, 7, 8, 9, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21
+    ]  # fmt: skip
 
 
 def test_the_vetter_rule_finds_planted_vetter_faults() -> None:
