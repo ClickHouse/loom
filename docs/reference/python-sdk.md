@@ -450,10 +450,10 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
-`tool_calls`, `run_id`, `model`, `request_id`, `outcome`, `turn_key_checked` and
-`effort_applied`, whether a model turn was sent with a reasoning effort, False from an
-older server ([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None
-from an older server), and `history_used`, what the server did with `history` to fit its budget: an
+`tool_calls`, `run_id`, `model`, `request_id`, `outcome`, `effort_applied` (whether a
+model turn was sent with a reasoning effort, False from a server that does not send it)
+and `turn_key_checked` ([how an answer ran](../architecture/assistant.md#how-an-answer-ran);
+None from an older server), and `history_used`, what the server did with `history` to fit its budget: an
 `AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over the messages
 that hold text ([caller history](../architecture/assistant.md#caller-history); None from an older
 server). Each `history` item is a mapping with `role` and `content`, and may carry a

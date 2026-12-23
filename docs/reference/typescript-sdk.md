@@ -329,8 +329,8 @@ reported one
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
 `queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome`,
-`turnKeyChecked` and `effortApplied`, whether a model turn was sent with a reasoning
-effort, false from an older server;
+`effortApplied`, whether a model turn was sent with a reasoning effort and false from a
+server that does not send it, and `turnKeyChecked`;
 [how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
 server), and `historyUsed`, what the server did with `history` to
 fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the
