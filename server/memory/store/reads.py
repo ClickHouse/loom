@@ -1837,6 +1837,38 @@ async def head_versions_by_keys(
     return await _located(ch, body, params, memory_keys, strong=False)
 
 
+# What a write's label reads of a memory it cites: the head's namespace and label columns.
+_LABEL_HEAD_COLUMNS = ("memory_key", "namespace", "input_namespaces", "reach_removed")
+
+
+async def label_heads_by_keys(
+    identity: Identity,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The head `get_many_by_keys` answers for each of `memory_keys`, by its namespace and
+    label columns alone (`_LABEL_HEAD_COLUMNS`), located with sequential consistency as for
+    a read that feeds a write: a write's label reads the memories it cites. Under the
+    Postgres authority from the authority's heads."""
+    if not memory_keys:
+        return []
+    if pg.enabled():
+        rows = await get_many_by_keys(identity, memory_keys, scope=scope, strong=True)
+        return [{c: getattr(r, c) for c in _LABEL_HEAD_COLUMNS} for r in rows]
+    body, params = _keys_locate(
+        identity,
+        memory_keys,
+        label=await label_scope.scope(identity.org, [identity.namespace]),
+        scope=scope,
+        strong=True,
+        exclude_high_sensitivity=False,
+        columns=", ".join(_LABEL_HEAD_COLUMNS),
+    )
+    return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
+
+
 def _keys_locate(
     identity: Identity,
     memory_keys: list[str],

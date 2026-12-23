@@ -473,13 +473,15 @@ async def head_columns(
     columns: Sequence[str],
     *,
     deleted: bool,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it: its address, version and
     `superseded_at`, then `columns`; a deleted head is left out unless `deleted`. Under the
-    Postgres authority the newer of the head and the ClickHouse row (`_newest`)."""
+    Postgres authority the newer of the head and the ClickHouse row (`_newest`).
+    `own_write` is as in `get_many_by_uris`."""
     selected = tuple(dict.fromkeys(("source_uri", "version", "superseded_at", *columns)))
-    newest = await _newest(org, namespace, source_uris, deleted, ch, selected)
+    newest = await _newest(org, namespace, source_uris, deleted, ch, selected, own_write)
     if deleted:
         return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
@@ -596,6 +598,20 @@ async def _by_label(
     newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
     kept = _admitted(newest, namespace, scope).keys()
     return set(kept), set(newest.keys() - kept)
+
+
+# What a write's label reads of a document it cites: the head's namespace and label columns.
+_HEAD_REACH = ("namespace", "label_set_id", "input_namespaces", "reach_removed")
+
+
+async def head_reach(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
+    `_HEAD_REACH` only, no text (`head_columns`)."""
+    return await head_columns(
+        org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+    )
 
 
 _SOURCE_METADATA = (

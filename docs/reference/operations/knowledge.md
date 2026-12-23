@@ -3136,7 +3136,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | Build the label from derived_from and labels alone. |
+| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -3154,7 +3154,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
 | `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

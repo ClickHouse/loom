@@ -2,8 +2,9 @@
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
 one body whatever the reason, a companion writer cites its bot's run, a mirror or too many
 namespaces refuse the write, what everyone in the org reads leaves the label and its
-width, a run that read nothing declares content from outside Loom, and a person's write
-is stored unlabelled."""
+width, a run that read nothing declares content from outside Loom, a cited item adds its
+namespace and a missing one nothing, and a person's write is stored unlabelled and reads
+back whole."""
 
 from __future__ import annotations
 
@@ -198,12 +199,58 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
     ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
     monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
     body = MemorySetInput(
-        org=org, namespace="c", agent="a", memory_key="plan", value="ship on friday", tags=["t"]
+        org=org,
+        namespace="c",
+        agent="a",
+        user_id="u1",
+        session_id="s1",
+        memory_key="plan",
+        memory_type="semantic",
+        value="ship on friday",
+        tags=["t"],
+        confidence=0.5,
+        source_resource_id="ticket-7",
     )
     out = await write.handle_memory_set_op(body)
     assert (out.label_checked, out.label_unchecked_reason) == (True, "")
-    identity = memory_repo.Identity(org=org, namespace="c", agent="a")
+    identity = memory_repo.Identity(
+        org=org, namespace="c", agent="a", user_id="u1", session_id="s1"
+    )
     row = await memory_repo.get_by_key(identity, "plan", scope=request_scope())
-    assert row is not None and row.memory_id == out.memory_id
-    assert (row.value, list(row.tags)) == ("ship on friday", ["t"])
-    assert (list(row.input_namespaces), list(row.reach_removed)) == ([], [])
+    assert row is not None
+    sent = body.model_dump(exclude_unset=True)
+    assert row.model_dump(include=set(sent)) == sent
+    assert (row.memory_id, row.version) == (out.memory_id, out.version)
+    assert (row.input_namespaces, row.label_set_id, row.reach_removed) == ([], 0, [])
+
+
+async def test_a_cited_item_adds_its_namespace_and_a_missing_one_nothing(client: Any) -> None:
+    from server.knowledge.store import documents as documents_repo
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+    from tests.unit.document_admission import admitting
+
+    org = unique_org("labels")
+    await write.handle_memory_set(
+        MemorySetInput(org=org, namespace="r1", agent="a", memory_key="k", value="v")
+    )
+    page = documents_repo.build_document_row(
+        prior=None,
+        org=org,
+        namespace="r2",
+        source_uri="a.md",
+        title="A",
+        content="# A\n",
+        version=documents_repo.version_past(),
+        actor="sa:x",
+        source_class="first_party",
+    )
+    await documents_repo.insert_many([page], admission=admitting(page), over={"a.md": 0})
+    cited = ("memory:r1/k", "memory:r1/gone", "knowledge:r2/a.md", "knowledge:r2/gone.md")
+    ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, X, "")
+    with pytest.raises(LabelTooWideError) as e:
+        await labels.label_for_write(ctx, labels.Declared(tuple(map(labels.parse_ref, cited))))
+    assert (e.value.extra["cause"], e.value.extra["namespaces"]) == ("unstored", ["r1", "r2"])
+    missing = labels.Declared((labels.parse_ref("memory:r1/gone"),))
+    got = await labels.label_for_write(ctx, missing)
+    assert (got.entries, got.declaration) == ((), "external")

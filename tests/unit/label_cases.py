@@ -9,7 +9,7 @@ mirror."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from server.memory.domain.labels import (
@@ -34,7 +34,6 @@ class Case:
     rule: WriterRule = "bot"
     kind: WriterKind = "registered_bot"
     max: int = 16
-    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def target(namespace: str = "c", **facts: Any) -> TargetFacts:
@@ -194,5 +193,31 @@ CASES: list[Case] = [
         read(*RESTRICTED[:17], *list(EVERYONE)[:4]),
         target(granted_everyone=EVERYONE),
         Refusal("label_too_wide", RESTRICTED[:17], cause="width"),
+    ),
+    Case(
+        "width_counts_a_namespace_once_whatever_its_incarnations",
+        Evidence(run=("r1#0", "r1#2"), run_recorded=True),
+        target(),
+        label("r1#0", "r1#2"),
+        max=1,
+    ),
+    Case(
+        "width_refusal_names_each_namespace_once",
+        Evidence(run=("r1#0", "r1#2", "r2#0"), run_recorded=True),
+        target(),
+        Refusal("label_too_wide", ("r1", "r2"), cause="width"),
+        max=1,
+    ),
+    Case(
+        "bot_declares_unread_everyone_collection",
+        Evidence(declared=("e00#0",), labels_given=True, unread=("e00#0",)),
+        target(granted_everyone=EVERYONE, default_label=frozenset({"e00"})),
+        label("e00#0"),
+    ),
+    Case(
+        "bot_declares_unread_target",
+        Evidence(declared=("c#0",), labels_given=True, unread=("c#0",)),
+        target(),
+        label(declaration="external"),
     ),
 ]

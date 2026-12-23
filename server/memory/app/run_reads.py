@@ -28,8 +28,9 @@ refuses the calls of bots that can write with the fleet gate's one refusal, and 
 cannot be read refuses them as a record that could not be stored. A person's read is then
 served unrecorded and its run unmarked, as an older build serves its own.
 
-`reads_of` reads a run's record back, following `parent` rows to the runs it continues;
-`cited` reads the record of a run a write cites, once the writer may cite it.
+`reads_of` reads a run's record back, following `parent` rows to the runs it continues,
+and `label_reads` only the reads a write's label takes of it; `cited` reads those of a run
+a write cites, once the writer may cite it.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol
 
@@ -797,9 +798,20 @@ async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
     checked (a run it continues took a parent later), reads as truncated. Raises
     `RunReadsUnavailable`."""
     reads = _reads()
-    begin_row, level = await asyncio.gather(
-        reads.begin_of(org, key), reads.read_level(org, [key], READS_MAX + 1)
+    begin_row, walked = await asyncio.gather(
+        reads.begin_of(org, key), label_reads(org, key, chain=chain)
     )
+    marked = await reads.incomplete_of(org, walked.chain, PARENT_CHAIN_MAX + 1)
+    return replace(walked, begin=begin_row, incomplete=walked.incomplete or bool(marked))
+
+
+async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    """The reads of a run and the runs it continues, as a write's label takes them: one
+    statement for each level of the chain, without the begin row and the separate marker
+    read `reads_of` adds (`begin` is None, and `incomplete` says only what the levels'
+    rows say). Raises `RunReadsUnavailable`."""
+    reads = _reads()
+    level = await reads.read_level(org, [key], READS_MAX + 1)
     chain_keys = [key]
     held = {key}
     entries: set[str] = set()
@@ -828,15 +840,14 @@ async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
                 break
         chain_keys += parents
         level = await reads.read_level(org, parents, READS_MAX + 1)
-    marked = await reads.incomplete_of(org, chain_keys, PARENT_CHAIN_MAX + 1)
     return RunReads(
         run_key=key,
-        begin=begin_row,
+        begin=None,
         entries=frozenset(entries),
         audiences=frozenset(audiences),
         chain=tuple(chain_keys),
         recorded=bool(entries),
-        incomplete=incomplete or bool(marked),
+        incomplete=incomplete,
         truncated=truncated,
     )
 
@@ -876,7 +887,7 @@ async def cited(org: str, run_id: str, p: Principal) -> RunReads:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     if b.family != p.family and not await companion_of(org, b.family, p.family):
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
-    return await reads_of(org, labels.run_key(run_id), chain=True)
+    return await label_reads(org, labels.run_key(run_id), chain=True)
 
 
 async def companion_of(org: str, parent_family: str, child_family: str) -> bool:

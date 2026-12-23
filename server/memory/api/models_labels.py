@@ -1,9 +1,9 @@
 """The fields a labelled write takes and answers (docs/architecture/labels.md).
 
-A write that stores content (`memory.set`, `knowledge.upsert`) may say what it came from
-beyond what its run recorded: a run it derives from (`derived_from_run`) and the namespaces
-of content its run did not record (`labels`, `[]` for content from outside Loom). The
-answer says whether the server computed the write's label (`label_checked`).
+A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`) may say what
+it came from beyond what its run recorded: a run it derives from (`derived_from_run`) and
+the namespaces of content its run did not record (`labels`, `[]` for content from outside
+Loom). The answer says whether the server computed the write's label (`label_checked`).
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ class LabelFields(BaseModel):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "Build the label from derived_from and labels alone. Refused (422 "
-            "declares_derivation_required) until a release serves it. Default false."
+            "Declares that derived_from and labels name every source; refused 422 "
+            "declares_derivation_required. Default false."
         ),
     )
 
@@ -75,5 +75,8 @@ class LabelReply(BaseModel):
     )
     label_unchecked_reason: str = Field(
         default="",
-        description="Why label_checked is false: the refusal a later release applies.",
+        description=(
+            "Why label_checked is false: derivation_required, the write declared no "
+            "derivation and its run read nothing."
+        ),
     )

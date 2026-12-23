@@ -667,3 +667,22 @@ async def test_grant_facts_tell_org_readable_code_from_collections_granted_to_ev
     assert facts.default_label == {"hr"}
     assert facts.granted_everyone == {"col-all", "code-a"}
     assert facts.org_readable == {"code-a"}
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_grant_facts_that_cannot_read_a_grant_say_the_label_state_is_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sharing
+
+    async def audience_collections(org: str, principals: Any) -> set[str]:
+        raise TimeoutError("grants down")
+
+    async def no_incarnations(org: str, names: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "_incarnations", no_incarnations)
+    monkeypatch.setattr(sharing, "audience_collections", audience_collections)
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
+        await namespace_labels.grant_facts(ORG, HIDDEN, ["col-all", "r1"])
+    assert isinstance(e.value.__cause__, TimeoutError)

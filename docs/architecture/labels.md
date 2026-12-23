@@ -446,14 +446,16 @@ compute none. The label is gathered from:
   `knowledge:<namespace>/<source_uri>` on the memory writes, a source document on
   `knowledge.upsert`): its namespace, the namespaces that namespace's default label names,
   and the entries and removals of the item's own label. An item the writer may not read
-  adds what a missing one does: nothing. An item named twice is read once, and
+  adds what a missing one does: nothing. An item named twice is read once, the items of
+  one namespace are read together, by their namespace and label columns alone, and
   `knowledge.upsert` refuses a list longer than `knowledge_derived_from_max` before reading
   any of it. A document is read at its live head, whatever revision the write names:
   documents keep no label per revision, so the head's is the one label Loom holds for the
   address, and a deleted source, which `knowledge.get` no longer serves, adds nothing;
 - the namespaces `labels` names, with those their default labels name when the writer
-  reads the namespace. One it does not read adds only itself, so neither a refusal nor
-  the width says what its settings hold. `labels: []` declares content from outside Loom.
+  reads the namespace. One it does not read adds only itself, and no removal drops it, so
+  neither a refusal nor the width says what its settings or grants hold. `labels: []`
+  declares content from outside Loom.
 
 Before any of it is read, `@me` in `labels` or `derived_from` is read as the writer's
 personal collection, as the write paths read it, and refused 422 `label_alias` from a
@@ -467,7 +469,7 @@ when the public does not reach the target, what everyone in the org reaches (`ev
 or `org_readable` for org-readable code).
 
 The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
-`namespaces` it names:
+`namespaces` it names, at most 64 of them, its message counting the rest:
 
 | Reason                | When                                                                                                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -480,9 +482,14 @@ on a stable op (`memory.set`), and on every op until every live replica records 
 reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
 nothing. Such a write answers `label_checked: false` with `label_unchecked_reason:
 "derivation_required"`, and once stored is counted (`loom.write.derivation_missing`).
-`labels: []` after a recorded read stays refused on every op. A record or label state that cannot be
-read refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`,
-retryable after 5 seconds.
+`labels: []` after a recorded read stays refused on every op. A record, label state,
+grant or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
+`derivation_pending`, retryable after 5 seconds.
+
+For a bot, the label reads one statement for each level of its run's chain and one for its
+token run, without the run's begin row or incomplete markers; one statement for the items
+of each namespace the write cites, eight namespaces at a time; and the label state and
+grants from the org's cached values.
 
 No labelled row is stored yet: a write whose label still names a namespace is refused 422
 `label_too_wide` with `cause: unstored` and `limit: 0`, not retryable, after every other

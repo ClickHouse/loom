@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from server.core.errors import (
+    CLASS_BY_CODE,
     DerivationPendingError,
     DerivationRequiredError,
     DerivationUnknownError,
@@ -58,6 +59,8 @@ def test_each_refusal_is_an_existing_code_with_its_reason(
     detail = error.to_detail()
     assert (error.status_code, detail["code"], detail["reason"]) == (status, code, reason)
     assert detail.get("namespaces") == namespaces
+    # A reason on a code that exists, which its status classifies: no row of its own.
+    assert not {code, reason.upper()} & set(CLASS_BY_CODE)
 
 
 def test_only_an_unread_record_is_retryable() -> None:

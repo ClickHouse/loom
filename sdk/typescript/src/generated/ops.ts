@@ -15481,7 +15481,7 @@ export interface KnowledgeUpsertInput {
   derived_from_run?: string;
   /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
   labels?: string[] | null;
-  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
+  /** Declares that derived_from and labels name every source; refused 422 declares_derivation_required. Default false. */
   derived_from_complete?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -15501,7 +15501,7 @@ export interface KnowledgeUpsertOutput {
   last_decision?: LastDecisionOut | null;
   /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
   label_checked?: boolean | null;
-  /** Why label_checked is false: the refusal a later release applies. */
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
   label_unchecked_reason?: string;
   doc_id: string;
   chunks_created: number;
@@ -19459,7 +19459,7 @@ export interface MemorySetInput {
   derived_from_run?: string;
   /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
   labels?: string[] | null;
-  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
+  /** Declares that derived_from and labels name every source; refused 422 declares_derivation_required. Default false. */
   derived_from_complete?: boolean;
   memory_key: string;
   memory_type?: string;
@@ -19504,7 +19504,7 @@ export interface MemorySetOutput {
   audience?: string | null;
   /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
   label_checked?: boolean | null;
-  /** Why label_checked is false: the refusal a later release applies. */
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
   label_unchecked_reason?: string;
   version: number;
   pinned?: boolean;

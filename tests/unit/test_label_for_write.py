@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, namespace_labels, sharing
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core.datetimes import naive_utc_now
@@ -46,11 +46,11 @@ PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@exam
 STABLE = SimpleNamespace(name="memory.set", maturity="stable")
 EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
 MIRROR = "acl-0123456789abcdef01234567"
+# The real grant facts, read through the faked label state.
+GRANT_FACTS = namespace_labels.grant_facts
 
 
-def _reads(
-    *names: str, key: str = "k", incomplete: bool = False, truncated: bool = False
-) -> RunReads:
+def _reads(*names: str, key: str = "k", truncated: bool = False) -> RunReads:
     return RunReads(
         run_key=key,
         begin=None,
@@ -58,7 +58,7 @@ def _reads(
         audiences=frozenset({""}),
         chain=(key,),
         recorded=bool(names),
-        incomplete=incomplete,
+        incomplete=False,
         truncated=truncated,
     )
 
@@ -78,9 +78,10 @@ class World:
         # The default label of each namespace, which a read of it records beside it.
         self.labelled: dict[str, tuple[str, ...]] = {}
         self.read_keys: list[str] = []
+        self.item_reads: list[tuple[str, str, tuple[str, ...]]] = []
         self.reach_asked: list[str] = []
         self.counted: list[tuple[str, ...]] = []
-        self.fail_records = self.fail_state = False
+        self.fail_records = self.fail_state = self.fail_items = False
         self.companions: set[tuple[str, str]] = set()
         self.gate: run_reads.Gate = "open"
 
@@ -90,7 +91,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
         w.read_keys.append(key)
         if w.fail_records:
             raise run_reads.RunReadsUnavailable("down")
@@ -122,11 +123,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.reach_asked.append(namespace)
         return w.reach.get(namespace, True)
 
-    async def get_by_key(identity: Any, key: str, **_: Any) -> Any:
-        return w.memory.get((identity.namespace, key))
+    async def label_heads_by_keys(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        w.item_reads.append(("memory", identity.namespace, tuple(keys)))
+        if w.fail_items:
+            raise TimeoutError("down")
+        return [
+            w.memory[(identity.namespace, k)] for k in keys if (identity.namespace, k) in w.memory
+        ]
 
-    async def readable_head(org: str, namespace: str, uri: str) -> Any:
-        return w.documents.get((namespace, uri))
+    async def readable_heads(org: str, namespace: str, uris: list[str]) -> list[Any]:
+        w.item_reads.append(("knowledge", namespace, tuple(uris)))
+        return [w.documents[(namespace, u)] for u in uris if (namespace, u) in w.documents]
 
     async def companion_of(org: str, parent: str, child: str) -> bool:
         return (parent, child) in w.companions
@@ -135,15 +142,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return w.gate
 
     monkeypatch.setattr(run_reads, "gate", gate)
-    monkeypatch.setattr(run_reads, "reads_of", reads_of)
+    monkeypatch.setattr(run_reads, "label_reads", label_reads)
     monkeypatch.setattr(run_reads, "entries_of", entries_of)
     monkeypatch.setattr(run_reads, "companion_of", companion_of)
     monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
     monkeypatch.setattr(labels.namespace_labels, "grant_facts", grant_facts)
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    monkeypatch.setattr(document_reads, "readable_head", readable_head)
+    monkeypatch.setattr(memory_repo, "label_heads_by_keys", label_heads_by_keys)
+    monkeypatch.setattr(document_reads, "readable_heads", readable_heads)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
     monkeypatch.setattr(
@@ -178,8 +185,10 @@ async def _label(
     return await labels.label_for_write(_ctx(p, op, audience, auth), declared)
 
 
-def _row(namespace: str, entries: tuple[str, ...] = (), removed: tuple[str, ...] = ()) -> Any:
-    return SimpleNamespace(namespace=namespace, input_namespaces=entries, reach_removed=removed)
+def _row(
+    namespace: str, entries: tuple[str, ...] = (), removed: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    return {"namespace": namespace, "input_namespaces": entries, "reach_removed": removed}
 
 
 async def test_an_unreadable_run_record_is_derivation_pending(world: World) -> None:
@@ -195,6 +204,44 @@ async def test_unreadable_label_state_is_derivation_pending(world: World) -> Non
     world.fail_state = True
     with pytest.raises(DerivationPendingError):
         await _label()
+
+
+async def test_an_unread_grant_is_derivation_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(org: str, principals: Any) -> set[str]:
+        raise TimeoutError("down")
+
+    monkeypatch.setattr(labels.namespace_labels, "grant_facts", GRANT_FACTS)
+    monkeypatch.setattr(sharing, "audience_collections", down)
+    world.records["tok:jti-x::"] = _reads("col-a")
+    with pytest.raises(DerivationPendingError) as e:
+        await _label()
+    assert isinstance(e.value.__cause__.__cause__, TimeoutError)
+
+
+async def test_an_unread_personal_collection_owner_is_derivation_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import own_namespace, personal_namespace
+
+    async def down(*_: Any) -> str:
+        raise TimeoutError("down")
+
+    monkeypatch.setattr(personal_namespace, "namespace_owner", down)
+    monkeypatch.setattr(own_namespace, "person_behind", lambda auth: "p1@example.com")
+    personal = personal_name(ORG, "user:p1")
+    world.memory[(personal, "k")] = _row(personal)
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(PERSON, refs=(f"memory:{personal}/k",))
+    assert isinstance(e.value.__cause__.__cause__, TimeoutError)
+
+
+async def test_an_unread_item_is_derivation_pending(world: World) -> None:
+    world.fail_items = True
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=("memory:r1/k",))
+    assert isinstance(e.value.__cause__.__cause__, TimeoutError)
 
 
 async def test_a_stable_op_stores_an_undeclared_bot_write_unchecked(world: World) -> None:
@@ -261,6 +308,16 @@ async def test_every_other_refusal_comes_before_unstored(world: World) -> None:
     assert len(wide.value.extra["namespaces"]) == 20
     with pytest.raises(DerivationUnknownError):
         await _label(run="never-begun")
+
+
+async def test_a_refusal_names_at_most_as_many_namespaces_as_a_label_may(world: World) -> None:
+    world.records["tok:jti-x::"] = _reads(*(f"r{i:03}" for i in range(100)))
+    with pytest.raises(LabelTooWideError) as e:
+        await _label()
+    detail = e.value.to_detail()
+    assert detail["namespaces"] == [f"r{i:03}" for i in range(64)]
+    assert detail["message"].startswith("This write's label names 100 namespaces")
+    assert detail["message"].endswith(", r063 and 36 more.")
 
 
 async def test_removed_namespaces_leave_an_empty_label(world: World) -> None:
@@ -336,6 +393,18 @@ async def test_derived_from_complete_is_refused(world: World) -> None:
     assert e.value.extra == {"reason": "declares_derivation_required"}
 
 
+async def test_the_items_of_one_namespace_are_read_together(world: World) -> None:
+    world.memory[("r1", "k1")] = _row("r1")
+    refs = ("memory:r1/k1", "knowledge:r1/a.md", "memory:r1/k2", "memory:r2/k")
+    with pytest.raises(LabelTooWideError):
+        await _label(refs=refs)
+    assert sorted(world.item_reads) == [
+        ("knowledge", "r1", ("a.md",)),
+        ("memory", "r1", ("k1", "k2")),
+        ("memory", "r2", ("k",)),
+    ]
+
+
 async def test_an_unreadable_item_answers_as_a_missing_one(world: World) -> None:
     world.records["tok:jti-x::"] = _reads("c")
     world.reach["r1"] = False
@@ -385,9 +454,9 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
-    world.records["run:s1"] = _reads("c", key="run:s1", incomplete=True)
+    world.records["run:s1"] = _reads("c", key="run:s1")
     got = await labels._run_reads(_ctx(), BOT)
-    assert got.incomplete and got.entries == frozenset({"c#0"})
+    assert got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
     assert (await labels._run_reads(_ctx(), BOT)).recorded is False
 
@@ -690,6 +759,22 @@ async def test_a_declared_namespace_the_writer_does_not_read_adds_only_itself(
     world.reach["hr"] = None
     with pytest.raises(DerivationPendingError):
         await _label(names=("hr",))
+
+
+async def test_an_unread_collection_is_refused_alike_whatever_its_grants(world: World) -> None:
+    world.reach["col-all"] = False
+    bodies = []
+    for everyone in (set(), {"col-all"}):
+        world.everyone = everyone
+        with pytest.raises(LabelTooWideError) as e:
+            await _label(names=("col-all",))
+        bodies.append(e.value.to_detail())
+    # Granted to everyone or restricted, the writer learns nothing it does not read.
+    assert bodies[0] == bodies[1]
+    assert (bodies[0]["cause"], bodies[0]["namespaces"]) == ("unstored", ["col-all"])
+    world.reach["col-all"] = True
+    got = await _label(names=("col-all",))
+    assert (got.entries, got.reach_removed) == ((), ("col-all#0:everyone",))
 
 
 async def test_org_readable_code_is_removed_under_its_own_rule(world: World) -> None:

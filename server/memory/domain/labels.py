@@ -166,7 +166,7 @@ class Evidence:
     a bot's token run for the write's delegator and audience (`token_run`); a cited run
     (`cited_run`, accepted when `cited`); the entries the readable `derived_from` items
     contribute; and the declared `labels` (`declared`, sent when `labels_given`, `[]`
-    included)."""
+    included), of which `unread` are those of namespaces the writer does not read."""
 
     run: tuple[str, ...] = ()
     run_recorded: bool = False
@@ -178,6 +178,7 @@ class Evidence:
     derived_from_given: bool = False
     declared: tuple[str, ...] = ()
     labels_given: bool = False
+    unread: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,8 +257,9 @@ def compute(
     max_namespaces: int,
 ) -> LabelSet | Refusal:
     """A write's label, or the first refusal that applies: a mirror in what it read, a
-    label wider than `max_namespaces` after the removals, or a bot's write that declares
-    no derivation (or declares content from outside Loom after reading some)."""
+    label that names more than `max_namespaces` namespaces after the removals, or a bot's
+    write that declares no derivation (or declares content from outside Loom after reading
+    some)."""
     # A bot's token run counts only when its run and chain recorded nothing. A person's
     # run is not read: the person's own reach stands in for it.
     base = (ev.run if ev.run_recorded else ev.token_run) if rule == "bot" else ()
@@ -266,10 +268,10 @@ def compute(
     mirrors = sorted({ns_of(e) for e in gathered if ns_of(e) in t.mirrors})
     if mirrors:
         return Refusal("derived_from_mirror", tuple(mirrors))
-    entries, removed = _removals(gathered, t, rule)
-    if len(entries) > max_namespaces:
-        names = tuple(sorted(ns_of(e) for e in entries))
-        return Refusal("label_too_wide", names, cause="width")
+    entries, removed = _removals(gathered, t, rule, frozenset(ev.unread))
+    names = sorted({ns_of(e) for e in entries})
+    if len(names) > max_namespaces:
+        return Refusal("label_too_wide", tuple(names), cause="width")
     declaration: Declaration = ""
     if rule == "bot":
         if ev.labels_given and not ev.declared:
@@ -286,18 +288,24 @@ def compute(
     return LabelSet(tuple(entries), tuple(sorted(removed)), rule, kind, declaration=declaration)
 
 
-def _removals(gathered: set[str], t: TargetFacts, rule: WriterRule) -> tuple[list[str], list[str]]:
+def _removals(
+    gathered: set[str], t: TargetFacts, rule: WriterRule, unread: frozenset[str]
+) -> tuple[list[str], list[str]]:
     """The entries a reader must hold, and the removal entries of those every reader of the
     target reaches anyway: the target itself, a person's own personal collection, the
     target's default label, what the public reaches, and what everyone in the org reaches
-    when the public does not reach the target."""
+    when the public does not reach the target. An `unread` entry stays whatever these
+    rules would say of it, so neither the label nor a refusal says what the grants of a
+    namespace the writer does not read hold."""
     entries: list[str] = []
     removed: list[str] = []
     for e in sorted(gathered):
         n = ns_of(e)
         if n == t.namespace or (rule == "person" and n == t.personal_collection):
             continue
-        if n in t.default_label:
+        if e in unread:
+            entries.append(e)
+        elif n in t.default_label:
             removed.append(f"{e}:default_label")
         elif n in t.granted_public:
             removed.append(f"{e}:public")

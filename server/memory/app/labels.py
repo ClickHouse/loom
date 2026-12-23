@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -36,6 +36,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
+from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import (
@@ -88,8 +89,8 @@ TOO_MANY_READS_TEXT: Final = (
     "new run for this write."
 )
 DERIVATION_PENDING_TEXT: Final = (
-    "The record of this run's reads could not be read, so this write's label is unknown; "
-    "nothing was stored. Retry."
+    "The run reads, grants or items this write's label is computed from could not be read, "
+    "so its label is unknown; nothing was stored. Retry."
 )
 LABEL_UNSTORED_TEXT: Final = (
     "This write's label would name {names}, and this build stores no labelled write; "
@@ -111,8 +112,10 @@ DERIVATION_COMPLETE_TEXT: Final = (
     "This build does not build a label from derived_from and labels alone: send the write "
     "without derived_from_complete."
 )
-# The derived_from items read at once.
+# The namespaces of `derived_from` items read at once, each one's items in one read.
 _ITEM_READS: Final = 8
+# A refusal names at most as many namespaces as one label may, and counts the rest.
+_NAMES_LISTED: Final = LABELS_MAX
 # A request with no run, or a person's, whose runs no label of this build reads.
 _NO_READS: Final = RunReads(
     run_key="",
@@ -209,17 +212,17 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     `label_alias` for a declaration that names a derived shadow, a person's entry or `@me`
     without a personal collection, `derivation_unknown` for a run it may not cite,
     `derived_from_mirror`, `label_too_wide` and `derivation_required`; 503
-    `derivation_pending` when a record or label state it needs could not be read. A bot's
-    write that declares nothing after reading nothing is stored without a label
-    (`checked` false) instead, when `_stores_unchecked` says so. A label that names a
-    namespace is refused last (`unstored`)."""
+    `derivation_pending` when a record, label state, grant or item it needs could not be
+    read. A bot's write that declares nothing after reading nothing is stored without a
+    label (`checked` false) instead, when `_stores_unchecked` says so. A label that names
+    a namespace is refused last (`unstored`)."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
         return LabelSet((), (), "person", "person", derived_from=declared.sent)
     declared = _named(ctx, declared)
     try:
-        run, token, cited, items, decl = await asyncio.gather(
+        run, token, cited, items, (decl, unread) = await asyncio.gather(
             _run_reads(ctx, p),
             _token_reads(ctx, p),
             _cited_reads(ctx, p, declared.derived_from_run),
@@ -241,6 +244,7 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
             derived_from_given=bool(declared.derived_from),
             declared=decl,
             labels_given=declared.labels is not None,
+            unread=unread,
         )
         names = {ns_of(e) for e in (*ev.run, *ev.token_run, *ev.cited_run, *items, *decl)}
         facts = await target_facts(ctx, names) if names else TargetFacts(ctx.target)
@@ -256,12 +260,9 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
             (), (), p.rule, p.kind, checked=False, unchecked_reason="derivation_required"
         )
     if out.entries:
-        listed = ", ".join(out.names)
+        named, listed = _listed(out.names)
         raise LabelTooWideError(
-            LABEL_UNSTORED_TEXT.format(names=listed),
-            namespaces=out.names,
-            limit=0,
-            cause="unstored",
+            LABEL_UNSTORED_TEXT.format(names=listed), namespaces=named, limit=0, cause="unstored"
         )
     return dataclasses.replace(
         out, derived_from_run=declared.derived_from_run, derived_from=declared.sent
@@ -319,22 +320,22 @@ async def _stores_unchecked(op: Operation, out: Refusal) -> bool:
 
 def _refused(out: Refusal, limit: int) -> ValidationError:
     """The 422 a refusal of the label rules answers."""
-    names = ", ".join(out.namespaces)
+    named, names = _listed(out.namespaces)
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
-            DERIVED_FROM_MIRROR_TEXT.format(names=names), namespaces=out.namespaces
+            DERIVED_FROM_MIRROR_TEXT.format(names=names), namespaces=named
         )
     if out.reason == "label_too_wide":
         return LabelTooWideError(
             LABEL_TOO_WIDE_TEXT.format(n=len(out.namespaces), limit=limit, names=names),
-            namespaces=out.namespaces,
+            namespaces=named,
             limit=limit,
             cause=out.cause,
         )
     if out.namespaces:
         return DerivationRequiredError(
             DERIVATION_REQUIRED_READ_TEXT.format(names=names),
-            namespaces=out.namespaces,
+            namespaces=named,
             mcp_message=DERIVATION_REQUIRED_READ_MCP_TEXT.format(names=names),
         )
     return DerivationRequiredError(
@@ -342,12 +343,19 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
     )
 
 
+def _listed(names: Sequence[str]) -> tuple[tuple[str, ...], str]:
+    """The namespaces a refusal names, at most `_NAMES_LISTED`, and its text for them,
+    which counts the rest."""
+    named = tuple(names[:_NAMES_LISTED])
+    rest = len(names) - len(named)
+    return named, ", ".join(named) + (f" and {rest} more" if rest else "")
+
+
 async def _run_reads(ctx: WriteContext, p: Principal) -> RunReads:
-    """The record of the request's run and the runs it continues, for a bot, under the
-    rule the recorder writes it by: the run counts when its begin row names the writer's
+    """The reads of the request's run and the runs it continues, for a bot, under the rule
+    the recorder writes them by: the run counts when its begin row names the writer's
     family, or when it is the caller's own session run whose begin row was lost with its
-    reads (its incomplete marker then says so). A person's run labels none of this
-    build's writes."""
+    reads. A person's run labels none of this build's writes."""
     rid = run_reads.request_run()
     if p.rule != "bot" or not rid:
         return _NO_READS
@@ -355,88 +363,99 @@ async def _run_reads(ctx: WriteContext, p: Principal) -> RunReads:
     own = b.family == p.family if b is not None else rid == run_context.current_session_run()
     if not own:
         return _NO_READS
-    return await run_reads.reads_of(ctx.org, rules.run_key(rid), chain=True)
+    return await run_reads.label_reads(ctx.org, rules.run_key(rid), chain=True)
 
 
 async def _token_reads(ctx: WriteContext, p: Principal) -> RunReads:
     """What a bot's token read for the write's delegator and audience."""
     if p.rule != "bot" or not p.token_id:
         return _NO_READS
-    return await run_reads.reads_of(ctx.org, rules.token_run_key(p, ctx.audience), chain=False)
+    key = rules.token_run_key(p, ctx.audience)
+    return await run_reads.label_reads(ctx.org, key, chain=False)
 
 
 async def _cited_reads(ctx: WriteContext, p: Principal, run_id: str) -> RunReads:
-    """The record of the run the write cites, once the writer may cite it."""
+    """The reads of the run the write cites, once the writer may cite it."""
     if not run_id:
         return _NO_READS
     return await run_reads.cited(ctx.org, run_id, p)
 
 
-async def _declared_entries(ctx: WriteContext, names: Sequence[str] | None) -> tuple[str, ...]:
-    """The entries of the namespaces `labels` declares: each one's, with those its default
-    label names when the writer reads it, as a read of it records. One the writer does not
-    read adds its own entry alone, so neither a refusal nor the label's width says what
-    that namespace's settings hold."""
+async def _declared_entries(
+    ctx: WriteContext, names: Sequence[str] | None
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The entries of the namespaces `labels` declares, and those of namespaces the writer
+    does not read. One it reads adds its own entry with those its default label names, as
+    a read of it records; one it does not read adds its own entry alone, which the removal
+    rules keep (`Evidence.unread`), so neither a refusal nor the label's width says what
+    that namespace's settings or grants hold."""
     if not names:
-        return ()
+        return (), ()
     wanted = sorted(set(names))
     reached = await asyncio.gather(*(_reaches(ctx.org, n) for n in wanted))
     read = [n for n, ok in zip(wanted, reached, strict=True) if ok]
     unread = [n for n, ok in zip(wanted, reached, strict=True) if not ok]
-    entries = await run_reads.entries_of(ctx.org, read) if read else []
+    entries = {entry_text(e) for e in await run_reads.entries_of(ctx.org, read)} if read else set()
+    kept: set[str] = set()
     if unread:
         known = await namespace_labels.facts(ctx.org, unread)
-        entries += [ServedEntry(n, int(f.incarnation)) for n, f in known.items()]
-    return tuple(sorted({entry_text(e) for e in entries}))
+        kept = {entry_text(ServedEntry(n, int(f.incarnation))) for n, f in known.items()}
+    return tuple(sorted(entries | kept)), tuple(sorted(kept))
 
 
 async def _item_entries(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> tuple[str, ...]:
     """The entries the `derived_from` items the writer reads contribute: each one's
     namespace and the namespaces its default label names, and the entries the item's own
-    label carries and its removals name. An item the writer may not read contributes what
-    a missing one does: nothing."""
+    label carries and its removals name. The items of one namespace are read together, and
+    an item the writer may not read contributes what a missing one does: nothing."""
     if not refs:
         return ()
+    keys: dict[tuple[str, str], list[str]] = {}
+    for r in refs:
+        keys.setdefault((r.kind, r.namespace), []).append(r.key)
     gate = asyncio.Semaphore(_ITEM_READS)
 
-    async def one(ref: EvidenceRef) -> tuple[str, Sequence[str], Sequence[str]] | None:
+    async def one(kind: str, namespace: str, wanted: list[str]) -> Sequence[Mapping[str, Any]]:
         async with gate:
-            return await _item(ctx, ref)
+            return await _items(ctx.org, kind, namespace, wanted)
 
-    found = [f for f in await asyncio.gather(*(one(r) for r in refs)) if f is not None]
+    read = await asyncio.gather(*(one(k, ns, wanted) for (k, ns), wanted in keys.items()))
+    found = [row for rows in read for row in rows]
     if not found:
         return ()
-    carried = {e for _, labelled, _ in found for e in labelled}
-    carried |= {r.rpartition(":")[0] for _, _, removed in found for r in removed}
-    served = await run_reads.entries_of(ctx.org, {naming.target_of(ns) for ns, _, _ in found})
+    carried = {str(e) for row in found for e in row["input_namespaces"]}
+    carried |= {str(e).rpartition(":")[0] for row in found for e in row["reach_removed"]}
+    targets = {naming.target_of(str(row["namespace"])) for row in found}
+    served = await run_reads.entries_of(ctx.org, targets)
     return tuple(sorted(carried | {entry_text(e) for e in served}))
 
 
-async def _item(
-    ctx: WriteContext, ref: EvidenceRef
-) -> tuple[str, Sequence[str], Sequence[str]] | None:
-    """One item as the writer reads it (its namespace, label entries and removals), or
-    None when it may not read it or it is missing. Raises `LabelStateUnavailable` when the
-    writer's reach on the item's namespace could not be verified: an item it may have read
-    is never left out of the label."""
-    if not await _reaches(ctx.org, ref.namespace):
-        return None
-    if ref.kind == "memory":
-        import server.memory.store as memory_repo
-        from server.identity.app.request_scope import request_scope
+async def _items(
+    org: str, kind: str, namespace: str, keys: list[str]
+) -> Sequence[Mapping[str, Any]]:
+    """The items at `keys` of one namespace as the writer reads them, by their namespace
+    and label columns; none when it may not read the namespace. Raises
+    `LabelStateUnavailable` when its reach on the namespace could not be verified or the
+    items could not be read: an item it may have read is never left out of the label."""
+    if not await _reaches(org, namespace):
+        return ()
+    try:
+        if kind == "memory":
+            import server.memory.store as memory_repo
+            from server.identity.app.request_scope import request_scope
 
-        # The key under any agent, user and session the request's own scope reads.
-        identity = memory_repo.Identity(
-            org=ctx.org, namespace=ref.namespace, agent="*", user_id="*", session_id="*"
-        )
-        row: Any = await memory_repo.get_by_key(identity, ref.key, scope=request_scope())
-    else:
+            # The keys under any agent, user and session the request's own scope reads.
+            identity = memory_repo.Identity(
+                org=org, namespace=namespace, agent="*", user_id="*", session_id="*"
+            )
+            return await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
         from server.knowledge.app import document_reads
 
-        row = await document_reads.readable_head(ctx.org, ref.namespace, ref.key)
-    if row is None:
-        return None
-    return str(row.namespace), list(row.input_namespaces), list(row.reach_removed)
+        return await document_reads.readable_heads(org, namespace, keys)
+    except LabelStateUnavailable:
+        raise
+    except Exception as e:
+        raise LabelStateUnavailable("An item the write names could not be read.") from e
 
 
 async def _reaches(org: str, namespace: str) -> bool:
@@ -482,10 +501,14 @@ async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str
     if not person:
         return ""
     for n in sorted(names):
-        if sharing.is_personal(n):
+        if not sharing.is_personal(n):
+            continue
+        try:
             owner = await namespace_owner(get_client(), ctx.org, n)
-            if owner and owner.lower() == person:
-                return n
+        except Exception as e:
+            raise LabelStateUnavailable("A personal collection's owner could not be read.") from e
+        if owner and owner.lower() == person:
+            return n
     return ""
 
 

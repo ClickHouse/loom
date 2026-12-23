@@ -405,9 +405,14 @@ async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts
     incarnations, those of them granted to everyone in the org, and those of these that
     are org-readable code. Nothing reaches a target as the public, and no name is granted
     to the public: Loom serves no public reader of a labelled table. Raises
-    `LabelStateUnavailable` when the label state cannot be read, and the grant cache's
-    error when a grant cannot."""
-    return (await _grant_facts(org, {target: set(names)}))[target]
+    `LabelStateUnavailable` when the label state, the collection tree or a grant cannot be
+    read."""
+    try:
+        return (await _grant_facts(org, {target: set(names)}))[target]
+    except LabelStateUnavailable:
+        raise
+    except Exception as e:
+        raise LabelStateUnavailable("A grant to everyone in the org could not be read.") from e
 
 
 async def _grant_facts(org: str, names_of: Mapping[str, set[str]]) -> dict[str, GrantFacts]:
