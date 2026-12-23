@@ -66,6 +66,9 @@ the text of a version, and what this module scrubs:
     a `dropped` version with both blanked, and every older version that still holds
     either, a decided suggestion's earlier pending ones included, is deleted
     (`link_suggestions.scrub_redacted`), unless the live head holds the text too.
+  loom.memory_change_requests, what agents asked a person to change on the memory: a
+    request quotes or answers the memory's text, so every request and decision on the
+    memory is deleted (`change_requests.purge_memory`), one on another version too.
   The user's profiles built from the memory: a profile worker writes what a
     model made of the user's facts and names the facts it read in the row's
     trace (`profile.fold:<label>:<memory ids>`). Every version whose trace

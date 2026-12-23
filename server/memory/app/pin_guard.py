@@ -9,28 +9,54 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core.hashing import served_row_value
+from server.memory.app import change_requests
 from server.memory.app.set_commit import _peer_in_read_scope
 from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
-from server.memory.domain.protection import AGENT, MemoryProtectedError
+from server.memory.domain.protection import AGENT, MemoryProtectedError, RefusedChange
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import conflict_candidates, protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.rows import Identity, MemoryRow, row_field, served_now
 
 
-def pinned_refusal(memory_key: str, blocker_id: str) -> HTTPException:
+def pinned_refusal(
+    memory_key: str, blocker_id: str, *, advice: str = "", fields: Mapping[str, Any] | None = None
+) -> HTTPException:
     """The 409 of a write to a key a pinned row holds; `blocker_id` names the row, "" for
-    one the writer may not read."""
+    one the writer may not read. `advice` and `fields`: what `change_requests.offer` says of
+    the change."""
     return HTTPException(
         status_code=409,
         detail={
             "code": "PINNED_CONFLICT",
-            "message": pinned_key_text(memory_key),
+            "message": pinned_key_text(memory_key, advice),
             "pinned_blocker_id": blocker_id,
             "peer_ids": [blocker_id] if blocker_id else [],
             "memory_key": memory_key,
+            **(fields or {}),
         },
+    )
+
+
+async def offered_refusal(
+    memory_key: str, blocker_id: str, change: RefusedChange | None
+) -> HTTPException:
+    """`pinned_refusal` with the request that puts `change` in front of a person, None for a
+    pinned row the writer may not read."""
+    advice, fields = await change_requests.offer(change)
+    return pinned_refusal(memory_key, blocker_id, advice=advice, fields=fields)
+
+
+def held_change(
+    memory_key: str, holder: PinnedHolder, value: Any, *, org: str, namespace: str
+) -> RefusedChange | None:
+    """The new text `value` refused beside `holder`; None for one the writer may not read."""
+    if not _readable(holder):
+        return None
+    return RefusedChange(
+        org, namespace, holder.memory_id, memory_key, holder.version, "text", value
     )
 
 
@@ -71,10 +97,10 @@ def pin_stands(
 
 
 async def pin_refusal(
-    memory_key: str, holder: PinnedHolder | None, *, org: str, namespace: str
+    memory_key: str, holder: PinnedHolder | None, value: Any, *, org: str, namespace: str
 ) -> MemoryProtectedError | None:
-    """The 423 of an agent's new pin or pinned text beside `holder` (`outranked`), where only
-    people change protected memories; None where it may stand."""
+    """The 423 of an agent's new pin or pinned text, `value`, beside `holder` (`outranked`),
+    where only people change protected memories; None where it may stand."""
     if holder is None or not outranked(holder) or not await protection_gate.of(org, namespace):
         return None
     named = _readable(holder)
@@ -84,17 +110,19 @@ async def pin_refusal(
         "text",
         memory_id=holder.memory_id if named else "",
         version=holder.version if named else 0,
+        change=held_change(memory_key, holder, value, org=org, namespace=namespace),
     )
 
 
 async def refuse_beside_pin(
-    row: Mapping[str, Any], *, ch: Any, head: MemoryRow | None = None
+    row: Mapping[str, Any], *, ch: Any, head: MemoryRow | None = None, value: Any = None
 ) -> None:
     """Refuse (409 PINNED_CONFLICT) the version row `row`, about to be written over `head`,
     where a pinned row holds its key and scope. One that pins, a proposal or a retired row
     passes, and so does one that keeps the text of `head`, unless it brings that text back
     to reads: none of them asks, but for a new text under an agent's own pin, which may
-    stand beside no protected row (423, `pin_refusal`)."""
+    stand beside no protected row (423, `pin_refusal`). `value`: the new text, where `row`
+    does not hold it yet."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
     pins = bool(row["pinned"])
     if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
@@ -107,17 +135,27 @@ async def refuse_beside_pin(
         ch, writer, [key], [scope_id], others=pins
     )
     holder = holders.get((key, scope_id))
+    text = served_row_value(row) if value is None else value
+    where = {"org": writer.org, "namespace": writer.namespace}
     if pins:
-        if over := await pin_refusal(key, holder, org=writer.org, namespace=writer.namespace):
+        if over := await pin_refusal(key, holder, text, **where):
+            await change_requests.explain(over)
             raise over
     elif holder is not None and refuses(holder, sha):
-        raise pinned_refusal(key, blocker_id(holder))
+        change = held_change(key, holder, text, **where)
+        raise await offered_refusal(key, blocker_id(holder), change)
 
 
 async def refuse_new_text(
-    head: MemoryRow, sha: str, tags: Sequence[str], standing_columns: Mapping[str, Any], *, ch: Any
+    head: MemoryRow,
+    value: Any,
+    sha: str,
+    tags: Sequence[str],
+    standing_columns: Mapping[str, Any],
+    *,
+    ch: Any,
 ) -> bool:
-    """Refuse, as `refuse_beside_pin` does, a new text, of the hash `sha`, with `tags` and
+    """Refuse, as `refuse_beside_pin` does, a new text `value`, of the hash `sha`, with `tags` and
     with who stands behind it (`standing_columns`), for the live row `head` beside a pinned
     row, before it is embedded: no status its conflict check gives it changes the answer.
     False for a revision not asked about: one that keeps the text or is over a row that is
@@ -125,7 +163,7 @@ async def refuse_new_text(
     if sha == head.content_sha256 or head.status not in LIVE_STATUSES:
         return False
     row = dict(head) | {"content_sha256": sha, "tags": tags, **standing_columns}
-    await refuse_beside_pin(row, ch=ch, head=head)
+    await refuse_beside_pin(row, ch=ch, head=head, value=value)
     return True
 
 

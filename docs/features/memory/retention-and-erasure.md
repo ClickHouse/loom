@@ -109,6 +109,15 @@ their reason and quote blanked, and deletes every stored version of a suggestion
 it that still holds either, unless the live row still holds the same text. A redaction
 whose scrub fails is not done, and answers an error.
 
+A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
+(`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
+session, and once decided who decided, with no TTL: what a person rejected is not filed
+again. An erasure deletes it (`change_requests.delete`): a `namespace` erasure the
+namespace's rows; a `session` erasure the rows on the session's memories and those the
+session asked for; a `user_id` erasure the rows on the user's memories and those the user
+asked for under any of their spellings, and it writes `<erased>` for the user where they
+decided a request on another's memory. `memory.redact` deletes every request on the memory.
+
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
 chats in that person's browser for 30 days from last use. An answer saved there is what

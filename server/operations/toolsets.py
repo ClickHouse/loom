@@ -145,6 +145,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "learnings.list",
         "learnings.review",
         # The Review queue's own views: the suggestions it renders and the allowlist.
+        # Only a person decides what an agent asks to change; the agent reads what waits
+        # (memory.change_requests) and asks (memory.suggest_change).
+        "memory.change_request_decide",
         # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
         # at a dashboard settles the namespace it administers or owns.
         "conflicts.propose_revision",

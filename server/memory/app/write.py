@@ -37,6 +37,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import (
     blacklist_guard,
+    change_requests,
     graph_holders,
     kind_status,
     pg_admission,
@@ -224,7 +225,7 @@ async def _guard_existing_row(
             existing, holder.scope_id, restated=restated
         ):
             over = await pin_guard.pin_refusal(
-                input.memory_key, holder, org=input.org, namespace=input.namespace
+                input.memory_key, holder, input.value, org=input.org, namespace=input.namespace
             )
         if over is None:
             input.pinned = True
@@ -233,9 +234,12 @@ async def _guard_existing_row(
             return restated, _pinned_dry_run_output(
                 input, over.extra["memory_id"], retyped_from, over.message
             )
+        await change_requests.explain(over)
         raise over
+    change: protection.RefusedChange | None
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
+        change = None if hidden else protection.change_of(existing, "text", input.value)
     elif (
         holder is None
         # A create over the writer's own row is told that the row exists.
@@ -245,11 +249,14 @@ async def _guard_existing_row(
         return restated, None
     else:
         blocker = pin_guard.blocker_id(holder)
+        change = pin_guard.held_change(
+            input.memory_key, holder, input.value, org=input.org, namespace=input.namespace
+        )
     if input.dry_run:
         return restated, _pinned_dry_run_output(
             input, blocker, retyped_from, pinned_key_text(input.memory_key)
         )
-    raise pin_guard.pinned_refusal(input.memory_key, blocker)
+    raise await pin_guard.offered_refusal(input.memory_key, blocker, change)
 
 
 def _pinned_dry_run_output(

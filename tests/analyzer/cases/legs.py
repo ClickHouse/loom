@@ -1267,6 +1267,47 @@ _REF_ROWS = rows_by_substring(
 )
 
 
+async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import change_requests
+
+    # one memory's open changes, or a page of the namespace's below the one before
+    [first] = await change_requests.open_page(ORG, NS, ch=ch)
+    if c["scoped"]:
+        await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
+    else:
+        await change_requests.open_page(ORG, NS, after=first, ch=ch)
+    await change_requests.for_memory(ORG, NS, _REF_MID, ch=ch)
+    await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+    await change_requests.purge_memory(ORG, NS, [_REF_MID], ch=ch)
+
+
+# One open change, so the page below it renders.
+_CHANGE_ROWS = rows_by_substring(
+    {
+        "HAVING asked > 0": [
+            {
+                "mid": _REF_MID,
+                "fp": "a" * 64,
+                "last_memory_key": "k",
+                "last_action": "text",
+                "value_sha256": "b" * 64,
+                "last_base_version": 1,
+                "last_base_sha256": "",
+                "last_agent": AGENT,
+                "last_user_id": "-",
+                "last_session_id": "-",
+                "last_asked_by": "",
+                "last_asked_agent": "",
+                "last_version": 1,
+                "asked": 1,
+                "agents": 1,
+                "last_asked": datetime(2026, 1, 1),
+            }
+        ],
+    }
+)
+
+
 async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import code_links, event_refs
 
@@ -1548,6 +1589,13 @@ def cases() -> list[Case]:
             _event_refs,
             {"scoped": (False, True)},
             rows=_REF_ROWS,
+        ),
+        Case(
+            "change_requests.reads",
+            "server.memory.store.change_requests",
+            _change_requests,
+            {"scoped": (False, True)},
+            rows=_CHANGE_ROWS,
         ),
         Case(
             "instruction_refs.reads",

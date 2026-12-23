@@ -17040,6 +17040,65 @@ export interface MemoryChainOutput {
   cut?: boolean;
 }
 
+export interface MemoryChangeRequestDecideInput {
+  org: string;
+  namespace: string;
+  memory_id: string;
+  fingerprint: string;
+  decision: "accept" | "reject";
+  if_version: number | string;
+}
+
+export interface MemoryChangeRequestDecideOutput {
+  decided: boolean;
+  state?: string;
+}
+
+export interface MemoryChangeRequestsInput {
+  org: string;
+  namespace: string;
+  fresh?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface ChangeRequestCard {
+  memory_id: string;
+  memory_key: string;
+  current: CurrentMemory;
+  suggestions: ChangeSuggestion[];
+  more_suggestions?: number;
+  may_decide?: boolean;
+}
+
+export interface CurrentMemory {
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  withheld?: boolean;
+  version: number;
+  version_text: string;
+  changed_by?: string;
+  changed_at?: string | null;
+}
+
+export interface ChangeSuggestion {
+  fingerprint: string;
+  action: string;
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  reason?: string;
+  asked: number;
+  agents: number;
+  asked_agent?: string;
+  asked_at: string; // date-time
+  changed_by?: string;
+  changed_at?: string | null;
+}
+
+export interface MemoryChangeRequestsOutput {
+  cards?: ChangeRequestCard[];
+  total?: number;
+  next_cursor?: string;
+}
+
 export interface MemoryChangesInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -20322,6 +20381,27 @@ export interface MemoryStatus {
 
 export interface MemoryStatusesOutput {
   rows?: MemoryStatus[];
+}
+
+export interface MemorySuggestChangeInput {
+  org: string;
+  namespace: string;
+  memory_id?: string;
+  memory_key?: string;
+  action?: "text" | "delete" | "retire" | "move" | "unpin" | "unverify" | "lower" | "reject" | "expire";
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  reason?: string;
+  if_version?: number | string | null;
+  agent?: string;
+  session_id?: string;
+  run_id?: string;
+}
+
+export interface MemorySuggestChangeOutput {
+  recorded: boolean;
+  asked?: number;
+  agents?: number;
+  rejected_on?: string | null;
 }
 
 export interface MemorySuggestionDecideInput {
@@ -27220,6 +27300,8 @@ export type OpName =
   | "memory.bulk_get"
   | "memory.bulk_set"
   | "memory.chain"
+  | "memory.change_request_decide"
+  | "memory.change_requests"
   | "memory.changes"
   | "memory.clean_up"
   | "memory.clear"
@@ -27293,6 +27375,7 @@ export type OpName =
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
+  | "memory.suggest_change"
   | "memory.suggestion_decide"
   | "memory.suggestions"
   | "memory.sweep_expired"
@@ -27812,6 +27895,8 @@ export interface OpMap {
   "memory.bulk_get": { input: MemoryBulkGetInput; output: MemoryBulkGetOutput };
   "memory.bulk_set": { input: MemoryBulkSetInput; output: MemoryBulkSetOutput };
   "memory.chain": { input: MemoryChainInput; output: MemoryChainOutput };
+  "memory.change_request_decide": { input: MemoryChangeRequestDecideInput; output: MemoryChangeRequestDecideOutput };
+  "memory.change_requests": { input: MemoryChangeRequestsInput; output: MemoryChangeRequestsOutput };
   "memory.changes": { input: MemoryChangesInput; output: MemoryChangesOutput };
   "memory.clean_up": { input: MemoryCleanUpInput; output: MemoryCleanUpOutput };
   "memory.clear": { input: MemoryClearInput; output: MemoryClearOutput };
@@ -27885,6 +27970,7 @@ export interface OpMap {
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
+  "memory.suggest_change": { input: MemorySuggestChangeInput; output: MemorySuggestChangeOutput };
   "memory.suggestion_decide": { input: MemorySuggestionDecideInput; output: MemorySuggestionDecideOutput };
   "memory.suggestions": { input: MemorySuggestionsInput; output: MemorySuggestionsOutput };
   "memory.sweep_expired": { input: MemorySweepExpiredInput; output: MemorySweepExpiredOutput };
@@ -28404,6 +28490,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
@@ -28477,6 +28565,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "memory.suggest_change", group: "memory", method: "suggestChange", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.suggestion_decide", group: "memory", method: "suggestionDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "memory.suggestions", group: "memory", method: "suggestions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.sweep_expired", group: "memory", method: "sweepExpired", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
@@ -28921,6 +29010,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_backlinks": "memory.backlinks",
   "loom_memory_brief": "memory.brief",
   "loom_memory_chain": "memory.chain",
+  "loom_memory_change_requests": "memory.change_requests",
   "loom_memory_changes": "memory.changes",
   "loom_memory_clean_up": "memory.clean_up",
   "loom_memory_clear": "memory.clear",
@@ -28986,6 +29076,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_set_from_messages": "memory.set_from_messages",
   "loom_memory_stack": "memory.stack",
   "loom_memory_statuses": "memory.statuses",
+  "loom_memory_suggest_change": "memory.suggest_change",
   "loom_memory_suggestion_decide": "memory.suggestion_decide",
   "loom_memory_suggestions": "memory.suggestions",
   "loom_memory_timeline": "memory.timeline",
@@ -29264,6 +29355,7 @@ export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
   ["AUTH_INVALID", 401],
   ["BACKEND_TIMEOUT", 504],
   ["BACKEND_UNAVAILABLE", 503],
+  ["CHANGE_REQUEST_LIMIT", 429],
   ["CODED_WIDTH_MISMATCH", 503],
   ["DRAFT_LIMIT", 409],
   ["DRAFT_OUTDATED", 409],
@@ -29272,6 +29364,8 @@ export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
   ["KEY_IN_USE", 409],
   ["KEY_TAKEN", 409],
   ["LOCKED", 423],
+  ["MEMORY_MOVED", 409],
+  ["NOT_PROTECTED", 409],
   ["OVERLOADED", 503],
   ["OVERRIDE_NOT_STORED", 409],
   ["PRECONDITION_FAILED", 409],

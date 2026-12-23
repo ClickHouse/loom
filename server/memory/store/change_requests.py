@@ -1,0 +1,248 @@
+"""Every statement on `loom.memory_change_requests`: what agents asked a person to change on
+a memory, one row an asking session, and what was decided, one row a change. A change is
+open or not by its rows together (`change_requests.is_open`), so the page and the count group
+them. The erasure statements are `server/erasure/store/steps_memory.py`'s."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
+from typing import Any, Final
+
+from server.core.hashing import canonical_json, hash_text
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.memory.domain.change_requests import DECISION, TABLE, Group, State
+from server.memory.domain.protection import RefusedChange
+from server.memory.store.rows import next_version
+
+# not a setting: the groups one statement of the open page reads
+PAGE: Final = 400
+# not a setting: the rows one memory's read answers
+_MEMORY_ROWS: Final = 1_000
+
+_NS: Final = "org = {org:String} AND namespace = {ns:String}"
+_ASKED: Final = "requester != ''"
+_DECIDED: Final = "requester = ''"
+
+
+def _newest(column: str, name: str = "") -> str:
+    """`column` of the group's last ask."""
+    return f"argMaxIf({column}, (asked_at, version), {_ASKED}) AS {name or 'last_' + column}"
+
+
+# The changes that wait, each with every ask of it counted. The text itself stays in the
+# store: its hash is what a memory's own is compared with.
+_OPEN: Final = f"""
+    SELECT toString(memory_id) AS mid, fingerprint AS fp,
+      {_newest("memory_key")}, {_newest("action")},
+      {_newest("if(action = 'text', lower(hex(SHA256(suggested_value))), '')", "value_sha256")},
+      {_newest("base_version")}, {_newest("base_sha256")},
+      {_newest("agent")}, {_newest("user_id")}, {_newest("session_id")},
+      {_newest("asked_by")}, {_newest("asked_agent")}, {_newest("version")},
+      countIf({_ASKED}) AS asked, uniqExactIf(asked_agent, {_ASKED}) AS agents,
+      maxIf(asked_at, {_ASKED}) AS last_asked,
+      anyIf(state, {_DECIDED}) AS decision,
+      maxIf(decided_at, {_DECIDED}) AS decided
+    FROM loom.memory_change_requests FINAL
+    WHERE {_NS}
+    GROUP BY memory_id, fingerprint
+    HAVING asked > 0
+      AND (decision = '' OR (decision != 'rejected' AND last_asked > decided))"""
+
+
+def ask_row(
+    change: RefusedChange,
+    *,
+    fingerprint: str,
+    requester: str,
+    identity: Mapping[str, Any],
+    reason: str,
+    base_sha256: str,
+    asked_by: str,
+    asked_agent: str,
+    asked_session: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """One session's request for `change`: every column set. `identity` is the memory's own
+    (agent, user_id, session_id)."""
+    return {
+        "org": change.org,
+        "namespace": change.namespace,
+        "memory_id": change.memory_id,
+        "fingerprint": fingerprint,
+        "requester": requester,
+        "memory_key": change.memory_key,
+        "agent": identity["agent"],
+        "user_id": identity["user_id"],
+        "session_id": identity["session_id"],
+        "action": change.action,
+        # The text whose hash is the value's own, so a read compares the two in SQL.
+        "suggested_value": canonical_json(change.value) if change.action == "text" else "",
+        "reason": reason,
+        "base_version": change.version,
+        "base_sha256": base_sha256,
+        "asked_by": asked_by,
+        "asked_agent": asked_agent,
+        "asked_session": asked_session,
+        "asked_at": now,
+        "state": "open",
+        "decided_by": "",
+        "decided_at": None,
+        "version": next_version(),
+    }
+
+
+def decision_row(
+    org: str,
+    namespace: str,
+    group: Group,
+    state: State,
+    *,
+    decided_by: str = "",
+    decided_at: datetime | None = None,
+) -> dict[str, Any]:
+    """The decision on a change, with none of its text. A `closed` one, which a read of a
+    settled change writes, is dated and versioned as the last ask: two readers write the
+    same row, a person's decision made meanwhile stands over it, and a later ask opens the
+    change again."""
+    closed = state == "closed"
+    return {
+        "org": org,
+        "namespace": namespace,
+        "memory_id": group.memory_id,
+        "fingerprint": group.fingerprint,
+        "requester": DECISION,
+        "memory_key": group.memory_key,
+        "agent": group.agent,
+        "user_id": group.user_id,
+        "session_id": group.session_id,
+        "action": group.action,
+        "suggested_value": "",
+        "reason": "",
+        "base_version": 0,
+        "base_sha256": "",
+        "asked_by": "",
+        "asked_agent": "",
+        "asked_session": "",
+        "asked_at": group.last_asked,
+        "state": state,
+        "decided_by": decided_by,
+        "decided_at": group.last_asked if closed else decided_at,
+        "version": group.last_version if closed else next_version(),
+    }
+
+
+async def put(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    if rows:
+        await (ch or _default_client()).insert(TABLE, list(rows))
+
+
+async def for_memory(
+    org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every request and decision on one memory, without their texts, newest first."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT fingerprint, requester, memory_key, action, asked_agent, asked_by, asked_at,
+          state, decided_at
+        FROM loom.memory_change_requests FINAL
+        WHERE {_NS} AND memory_id = {{mid:UUID}}
+        ORDER BY version DESC
+        LIMIT {_MEMORY_ROWS}
+        """,
+        params={"org": org, "ns": namespace, "mid": memory_id},
+    )
+    # As read, a FixedString is bytes.
+    return [{**r, "fingerprint": hash_text(r["fingerprint"])} for r in rows]
+
+
+def _group(r: Mapping[str, Any]) -> Group:
+    return Group(
+        memory_id=str(r["mid"]),
+        memory_key=str(r["last_memory_key"]),
+        fingerprint=hash_text(r["fp"]),
+        action=str(r["last_action"]),
+        value_sha256=str(r["value_sha256"]),
+        base_version=int(r["last_base_version"]),
+        base_sha256=str(r["last_base_sha256"]),
+        agent=str(r["last_agent"]),
+        user_id=str(r["last_user_id"]),
+        session_id=str(r["last_session_id"]),
+        asked_by=str(r["last_asked_by"]),
+        asked_agent=str(r["last_asked_agent"]),
+        asked=int(r["asked"]),
+        agents=int(r["agents"]),
+        last_asked=r["last_asked"],
+        last_version=int(r["last_version"]),
+    )
+
+
+async def open_page(
+    org: str,
+    namespace: str,
+    *,
+    after: Group | None = None,
+    memory_id: str = "",
+    ch: _CHClient | None = None,
+) -> list[Group]:
+    """Up to `PAGE` open changes, the last asked first, below `after`, the last of the page
+    before. With `memory_id`, that memory's alone."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "page": PAGE}
+    statement = _OPEN
+    if memory_id:
+        statement = statement.replace(_NS, f"{_NS} AND memory_id = {{mid:UUID}}")
+        params["mid"] = memory_id
+    if after is not None:
+        statement += (
+            " AND (last_asked, memory_id, fingerprint)"
+            " < ({at:DateTime64(3)}, {a_mid:UUID}, {a_fp:FixedString(64)})"
+        )
+        params |= {"at": after.last_asked, "a_mid": after.memory_id, "a_fp": after.fingerprint}
+    rows = await (ch or _default_client()).query_all(
+        f"""{statement}
+        ORDER BY last_asked DESC, memory_id DESC, fingerprint DESC
+        LIMIT {{page:UInt32}}
+        """,
+        params=params,
+    )
+    return [_group(r) for r in rows]
+
+
+async def texts(
+    org: str,
+    namespace: str,
+    changes: Collection[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """The suggested text (JSON) and the reason of the last ask of each (memory id,
+    fingerprint)."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT toString(memory_id) AS mid, fingerprint AS fp,
+          {_newest("suggested_value")}, {_newest("reason")}
+        FROM loom.memory_change_requests FINAL
+        WHERE {_NS} AND (memory_id, fingerprint) IN {{pairs:Array(Tuple(UUID, String))}}
+        GROUP BY memory_id, fingerprint
+        """,
+        {"org": org, "ns": namespace, "pairs": sorted(changes)},
+        "pairs",
+    )
+    return {
+        (str(r["mid"]), hash_text(r["fp"])): (str(r["last_suggested_value"]), str(r["last_reason"]))
+        for r in rows
+    }
+
+
+async def purge_memory(
+    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> None:
+    """Delete every request and decision on the memories, waited for on every replica: a
+    request may quote the text that was removed."""
+    if memory_ids:
+        await (ch or _default_client()).execute(
+            f"DELETE FROM loom.memory_change_requests WHERE {_NS}"
+            " AND memory_id IN {ids:Array(UUID)} SETTINGS lightweight_deletes_sync = 2",
+            params={"org": org, "ns": namespace, "ids": sorted(set(memory_ids))},
+        )
