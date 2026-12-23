@@ -3523,7 +3523,7 @@ its last turn stored, and a request that waited is served as a new request would
 pause and a resume write the update's audit row with `paused`, and the governance
 journal records each as the field `sync_paused`. A pause answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`) while a process of an earlier build still serves
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 706).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 708).
 
 ```bash
 loom knowledge source update --namespace docs --name handbook --pause

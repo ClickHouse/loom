@@ -16193,32 +16193,6 @@ in ClickHouse as before.
      `tests/unit/test_namespace_governance_columns.py` and
      `tests/unit/test_agent_turn_usage.py` check N's side; the mixed-version gate checks
      the carry of an unknown column (rule 2) and no more of this rule.
-706. **A native source's pause** (`365_source_pause_gate.sql`, no statement;
-     `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
-     a native source from a namespace admin and keeps it as `paused: true` in the row's
-     `options_json`, beside the crawl selectors for a crawl source. While it holds, N
-     starts no sync turn, probe, store check or turn backfill of the source, renews none
-     of its change-notification channels, answers a live search or fresh read of it
-     `unavailable`, and leaves a sync request or a delivery in its sync state with no
-     request marker. N-1 reads the key as nothing: it syncs the source and calls its
-     upstream as before, reads a crawl source's options as no selectors (its crawl
-     authority refuses it, so it is not synced), and its rewrite of a native row's
-     options drops the key, which resumes the source. So N stores a pause only once
-     `machines.fleet_at` says every live replica runs the migration: until then a call
-     that sends `paused: true` for a native source answers 503 `OVERLOADED` (`reason:
-     "rollout_incomplete"`) and writes nothing, while a resume writes no new shape and
-     waits for nothing. No N-1 process runs once a pause can be written, so no replica
-     syncs a paused source and no rewrite drops a pause. N-1 answers `paused` on a native
-     source with 422 `BAD_CONFIG` and stores nothing, as it did before. Rolled back to
-     N-1 with pauses stored: every paused source that is not a crawl syncs again at N-1's
-     next pass, from the cursor its last turn stored, with the requests that waited, and
-     reads its stored copies as before; a paused crawl source stays unsynced until an
-     update of its crawl options on N-1 rewrites them. An operator who needs a source held
-     across a rollback removes it or revokes its credential first. The governance journal
-     records a pause and a resume as the field `sync_paused` from migration 364; N-1
-     knows no such field, so its rewrite that drops a pause after a rollback writes no
-     record of the resume. `tests/unit/test_source_pause.py` checks the gate; the
-     mixed-version gate does not check this rule.
 
 706. **A stale link names the commit that changed its code**
      (`server/code/app/anchor_since.py`; no migration, no stored form): over a range of
@@ -16262,6 +16236,33 @@ in ClickHouse as before.
      can close a run N worked on late. `tests/unit/test_worker_ledger_rows.py`,
      `tests/unit/test_mcp_assistant_toolset.py` and
      `tests/integration/test_session_run_ledger_live_ch.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+708. **A native source's pause** (`365_source_pause_gate.sql`, no statement;
+     `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
+     a native source from a namespace admin and keeps it as `paused: true` in the row's
+     `options_json`, beside the crawl selectors for a crawl source. While it holds, N
+     starts no sync turn, probe, store check or turn backfill of the source, renews none
+     of its change-notification channels, answers a live search or fresh read of it
+     `unavailable`, and leaves a sync request or a delivery in its sync state with no
+     request marker. N-1 reads the key as nothing: it syncs the source and calls its
+     upstream as before, reads a crawl source's options as no selectors (its crawl
+     authority refuses it, so it is not synced), and its rewrite of a native row's
+     options drops the key, which resumes the source. So N stores a pause only once
+     `machines.fleet_at` says every live replica runs the migration: until then a call
+     that sends `paused: true` for a native source answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, while a resume writes no new shape and
+     waits for nothing. No N-1 process runs once a pause can be written, so no replica
+     syncs a paused source and no rewrite drops a pause. N-1 answers `paused` on a native
+     source with 422 `BAD_CONFIG` and stores nothing, as it did before. Rolled back to
+     N-1 with pauses stored: every paused source that is not a crawl syncs again at N-1's
+     next pass, from the cursor its last turn stored, with the requests that waited, and
+     reads its stored copies as before; a paused crawl source stays unsynced until an
+     update of its crawl options on N-1 rewrites them. An operator who needs a source held
+     across a rollback removes it or revokes its credential first. The governance journal
+     records a pause and a resume as the field `sync_paused` from migration 364; N-1
+     knows no such field, so its rewrite that drops a pause after a rollback writes no
+     record of the resume. `tests/unit/test_source_pause.py` checks the gate; the
      mixed-version gate does not check this rule.
 
 ## What checks them
