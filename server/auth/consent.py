@@ -55,7 +55,8 @@ them from the signed link, and every token issued under it is bound to one of th
 with none, a group consent's included, binds nothing: the token reads as the person, and
 each request may narrow it. A renewal never changes a consent's audiences. No group consent
 reads for a person while their own consent binds audiences (`binding_consent`), and its
-approval revokes the group-consent tokens issued for them before it (`_end_group_reads`).
+approval revokes the group-consent tokens issued for them before it
+(`_end_approvers_group_tokens`).
 
 The link, the code and the refresh grant are artifacts signed by the keyring for audiences
 of their own (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
@@ -113,8 +114,8 @@ from server.auth import (
     sharing,
 )
 from server.auth.delegation import creator_account_active
+from server.auth.grant_claims import TTL_S as CLAIM_TTL_S
 from server.auth.grant_claims import (
-    LANDS_WITHIN_S,
     bot_change,
     consent_change,
     group_consent_change,
@@ -896,22 +897,24 @@ def opt_out_id(org: str, bot: str, person: str) -> str:
 async def _end_group_tokens(org: str, bot: str, person: str, *, now: datetime, reason: str) -> None:
     """Revoke every group-consent token of `bot` issued for `person`, the subject a member's
     token reads as (`_mint`): their `opt_out_id`, a parent of each, outright, until past the
-    end of every token issued before the change it precedes lands (within `LANDS_WITHIN_S`
-    of `now`), under the largest leeway any replica may verify with. That change, an
-    opt-out or a consent that binds audiences, refuses every exchange after it. Each
-    replica refuses the tokens at its revocation list's next refresh. ConsentUnavailable
-    when the revocation cannot be written, so that change writes nothing."""
+    end of every token issued before the change it precedes lands, under the largest
+    leeway any replica may verify with. That change, an opt-out or a consent that binds
+    audiences, refuses every exchange after it. Each replica refuses the tokens at its
+    revocation list's next refresh. ConsentUnavailable when the revocation cannot be
+    written, so that change writes nothing."""
     from server.auth.oauth import setting_cap
 
-    lasts = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + LANDS_WITHIN_S
-    until = now + timedelta(seconds=lasts)
+    # The change's write lands within its claim's TTL of `now`, which is taken under it
+    # (`to_its_end_within_claims`), and the minting replica's clock may run ahead.
+    lands = CLAIM_TTL_S + revocation.CLOCK_SKEW_S
+    until = now + timedelta(seconds=TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + lands)
     with unavailable("revoke the bot's tokens"):
         await revocation.revoke(
             opt_out_id(org, bot, person), expires_at=until, reason=reason, revoked_by=person
         )
 
 
-async def _end_group_reads(org: str, bot: str, person: str) -> None:
+async def _end_approvers_group_tokens(org: str, bot: str, person: str) -> None:
     """Before `person`'s consent to `bot` that binds audiences is recorded, end the bot's
     group-consent tokens for them (`_end_group_tokens`, under their canonical subject, as
     `exchange_for_member` mints them): no group consent reads for them while that consent
@@ -1566,12 +1569,12 @@ async def approve(
     empty). Then, under the bot's claim, which its save and its disable hold too: the bot
     read again (`returning_bot`), those namespaces cut to the ones it still holds a live
     role on (NothingOffered for none), the bot's group-consent tokens for the person ended
-    when the link names audiences (`_end_group_reads`), the link's nonce spent once, the
-    consent on exactly those namespaces, each at the role shown, binding the audiences the
-    signed link names, never any a form sends. Then, with the claim let go, the audit row,
-    written whenever the consent landed, a cancellation's included, and the redirect to the
-    bot with a code and its state. A renewal link is LinkInvalid here: it approves a renewal
-    (`approve_renewal`).
+    when the link names audiences (`_end_approvers_group_tokens`), the link's nonce spent
+    once, the consent on exactly those namespaces, each at the role shown, binding the
+    audiences the signed link names, never any a form sends. Then, with the claim let go,
+    the audit row, written whenever the consent landed, a cancellation's included, and the
+    redirect to the bot with a code and its state. A renewal link is LinkInvalid here: it
+    approves a renewal (`approve_renewal`).
 
     Nothing is spent while no code can be signed, or while those tokens cannot be ended: a
     resend of the link retries. Past the spend, failures are answered as `_approval` says,
@@ -1602,7 +1605,7 @@ async def approve(
                 )
             keyring.signing_key()  # unread, stale or keyless: refused before any spend
             if state.audiences:
-                await _end_group_reads(org, state.bot, person)
+                await _end_approvers_group_tokens(org, state.bot, person)
             await _spend_link(state)
             seen.spent = True
             await record(
@@ -2045,8 +2048,9 @@ async def exchange_for_member(
             raise required("not_member")
         if coverage.consent is None:
             raise required("opted_out")
-        # A bound consent's approval revoked their tokens (`_end_group_reads`): every one
-        # minted now would be refused until that revocation lapses.
+        # Their opt-out id is revoked: by the approval of a consent of theirs that binds
+        # audiences (`_end_approvers_group_tokens`), or by an opt-out whose row has not
+        # landed. Every token minted now would be refused until that revocation lapses.
         if revocation.is_revoked(opt_out_id(org, bot, person)):
             raise required("inactive")
         try:

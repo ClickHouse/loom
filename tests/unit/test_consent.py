@@ -25,7 +25,6 @@ from server.auth import (
     revocation,
     tenancy,
 )
-from server.auth.grant_claims import LANDS_WITHIN_S
 from server.auth.jwt import AuthInfo, TokenError, sign_artifact, verify_token
 from server.auth.oauth import setting_cap
 from server.auth.reader_identity import ReaderIdentity
@@ -1006,7 +1005,8 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
     assert (kw["reason"], kw["revoked_by"]) == ("delegation_bound", "ada")
     left = kw["expires_at"] - datetime.now(UTC)
     # Past every token issued before the change lands, under any replica's leeway.
-    lasts = consent.TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + LANDS_WITHIN_S
+    lands = grant_claims.TTL_S + revocation.CLOCK_SKEW_S
+    lasts = consent.TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + lands
     assert timedelta(seconds=lasts - 5) < left <= timedelta(seconds=lasts)
     del store.log[:]
     link = consent.read_link(_link(), now=_now())

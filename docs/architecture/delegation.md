@@ -253,12 +253,13 @@ next revocation list refresh, not left to read unbound until it expires. The rev
 comes before the approval spends its link, so one that cannot be written, or a directory
 that cannot be read for the person's canonical subject, answers a 503 the person retries
 with the same link. The revocation lapses after the longest token lifetime (15 minutes),
-the largest token leeway and the time a consent change may take to land: about 20
-minutes. Until then every group-consent token for the person is refused, and the
-person-assertion exchange answers them `delegation_required` wherever the revocation list
-holds it, counted `audience_not_permitted` while the consent is live and `inactive` once
-it is not, even after they revoke that consent or after an approval that failed once the
-revocation was written: the revocation errs toward refusing. The bound audience is read
+the largest token leeway, the time a consent change may take to land and the replicas'
+clock skew: about 20 minutes. Until then every group-consent token for the person is
+refused, and the person-assertion exchange answers them `delegation_required` wherever the
+revocation list holds it, even after they revoke that consent or after an approval that
+failed once the revocation was written: the revocation errs toward refusing. It counts
+that refusal `audience_not_permitted` while the consent is live, and after it `inactive`
+while a group consent still covers them. The bound audience is read
 from the token, not the consent row, so a consent the person approves again with other
 audiences binds the next token; a token of the earlier approval lives out its few minutes.
 
