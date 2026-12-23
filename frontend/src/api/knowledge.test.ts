@@ -508,16 +508,22 @@ describe("searchKnowledgeLive", () => {
   });
 });
 
-describe("the document vector search method", () => {
+describe("the vector search method", () => {
   const STATUS = {
-    method: "brute_force",
-    state: "off",
-    serving: false,
-    chunks_live: 250000,
-    estimate: { storage_bytes: 1, memory_bytes: 1, build_seconds: 60 },
-    reference: null,
-    eligible: true,
-    refusal: "",
+    classes: [
+      {
+        vector_class: "documents",
+        default: "hnsw",
+        exact_tables: [],
+        embedding_model: "m",
+        embedding_dim: 3072,
+        vector_copy: null,
+        scopes: [],
+      },
+    ],
+    can_change_defaults: false,
+    rescoring_off: false,
+    org_budget: null,
   };
 
   it("reads the status of the namespace named", async () => {
@@ -528,23 +534,40 @@ describe("the document vector search method", () => {
     expect(JSON.parse(String(init?.body))).toMatchObject({ org: "acme", namespace: "team" });
   });
 
-  // Fails when a set is sent as a dry run by default (nothing would be built), or a dry
-  // run as a real call (a preview would build).
-  it("sets the method, and changes nothing on a dry run", async () => {
-    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, method: "hnsw", state: "building", changed: true }));
+  // Fails when an older server's flat answer, which has no class blocks, reaches the
+  // control as a status whose classes cannot be read.
+  it("reads an older server's answer as no class to choose for", async () => {
+    stubFetch(200, JSON.stringify({ method: "brute_force", state: "off", changed: false }));
+    expect((await vectorSearchStatus({ org: "acme", namespace: "team" })).classes).toEqual([]);
+    expect((await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw")).classes).toEqual([]);
+  });
+
+  // Fails when a set is sent as a dry run by default (nothing would be built), a dry run
+  // as a real call (a preview would build), or the class and scope are named at their
+  // defaults, which a server a release behind ignores.
+  it("sets the method, changes nothing on a dry run, and names a class only away from documents", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, changed: true }));
     const after = await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw");
-    expect(after.state).toBe("building");
-    await vectorSearchSet({ org: "acme", namespace: "team" }, "brute_force", true);
+    expect(after.changed).toBe(true);
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "codes_first", { dryRun: true });
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "default", { vectorClass: "memory", scope: "shared" });
     const sent = fetchMock.mock.calls.map(([url, init]) => [String(url), JSON.parse(String(init?.body))]);
+    const path = expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/);
+    expect(
+      sent.map(([, body]) =>
+        Object.keys(body)
+          .filter((k) => k !== "consumer")
+          .sort(),
+      ),
+    ).toEqual([
+      ["dry_run", "method", "namespace", "org"],
+      ["dry_run", "method", "namespace", "org"],
+      ["dry_run", "method", "namespace", "org", "scope", "vector_class"],
+    ]);
     expect(sent).toMatchObject([
-      [
-        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
-        { org: "acme", namespace: "team", method: "hnsw", dry_run: false },
-      ],
-      [
-        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
-        { org: "acme", namespace: "team", method: "brute_force", dry_run: true },
-      ],
+      [path, { org: "acme", namespace: "team", method: "hnsw", dry_run: false }],
+      [path, { org: "acme", namespace: "team", method: "codes_first", dry_run: true }],
+      [path, { method: "default", vector_class: "memory", scope: "shared", dry_run: false }],
     ]);
   });
 });

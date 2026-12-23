@@ -23958,195 +23958,74 @@ fn knowledge_vector_search_status() {
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::VectorSearchStatusOutput = serde_json::from_str("{\"method\":\"brute_force\",\"state\":\"off\",\"serving\":false,\"embedding_model\":\"sample\",\"embedding_dim\":1,\"chunks_live\":1,\"estimate\":{\"storage_bytes\":1,\"memory_bytes\":1,\"build_seconds\":1},\"eligible\":false}").unwrap();
+    let value: clickhouse_loom::VectorSearchStatusOutput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
-        encoded["reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_status:reason"
-    );
-    assert_eq!(
-        encoded["detail"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_status:detail"
-    );
-    assert_eq!(
-        encoded["chunks_indexed"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_status:chunks_indexed"
-    );
-    assert_eq!(
-        encoded["dead_share"],
-        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
-        "knowledge.vector_search_status:dead_share"
-    );
-    assert_eq!(
-        encoded["parts"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_status:parts"
-    );
-    assert_eq!(
-        encoded["checked_recall"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_status:checked_recall"
-    );
-    assert_eq!(
-        encoded["built_at"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_status:built_at"
-    );
-    assert_eq!(
-        encoded["verified_at"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_status:verified_at"
-    );
-    assert_eq!(
-        encoded["index_bytes"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_status:index_bytes"
-    );
-    assert_eq!(
-        encoded["memory_bytes"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_status:memory_bytes"
-    );
-    assert_eq!(
-        encoded["memory_counted_by"],
-        serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
-        "knowledge.vector_search_status:memory_counted_by"
-    );
-    assert_eq!(
-        encoded["budget_limit"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_status:budget_limit"
-    );
-    assert_eq!(
-        encoded["reference"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_status:reference"
-    );
-    assert_eq!(
-        encoded["refusal"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_status:refusal"
-    );
-    assert_eq!(
-        encoded["class_defaults"],
+        encoded["classes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "knowledge.vector_search_status:class_defaults"
+        "knowledge.vector_search_status:classes"
     );
     assert_eq!(
-        encoded["ivf"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_status:ivf"
+        encoded["can_change_defaults"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.vector_search_status:can_change_defaults"
     );
     assert_eq!(
-        encoded["vector_copy"],
+        encoded["rescoring_off"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.vector_search_status:rescoring_off"
+    );
+    assert_eq!(
+        encoded["org_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_status:vector_copy"
+        "knowledge.vector_search_status:org_budget"
     );
 }
 #[test]
 fn knowledge_vector_search_set() {
-    let value: clickhouse_loom::VectorSearchSetInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"method\":\"brute_force\"}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::VectorSearchSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"method\":\"exact\"}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::VectorSearchSetOutput = serde_json::from_str("{\"method\":\"brute_force\",\"state\":\"off\",\"serving\":false,\"embedding_model\":\"sample\",\"embedding_dim\":1,\"chunks_live\":1,\"estimate\":{\"storage_bytes\":1,\"memory_bytes\":1,\"build_seconds\":1},\"eligible\":false}").unwrap();
+    let value: clickhouse_loom::VectorSearchSetOutput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
-        encoded["reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_set:reason"
-    );
-    assert_eq!(
-        encoded["detail"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_set:detail"
-    );
-    assert_eq!(
-        encoded["chunks_indexed"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_set:chunks_indexed"
-    );
-    assert_eq!(
-        encoded["dead_share"],
-        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
-        "knowledge.vector_search_set:dead_share"
-    );
-    assert_eq!(
-        encoded["parts"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_set:parts"
-    );
-    assert_eq!(
-        encoded["checked_recall"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:checked_recall"
-    );
-    assert_eq!(
-        encoded["built_at"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:built_at"
-    );
-    assert_eq!(
-        encoded["verified_at"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:verified_at"
-    );
-    assert_eq!(
-        encoded["index_bytes"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_set:index_bytes"
-    );
-    assert_eq!(
-        encoded["memory_bytes"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.vector_search_set:memory_bytes"
-    );
-    assert_eq!(
-        encoded["memory_counted_by"],
-        serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
-        "knowledge.vector_search_set:memory_counted_by"
-    );
-    assert_eq!(
-        encoded["budget_limit"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_set:budget_limit"
-    );
-    assert_eq!(
-        encoded["reference"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:reference"
-    );
-    assert_eq!(
-        encoded["refusal"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.vector_search_set:refusal"
-    );
-    assert_eq!(
-        encoded["class_defaults"],
+        encoded["classes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "knowledge.vector_search_set:class_defaults"
+        "knowledge.vector_search_set:classes"
     );
     assert_eq!(
-        encoded["ivf"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:ivf"
+        encoded["can_change_defaults"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.vector_search_set:can_change_defaults"
     );
     assert_eq!(
-        encoded["vector_copy"],
+        encoded["rescoring_off"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.vector_search_set:rescoring_off"
+    );
+    assert_eq!(
+        encoded["org_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:vector_copy"
+        "knowledge.vector_search_set:org_budget"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:dry_run"
     );
     assert_eq!(
         encoded["changed"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.vector_search_set:changed"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_set:applied"
     );
 }
 #[test]

@@ -83,9 +83,10 @@ BUILD: Final = "build"
 PURGE: Final = "purge"
 PURGE_DUE: Final = "purge_due"
 SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
-# A slot `write_slot` may write: an `ivf` build's generation, coded copy and band rows
-# (`methods.slot`), each named as a literal of its statement.
-_WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+){0,2}")
+# The other slots a layered statement writes (`write_slot`), each named as a literal of
+# its statement: `<kind>`, `<kind>/<class>` or `<kind>/<class>/<scope>` (`methods.slot`),
+# where a scope is '' or an id of letters, digits and `_ . : -`, so no name ends a literal.
+_WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+(/[A-Za-z0-9_.:-]{0,160})?)?")
 
 
 def writable_slot(slot: str) -> str:

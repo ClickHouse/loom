@@ -376,7 +376,9 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
     def answer(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
         if request.url.path.endswith("vector_search_status"):
-            return httpx.Response(200, json={"eligible": True, "serving": True})
+            graph = {"scope": "", "configured": "hnsw", "serving": "hnsw", "refused": {}}
+            documents = {"vector_class": "documents", "scopes": [graph]}
+            return httpx.Response(200, json={"classes": [documents]})
         if request.url.path.endswith("knowledge.search"):
             return search[0]()
         return httpx.Response(200, json={"results": []})

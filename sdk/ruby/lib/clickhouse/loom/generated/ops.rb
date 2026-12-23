@@ -3075,14 +3075,14 @@ module ClickHouse
         end
 
         # `knowledge.vector_search_set` (admin, Idempotency-Key, experimental).
-        # Set a namespace's document vector search method. Setting the method the
+        # Set the vector search method of one class and scope of a namespace. Setting the
         # Required: org, namespace, method.
         def vector_search_set(body = nil, request_options: nil, **fields)
           call_op("knowledge.vector_search_set", body, fields, request_options)
         end
 
         # `knowledge.vector_search_status` (viewer, read-only, experimental).
-        # Read a namespace's document vector search method and the status of its index.
+        # Read a namespace's vector search method of every class and scope.
         # Required: org, namespace.
         def vector_search_status(body = nil, request_options: nil, **fields)
           call_op("knowledge.vector_search_status", body, fields, request_options)

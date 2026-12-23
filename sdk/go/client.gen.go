@@ -1841,6 +1841,12 @@ type DraftReviewOut = wire.DraftReviewOut
 // DraftTarget is a model used by Loom operations.
 type DraftTarget = wire.DraftTarget
 
+// DryRun is a model used by Loom operations.
+type DryRun = wire.DryRun
+
+// DryRunWarning is a model used by Loom operations.
+type DryRunWarning = wire.DryRunWarning
+
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
 
@@ -4688,6 +4694,9 @@ type OrgAdminRemoveInput = wire.OrgAdminRemoveInput
 // OrgAdminRemoveOutput is the response from org.admin.remove.
 type OrgAdminRemoveOutput = wire.OrgAdminRemoveOutput
 
+// OrgBudget is a model used by Loom operations.
+type OrgBudget = wire.OrgBudget
+
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed = wire.OrgClaimed
 
@@ -5702,6 +5711,12 @@ type SchemaFieldInput = wire.SchemaFieldInput
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
 
+// ScopeStatus is a model used by Loom operations.
+type ScopeStatus = wire.ScopeStatus
+
+// ScopeWarning is a model used by Loom operations.
+type ScopeWarning = wire.ScopeWarning
+
 // ScopedEnded is a model used by Loom operations.
 type ScopedEnded = wire.ScopedEnded
 
@@ -6604,12 +6619,6 @@ type VectorIvfStatus = wire.VectorIvfStatus
 
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
-
-// VectorSearchEstimate is a model used by Loom operations.
-type VectorSearchEstimate = wire.VectorSearchEstimate
-
-// VectorSearchReference is a model used by Loom operations.
-type VectorSearchReference = wire.VectorSearchReference
 
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput

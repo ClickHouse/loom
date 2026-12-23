@@ -11824,7 +11824,8 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     # alone by a read of the copy.
     mine = _post(control_plane_url, owner, status, at)
     assert mine.status_code == 200, mine.text[:300]
-    assert mine.json()["vector_copy"]["state"] == "ready", mine.text[:300]
+    (documents,) = [c for c in mine.json()["classes"] if c["vector_class"] == "documents"]
+    assert documents["vector_copy"]["state"] == "ready", mine.text[:300]
 
     def from_the_copy(token: str, where: dict[str, str]) -> httpx.Response | None:
         def read() -> httpx.Response | None:
@@ -12059,11 +12060,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert put.status_code == 200, put.text[:300]
     _in_process.run(lambda: _vector_index.set_method(org, ns))
 
+    def whole(answer: httpx.Response) -> dict[str, Any]:
+        """The documents whole-namespace scope of a status; {} when it lists none."""
+        (documents,) = [c for c in answer.json()["classes"] if c["vector_class"] == "documents"]
+        return next((s for s in documents["scopes"] if s["scope"] == ""), {})
+
     def held() -> tuple[str, int]:
         """Positive control: the namespace's admin reads its method and its size."""
         mine = _post(control_plane_url, owner, status, at)
         assert mine.status_code == 200, mine.text[:300]
-        return mine.json()["method"], mine.json()["chunks_live"]
+        return whole(mine)["configured"], whole(mine)["rows"]
 
     assert held() == ("hnsw", 1)
     # The build is held by the org's share of the memory budget: the namespace's admin
@@ -12093,16 +12099,17 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     deployment = 98_765_432_109
     older = {"reset": 0, "reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
     before = written(vi.FAILED, older)
-    assert before.json()["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
+    assert whole(before)["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
     assert str(deployment) not in before.text, before.text[:300]
     budget = written(vi.HELD, by_share)
-    assert (budget.json()["reason"], budget.json()["budget_limit"]) == ("held", share)
-    assert budget.json()["memory_bytes"] == figure, budget.text[:300]
+    assert (whole(budget)["reason"], whole(budget)["budget_limit"]) == ("held", share)
+    assert whole(budget)["memory_bytes"] == figure, budget.text[:300]
 
     # A reader of the namespace reads the status and may not change the method.
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
     read = _post(control_plane_url, reader, status, at)
-    assert read.status_code == 200 and read.json()["method"] == "hnsw", read.text[:300]
+    assert read.status_code == 200 and whole(read)["configured"] == "hnsw", read.text[:300]
+    assert whole(read)["budget_limit"] == "" and whole(read)["refused"] == {}, read.text[:300]
     for body in ({"method": "brute_force"}, {"method": "brute_force", "dry_run": True}):
         below = _post(control_plane_url, reader, change, {**at, **body})
         assert below.status_code == 403, below.text[:300]
@@ -12121,7 +12128,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         absent = _post(control_plane_url, outsider, op, {**missing, **body})
         assert refused.status_code == absent.status_code == 403, (op, refused.text[:300])
         assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
-        assert "hnsw" not in refused.text and "chunks_live" not in refused.text, op
+        assert "hnsw" not in refused.text and "classes" not in refused.text, op
         assert share not in refused.text and str(figure) not in refused.text, op
 
     # Another org with a namespace of the same name: its own state, and no way across.
@@ -12129,13 +12136,13 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["admin"], subject="mallory")
     theirs = _post(control_plane_url, stranger, status, there)
     assert theirs.status_code == 200, theirs.text[:300]
-    assert (theirs.json()["method"], theirs.json()["chunks_live"]) == ("brute_force", 0)
-    assert theirs.json()["budget_limit"] == "" and share not in theirs.text
+    # It holds no documents and no state row: no scope is listed.
+    assert whole(theirs) == {} and share not in theirs.text, theirs.text[:300]
     assert str(figure) not in theirs.text, theirs.text[:300]
     for op, body in calls:
         crossed = _post(control_plane_url, stranger, op, {**at, **body})
         assert crossed.status_code == 403, (op, crossed.text[:300])
-        assert "hnsw" not in crossed.text and "chunks_live" not in crossed.text, op
+        assert "hnsw" not in crossed.text and "classes" not in crossed.text, op
         assert share not in crossed.text and str(figure) not in crossed.text, op
 
     assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row

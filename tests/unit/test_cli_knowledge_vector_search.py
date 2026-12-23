@@ -1,14 +1,14 @@
 """`loom knowledge vector-search status|set`: the op body each command sends and what
 it prints.
 
-A defect these fail on: a `set` without `--apply` that changes the method, a status
-that prints the index's time without its recall, a reference line invented where the
-benchmark has no row, a method outside the closed set sent to the server, a
-`set --json` that words the answer or drops a field of it, a `--json` that turns a
-dry run into a write, a status that leaves out a vector class's default, an `ivf`
-line that fails on a generation whose cluster count is not recorded, that the feature
-page shows otherwise or that hides clusters due their upkeep, and an `ivf`
-namespace's status that names another method or an index state.
+A defect these fail on: a `set` without `--apply` that changes the method, an apply sent
+before its dry run or to a server that ignored the class or the scope, a body that
+names the class and scope at their defaults (which a server a release behind ignores),
+a method outside the closed set sent to the server, a `--json` that prints two
+documents or words the answer, a status that prints a class with no scope, drops a
+class default, a scope's warning or the org's budget line, a progress or cluster count
+printed where the answer holds none, and a dry run that drops a figure or a warning's
+setting.
 """
 
 from __future__ import annotations
@@ -23,291 +23,161 @@ import pytest
 
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
+from server.knowledge.domain.vector_search_option import duration_text, size
 from tests.unit.cli_notes import NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
-ROOT = Path(__file__).resolve().parents[2]
+SET = "knowledge.vector_search_set"
+STATUS = "knowledge.vector_search_status"
+GIB = 1 << 30
+LOADED = int(1.4 * GIB)
 
 
-def _answer(**over: Any) -> dict[str, Any]:
-    answer: dict[str, Any] = {
-        "method": "brute_force",
-        "state": "off",
-        "serving": False,
+def _scope(**over: Any) -> dict[str, Any]:
+    scope: dict[str, Any] = {
+        "scope": "",
+        "label": "",
+        "configured": "codes_first",
+        "serving": "codes_first",
+        "phase": "ready",
+        "source": "default",
         "reason": "",
         "detail": "",
+        "progress": None,
+        "recall": None,
+        "clusters": None,
+        "rows": None,
+        "indexed_rows": None,
+        "memory_bytes": None,
+        "memory_counted_by": None,
+        "parts": None,
+        "warnings": [],
+    }
+    return scope | over
+
+
+def _class(cls: str, default: str = "codes_first", **over: Any) -> dict[str, Any]:
+    block: dict[str, Any] = {
+        "vector_class": cls,
+        "default": default,
+        "exact_tables": [],
         "embedding_model": "m",
         "embedding_dim": 3072,
-        "chunks_live": 1_200_000,
-        "chunks_indexed": 0,
-        "dead_share": 0.0,
-        "parts": 0,
-        "checked_recall": None,
-        "built_at": None,
-        "verified_at": None,
-        "index_bytes": 0,
-        "memory_bytes": 0,
-        "estimate": {"storage_bytes": 8 << 30, "memory_bytes": 3 << 29, "build_seconds": 1500},
-        "reference": {
-            "chunks": 1_000_000,
-            "dims": 3072,
-            "recall_hnsw": 0.972,
-            "recall_brute_force": 1.0,
-            "p95_hnsw_ms": 41.0,
-            "p95_brute_force_ms": 612.4,
-        },
-        "eligible": True,
-        "refusal": "",
-        "changed": False,
+        "vector_copy": None,
+        "scopes": [],
     }
-    return answer | over
+    return block | over
 
 
-class _Calls(list[Call]):
-    """Each op a command sent, and the answer the next one is shown."""
-
-    answer: dict[str, Any]
+BUILDING = "The graph is being built; compressed scan serves until it passes its recall check."
 
 
-@pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
-    """The ops a command sends; each answer is shown as the shared caller shows it."""
-    seen = _Calls()
-    seen.answer = _answer()
-
-    def _call(
-        args: Any, op: str, body: dict[str, Any], show: Callable[[dict[str, Any]], None] | None
-    ) -> int:
-        seen.append((op, body))
-        if show is not None:
-            show(seen.answer)
-        return 0
-
-    monkeypatch.setattr(cli, "_call", _call)
-    return seen
-
-
-def _parse(*argv: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
-    cli.register_knowledge_vector_search_cli(parser.add_subparsers(required=True))
-    return parser.parse_args(["vector-search", *argv])
-
-
-def test_set_without_apply_sends_a_dry_run(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    args = _parse("set", "--namespace", "docs", "hnsw")
-    assert args.func(args) == 0
-    assert calls == [("knowledge.vector_search_set", {"method": "hnsw", "dry_run": True})]
-    out = capsys.readouterr().out
-    assert out.startswith("Dry run: nothing changed.")
-    assert "(p95, default search)" in out and "8.0 GiB more storage" in out
-
-    args = _parse("set", "--namespace", "docs", "hnsw", "--apply")
-    assert args.func(args) == 0
-    assert calls[1] == ("knowledge.vector_search_set", {"method": "hnsw", "dry_run": False})
-    args = _parse("set", "--namespace", "docs", "brute_force", "--apply")
-    assert args.func(args) == 0
-    assert calls[2] == ("knowledge.vector_search_set", {"method": "brute_force", "dry_run": False})
-
-
-def test_a_dry_run_prints_the_refusal(calls: _Calls, capsys: pytest.CaptureFixture[str]) -> None:
-    refusal = "This namespace has 41,200 chunks. The index is offered from 200,000."
-    calls.answer = _answer(eligible=False, refusal=refusal)
-    args = _parse("set", "--namespace", "docs", "hnsw")
-    assert args.func(args) == 0
-    assert f"hnsw may not be set: {refusal}" in capsys.readouterr().out
-
-
-def test_status_prints_recall_beside_time(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """One sentence holds both methods' recall and both times, so neither figure is
-    read without the other."""
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    assert calls == [("knowledge.vector_search_status", {})]
-    out = capsys.readouterr().out
-    assert (
-        "Benchmark at 1,000,000 chunks of 3,072 dimensions (synthetic vectors): brute force "
-        "found 1,000 of every 1,000 true top-ten results in 612 ms; the HNSW index found 972 "
-        "in 41 ms (p95, default search)."
-    ) in out
-    assert out.splitlines()[0] == "Method: brute_force (Brute force (full scan))"
-    assert "about 25 min to build" in out and "hnsw may be set." in out
-
-
-def test_status_of_an_index_prints_its_state_and_its_checked_recall(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    calls.answer = _answer(
-        method="hnsw",
-        state="building",
-        reason="merging",
-        detail="ClickHouse is merging the index's parts.",
-        chunks_indexed=900_000,
-        parts=7,
-        checked_recall=0.9933,
-        index_bytes=7 << 30,
-        memory_bytes=1 << 30,
-    )
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    out = capsys.readouterr().out
-    assert "State: building (merging): ClickHouse is merging the index's parts." in out
-    assert "900,000 of 1,200,000 chunks indexed in 7 parts" in out
-    assert "7.0 GiB on disk, 1.0 GiB loaded" in out and "0.993" in out
-
-
-def test_status_of_a_serving_index_says_which_searches_it_serves(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """`serving` is decided for the search that sets only its query, and the line says so."""
-    calls.answer = _answer(method="hnsw", state="ready", serving=True)
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[1] == "State: ready, serving searches that set only their query"
-
-
-@pytest.mark.parametrize(
-    ("reason", "limit", "line"),
-    [
-        ("held", "vector_index_memory_org_share_max", "held by vector_index_memory_org_share_max"),
-        ("queued", "vector_index_builds_in_flight", "queued (vector_index_builds_in_flight)"),
-    ],
-)
-def test_status_of_a_waiting_build_names_the_setting(
-    calls: _Calls, capsys: pytest.CaptureFixture[str], reason: str, limit: str, line: str
-) -> None:
-    calls.answer = _answer(
-        method="hnsw", state="building", reason=reason, detail="Why.", budget_limit=limit
-    )
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    assert capsys.readouterr().out.splitlines()[1] == f"State: building, {line}: Why."
-
-
-@pytest.mark.parametrize(
-    ("counted", "words"),
-    [
-        ("observed", "1.0 GiB loaded (observed)."),
-        ("block_capacity", "1.0 GiB loaded (block model)."),
-    ],
-)
-def test_status_says_how_the_loaded_bytes_were_counted(
-    calls: _Calls, capsys: pytest.CaptureFixture[str], counted: str, words: str
-) -> None:
-    calls.answer = _answer(
-        method="hnsw", state="ready", serving=True, memory_bytes=1 << 30, memory_counted_by=counted
-    )
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    assert words in capsys.readouterr().out
-
-
-CLASS_DEFAULTS = [
-    {"vector_class": "documents", "method": "hnsw", "exact_tables": []},
-    {"vector_class": "memory", "method": "codes_first", "exact_tables": []},
-    {"vector_class": "code", "method": "codes_first", "exact_tables": ["code_chunks_prefix"]},
-    {"vector_class": "conversations", "method": "codes_first", "exact_tables": []},
-    {"vector_class": "entities", "method": "codes_first", "exact_tables": []},
-    {"vector_class": "tracker", "method": "codes_first", "exact_tables": []},
-    {"vector_class": "other", "method": "codes_first", "exact_tables": ["events", "query_nodes"]},
-]
-
-
-def test_status_prints_every_class_default_and_its_exact_tables(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """One line names each class's default method, with the tables it reads exactly; a
-    server that reports no defaults gets no line."""
-    calls.answer = _answer(class_defaults=CLASS_DEFAULTS)
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    assert (
-        "Class defaults: documents hnsw; memory codes_first; code codes_first (exact: "
-        "code_chunks_prefix); conversations codes_first; entities codes_first; tracker "
-        "codes_first; other codes_first (exact: events, query_nodes)"
-    ) in capsys.readouterr().out.splitlines()
-    calls.answer = _answer()
-    assert args.func(args) == 0
-    assert "Class defaults" not in capsys.readouterr().out
-
-
-def test_status_prints_the_copy_line_with_the_statuss_own_progress_figure(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The copy line prints the status's whole percent, never one of its own: the
-    dashboard prints the same figure. A ready copy is one word; a server that reports
-    no copy gets no line."""
-    calls.answer = _answer(
+def _status(**over: Any) -> dict[str, Any]:
+    """An admin's status of a namespace holding documents and memory vectors."""
+    documents = _class(
+        "documents",
+        "hnsw",
         vector_copy={
             "state": "backfilling",
             "copied": 1_234_567,
             "total": 2_939_445,
-            "progress": 41,
-            "started_at": "2026-12-01T10:00:00Z",
+            "progress": 42,
+            "started_at": "2026-12-01T10:00Z",
             "ready_at": None,
             "reason": "",
-        }
+        },
+        scopes=[
+            _scope(
+                configured="hnsw",
+                phase="building",
+                source="default",
+                detail=BUILDING,
+                progress=61,
+                rows=2_939_445,
+                indexed_rows=1_790_210,
+                memory_bytes=LOADED,
+                memory_counted_by="block_capacity",
+                parts=14,
+            )
+        ],
     )
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    assert (
-        "Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z"
-    ) in capsys.readouterr().out.splitlines()
-    calls.answer = _answer(vector_copy={"state": "ready", "copied": 9, "total": 9, "progress": 100})
-    assert args.func(args) == 0
-    assert "Vector copy: ready" in capsys.readouterr().out.splitlines()
-    calls.answer = _answer()
-    assert args.func(args) == 0
-    assert "Vector copy" not in capsys.readouterr().out
+    memory = _class("memory", scopes=[_scope()])
+    others = [_class(c) for c in ("code", "conversations", "entities", "tracker", "other")]
+    status: dict[str, Any] = {
+        "classes": [documents, memory, *others],
+        "can_change_defaults": False,
+        "rescoring_off": False,
+        "org_budget": {"memory_share": 0.42, "parts_share": None},
+    }
+    return status | over
 
 
-def test_a_width_without_a_benchmark_row_prints_no_figure(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    calls.answer = _answer(reference=None)
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    out = capsys.readouterr().out
-    assert "The benchmark has no row at this vector width." in out and "p95" not in out
+LAYOUT = [
+    "documents (default hnsw)",
+    "  Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00Z",
+    "  whole namespace: configured hnsw; serving codes_first; building 61%",
+    f"    {BUILDING}",
+    f"    2,939,445 rows; 1,790,210 indexed; loaded {size(LOADED)} (block model); 14 parts",
+    "memory (default codes_first)",
+    "  whole namespace: configured codes_first; serving codes_first; ready",
+    "Other class defaults: code codes_first, conversations codes_first, entities "
+    "codes_first, tracker codes_first, other codes_first.",
+    "Organization budget use: memory 42%",
+]
 
 
-def test_status_json_leaves_the_printing_to_the_shared_caller(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With no `show` the shared caller prints the op's answer as JSON."""
-    shown: list[Any] = []
-    monkeypatch.setattr(cli, "_call", lambda a, op, body, show: shown.append(show) or 0)
-    args = _parse("status", "--namespace", "docs", "--json")
-    assert args.func(args) == 0 and shown == [None]
+def _dry(method: str = "hnsw", **over: Any) -> dict[str, Any]:
+    dry: dict[str, Any] = {
+        "method": method,
+        "partitions": 1,
+        "parts": 1,
+        "table_parts": 1840,
+        "part_budget": 2500,
+        "memory_bytes": LOADED,
+        "storage_bytes": 20 * GIB,
+        "build_seconds": 4200,
+        "rebuild_seconds": 4200,
+        "cold_load_seconds": 8,
+        "dead_row_rebuild_seconds": 7 * 86400,
+        "p95_ms": None,
+        "cpu_ms_per_search": None,
+        "org_share": 0.42,
+        "deployment_share": None,
+        "clusters": None,
+        "warnings": [
+            {
+                "code": "part_budget",
+                "setting": "vector_index_part_budget",
+                "text": "The table would hold 1,840 of its 2,500 active parts.",
+            },
+            {"code": "no_reference", "setting": None, "text": "No benchmark row."},
+        ],
+    }
+    return dry | over
 
 
-def test_the_command_refuses_a_method_outside_the_set() -> None:
-    with pytest.raises(SystemExit):
-        _parse("set", "--namespace", "docs", "ivf")
+def _set_answer(dry: bool, **over: Any) -> dict[str, Any]:
+    status = _status()
+    answer = {**status, "dry_run": _dry() if dry else None, "changed": not dry}
+    return answer | over
 
 
-REFUSAL = "This namespace has 41,200 chunks. The index is offered from 200,000."
-SET_HNSW = ("set", "hnsw", "--namespace", "docs", "--org", "acme")
+class _Server(list[Call]):
+    """Each op and body the shared caller sent, and the answers it gets in turn."""
+
+    answers: list[tuple[int, dict[str, Any]]]
 
 
-def _sent(dry_run: bool) -> list[Call]:
-    """The one call `SET_HNSW` makes, as the shared caller sends it."""
-    body = {"org": "acme", "namespace": "docs", "method": "hnsw", "dry_run": dry_run}
-    return [("knowledge.vector_search_set", body)]
-
-
-def _server(monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]) -> list[Call]:
-    """The shared caller itself runs, against a server that answers every op with
-    `answer`; each op and body it was sent is returned."""
-    sent: list[Call] = []
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> _Server:
+    """The shared caller runs against a server that answers each call with the next of
+    `server.answers` (the last one again once they run out)."""
+    sent = _Server()
+    sent.answers = []
 
     def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
         sent.append((op, body))
-        return status, answer
+        return sent.answers[min(len(sent), len(sent.answers)) - 1]
 
     monkeypatch.setattr(knowledge_source, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
@@ -315,143 +185,279 @@ def _server(monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
     return sent
 
 
-def test_set_json_prints_the_ops_answer_and_stays_a_dry_run(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def _parse(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_vector_search_cli(parser.add_subparsers(required=True))
+    return parser.parse_args(["vector-search", *argv, "--namespace", "docs", "--org", "acme"])
+
+
+def _run(*argv: str) -> int:
+    args = _parse(*argv)
+    func: Callable[[argparse.Namespace], int] = args.func
+    return func(args)
+
+
+def _body(**fields: Any) -> dict[str, Any]:
+    return {"org": "acme", "namespace": "docs", **fields}
+
+
+# --- Flags and bodies ---
+
+
+def test_the_command_refuses_a_method_or_class_outside_the_set() -> None:
+    for argv in (
+        ("set", "brute"),
+        ("set", "hnsw", "--class", "chunks"),
+        ("status", "--class", "x"),
+    ):
+        with pytest.raises(SystemExit):
+            _parse(*argv)
+    assert _parse("set", "brute_force").method == "brute_force"
+    assert _parse("set", "default").method == "default"
+
+
+def test_the_body_leaves_the_class_and_scope_out_at_their_defaults(server: _Server) -> None:
+    server.answers = [(200, _set_answer(True))]
+    assert _run("set", "hnsw") == 0
+    assert server == [(SET, _body(method="hnsw", dry_run=True))]
+
+    server.clear()
+    assert _run("set", "codes_first", "--class", "memory", "--scope", "shared") == 0
+    sent = _body(method="codes_first", vector_class="memory", scope="shared", dry_run=True)
+    assert server == [(SET, sent)]
+
+    server.clear()
+    assert _run("set", "default", "--class", "conversations", "--scope", "agent:bot") == 0
+    sent = _body(method="default", vector_class="conversations", scope="agent:bot", dry_run=True)
+    assert server == [(SET, sent)]
+
+
+def test_apply_sends_the_write_only_after_its_dry_run(server: _Server) -> None:
+    server.answers = [(200, _set_answer(True)), (200, _set_answer(False))]
+    assert _run("set", "hnsw", "--apply") == 0
+    assert server == [
+        (SET, _body(method="hnsw", dry_run=True)),
+        (SET, _body(method="hnsw", dry_run=False)),
+    ]
+
+
+def test_a_refused_dry_run_sends_no_write(
+    server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `--json` sends a write, when the answer is worded as the text mode
-    words it, when a field of it is dropped or changed, and when a dry run that reports
-    `eligible: false` exits non-zero or writes on standard error."""
-    answer = _answer(eligible=False, refusal=REFUSAL)
-    sent = _server(monkeypatch, 200, answer)
-    args = _parse(*SET_HNSW, "--json")
-    assert args.func(args) == 0
-    assert sent == _sent(dry_run=True)
+    refusal = "This namespace's graph would pass the index memory budget."
+    server.answers = [(422, {"detail": {"code": "VALIDATION_ERROR", "message": refusal}})]
+    assert _run("set", "hnsw", "--apply", "--json") == 1
+    assert server == [(SET, _body(method="hnsw", dry_run=True))]
     printed = capsys.readouterr()
-    assert json.loads(printed.out) == answer
-    assert not printed.out.startswith("Dry run") and printed.err == ""
+    assert printed.out == "" and f"HTTP 422 VALIDATION_ERROR: {refusal}" in printed.err
 
 
-def test_set_json_with_apply_sends_the_write(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_a_server_that_ignores_the_class_gets_no_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
 ) -> None:
-    """Only `--apply` sends the write. Fails when `--json` beside it keeps the call a
-    dry run, and when `changed` is not printed as the server answered it."""
-    answer = _answer(method="hnsw", state="building", changed=True)
-    sent = _server(monkeypatch, 200, answer)
-    args = _parse(*SET_HNSW, "--apply", "--json")
-    assert args.func(args) == 0
-    assert sent == _sent(dry_run=False)
+    """A server a release behind ignores `vector_class` and would set the documents
+    method: the command stops after the dry run, with one sentence and no note."""
+    dry = _set_answer(True, ignored_args=["vector_class", "zz_field"])
+    server.answers = [(200, dry), (200, _set_answer(False))]
+    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 2
+    assert server == [(SET, _body(method="hnsw", vector_class="memory", dry_run=True))]
     printed = capsys.readouterr()
-    assert json.loads(printed.out) == answer and answer["changed"] is True
-    assert printed.err == ""
+    assert printed.err == "The server does not take vector_class yet; nothing was changed.\n"
+    if json_flag:
+        assert json.loads(printed.out) == dry
+    else:
+        assert printed.out == ""
 
 
-def test_set_json_keeps_a_refusal_on_standard_error(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_documents_call_goes_through_whatever_the_server_ignores(server: _Server) -> None:
+    server.answers = [(200, _set_answer(True, ignored_args=["zz_field"]))]
+    assert _run("set", "hnsw", "--apply") == 0
+    assert [body["dry_run"] for _, body in server] == [True, False]
+
+
+# --- JSON ---
+
+
+def test_status_json_prints_the_answer(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    server.answers = [(200, _status())]
+    assert _run("status", "--json") == 0
+    assert server == [(STATUS, _body())]
+    assert json.loads(capsys.readouterr().out) == _status()
+    assert _run("status", "--class", "code", "--json") == 0
+    assert server[1] == (STATUS, _body(vector_class="code"))
+
+
+@pytest.mark.parametrize("apply", [(), ("--apply",)], ids=["dry-run", "apply"])
+def test_set_json_prints_one_document(
+    server: _Server, capsys: pytest.CaptureFixture[str], apply: tuple[str, ...]
 ) -> None:
-    """Fails when a refused `set --json` prints anything on standard output, where a
-    script reads the answer, exits 0, or words the refusal another way than the text
-    mode does."""
-    refused = {"detail": {"code": "PRECONDITION_FAILED", "message": REFUSAL}}
-    sent = _server(monkeypatch, 409, refused)
-    args = _parse(*SET_HNSW, "--apply", "--json")
-    assert args.func(args) == 1
-    assert sent == _sent(dry_run=False)
+    """The dry run's answer without `--apply`, the write's with it; never both."""
+    server.answers = [(200, _set_answer(True)), (200, _set_answer(False))]
+    assert _run("set", "hnsw", "--json", *apply) == 0
     printed = capsys.readouterr()
-    assert printed.out == ""
-    assert printed.err == f"knowledge.vector_search_set → HTTP 409 PRECONDITION_FAILED: {REFUSAL}\n"
+    assert json.loads(printed.out) == _set_answer(not apply) and printed.err == ""
+
+
+# --- The status layout ---
+
+
+def test_status_prints_one_block_per_class_that_holds_a_scope(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _status())]
+    assert _run("status") == 0
+    assert capsys.readouterr().out.splitlines() == LAYOUT
+
+
+def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
+    assert cli.scope_line(_scope(progress=None)) == (
+        "whole namespace: configured codes_first; serving codes_first; ready"
+    )
+    clustered = _scope(scope="shared", configured="ivf", serving="ivf", clusters=1000)
+    assert cli.scope_line(clustered) == "shared: configured ivf; serving ivf, 1,000 clusters; ready"
+    for none in (None, 0):
+        line = cli.scope_line(clustered | {"clusters": none, "phase": "clustering", "progress": 0})
+        assert line == "shared: configured ivf; serving ivf; clustering 0%"
+    assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
+    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below minimum")
+
+
+def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    warned = _scope(
+        scope="agent#1",
+        warnings=[{"code": "rescoring_off", "text": "Rescoring is off."}],
+    )
+    status = _status(org_budget=None)
+    status["classes"][1]["scopes"].append(warned)
+    status["classes"][0]["scopes"][0].update(parts=None, memory_bytes=None)
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[
+        lines.index("  agent#1: configured codes_first; serving codes_first; ready") + 1
+    ] == ("    Rescoring is off.")
+    assert "    2,939,445 rows; 1,790,210 indexed" in lines
+    assert not any(line.startswith("Organization budget use") for line in lines)
+
+
+def test_a_namespace_with_no_vectors_says_so(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = _status(org_budget={"memory_share": None, "parts_share": None})
+    for block in status["classes"]:
+        block["scopes"] = []
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "This namespace holds no vectors yet."
+    assert lines[1].startswith("Other class defaults: documents hnsw, memory codes_first, ")
+    assert lines[2] == "Organization budget use: index memory budget switched off"
+
+
+def test_one_class_prints_its_block_whatever_it_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = _status()
+    status["classes"] = [_class("code", exact_tables=["loom.code_chunks"])]
+    server.answers = [(200, status)]
+    assert _run("status", "--class", "code") == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "code (default codes_first, exact: loom.code_chunks)",
+        "Organization budget use: memory 42%",
+    ]
+
+
+def test_the_budget_line_adds_the_parts_share_once_it_is_set() -> None:
+    held = {"org_budget": {"memory_share": 0.42, "parts_share": 0.18}}
+    assert cli.budget_line(held) == ["Organization budget use: memory 42%, parts 18%"]
+    assert cli.budget_line({"org_budget": None}) == []
+
+
+# --- The dry run ---
+
+
+def test_set_prints_the_dry_run_and_the_hint(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dry = _set_answer(True, dry_run=_dry("ivf", clusters=1000, dead_row_rebuild_seconds=None))
+    server.answers = [(200, dry)]
+    assert _run("set", "ivf", "--class", "memory", "--scope", "shared") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "Dry run: nothing changed. memory shared: ivf.",
+        "1 partitions, 1 parts; the index table will hold 1,840 of 2,500",
+        f"Loaded memory: {size(LOADED)}; storage: {size(20 * GIB)}",
+        f"Build: {duration_text(4200)}; rebuild: {duration_text(4200)}; cold load: 8 s",
+        "Organization share of loaded memory: 42%",
+        "Clusters: 1,000",
+        "Warning: The table would hold 1,840 of its 2,500 active parts. (vector_index_part_budget)",
+        "Warning: No benchmark row.",
+        "Pass --apply to set it.",
+    ]
+
+
+def test_the_dry_run_prints_every_figure_the_answer_holds() -> None:
+    lines = cli.dry_run_lines(
+        _dry(p95_ms=41.0, cpu_ms_per_search=12.0, deployment_share=0.81, warnings=[])
+    )
+    assert "Rebuilt for dead rows about every 7 days" in lines
+    assert "Search p95: 41 ms; CPU per search: 12 ms" in lines
+    assert "Deployment share of loaded memory: 81%" in lines
+    scan = cli.dry_run_lines(
+        _dry("codes_first", partitions=0, parts=0, dead_row_rebuild_seconds=None, warnings=[])
+    )
+    assert not any("partitions" in line or "Rebuilt" in line for line in scan)
+    assert scan[0].startswith("Loaded memory: ")
+
+
+def test_set_default_names_the_method_it_resolves_to(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True))]
+    assert _run("set", "default") == 0
+    assert server == [(SET, _body(method="default", dry_run=True))]
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "Dry run: nothing changed. documents whole namespace: default (hnsw)."
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_apply_prints_the_scope_line_after_one_empty_line(
+    server: _Server, capsys: pytest.CaptureFixture[str], changed: bool
+) -> None:
+    server.answers = [(200, _set_answer(True)), (200, _set_answer(False, changed=changed))]
+    assert _run("set", "hnsw", "--apply") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Dry run: nothing changed. documents whole namespace: hnsw."
+    verb = "Applied" if changed else "Unchanged"
+    assert lines[-2:] == [
+        "",
+        f"{verb}: whole namespace: configured hnsw; serving codes_first; building 61%",
+    ]
+    assert "Pass --apply to set it." not in lines
 
 
 @pytest.mark.parametrize(
     "argv",
-    [("status", "--namespace", "docs", "--org", "acme"), SET_HNSW, (*SET_HNSW, "--apply")],
-    ids=["status", "set", "set-apply"],
+    [("status",), ("set", "hnsw"), ("set", "hnsw", "--apply")],
+    ids=["status", "set", "apply"],
 )
 def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
 ) -> None:
     """Fails when a command's text drops the field the server did not apply or the part
     the answer is missing, prints another standard output for an answer that carries
     them, or when `--json`, whose standard output is that answer, prints them as lines."""
-    _server(monkeypatch, 200, _answer())
-    args = _parse(*argv)
-    assert args.func(args) == 0
+    answer = _status() if argv[0] == "status" else _set_answer(True)
+    server.answers = [(200, answer)]
+    assert _run(*argv) == 0
     plain = capsys.readouterr()
     assert plain.out and plain.err == ""
-    _server(monkeypatch, 200, _answer() | NOTED)
-    args = _parse(*argv)
-    assert args.func(args) == 0
+    server.answers = [(200, answer | NOTED)]
+    assert _run(*argv) == 0
     assert capsys.readouterr() == (plain.out, NOTES)
-    args = _parse(*argv, "--json")
-    assert args.func(args) == 0
+    assert _run(*argv, "--json") == 0
     printed = capsys.readouterr()
-    assert json.loads(printed.out) == _answer() | NOTED and printed.err == ""
-
-
-def _ivf_block(**over: Any) -> dict[str, Any]:
-    block: dict[str, Any] = {
-        "generation": 3,
-        "clusters": 240,
-        "clusters_capped_by": "",
-        "probes": 64,
-        "codes_multiplier": 50,
-        "fresh_rows": 1_200,
-        "checked_recall": 0.981,
-        "checked_recall_strict": 0.975,
-        "phase": "ready",
-        "detail": "",
-    }
-    return block | over
-
-
-def test_the_ivf_line_names_what_the_generation_records() -> None:
-    # the line the feature page shows, as a ready namespace's status gives it
-    page = (ROOT / "docs/features/document-vector-search.md").read_text()
-    [line] = cli._ivf({"ivf": _ivf_block()})
-    assert line == (
-        "ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 "
-        "(strict 0.975), fresh tier 1,200 rows; build ready."
-    )
-    assert f"\n{line}\n" in page
-    # a build that waits says what for
-    waiting = _ivf_block(phase="verifying", detail="The build waits for ClickHouse.")
-    assert cli._ivf({"ivf": waiting})[0].endswith(
-        "; build verifying. The build waits for ClickHouse."
-    )
-    # a generation whose detail records no cluster count names none
-    unrecorded = _ivf_block(clusters=None, checked_recall=None, phase="clustering")
-    assert cli._ivf({"ivf": unrecorded}) == [
-        "ivf: generation 3, probes 64, multiplier 50, fresh tier 1,200 rows; build clustering."
-    ]
-    # every count takes thousands separators, as the dashboard prints it
-    wide = _ivf_block(generation=1_024, probes=4_096, codes_multiplier=1_000)
-    assert cli._ivf({"ivf": wide})[0].startswith(
-        "ivf: generation 1,024, 240 clusters, probes 4,096, multiplier 1,000, recall"
-    )
-    whole = _ivf_block(generation=0, clusters=None, detail="Read as one cluster.")
-    assert cli._ivf({"ivf": whole})[0].startswith("ivf: read as one cluster, probes 64")
-    assert cli._ivf({"ivf": None}) == [] and cli._ivf({}) == []
-
-
-def test_status_of_an_ivf_namespace_names_the_method_and_no_index_state(
-    calls: _Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The op answers `brute_force` and `off` for a namespace whose method row says
-    `ivf`, which `set` does not write: the command names `ivf` and prints its line,
-    which holds the build's phase, in place of an index state."""
-    calls.answer = _answer(ivf=_ivf_block())
-    args = _parse("status", "--namespace", "docs")
-    assert args.func(args) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[:2] == [
-        "Method: ivf (Clusters of the coded copy)",
-        cli._ivf({"ivf": _ivf_block()})[0],
-    ]
-    assert not any(line.startswith("State:") for line in lines)
-
-
-def test_the_ivf_line_says_when_the_clusters_are_due_their_upkeep() -> None:
-    plain = "ivf: generation 3, 240 clusters, probes 64, multiplier 50, fresh tier 1,200 rows"
-    block = _ivf_block(checked_recall=None, phase="")
-    assert cli._ivf({"ivf": block}) == [plain + "."]
-    assert cli._ivf({"ivf": block | {"recentre_due": True}}) == [plain + ", upkeep due."]
+    assert json.loads(printed.out) == answer | NOTED and printed.err == ""

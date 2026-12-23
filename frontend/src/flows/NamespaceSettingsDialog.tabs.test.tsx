@@ -48,19 +48,20 @@ const info: NamespaceInfo = {
 };
 
 const STATUS: VectorSearchStatus = {
-  method: "brute_force",
-  state: "off",
-  serving: false,
-  detail: "",
-  chunks_live: 1_200,
-  chunks_indexed: 0,
-  checked_recall: null,
-  index_bytes: 0,
-  memory_bytes: 0,
-  estimate: { storage_bytes: 8_053_063, memory_bytes: 790_835, build_seconds: 2 },
-  reference: null,
-  eligible: true,
-  refusal: "",
+  classes: [
+    {
+      vector_class: "documents",
+      default: "hnsw",
+      exact_tables: [],
+      embedding_model: "m",
+      embedding_dim: 1536,
+      vector_copy: null,
+      scopes: [{ scope: "", configured: "hnsw", serving: "codes_first", phase: "queued", source: "default" }],
+    },
+  ],
+  can_change_defaults: false,
+  rescoring_off: false,
+  org_budget: null,
 };
 
 const dialog = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;

@@ -29,6 +29,11 @@ method this build does not know. A writer of a slot this module names, or of a m
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
+`switch` is the one writer of a scope's `method` row and of the `queued` build row a
+change asks for (`knowledge.vector_search_set`), after `plan` read what the change
+writes; `classes_present` and `scopes_of` are what the status reads to list a
+namespace's classes and scopes.
+
 Memory's write-time conflict check reads `method_for` to pick its candidate read. No
 search reads it: `knowledge.search` takes a namespace whose `method` row says `hnsw` to
 its index (`state.indexed_namespaces`), one whose row says `ivf` and whose coded copy is
@@ -38,11 +43,14 @@ with no row among them, so a value `method_for` serves as the scan is scanned th
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Literal, TypeGuard, get_args
 
+from server.core.errors import BackendUnavailableError
+from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
 from server.core.vectors.index import domain as vi
@@ -102,6 +110,11 @@ _BARE: Final = frozenset({"documents", "memory"})
 _CLASS_KINDS: Final = frozenset({"table", "copy"})
 # The stored method word of a cleared override.
 _CLEARED: Final = "default"
+# The slot kinds a scope of its own holds rows of.
+_SCOPE_KINDS: Final[tuple[SlotKind, ...]] = ("method", "build")
+STATE_UNREAD: Final = (
+    "The vector search method could not be read, so it was not changed. Try again in a minute."
+)
 
 Scan = Literal["exact", "codes_first"]
 Reason = Literal[
@@ -300,3 +313,140 @@ def generation_of(value: str) -> int:
     (the copy read as one cluster) for none or a value that is not one."""
     number = value.partition(":")[0]
     return int(number) if number.isdigit() else 0
+
+
+def _present_sql() -> str:
+    """One existence read of every class's base tables in a namespace: a row per class
+    with a row of any of its tables, each table read on its `(org, namespace)` key
+    prefix with `LIMIT 1`. Table names come from `CLASS_TABLES`, never from a request."""
+    return " UNION ALL ".join(
+        f"SELECT '{cls}' AS c FROM (SELECT 1 FROM {t.base} "
+        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1)"
+        for cls in VECTOR_CLASSES
+        for t in CLASS_TABLES[cls]
+    )
+
+
+PRESENT: Final = _present_sql()
+
+
+async def classes_present(
+    org: str, ns: str, *, ch: _CHClient | None = None
+) -> frozenset[VectorClass]:
+    """The classes the namespace holds rows of. Raises when unread."""
+    rows = await (ch or _default_client()).query_all(PRESENT, params={"org": org, "ns": ns})
+    held = {r["c"] for r in rows}
+    return frozenset(c for c in VECTOR_CLASSES if c in held)
+
+
+async def scopes_of(org: str, ns: str, cls: VectorClass, *, spec: vi.IndexSpec) -> set[str]:
+    """The scopes of `cls` in `ns` that hold a `method` or `build` row in the state of
+    `spec`, from the read `method_for` keeps; none when the state cannot be read. The
+    namespace-wide scope's slot is `slot(kind, cls)`; another scope's is the same kind
+    and class followed by the scope, so the scope is what follows that prefix."""
+    found: set[str] = set()
+    named = {slot(kind, cls): slot(kind, cls, "_")[:-1] for kind in _SCOPE_KINDS}
+    for (namespace, name), value in ((await state.slot_values(spec, org)) or {}).items():
+        if namespace != ns or not value:
+            continue
+        for whole, prefix in named.items():
+            if name == whole:
+                found.add("")
+            elif name.startswith(prefix) and name != prefix:
+                found.add(name[len(prefix) :])
+    return found
+
+
+@dataclass(frozen=True)
+class Switch:
+    """What setting (class, namespace, scope) to a method writes, from the state read
+    when it was planned."""
+
+    cls: VectorClass
+    scope: str
+    # The method set, served as `exact` where the class's scan is.
+    method: Method
+    # The scope's method before the change.
+    current: MethodState
+    # What the `method` row holds before the change, and after it: the method, or the
+    # word `default` for a cleared override.
+    stored: str
+    value: str
+
+    @property
+    def builds(self) -> bool:
+        """Whether a build is queued: the method changes, a failed build of it is begun
+        again, or the row newly names a graph or clusters. A build reads the row as
+        written, so the queued row is what keeps it from stamping a `ready` row an
+        earlier build left, which vouches for none of the rows written meanwhile."""
+        newly = self.value in (vi.HNSW, vi.IVF) and self.value != self.stored
+        return self.method != self.current.configured or self.current.phase == "failed" or newly
+
+    @property
+    def changed(self) -> bool:
+        return self.builds or self.value != self.stored
+
+
+async def plan(
+    org: str,
+    ns: str,
+    cls: VectorClass,
+    scope: str,
+    method: Method,
+    *,
+    clear: bool,
+    spec: vi.IndexSpec,
+) -> Switch:
+    """What setting (class, namespace, scope) to `method` writes, or with `clear`
+    clearing its override: the `method` row then holds the word `default`, which
+    `method_for` reads as the class default (`method`), a later change of it included.
+    The state is read now; one that cannot be read raises."""
+    state.forget(spec, org)
+    values = await state.slot_values(spec, org)
+    if values is None:
+        raise BackendUnavailableError(STATE_UNREAD, operation="vector_search.switch")
+    current = await method_for(org, ns, cls, scope, spec=spec)
+    effective: Method = (
+        "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
+    )
+    stored = values.get((ns, slot("method", cls, scope)), "")
+    return Switch(cls, scope, effective, current, stored, _CLEARED if clear else method)
+
+
+async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
+    """Write `change`: first a `queued` build row naming the method and the one reads
+    use until it is built, when a build is queued (`Switch.builds`); then the `method`
+    row, when the value it stores changes. The build row goes first, so no pass finds
+    the new method without a build that keeps the old one serving. Whether a row was
+    written. Its caller waits for `METHOD_SLOTS_MIGRATION` first."""
+    cls, scope = change.cls, change.scope
+    method_slot, build_slot = slot("method", cls, scope), slot("build", cls, scope)
+    if change.builds:
+        detail = json.dumps({"method": change.method, "serving": change.current.serving})
+        # A fill statement may still commit: the drop that begins the build waits it out.
+        keep, stamp = (vi.FILL_STARTED_AT,), (vi.QUEUED_AT,)
+        if build_slot == vi.BUILD:
+            await state.write_build(
+                spec, org, ns, vi.QUEUED, detail=detail, keep=keep, stamp=stamp, actor=actor
+            )
+        else:
+            await state.write_slot(
+                spec,
+                org,
+                ns,
+                build_slot,
+                vi.QUEUED,
+                detail=detail,
+                keep=keep,
+                stamp=stamp,
+                actor=actor,
+            )
+    if change.value != change.stored:
+        if method_slot == vi.METHOD:
+            await state.write_method(spec, org, ns, change.value, actor=actor)
+        else:
+            await state.write_slot(
+                spec, org, ns, method_slot, change.value, detail="{}", actor=actor
+            )
+    state.forget(spec, org)
+    return change.changed

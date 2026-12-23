@@ -3160,7 +3160,7 @@ Same fields as knowledge.add.
 
 ## `knowledge.vector_search_set`
 
-Set a namespace's document vector search method.
+Set the vector search method of one class and scope of a namespace.
 
 `POST /v1/knowledge.vector_search_set` · MCP `loom_knowledge_vector_search_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -3168,8 +3168,10 @@ Set a namespace's document vector search method.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `method` | `Literal['brute_force', 'hnsw']` | required | 'brute_force' is never refused. 'hnsw' is refused, with the sentence in the error, while the status answers `eligible: false`. |
-| `dry_run` | `bool` | `False` | True changes nothing and answers the status, with the estimate, the reference figures and the refusal a real call would get. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
+| `scope` | `str` | `''` | '' for the whole namespace; agent:<agent> for one agent's conversations. |
+| `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default']` | required | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
+| `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3199,10 +3201,11 @@ Set a namespace's document vector search method.
 | `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
 | `vector_copy` | `VectorCopyStatus \| None` | The namespace's coded copy; null for a namespace with no live chunk and no copy. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
+| `applied` | `list[Applied]` | How brute_force or default was served: the method it resolved to. |
 
 ## `knowledge.vector_search_status`
 
-Read a namespace's document vector search method and the status of its index.
+Read a namespace's vector search method of every class and scope.
 
 `POST /v1/knowledge.vector_search_status` · MCP `loom_knowledge_vector_search_status` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -3214,6 +3217,7 @@ Read a namespace's document vector search method and the status of its index.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | One class, listed with its scopes whatever the namespace holds; null for every class, each listed with its scopes only where the namespace holds its vectors. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

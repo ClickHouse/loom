@@ -3362,8 +3362,8 @@ class KnowledgeSettings(BaseModel):
     # managed service, whose part limit counts every table, the service's active parts
     # within 4 times this. A clustered copy gets partitions of its own only within it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
-    # Live chunks a namespace must hold before knowledge.vector_search_set accepts
-    # `hnsw`: below it brute force is as fast.
+    # Live chunks from which a graph of a namespace's documents pays off: below it a scan
+    # is as fast, and a dry run of `hnsw` warns `below_min_size`.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
     # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the

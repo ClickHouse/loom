@@ -59,6 +59,10 @@ A namespace's turn, by its `build` row:
 A reset whose partition drop is still to come belongs to an erasure: the build waits
 for the erasure's second reset.
 
+A namespace whose method row holds a scan (`brute_force`, `exact` or `codes_first`) or
+a cleared override (`default`, which no build reads as asking for a graph) is taken to
+`off`: its partitions are dropped once every writer and every search has read the row.
+
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose method is `hnsw` is
 taken to `off` instead (`disable`): a `building` row first, then the partition drop
@@ -75,7 +79,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
@@ -117,6 +121,8 @@ _HELD_KEYS = (vi.LIMIT, vi.GRAPH_BYTES, vi.LOADED_BY)
 # The `build` rows whose partitions may hold index rows: a build begun from one drops
 # them, and one begun from any other value has none to drop.
 _HOLDS_PARTITIONS = (vi.BUILDING, vi.HELD, vi.READY, vi.FAILED)
+# The method row values a graph is dropped for: a scan, and a cleared override.
+_TURNED_OFF: Final = frozenset({vi.BRUTE_FORCE, "exact", "codes_first", "default"})
 # What a build in progress keeps in the `detail` and a `ready` row does not hold.
 _PROGRESS_KEYS = ("phase", _CURSOR, _INSERTED, _COUNTED, _WALK_FROM)
 # The times of a `build` row's `detail`, each written by ClickHouse from its own clock.
@@ -989,9 +995,9 @@ async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
 
 
 async def turn_off(plane: Plane, state: IndexState) -> str:
-    """Drop the partitions of a namespace whose method is `brute_force` and write
-    `off`, once every writer and every search has read the method and no fill
-    statement can still commit."""
+    """Drop the partitions of a namespace whose method row asks for no graph
+    (`_TURNED_OFF`) and write `off`, once every writer and every search has read the
+    method and no fill statement can still commit."""
     return await _off(plane, state, state.method_age_ms)
 
 
@@ -1103,7 +1109,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     method is `hnsw`, and none turned off since its last build, it is the state read
     alone, and hourly the read of the index table's partitions. With every index turned
     off for the deployment no index is built or verified, and every namespace whose
-    method is `hnsw` is turned off as one set to `brute_force` is. The plane's other
+    method is `hnsw` is turned off as one set to a scan is. The plane's other
     builds then take their turns over the same read (`Plane.after_pass`)."""
     seed_reasons(plane.spec.index_name, _FAIL_REASONS)
     started = time.monotonic()
@@ -1135,7 +1141,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
                 )
                 outcome["errors"] += 1
     for state in states:
-        if state.method == vi.BRUTE_FORCE and state.build != vi.OFF:
+        if state.method in _TURNED_OFF and state.build != vi.OFF:
             outcome[await turn_off(plane, state)] += 1
         elif disabled and state.method == vi.HNSW and state.build != vi.OFF:
             outcome[await disable(plane, state)] += 1

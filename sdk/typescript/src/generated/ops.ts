@@ -15360,43 +15360,20 @@ export interface KnowledgeUpsertOutput {
 export interface KnowledgeVectorSearchSetInput {
   org: string;
   namespace: string;
-  method: "brute_force" | "hnsw";
+  vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
+  scope?: string;
+  method: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default";
   dry_run?: boolean;
 }
 
-export interface VectorSearchEstimate {
-  storage_bytes: number;
-  memory_bytes: number;
-  build_seconds: number;
-}
-
-export interface VectorSearchReference {
-  chunks: number;
-  dims: number;
-  recall_hnsw: number;
-  recall_brute_force: number;
-  p95_hnsw_ms: number;
-  p95_brute_force_ms: number;
-}
-
-export interface VectorClassDefault {
+export interface ClassStatus {
   vector_class: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
-  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  default: "exact" | "codes_first" | "hnsw" | "ivf";
   exact_tables?: string[];
-}
-
-export interface VectorIvfStatus {
-  generation?: number;
-  clusters?: number | null;
-  clusters_capped_by?: string;
-  probes?: number;
-  codes_multiplier?: number;
-  fresh_rows?: number;
-  recentre_due?: boolean;
-  checked_recall?: number | null;
-  checked_recall_strict?: number | null;
-  phase?: string;
-  detail?: string;
+  embedding_model: string;
+  embedding_dim: number;
+  vector_copy?: VectorCopyStatus | null;
+  scopes?: ScopeStatus[];
 }
 
 export interface VectorCopyStatus {
@@ -15409,33 +15386,90 @@ export interface VectorCopyStatus {
   reason?: string;
 }
 
-export interface KnowledgeVectorSearchSetOutput {
-  method: "brute_force" | "hnsw";
-  state: "off" | "building" | "ready" | "failed";
-  serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "queued" | "held" | "disabled";
+export interface ScopeStatus {
+  scope: string;
+  label?: string;
+  configured: "exact" | "codes_first" | "hnsw" | "ivf";
+  serving: "exact" | "codes_first" | "hnsw" | "ivf";
+  phase: "ready" | "queued" | "building" | "verifying" | "held" | "failed" | "backfilling" | "clustering" | "warming" | "below_minimum";
+  source: "default" | "override" | "upgrade";
+  reason?: string;
   detail?: string;
-  embedding_model: string;
-  embedding_dim: number;
-  chunks_live: number;
-  chunks_indexed?: number;
-  dead_share?: number;
-  parts?: number;
-  checked_recall?: number | null;
+  progress?: number | null;
+  recall?: number | null;
+  clusters?: number | null;
+  generation?: number | null;
+  fresh_rows?: number | null;
+  recentre_due?: boolean;
+  rows?: number | null;
+  indexed_rows?: number | null;
+  dead_share?: number | null;
+  parts?: number | null;
+  partitions?: number | null;
+  memory_bytes?: number | null;
+  memory_counted_by?: "observed" | "block_capacity" | null;
+  storage_bytes?: number | null;
+  budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
-  index_bytes?: number;
-  memory_bytes?: number;
-  memory_counted_by?: "observed" | "block_capacity";
-  budget_limit?: string;
-  estimate: VectorSearchEstimate;
-  reference?: VectorSearchReference | null;
-  eligible: boolean;
-  refusal?: string;
-  class_defaults?: VectorClassDefault[];
   ivf?: VectorIvfStatus | null;
-  vector_copy?: VectorCopyStatus | null;
+  refused?: Record<string, string>;
+  warnings?: ScopeWarning[];
+}
+
+export interface VectorIvfStatus {
+  clusters_capped_by?: string;
+  probes?: number;
+  codes_multiplier?: number;
+  checked_recall_strict?: number | null;
+  band?: number;
+  band_held_by?: string;
+}
+
+export interface ScopeWarning {
+  code: string;
+  text: string;
+}
+
+export interface OrgBudget {
+  memory_share?: number | null;
+  parts_share?: number | null;
+}
+
+export interface DryRun {
+  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  partitions: number;
+  parts: number;
+  table_parts: number;
+  part_budget: number;
+  memory_bytes: number;
+  storage_bytes: number;
+  build_seconds: number;
+  rebuild_seconds: number;
+  cold_load_seconds: number;
+  dead_row_rebuild_seconds?: number | null;
+  p95_ms?: number | null;
+  cpu_ms_per_search?: number | null;
+  org_share?: number | null;
+  deployment_share?: number | null;
+  clusters?: number | null;
+  warnings?: DryRunWarning[];
+}
+
+export interface DryRunWarning {
+  code: "rescoring_off" | "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "rarely_served" | "one_cluster";
+  setting?: string | null;
+  text: string;
+}
+
+export interface KnowledgeVectorSearchSetOutput {
+  classes?: ClassStatus[];
+  can_change_defaults?: boolean;
+  rescoring_off?: boolean;
+  org_budget?: OrgBudget | null;
+  dry_run?: DryRun | null;
   changed?: boolean;
+  applied?: Applied[];
 }
 
 export interface KnowledgeVectorSearchStatusInput {
@@ -15445,34 +15479,14 @@ export interface KnowledgeVectorSearchStatusInput {
   reply_set?: string | null;
   org: string;
   namespace: string;
+  vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other" | null;
 }
 
 export interface KnowledgeVectorSearchStatusOutput {
-  method: "brute_force" | "hnsw";
-  state: "off" | "building" | "ready" | "failed";
-  serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "queued" | "held" | "disabled";
-  detail?: string;
-  embedding_model: string;
-  embedding_dim: number;
-  chunks_live: number;
-  chunks_indexed?: number;
-  dead_share?: number;
-  parts?: number;
-  checked_recall?: number | null;
-  built_at?: string | null;
-  verified_at?: string | null;
-  index_bytes?: number;
-  memory_bytes?: number;
-  memory_counted_by?: "observed" | "block_capacity";
-  budget_limit?: string;
-  estimate: VectorSearchEstimate;
-  reference?: VectorSearchReference | null;
-  eligible: boolean;
-  refusal?: string;
-  class_defaults?: VectorClassDefault[];
-  ivf?: VectorIvfStatus | null;
-  vector_copy?: VectorCopyStatus | null;
+  classes?: ClassStatus[];
+  can_change_defaults?: boolean;
+  rescoring_off?: boolean;
+  org_budget?: OrgBudget | null;
 }
 
 export interface LearningsListInput {

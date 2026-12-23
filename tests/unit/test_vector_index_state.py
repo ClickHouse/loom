@@ -44,12 +44,12 @@ S = index_state.sql(DOCUMENT_INDEX)
 # Postgres statements, `write_purge` and `write_purge_due`, have names of their own: core's
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the op that sets a namespace's document method; core's state module sends the
-    # document index's to Postgres under its authority
+    # the switch of a scope's method, which the op that sets it calls; core's state
+    # module sends the document index's to Postgres under its authority
     vi.METHOD: {
         "write_method": {
+            "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
-            "server/knowledge/app/vector_search_option.py",
         }
     },
     vi.RESET: {
@@ -57,23 +57,23 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
-        # an erasure's step, a write, a move or a restore that raced an erasure, and
-        # the op that sets the method, before its `hnsw` row
+        # an erasure's step, and a write, a move or a restore that raced an erasure
         "request_reset": {
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
-            "server/knowledge/app/vector_search_option.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
         # `loom reconcile` after a restore
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
-    # the index build, which alone says what an index is; core's state module sends the
+    # the index build, which alone says what an index is, and the switch of a method,
+    # which queues its build before the method row; core's state module sends the
     # document index's to Postgres under its authority
     vi.BUILD: {
         "write_build": {
             "server/core/vectors/index/build.py",
+            "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_ivf_build.py",
         }

@@ -192,9 +192,15 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)}"
 )
-# The namespace's live visible chunk rows of the serving model: what an index of it
-# would hold.
-LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND hidden = 0"
+# The namespace's live visible chunk rows of the serving model, what an index of it
+# would hold, and its chunk rows of the model written in the last 7 days, live or not:
+# each counted as superseding an older version, the write rate a dry run weighs a
+# graph's dead rows by.
+LIVE_AND_WRITTEN = (
+    f"SELECT countIf({_LIVE} AND hidden = 0) AS n, "
+    "countIf(created_at >= now() - INTERVAL 7 DAY) AS written "
+    f"FROM loom.chunks WHERE {_OF_INDEX}"
+)
 _SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
 # The key of one stored vector, and of a spread of them.
 SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"
@@ -458,10 +464,10 @@ async def parts(
     org: str, namespace: str, *, model: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The index's active parts on the replica that answers: how many (`parts`), their
-    rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`)
-    and each part's rows (`part_rows`). The partition ids are read under the
-    namespace's own predicate and checked to be hexadecimal before they name a
-    partition."""
+    rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`),
+    each part's rows (`part_rows`) and the namespace's partitions (`partitions`). The
+    partition ids are read under the namespace's own predicate and checked to be
+    hexadecimal before they name a partition."""
     ch = ch or _default_client()
     rows = await ch.query_all(PARTITION_IDS, params={"org": org, "ns": namespace, "model": model})
     ids = [str(row["partition_id"]) for row in rows]
@@ -469,7 +475,7 @@ async def parts(
         raise ValueError("loom.chunk_vectors returned a partition id that is not hexadecimal")
     names = ("parts", "n", "estimate", "disk_bytes")
     if not ids:
-        return {**dict.fromkeys(names, 0), "part_rows": []}
+        return {**dict.fromkeys(names, 0), "part_rows": [], "partitions": 0}
     row = await ch.query_one(
         PARTS,
         {"table": DOCUMENT_INDEX.index_name, "ids": ids, "graph_rows": RESCORED_ROWS_PER_GRAPH},
@@ -479,15 +485,19 @@ async def parts(
     return {
         **{name: int(row[name] or 0) for name in names},
         "part_rows": [int(n) for n in row["part_rows"] or ()],
+        "partitions": len(ids),
     }
 
 
-async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
-    """The namespace's live chunk rows of `model`."""
+async def live_and_written(
+    org: str, namespace: str, *, model: str, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The namespace's live chunk rows of `model`, and its chunk rows of `model` written
+    in the last 7 days."""
     row = await (ch or _default_client()).query_one(
-        LIVE_CHUNKS, {"org": org, "ns": namespace, "model": model}
+        LIVE_AND_WRITTEN, {"org": org, "ns": namespace, "model": model}
     )
-    return int((row or {}).get("n") or 0)
+    return int((row or {}).get("n") or 0), int((row or {}).get("written") or 0)
 
 
 async def sample(
