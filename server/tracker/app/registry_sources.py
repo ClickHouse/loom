@@ -203,8 +203,8 @@ _FORCED_NEWEST = 0
 
 
 class Overtaken(Exception):
-    """A forced read that answers after a later one cannot say the snapshot holds the
-    write it followed."""
+    """A forced read that answers after a later one, whose rows a plain read has
+    replaced, cannot say the snapshot holds the write it followed."""
 
 
 def _newer_rows_landed(number: int, forced_newest: int, *, force: bool) -> bool:

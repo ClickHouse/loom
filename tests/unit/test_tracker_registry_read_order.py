@@ -5,7 +5,7 @@ answers after a forced read with newer rows landed leaves the snapshot as it is.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -50,7 +50,7 @@ class _Read:
         return await self.answer()
 
 
-async def _turns(until: Any) -> None:
+async def _turns(until: Callable[[], bool]) -> None:
     """Let the event loop run until `until()` holds, for a few turns at most."""
     for _ in range(10):
         if until():
@@ -179,8 +179,8 @@ async def test_a_read_cut_with_its_request_changes_nothing_for_the_reads_after_i
     counted behind it."""
     cut = await _begun("cut.example", force=True)
     cut.task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await cut.task
+    await _turns(cut.task.done)
+    assert cut.task.cancelled(), "the read keeps waiting after its request was cut"
     plain = await _begun("plain.example")
     assert await plain.answer()
     forced = await _begun("after.example", force=True)
