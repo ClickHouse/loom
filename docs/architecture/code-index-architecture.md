@@ -709,20 +709,50 @@ each tier, one of their declined calls and one by the ids of the removed definit
 the load of the overlay: a hop adds none. If one fails, the parsed edges answer alone,
 `degraded` lists `code_index: overlay_index_rows_unread`, and the overlay is not cached.
 
-A first index has no finished name table to resolve against, so it runs no dependents
-step. Once every file is indexed, and before the `git_head` watermark, it resolves the
-edges of every file again (`code/app/index/edge_pass.py`). `loom code backfill` does so in
-one run and the ingest worker in slices, whose position is in `code_index_state`
+A first index has no finished name table to resolve against, so it runs no dependents step.
+Once every file is indexed, and before the `git_head` watermark, it resolves the edges of
+every file again (`code/app/index/edge_pass.py`). `loom code backfill` does so in one run
+and the ingest worker in slices, whose position is in `code_index_state`
 (`backfill_edges_owed:index`). Every slice of the worker's first index, of the files and of
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
-commit walk then takes what the branch gained meanwhile. A full `loom code backfill` pins
-its commit there too, beside a watermark as well, and resumes a cursor only at its pin. A commit a force-push dropped is
-replaced by the new tip, and the first index starts over from its first file, as it does
-from a cursor no pinned commit names. Rows of files only the dropped tree had stay live
-through that index's edge pass, which can bind to their symbols, until content
-reconciliation retires them and resolves their dependents again. The Python files below a
-class whose bases the pass rewrote are found again in every slice; a slice whose search
-used up the budget it started with still resolves one round of them, so the pass ends.
+commit walk then takes what the branch gained meanwhile. Every full `loom code backfill`
+pins its commit there too, beside a watermark as well, and resumes a cursor only at its
+pin. A commit a force-push dropped is replaced by the new tip, and the first index starts
+over from its first file, as it does from a cursor no pinned commit names. Rows of files
+only the dropped tree had stay live through that index's edge pass, which can bind to their
+symbols, until content reconciliation retires them and resolves their dependents again. The
+Python files below a class whose bases the pass rewrote are found again in every slice; a
+slice whose search used up the budget it started with still resolves one round of them, so
+the pass ends.
+
+### The edited files of a checkout
+
+`working_files`, `working_deleted` and `working_diff` carry a checkout's edits, which belong
+to no pull request, to `code.callers`, `code.callees`, `code.impact`,
+`code.verify_citations` and `code.review_brief`
+([how to ask](../features/code-index/freshness.md#ask-with-your-edited-files)). They become
+the request's `PostImage`, of kind `working`, and take the path of the section above.
+
+- **Scope.** `working_image` is the one way to the text. It first refuses files the
+  addressed namespace does not index (`check_working_scope`, 403 `WRONG_REPOSITORY`): a
+  parse of another repository's file would hide this one's rows at the same path. The
+  overlay's fail-open load passes this refusal on.
+- **Time.** The parses of a working tree and the binding of its calls, which takes as long,
+  share 1.0 s (`WORKING_PARSE_WINDOW_S`), and a request stops waiting at its end, since a
+  coding agent's hook waits a few seconds at most. What still runs then ends on its pool and
+  is kept by path and content: the next ask has it, or waits for the same job while it runs.
+- **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
+  or deleted file out of what every namespace's read found and puts the sent text's own in
+  their place, so a file the edits delete is not found in the base namespace either. A
+  renamed file's old path keeps its rows as in the overlay (`keeps_rows`). The
+  index alone is judged first, on the same rows, to say what the edits changed.
+- **Brief.** It is built as an open pull request's with `pr_number` 0. No stored brief is
+  read and none is written.
+- **What is kept.** The parse and the overlay stay in process memory for
+  `LOOM_CODE_PR_OVERLAY_FILE_TTL_S` and `LOOM_CODE_PR_OVERLAY_CACHE_TTL_S`. No table, log
+  line, trace argument or audit row holds the text. The three fields are session content
+  (`Operation.session_content_fields`): a call that fills one needs session protection, and
+  a call of the same op without them does not.
 
 ### Contract facets
 

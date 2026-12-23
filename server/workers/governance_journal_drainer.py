@@ -261,13 +261,21 @@ def _spent(started: float) -> bool:
     return time.monotonic() - started > PASS_BUDGET_S
 
 
-async def _hold(ch: Any) -> timedelta:
+async def hold_back(ch: Any) -> timedelta:
     """How far behind the watermark a pass reads again: the longest a write may draw its
-    time before it commits, or the outbox's most delayed replica."""
+    time before it commits, or the outbox's most delayed replica, which a process that has
+    not held the lease reads whatever the replica shape."""
     delay = 0.0
     if not _in_pg() and _STATE.replicated:
         delay = await outbox.replica_delay(ch=ch)
     return max(pg.write_margin(), timedelta(seconds=delay))
+
+
+def reread_floor(watermark: datetime, hold: timedelta) -> datetime:
+    """The oldest outbox commit a pass at `watermark` reads again, its straggler check
+    and `seen` included: `STRAGGLER_HOLDS` of `hold` behind it. An older row is appended
+    only once its day leaves the outbox (`_drop`)."""
+    return watermark - STRAGGLER_HOLDS * hold
 
 
 async def _take_over(st: journal_store.JournalStore, ch: Any) -> None:
@@ -305,7 +313,7 @@ async def _drain(st: journal_store.JournalStore, ch: Any) -> _Out:
         return out
     await _rotation(st, out)
     await _coverage(st, ch, out)
-    hold = await _hold(ch)
+    hold = await hold_back(ch)
     await _new_rows(st, ch, out, hold, started)
     if not out.behind:
         await _stragglers(st, ch, out, hold, started)
@@ -482,7 +490,7 @@ async def _new_rows(
         if _spent(started):
             out.behind = True
             break
-    floor = _STATE.watermark - STRAGGLER_HOLDS * hold
+    floor = reread_floor(_STATE.watermark, hold)
     _STATE.seen = {k for k in _STATE.seen if k[1] >= floor}
 
 
@@ -492,7 +500,7 @@ async def _stragglers(
     """Rows that became visible after the watermark passed them by more than `hold`: a
     count of the window behind the hold, and its ids, page by page, only when the count
     differs."""
-    a = _STATE.watermark - STRAGGLER_HOLDS * hold
+    a = reread_floor(_STATE.watermark, hold)
     b = _STATE.watermark - hold
     if b <= a or b <= START:
         return

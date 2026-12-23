@@ -106,12 +106,14 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
     own send narrows to the request's scheme, host and port) and the tracker's read
     (`False`, or the client's default); when a module beside the factory holds the
     keyword's name as a text or assigns an attribute of that name; or when a module
-    follows a redirect by hand that is not one of three, by the names those use. The
-    factory reads the request a redirect names. `_vendor.py` raises `Redirected` with the
-    address a redirect names, and `recording.py` reads that address. The sitemap reader
-    also follows one by hand, by the status and `Location` this scan does not read, and
-    its profile option shares the keyword's name: it sends through a transport, which
-    follows none, and `test_sitemap_reader.py` holds it to one hop within its origin."""
+    handles a redirect by hand that is not one of five, by the names those use. The
+    factory reads the request a redirect names. `_vendor.py` and `github_issues.py` raise
+    `Redirected` with the address a redirect names, and `recording.py` reads that
+    address; `source_probes.py` takes GitHub's `Redirected` for a repository the token
+    cannot read and follows none. The sitemap reader also follows one by hand, by the
+    status and `Location` this scan does not read, and its profile option shares the
+    keyword's name: it sends through a transport, which follows none, and
+    `test_sitemap_reader.py` holds it to one hop within its origin."""
     asked: dict[str, set[str]] = {}
     unread, hops, moved = set(), set(), set()
     for name, text, tree in _modules():
@@ -133,7 +135,12 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
         "source_worker/loom_source_worker/readers/sitemap.py",
     }
     assert hops == {"server/clients/_http.py"}
-    assert moved == {"server/clients/_vendor.py", "server/clients/recording.py"}
+    assert moved == {
+        "server/clients/_vendor.py",
+        "server/clients/github_issues.py",
+        "server/clients/recording.py",
+        "server/knowledge/app/source_probes.py",
+    }
 
 
 def test_no_other_http_client_library_is_imported() -> None:

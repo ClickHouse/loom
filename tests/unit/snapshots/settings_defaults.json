@@ -363,6 +363,7 @@
  "code_reconcile_heal_reserve_share": 0.5,
  "code_reconcile_interval_seconds": 3600,
  "code_reconcile_max_commits": 1000,
+ "code_registration_facts": true,
  "code_repo": "",
  "code_repo_public": false,
  "code_repos_refresh_seconds": 30,

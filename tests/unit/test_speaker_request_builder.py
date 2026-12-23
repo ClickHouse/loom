@@ -16,7 +16,7 @@ from server.auth import machines
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.scopes import PERSON_SOURCES_MIGRATION, parse_speaker_scope
+from server.erasure.domain.scopes import MIRROR_VERSIONS_MIGRATION, parse_speaker_scope
 from server.erasure.store import speaker_items
 from server.knowledge.app import mirrors
 
@@ -154,7 +154,8 @@ async def test_the_server_accepts_the_fixture_request(
         return {"support": "acl-0123456789abcdef0123abcd"}
 
     async def fleet(ch: Any, migration: int) -> None:
-        assert migration == PERSON_SOURCES_MIGRATION
+        # The request includes a mirror line, whose gate implies the person sources'.
+        assert migration == MIRROR_VERSIONS_MIGRATION
 
     record = _record(fixture)
 
@@ -175,6 +176,7 @@ async def test_the_server_accepts_the_fixture_request(
     assert scope.hashed
     assert scope.namespaces == ("eng", "support")
     assert scope.included_mirrors == ("acl-0123456789abcdef0123abcd",)
+    assert json.loads(stored.scope_value)["mirror_versions"] is True
     assert len(scope.upstream_ids) == 1 and "octo-ana" not in stored.scope_value
 
 
