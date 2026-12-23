@@ -286,9 +286,10 @@ The answer names what it did with them:
   `code.impact` leave it out when the index rows of the edited files did not read, when no
   edited file was compared with them, as when each is in `overlay_unused`, or when the calls of
   a deleted file could not be listed as removed, which their `overlay_note` counts. A brief
-  takes it from its `code.impact` read. `code.verify_citations` leaves it out when a name was
-  not looked for as a registration string: this host has no mirror, the search failed or used
-  up its git calls or time, or the text cites more than eight such names. The changes it does
+  takes it and `overlay_changes` from its `code.impact` read, but its own `overlay_note` does
+  not count such a deleted file. `code.verify_citations` leaves it out when a name was not
+  looked for as a registration string: this host has no mirror, the search failed or used up
+  its git calls or time, or the text cites more than eight such names. The changes it does
   list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason.
 

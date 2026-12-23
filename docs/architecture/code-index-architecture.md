@@ -672,8 +672,10 @@ checked. A deleted file past the first 200, or one whose merge failed, stays hid
 working tree's `overlay_note` counts it too: the calls it removes are not listed as removed, so
 its answer leaves out `overlay_changes_known`. A pull request's answer lists no changes and
 serves the same rows either way, so its note leaves this count out. A review brief leaves these
-counts out of its own `overlay_note` (`brief_note`): only callers and callees lack something
-then, and the brief's verdict rests on the changed lines.
+counts out of its own `overlay_note` (`brief_note`), as its verdict rests on the changed lines.
+A working tree's brief still serves the `overlay_changes` of its `code.impact` read: when they
+lack the removed calls of such a deleted file, the brief leaves out `overlay_changes_known`, and
+no part of its note says why.
 
 The rows of a renamed file are looked for in the text at its new path. A row found has the new
 path, and the callers and callees that moved with the file have the names of its new module.
