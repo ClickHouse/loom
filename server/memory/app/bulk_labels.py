@@ -1,22 +1,25 @@
 """Each entry of a bulk memory write labelled on its own (docs/architecture/labels.md).
 
 `memory.bulk_set` and `memory.import` read every key's live versions under the target and
-its derived shadow (`labels.key_pairs`), then compute every entry's label before anything
-is written, from one read of the request's run evidence (`labels.one_call`), the entry's
-own declarations (`derived_from`, `derived_from_run`, `labels`, `derived_from_complete`)
-and the label of the version it replaces when that version is served to the writer. An
-entry whose label is refused answers that refusal's reason as its verdict and is not
-written; the others are. An entry whose label names and drops no namespace, over a key
-with no version in the shadow, is written with the rest by the batch path. Every other
-entry, and every entry of its key, is written alone, in request order, as `memory.set`
-stores a labelled write: in the target's derived shadow, over the one current version of
-its key. At most `labels.ALONE_MAX` entries of a call are written alone. A read that fails
-refuses the whole call before any write; a 5xx of an entry written alone fails the call
-after the batch and the entries before it were stored, which a retry restates.
+its derived shadow (`labels.key_pairs`, version and label columns only), then compute every
+entry's label before anything is written, from one read of the request's run evidence
+(`labels.one_call`), the entry's own declarations (`derived_from`, `derived_from_run`,
+`labels`, `derived_from_complete`) and the label of the version it replaces when that
+version is served to the writer. An entry whose label is refused answers that refusal's
+reason as its verdict and is not written; the others are. An entry whose label names and
+drops no namespace, over a key with no version in the shadow and none hidden from the
+writer, is written with the rest by the batch path. Every other entry, and every entry of
+its key, is written alone, in request order, as `memory.set` stores a labelled write: in
+the target's derived shadow, over the one current version of its key. The first
+`labels.ALONE_MAX` of them are; each one past them answers `labelled_entries_over_limit`,
+and so does every later entry of its key. A read that fails refuses the whole call before
+any write; a 5xx of an entry written alone fails the call after the batch and the entries
+before it were stored, which a retry restates.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Final
 
 from fastapi import HTTPException
@@ -40,11 +43,11 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels
-from server.memory.app import provenance as app_provenance
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.store import Identity
+from server.observability.event_args import validation_error_text
 
 MEMORY_BULK_SET: Final = "memory.bulk_set"
 
@@ -106,18 +109,23 @@ async def write_labelled(
     for i, f in enumerate(found):
         if isinstance(f, ValidationError):
             results[i] = _refused(keys[i], f)
-        elif labels.carries_label(f) or _in_shadow(pairs.get(keys[i])):
+        elif labels.carries_label(f) or _written_alone(pairs.get(keys[i])):
             apart.add(keys[i])
-    # A key with one entry written alone has all of them written alone, in request order.
+    # A key with one entry written alone has all of them written alone, in request order,
+    # so an entry past the bound is followed only by entries of its key past it too.
     alone = [i for i, k in enumerate(keys) if results[i] is None and k in apart]
     plain = [i for i, k in enumerate(keys) if results[i] is None and k not in apart]
-    labels.refuse_past_alone_max(len(alone))
+    past = labels.past_alone_max()
+    for i in alone[labels.ALONE_MAX :]:
+        results[i] = _refused(keys[i], past)
     bodies: dict[int, MemorySetInput] = {}
-    for i in alone:
+    for i in alone[: labels.ALONE_MAX]:
         try:
             bodies[i] = _alone_body(input, input.entries[i], _label(found[i]), dry_run)
         except InvalidBody as e:
-            refused = _write_refused_result(keys[i], "VALIDATION_FAILED", _first_error(e))
+            refused = _write_refused_result(
+                keys[i], "VALIDATION_FAILED", validation_error_text(e.errors())
+            )
             results[i] = refused.model_copy(update=labels.reply_fields(_label(found[i])))
     out = MemoryBulkSetOutput(written=[])
     if plain:
@@ -131,6 +139,10 @@ async def write_labelled(
     for i, body in bodies.items():
         results[i] = await _write_alone(input, body, input.entries[i], _label(found[i]), out)
     out.written = [r for r in results if r is not None]
+    out.labels_applied = sum(
+        e.labels is not None and isinstance(f, LabelSet)
+        for e, f in zip(input.entries, found, strict=True)
+    )
     return out, [f if isinstance(f, LabelSet) else None for f in found]
 
 
@@ -139,15 +151,18 @@ def _declared(entry: _BulkSetEntry) -> labels.Declared:
     return labels.Declared.of(entry, refs)
 
 
-def _served(pair: Pair[Any] | None) -> RowLabel | None:
+def _served(pair: Pair[Mapping[str, Any]] | None) -> RowLabel | None:
     """The label of the version the writer is served at the key, None for none."""
     return None if pair is None or pair.served is None else label_rules.row_label(pair.served)
 
 
-def _in_shadow(pair: Pair[Any] | None) -> bool:
-    """Whether the key holds a live version under the derived shadow, which only a write
-    alone supersedes."""
-    return pair is not None and any(naming.is_shadow(r.namespace) for r in pair.live)
+def _written_alone(pair: Pair[Mapping[str, Any]] | None) -> bool:
+    """Whether the key holds a live version only a write alone handles: one under the
+    derived shadow, which only a write alone supersedes, or one hidden from the writer,
+    which the batch path, reading the key with no label scope, would compare against."""
+    return pair is not None and (
+        bool(pair.hidden) or any(naming.is_shadow(str(r["namespace"])) for r in pair.live)
+    )
 
 
 def _label(found: LabelSet | ValidationError) -> LabelSet:
@@ -156,11 +171,12 @@ def _label(found: LabelSet | ValidationError) -> LabelSet:
 
 
 def _refused(memory_key: str, e: ValidationError) -> _BulkSetResult:
-    """The result of an entry whose label a write of it alone would refuse."""
+    """The result of an entry whose label a write of it alone would refuse, or that the
+    call's bound on writes alone refuses: the refusal's reason as its verdict."""
     return _BulkSetResult(
         memory_key=memory_key,
         version=0,
-        conflict_verdict=str(e.to_detail().get("reason") or "derivation_required"),
+        conflict_verdict=str(e.to_detail()["reason"]),
         next=labels.refusal_text(e),
     )
 
@@ -181,13 +197,6 @@ def _alone_body(
     return body
 
 
-def _first_error(e: InvalidBody) -> str:
-    """The first fault of a body pydantic refused, as `field: message`."""
-    first = e.errors()[0]
-    where = ".".join(str(p) for p in first.get("loc", ()))
-    return f"{where}: {first.get('msg', '')}" if where else str(first.get("msg", ""))
-
-
 async def _write_alone(
     input: MemoryBulkSetInput,
     body: MemorySetInput,
@@ -196,22 +205,17 @@ async def _write_alone(
     out: MemoryBulkSetOutput,
 ) -> _BulkSetResult:
     """`entry` written as memory.set writes a labelled write, its label stored first
-    unless the call is a dry run, and listed where the batch lists its verdict; a 4xx
-    refusal of the write answers as the batch answers it, a 5xx fails the call."""
-    from server.memory.app.write import handle_memory_set
+    unless the call is a dry run (`write.store_label`), and listed where the batch lists
+    its verdict; a 4xx refusal of the write answers as the batch answers it, a 5xx fails
+    the call."""
+    from server.memory.app import write
 
     try:
-        person = await labels.person_user(input.org, label, body.user_id)
+        await write.store_label(body, label)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(entry.memory_key, e)
-    if person:
-        body.user_id = person
-    if not body.dry_run:
-        await labels.record_write(
-            input.org, input.namespace, label, actor=app_provenance.writer_actor() or ""
-        )
     try:
-        written = await handle_memory_set(body)
+        written = await write.handle_memory_set(body)
     except (HTTPException, LoomServerError) as e:
         if e.status_code >= 500:
             raise

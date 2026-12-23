@@ -843,6 +843,40 @@ async def memory_rows_by_identity_keys(
     return {identity_key(r): _hydrate(r) for r in rows}
 
 
+# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`).
+_LABEL_HEAD_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, version, input_namespaces, "
+    "label_set_id, reach_removed"
+)
+
+
+async def label_heads_by_identity_keys(
+    keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
+) -> dict[IdentityKey, dict[str, Any]]:
+    """The live head of each of N exact identity keys, as `memory_rows_by_identity_keys`
+    reads it with sequential consistency, with only what a write's label is decided by:
+    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, no
+    value. Keyed by the six-tuple; a key with no live head is absent. Under Postgres, the
+    authority's heads."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        return await pg_memory.label_heads_by_keys(keys)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT {_LABEL_HEAD_COLUMNS}
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        WHERE tombstoned_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        {"keys": list(keys)},
+        "keys",
+    )
+    return {identity_key(r): r for r in rows}
+
+
 _GUIDANCE_COLUMNS = (
     "memory_id",
     "version",

@@ -10,7 +10,9 @@ a labelled row's content into an unlabelled one. Each row of the worker registry
 - `carries`: it rewrites, copies, republishes or retires rows, each keeping the label
   columns of the row it replaces;
 - `skips_shadow`: it writes new rows from what it reads, and reads a namespace's own rows
-  and never its derived shadow, so nothing it writes holds labelled content;
+  and never its derived shadow, so nothing it writes holds content a label names. A row
+  of the namespace can carry removals (`reach_removed`, a label that only drops
+  namespaces), and what it writes from such a row does not carry them;
 - `union`: it writes new rows from rows it read, each labelled with the union of their
   labels;
 - `ingest`: it stores content an upstream carries in, read by no run, so its label is the

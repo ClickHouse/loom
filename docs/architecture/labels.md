@@ -398,41 +398,51 @@ the target labels people's writes are each read once, and each entry adds its ow
 and declarations. Each entry's label also keeps the label of the version it replaces when
 the writer is served that version: a memory key's versions under the target and its
 shadow are read for every key at once (`labels.key_pairs`), a document's for every
-address at once (`source_claims.served_documents`). `LOOM_WRITE_LABEL_MAX_NAMESPACES`
-bounds each entry's label. There is no call-level declaration: each entry sends its own.
+address at once (`source_claims.served_documents`), each with its version and label
+columns alone. `LOOM_WRITE_LABEL_MAX_NAMESPACES` bounds each entry's label. There is no
+call-level declaration: each entry sends its own.
 
 - **Refused alone.** An entry whose label a write of it alone would refuse is answered
   with that refusal's reason and is not written; the other entries are. `memory.bulk_set`
   answers it as the entry's `conflict_verdict` with `version: 0`, `memory.import` as a
   `refused` result with the reason, and `knowledge.bulk_add` as a `refused` outcome with
-  the code and reason. Over MCP the entry's `next` is the refusal's MCP text. A record or
-  label state that cannot be read refuses the whole call 503 `derivation_pending` before
-  any entry is written.
+  the code, reason and message. Over MCP the entry's `next` is the refusal's MCP text. A
+  record or label state that cannot be read refuses the whole call 503
+  `derivation_pending` before any entry is written.
 - **Written apart.** An entry whose label names no namespace and drops none, over a key
-  with no version in the shadow, is written with the rest by the batch path. Any other
-  entry, and every entry of its key, is written alone in request order, as a single write
-  stores a labelled one: its label stored first, then the row in the target's shadow (or
-  the target, for a label that only drops namespaces), over the one current version of
-  its key, with the same checks. The batch path has no shadow, so this keeps one way of
-  storing a labelled row. Each such entry costs a single write, so a call with more than
-  100 of them is refused 422 `labelled_entries_over_limit` before any write. A memory
-  entry written alone stores no extraction-only field (`topics`, `concepts`, `derived`,
-  `question_topic`, `temporal_anchor`, `temporal_confidence`), and its result's `next`
-  names any it sent.
+  with no version in the shadow and none hidden from the writer, is written with the
+  rest by the batch path, which reads a key's versions with no label scope. Any other
+  entry, and every entry of its key, is written alone in request order, as a single
+  write stores a labelled one: its label stored first, then the row in the target's
+  shadow (or the target, for a label that only drops namespaces), over the one current
+  version of its key, with the same checks. The batch path has no shadow, so this keeps
+  one way of storing a labelled row. Each such entry costs a single write, so a call
+  writes the first 100 of them, and answers each one past them, and every later entry
+  of its key, `labelled_entries_over_limit` on its own result, which another call
+  writes. A memory entry written alone stores no extraction-only field (`topics`,
+  `concepts`, `derived`, `question_topic`, `temporal_anchor`, `temporal_confidence`),
+  and its result's `next` names any it sent.
 - **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a
   code the batch answers per entry as the batch answers it, listed where the batch lists
   it (`skipped_pinned`, `rejected_pinned`, `skipped_locked`, `skipped_blacklisted`,
   `skipped_checks_required`, `skipped_review_required`), any other on `memory.bulk_set`
-  as `write_refused` with the code in `next` and on `knowledge.bulk_add` as a `refused`
-  outcome with its code. A stored entry is listed as the batch lists its verdict
-  (`proposed`, `merged`, `duplicates`, `conflicted`, `retyped`). A 5xx fails the call
-  after the batch and the entries before it were stored; a retry with the same entries
-  restates them.
-- **Answered.** Each result carries `label_checked` and `input_namespaces`;
-  `memory.import` also answers `labels_applied`, the entries whose `labels` were applied,
-  on a dry run too, which `APPLIED_FIELDS` names as the proof of `entries[].labels`.
+  as `write_refused` with the code in `next`, on `memory.import` as a `refused` result
+  with reason `write_refused`, and on `knowledge.bulk_add` as a `refused` outcome with its
+  code and message. An entry body the single write rejects answers the same way, naming
+  the field. A stored entry is listed as the batch lists its verdict (`proposed`,
+  `merged`, `duplicates`, `conflicted`, `retyped`). A 5xx fails the call after the batch
+  and the entries before it were stored; a retry with the same entries restates them.
+- **Answered.** Each result carries `label_checked` and `input_namespaces`, and each op
+  answers `labels_applied`, the entries whose `labels` were applied (on `memory.import`'s
+  dry run too), which `APPLIED_FIELDS` names as the proof of `entries[].labels`: a server
+  a release behind drops the entries' `labels` unnamed and answers none.
   `knowledge.bulk_add`'s `sources_linked`, `replaces_linked` and `unchanged` count the
   entries written alone too.
+- **Coalesced sets.** The Python SDK sends a burst of `memory.set` calls as one
+  `memory.bulk_set`. A coalesced set whose entry wrote nothing under a verdict the SDK
+  neither raises nor answers from the row (a refusal for its label, `write_refused`,
+  `labelled_entries_over_limit`) goes out again as a `memory.set` of its own, in order,
+  and its caller gets that answer.
 - **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
   entry that declares nothing after its runs read nothing is stored with
   `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.
@@ -492,11 +502,14 @@ account of its label:
   `labels.source_entry_declaration`.
 - **Workers.** Each row of the worker registry has one row in
   `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
-  the label columns of what it rewrites (`carries`), reads no shadow so writes nothing
-  labelled (`skips_shadow`), labels what it derives with the union of its inputs'
-  (`union`), stores what an upstream carries in under the implicit declaration
+  the label columns of what it rewrites (`carries`), reads no shadow so writes no
+  content a label names (`skips_shadow`), labels what it derives with the union of its
+  inputs' (`union`), stores what an upstream carries in under the implicit declaration
   (`ingest`), or stores content with no label computed yet, as the op it replays does
-  (`unlabelled`).
+  (`unlabelled`). A `skips_shadow` worker still reads the namespace's rows that carry
+  removals (`reach_removed`), which are stored in the target, and does not carry those
+  removals into what it writes: a reader a removal hides a row from can be served what
+  such a worker derived from it.
 
 A new op, worker or insert fails the census until it is classified.
 

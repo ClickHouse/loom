@@ -815,6 +815,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_knowledge:SynthesizeCalculation.citation": "address",
     "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.code": "enum",
     "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.declared": "address",
+    "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.message": "error",
     "server.knowledge.api.models_knowledge:_KnowledgeEntryRefusal.refused_action": "enum",
     "server.knowledge.api.models_knowledge:_KnowledgeListEntry.deleted_by": "id",
     "server.knowledge.api.models_knowledge:_KnowledgeListEntry.deleted_source": "own_name",

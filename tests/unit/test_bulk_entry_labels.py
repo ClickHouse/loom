@@ -1,9 +1,10 @@
 """Each entry of a bulk memory write labelled on its own (`bulk_labels.write_labelled`): an
 entry its label refuses answers that reason as its verdict and is not written, a plain
 entry goes to the batch path, and one whose label, over its own or the version it
-replaces, names a namespace is written alone as memory.set writes it, its label stored
-first, with every other entry of its key; every result keeps its entry's place, carries
-its label, and is listed where the batch lists its verdict."""
+replaces, names a namespace, or whose key holds a version in the shadow or one hidden
+from the writer, is written alone as memory.set writes it, its label stored first, with
+every other entry of its key, up to the call's bound; every result keeps its entry's
+place, carries its label, and is listed where the batch lists its verdict."""
 
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ from server.core.errors import (
     BackendUnavailableError,
     DerivationRequiredError,
     QuotaExceededError,
-    ValidationError,
 )
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemoryBulkSetOutput, _BulkSetResult
 from server.memory.api.models_crud import MemorySetInput
@@ -48,8 +48,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     async def key_pairs(identity: Any, keys: Any) -> dict[str, Pair[Any]]:
         out = {}
         for k, rows in c.heads.items():
-            served = max(rows, key=lambda r: r.version)
-            out[k] = Pair(served=served, hidden=(), live=tuple(rows))
+            shown = [r for r in rows if not r["hidden"]]
+            served = max(shown, key=lambda r: r["version"], default=None)
+            hidden = tuple(r for r in rows if r["hidden"])
+            out[k] = Pair(served=served, hidden=hidden, live=tuple(rows))
         return out
 
     async def entry_label(ctx: Any, declared: labels.Declared, *, replaced: Any = None) -> Any:
@@ -100,10 +102,17 @@ def _input(*entries: dict[str, Any]) -> MemoryBulkSetInput:
     return MemoryBulkSetInput(org="acme", namespace="c", agent="a", entries=list(entries))
 
 
-def _head(namespace: str, version: int, entries: tuple[str, ...] = ()) -> Any:
-    return SimpleNamespace(
-        namespace=namespace, version=version, input_namespaces=entries, reach_removed=()
-    )
+def _head(
+    namespace: str, version: int, entries: tuple[str, ...] = (), *, hidden: bool = False
+) -> dict[str, Any]:
+    """A key's live version as `labels.key_pairs` reads it, `hidden` from the writer."""
+    return {
+        "namespace": namespace,
+        "version": version,
+        "input_namespaces": entries,
+        "reach_removed": (),
+        "hidden": hidden,
+    }
 
 
 async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) -> None:
@@ -125,6 +134,8 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
     ]
     assert [r.label_checked for r in out.written] == [True, True, None, True]
     assert found == [PLAIN, R1, None, PLAIN]
+    # Two entries sent `labels`; the refused one's was not applied.
+    assert out.labels_applied == 1
     assert calls.batched == [["plain", "also-plain"]]
     ((body,),) = [calls.alone]
     assert (body.memory_key, body.namespace, body._label) == ("labelled", "c", R1)
@@ -152,6 +163,30 @@ async def test_a_plain_entry_over_a_labelled_head_is_written_alone(calls: Calls)
     assert [b.memory_key for b in calls.alone] == ["labelled-head", "hidden-shadow"]
     assert found[0] == R1 and calls.alone[0]._label == R1
     assert [r.version for r in out.written] == [2, 2, 1]
+
+
+async def test_a_plain_entry_over_a_version_hidden_from_the_writer_is_written_alone(
+    calls: Calls,
+) -> None:
+    """Fails when an entry that declares nothing goes to the batch path over a key whose
+    live version in the namespace is hidden from the writer (a removal it does not hold):
+    the batch reads the key with no label scope, so it would compare against that version,
+    merge into it or answer `duplicate` on it, where memory.set never compares it."""
+    calls.heads = {
+        "hidden-head": [_head("c", 4, hidden=True)],
+        "served-head": [_head("c", 6)],
+    }
+    out, found = await bulk_labels.write_labelled(
+        _input(
+            {"memory_key": "hidden-head", "value": "one"},
+            {"memory_key": "served-head", "value": "two"},
+        ),
+        op="memory.bulk_set",
+    )
+    assert found == [PLAIN, PLAIN]
+    assert calls.batched == [["served-head"]]
+    assert [(b.memory_key, b._label) for b in calls.alone] == [("hidden-head", PLAIN)]
+    assert [r.version for r in out.written] == [2, 1]
 
 
 async def test_every_entry_of_a_key_written_alone_is_written_alone_in_order(
@@ -262,10 +297,8 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
     _, quota, invalid = out.written
     assert (quota.version, quota.conflict_verdict) == (0, "write_refused")
     assert quota.next.startswith("QUOTA_EXCEEDED: ") and quota.input_namespaces == ["r1"]
-    assert (invalid.conflict_verdict, invalid.next.startswith("VALIDATION_FAILED: ")) == (
-        "write_refused",
-        True,
-    )
+    assert invalid.conflict_verdict == "write_refused"
+    assert invalid.next.startswith("VALIDATION_FAILED: namespace: Field required")
     assert invalid.input_namespaces == ["r1"]
     assert [b.memory_key for b in calls.alone] == ["over-quota"]
     calls.raises = {"down": BackendUnavailableError("down")}
@@ -276,17 +309,34 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
         )
 
 
-async def test_more_entries_to_write_alone_than_the_bound_refuse_the_call_first(
+async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
     calls: Calls,
 ) -> None:
-    entries = [
-        {"memory_key": f"k{i}", "value": "v", "labels": ["r1"]} for i in range(labels.ALONE_MAX + 1)
+    """Fails when entries past the bound on writes alone refuse the whole call (a refusal
+    no memory.set answers, which a coalesced burst of sets would all raise), when they
+    are written, or when a later entry of a key whose first entry was written lands past
+    the bound unrefused."""
+    labelled = [
+        {"memory_key": f"k{i}", "value": "v", "labels": ["r1"]} for i in range(labels.ALONE_MAX)
     ]
-    with pytest.raises(ValidationError) as e:
-        await bulk_labels.write_labelled(_input(*entries), op="memory.bulk_set")
-    assert e.value.to_detail()["reason"] == "labelled_entries_over_limit"
-    assert e.value.to_detail()["limit"] == labels.ALONE_MAX
-    assert calls.alone == [] and calls.batched == []
+    out, found = await bulk_labels.write_labelled(
+        _input(
+            *labelled,
+            {"memory_key": "plain", "value": "p"},
+            {"memory_key": "past", "value": "v", "labels": ["r1"]},
+            {"memory_key": "k0", "value": "again"},
+        ),
+        op="memory.bulk_set",
+    )
+    assert calls.batched == [["plain"]]
+    assert [b.memory_key for b in calls.alone] == [e["memory_key"] for e in labelled]
+    *written, plain, past, again = out.written
+    assert all(r.version == 2 for r in written) and plain.version == 1
+    for r in (past, again):
+        assert (r.version, r.conflict_verdict) == (0, "labelled_entries_over_limit")
+        assert r.next == labels.past_alone_max().message
+    assert [r.memory_key for r in out.written[-2:]] == ["past", "k0"]
+    assert found[-2] == R1 and out.labels_applied == labels.ALONE_MAX + 1
 
 
 async def test_a_refused_entry_names_only_mcp_fields_over_mcp(
@@ -312,3 +362,53 @@ async def test_a_field_the_write_alone_drops_is_named(calls: Calls) -> None:
         op="memory.bulk_set",
     )
     assert out.written[0].next == "stored alone for its label, without topics"
+
+
+async def test_the_pair_read_takes_each_key_under_both_names_and_no_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk write's read of its keys' live versions reads a value or another
+    column a label is not decided by, misses the shadow, or serves a version the
+    request's label scope does not admit."""
+    from server.core import label_scope
+    from server.memory.store import Identity, reads
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+    stored = {
+        ("c", "k"): {"namespace": "c", "version": 3, "reach_removed": ["r9#0"]},
+        ("c~derived", "k"): {"namespace": "c~derived", "version": 2, "label_set_id": 7},
+        ("c", "j"): {"namespace": "c", "version": 1},
+    }
+
+    class _Client:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return [
+                {"org": org, "agent": a, "user_id": u, "session_id": s, "memory_key": key}
+                | stored[(ns, key)]
+                for org, ns, a, u, s, key in params["keys"]
+                if (ns, key) in stored
+            ]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",), unheld={"c": ("r9#0",)}, shadows={"c~derived": (7,)}
+        )
+
+    monkeypatch.setattr(reads, "_default_client", lambda: _Client())
+    monkeypatch.setattr(reads.pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    identity = Identity(org="acme", namespace="c", agent="a", user_id="-", session_id="-")
+    pairs = await labels.key_pairs(identity, ["k", "j", "k"])
+    ((sql, params),) = sent
+    assert "value" not in sql.split("FROM")[0] and "SETTINGS select_sequential" in sql
+    assert sorted((ns, key) for _, ns, *_, key in params["keys"]) == [
+        ("c", "j"),
+        ("c", "k"),
+        ("c~derived", "j"),
+        ("c~derived", "k"),
+    ]
+    k, j = pairs["k"], pairs["j"]
+    assert k.served is not None and k.served["namespace"] == "c~derived"
+    assert [r["namespace"] for r in k.hidden] == ["c"]
+    assert j.served is not None and j.hidden == () and set(pairs) == {"k", "j"}

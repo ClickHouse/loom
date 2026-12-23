@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.auth.directory import DirectoryNotWired, directory
@@ -732,15 +732,16 @@ def bounded_error(error: BaseException | str) -> tuple[str, str]:
         return "unknown", ""
 
 
-def validation_error_text(errors: list[dict[str, Any]]) -> str:
+def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
     (a VALIDATION_FAILED row says which field). Takes the
     JSON-safe list `validation_errors()` builds for the 422 body, so the
-    response and the two ledgers describe the failure in the same words."""
+    response and the two ledgers describe the failure in the same words,
+    or a pydantic error's own `errors()`."""
     parts: list[str] = []
     for err in errors or []:
-        if not isinstance(err, dict):
+        if not isinstance(err, Mapping):
             continue
         loc = ".".join(str(x) for x in (err.get("loc") or ())) or "body"
         parts.append(f"{loc}: {err.get('msg') or err.get('type') or 'invalid'}")

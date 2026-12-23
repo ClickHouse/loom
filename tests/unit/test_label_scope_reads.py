@@ -574,6 +574,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.reads:label_heads_by_identity_keys",
             "server.memory.store.reads:live_heads_of_key",
             "server.memory.store.records:active_records_of_key",
         ),

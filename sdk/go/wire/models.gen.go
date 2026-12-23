@@ -9583,6 +9583,7 @@ type KnowledgeBulkAddOutput struct {
 	Outcomes              Optional[[]KnowledgeBulkEntryOutcome] `json:"outcomes,omitempty"`
 	SourcesLinked         Optional[int64]                       `json:"sources_linked,omitempty"`
 	ReplacesLinked        Optional[int64]                       `json:"replaces_linked,omitempty"`
+	LabelsApplied         Optional[int64]                       `json:"labels_applied,omitempty"`
 	EmbeddingModel        string                                `json:"embedding_model"`
 	EmbeddingDim          int64                                 `json:"embedding_dim"`
 }
@@ -10055,6 +10056,7 @@ type KnowledgeEntryRefusal struct {
 	Reason        *string `json:"reason,omitempty"`
 	RefusedAction *string `json:"refused_action,omitempty"`
 	Declared      *string `json:"declared,omitempty"`
+	Message       *string `json:"message,omitempty"`
 }
 
 // KnowledgeFormat is a model used by Loom operations.
@@ -13933,6 +13935,7 @@ type MemoryBulkSetOutput struct {
 	Unchecked             *int64              `json:"unchecked,omitempty"`
 	Retyped               *[]string           `json:"retyped,omitempty"`
 	IdentityDuplicates    *map[string]string  `json:"identity_duplicates,omitempty"`
+	LabelsApplied         *int64              `json:"labels_applied,omitempty"`
 	StageMs               *map[string]float64 `json:"stage_ms,omitempty"`
 }
 

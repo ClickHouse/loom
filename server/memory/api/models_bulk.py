@@ -552,10 +552,12 @@ class _BulkSetResult(LabelReply):
     # the reason a write of the entry alone would be refused for its label
     # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
     # `label_too_wide`, `label_shadow`, `declares_derivation_required`,
-    # `person_entry_user`; version 0, `next` says why), or `write_refused` (an entry
-    # written alone for its label whose write refused it with another code; version 0,
-    # `next` names the code and why). Empty when the entry was not checked
-    # (non-searchable, past the cap).
+    # `person_entry_user`; version 0, `next` says why), or `labelled_entries_over_limit`
+    # (an entry to be written alone for its label past the first 100 of the call, and
+    # every later entry of its key; version 0, written when sent again in another call),
+    # or `write_refused` (an entry written alone for its label whose write refused it
+    # with another code; version 0, `next` names the code and why). Empty when the entry
+    # was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     next: str = ""
@@ -628,6 +630,10 @@ class MemoryBulkSetOutput(AudienceEcho):
     # carries the same content: entry key -> the keeper's key.
     # The keeper was reinforced instead.
     identity_duplicates: dict[str, str] = Field(default_factory=dict)
+    # memory.bulk_set: how many entries sent `labels` and had their label computed from
+    # them; 0 on memory.append_batch, whose entries take none. A server that does not take
+    # per-entry labels answers none.
+    labels_applied: int = 0
     # Wall time per phase of the write (existing_lookup, prepare, embed,
     # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.

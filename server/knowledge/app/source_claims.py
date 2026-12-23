@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from server.core import label_scope, leases, naming
 from server.core.errors import OverloadedError
@@ -229,7 +230,8 @@ async def served_document(
     (`server.memory.domain.labels.pair_of`). The shadow is read only when the scope admits
     a label set there, since no other shadow row could be served; both names are read at
     once. `include_superseded` keeps a deleted head, as `documents.get_one` does."""
-    # served: the caller serves the row returned, which the scope admits
+    # served: hidden_text.served — by the read that serves the row returned, which the
+    # scope admits (`document_reads._own_row`); a write reads its label alone
     scope, names = await _served_names(org, namespace)
     found = await asyncio.gather(
         *(
@@ -243,26 +245,21 @@ async def served_document(
 
 
 async def served_documents(
-    org: str, namespace: str, source_uris: Sequence[str], *, include_superseded: bool = False
-) -> dict[str, DocumentRow]:
-    """The document at each of `source_uris` the request is served, by address, as
-    `served_document` reads one, with one read of each name for every address. An address
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live document at each of `source_uris` the request is served, by address, as
+    `served_document` chooses one, with its version and label columns alone
+    (`documents_repo.label_heads`): one read of each name for every address. An address
     with no served document is absent."""
-    # served: the caller serves the rows returned, which the scope admits
     scope, names = await _served_names(org, namespace)
     uris = list(dict.fromkeys(source_uris))
-    held: dict[str, list[DocumentRow]] = {}
+    held: dict[str, list[dict[str, Any]]] = {}
     for found in await asyncio.gather(
-        *(
-            documents_repo.get_many_by_uris(
-                org, name, uris, include_superseded=include_superseded, own_write=True
-            )
-            for name in names
-        )
+        *(documents_repo.label_heads(org, name, uris) for name in names)
     ):
-        for row in found:
-            held.setdefault(row.source_uri, []).append(row)
-    out: dict[str, DocumentRow] = {}
+        for uri, row in found.items():
+            held.setdefault(uri, []).append(row)
+    out: dict[str, dict[str, Any]] = {}
     for uri, rows in held.items():
         if (served := label_rules.pair_of(rows, scope).served) is not None:
             out[uri] = served

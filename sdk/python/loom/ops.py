@@ -8338,6 +8338,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
         "entries[].expected_revision": "outcomes",
+        "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
         "audience": "audience",
     },
@@ -8507,7 +8508,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.backlinks": {"audience": "audience"},
     "memory.brief": {"audience": "audience"},
     "memory.bulk_get": {"audience": "audience"},
-    "memory.bulk_set": {"audience": "audience"},
+    "memory.bulk_set": {"entries[].labels": "labels_applied", "audience": "audience"},
     "memory.chain": {"audience": "audience"},
     "memory.consolidate": {"audience": "audience"},
     "memory.definitions.disputes": {"audience": "audience"},
@@ -18790,6 +18791,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     sources_linked: NotRequired[Optional[int]]
     replaces_linked: NotRequired[Optional[int]]
+    labels_applied: NotRequired[Optional[int]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -18839,6 +18841,7 @@ class KnowledgeEntryRefusal(TypedDict, total=False):
     reason: NotRequired[str]
     refused_action: NotRequired[str]
     declared: NotRequired[str]
+    message: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -26429,6 +26432,7 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     unchecked: NotRequired[int]
     retyped: NotRequired[list[str]]
     identity_duplicates: NotRequired[dict[str, str]]
+    labels_applied: NotRequired[int]
     stage_ms: NotRequired[dict[str, float]]
 
 
@@ -29412,6 +29416,7 @@ class MemoryImportResult(TypedDict, total=False):
             "label_shadow",
             "declares_derivation_required",
             "person_entry_user",
+            "labelled_entries_over_limit",
             "write_refused",
         ]
     ]

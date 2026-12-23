@@ -3,11 +3,14 @@
 plain source): with no read recorded for its run or its token it is stored unlabelled,
 declared `implicit` and counted; once its token or its run read a namespace, that read
 labels it in place of the implicit declaration, and a child run carries its parent's
-reads. The cases write the run records to ClickHouse, so they skip under the Postgres
-authority."""
+reads. The cases that compute the label in this process write the run records to
+ClickHouse, so they skip under the Postgres authority; the worker's put through a running
+server stores its copy in the source's namespace with no label and audits the implicit
+declaration."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -20,8 +23,14 @@ from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
-
-pytestmark = pytest.mark.asyncio
+from tests.integration.test_source_worker_turn_ch import (
+    HOME,
+    _assigned,
+    _claimed,
+    _copy_row,
+    _post,
+    _upload,
+)
 
 WORKER = principal_of(Claims("sa:sync", token_id="jti-sync", is_service_account=True))
 PUT = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental")
@@ -101,3 +110,38 @@ async def test_a_child_run_carries_its_parents_reads(
     got = await _put_label(org)
     assert [e.split("#", 1)[0] for e in got.entries] == ["r1"]
     assert got.declaration == ""
+
+
+def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implicit(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a worker's upload of a source whose options do not say `derived`, under
+    a token no run of which recorded a read, is stored outside the source's namespace or
+    with a label, or leaves no audit row declaring the implicit `labels: []`. The counter
+    of implicit declarations is the server's own, read in this process by
+    `test_an_upload_no_run_read_for_is_declared_implicit_and_counted`."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "ingest-put"
+    )
+    turn = _claimed(control_plane_url, worker, org)
+    mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+    text = "# Harbour rota\n\nThe tide bell is rung at noon by the harbour keeper."
+    put = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-1", text)},
+    )
+    assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+    row = _copy_row(ch_client, org, put.json()["source_uri"])
+    assert (row["namespace"], list(row["input_namespaces"])) == (HOME, [])
+    assert (int(row["label_set_id"]), list(row["reach_removed"])) == (0, [])
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
+    ((subject,),) = ch_client.query(
+        "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND namespace = "
+        "{ns:String} AND event_type = 'knowledge.source.worker.put'",
+        parameters={"org": org, "ns": HOME},
+    ).result_rows
+    audited = json.loads(subject)
+    assert (audited["declaration"], audited["label_checked"]) == ("implicit", True)
+    assert audited["source_id"] == turn["source"]["source_id"]

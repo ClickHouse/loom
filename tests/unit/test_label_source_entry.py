@@ -1,11 +1,13 @@
 """What an entry a source carries in is labelled from (`labels.source_entry_declaration`):
-a source whose options say `derived` takes the entry's own declaration and refuses an
-entry that sends none; any other source takes the implicit `labels: []`, which an entry's
-own declaration replaces, and which the label rules answer as `implicit`."""
+a source whose worker registration's options say `derived` takes the entry's own
+declaration and refuses an entry that sends none; any other source, one with no worker
+registration among them, takes the implicit `labels: []`, which an entry's own
+declaration replaces, and which the label rules answer as `implicit`."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -13,7 +15,14 @@ from server.core.errors import DerivationRequiredError
 from server.memory.app import labels
 from server.memory.domain.labels import Evidence, TargetFacts, compute
 
-DERIVED = {"derived": True}
+
+def _source(options: str | None) -> Any:
+    """A source whose worker registration stored `options`; None for one with none."""
+    history = None if options is None else SimpleNamespace(options_json=options)
+    return SimpleNamespace(worker_history=history)
+
+
+DERIVED = _source('{"derived": true}')
 
 
 def _entry(labels: list[str] | None = None, run: str = "") -> SimpleNamespace:
@@ -41,17 +50,19 @@ def test_a_derived_source_takes_the_entrys_own_declaration() -> None:
     assert (named.labels, named.derived_from_run, named.implicit) == (("r2",), "x0", False)
 
 
-@pytest.mark.parametrize("options", [{}, {"derived": False}, {"derived": "true"}])
-def test_any_other_source_declares_the_implicit_empty_label(options: dict[str, object]) -> None:
-    got = labels.source_entry_declaration(options, _entry())
+@pytest.mark.parametrize(
+    "options", [None, "", "{}", '{"derived": false}', '{"derived": "true"}', "[true]"]
+)
+def test_any_other_source_declares_the_implicit_empty_label(options: str | None) -> None:
+    got = labels.source_entry_declaration(_source(options), _entry())
     assert got == labels.Declared.implicit_empty()
     assert (got.labels, got.implicit) == ((), True)
 
 
 def test_an_entrys_own_declaration_replaces_the_implicit_one() -> None:
-    sent = labels.source_entry_declaration({}, _entry(["r1"]))
+    sent = labels.source_entry_declaration(_source("{}"), _entry(["r1"]))
     assert (sent.labels, sent.implicit) == (("r1",), False)
-    cited = labels.source_entry_declaration({}, _entry(run="x0"))
+    cited = labels.source_entry_declaration(_source(None), _entry(run="x0"))
     assert cited == labels.Declared(derived_from_run="x0")
 
 

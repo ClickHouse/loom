@@ -141,8 +141,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
-    # answer field of every answer: `ignored_args` alone tells.
+    # `replaces_linked`, one that labels each entry `labels_applied`. `change_note`,
+    # `decisions` and `expected_draft_sha256` change no answer field of every answer:
+    # `ignored_args` alone tells.
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -154,6 +155,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
         "entries[].expected_revision": "outcomes",
+        "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
@@ -273,7 +275,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.pin": _LABEL_FIELDS,
     "memory.set": _LABEL_FIELDS,
     # A server that labels each entry answers `labels_applied`, on a dry run too; one a
-    # release behind drops the entries' `labels` without naming them and answers none.
+    # release behind drops the entries' `labels` without naming them, stores them
+    # unlabelled and answers none.
+    "memory.bulk_set": {"entries[].labels": "labels_applied"},
     "memory.import": {"entries[].labels": "labels_applied"},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},

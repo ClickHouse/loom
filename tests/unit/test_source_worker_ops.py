@@ -1832,6 +1832,15 @@ class _Library:
     async def get_many(self, org: str, namespace: str, uris: list[str], **_: Any) -> list[Any]:
         return [documents_repo._hydrate(self.docs[uri]) for uri in uris if uri in self.docs]
 
+    async def label_heads(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            uri: {**self.docs[uri], "namespace": namespace}
+            for uri in uris
+            if uri in self.docs and self.docs[uri].get("superseded_at") is None
+        }
+
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
         self.docs[row["source_uri"]] = dict(row)
@@ -1946,6 +1955,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         setattr(world, name, getattr(fake, name))
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
+    monkeypatch.setattr(documents_repo, "label_heads", fake.label_heads)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)

@@ -1,8 +1,8 @@
 """Each entry of `knowledge.bulk_add` labelled on its own (`writes.handle_knowledge_bulk_add_op`):
-an entry its label refuses is answered `refused` with the code and reason it would answer
-alone, a plain entry goes to the batch path, and a labelled one is written alone as
-knowledge.upsert writes it, in the target's derived shadow, with one audit row; every
-outcome keeps its entry's place and carries its label."""
+an entry its label refuses is answered `refused` with the code, reason and message it
+would answer alone, a plain entry goes to the batch path, and a labelled one is written
+alone as knowledge.upsert writes it, in the target's derived shadow, with one audit row,
+up to the call's bound; every outcome keeps its entry's place and carries its label."""
 
 from __future__ import annotations
 
@@ -11,11 +11,13 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 from loom._not_applied import check_applied
+from pydantic import field_validator
 
-from server.core.errors import BackendUnavailableError, LabelTooWideError, ValidationError
+from server.core.errors import BackendUnavailableError, LabelTooWideError
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
+    KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
     _KnowledgeBulkEntryOutcome,
     _KnowledgeBulkEntryResult,
@@ -121,11 +123,14 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
     ]
     refused = out.outcomes[2].refused
     assert refused is not None
-    assert (refused.code, refused.reason, refused.refused_action) == (
+    assert (refused.code, refused.reason, refused.refused_action, refused.message) == (
         "VALIDATION_FAILED",
         "label_too_wide",
         "bulk_add",
+        "too wide",
     )
+    # Two entries sent `labels`; the refused one's was not applied.
+    assert out.labels_applied == 1
     assert [w.source_uri for w in out.written] == ["plain.md", "labelled.md"]
     assert calls.batched == [["plain.md"]]
     assert calls.alone == [("c~derived", "labelled.md")]
@@ -160,21 +165,49 @@ async def test_entries_written_alone_prove_their_links(calls: Calls) -> None:
     check_applied("knowledge.bulk_add", refused, out.model_dump(mode="json"))
 
 
-async def test_a_4xx_of_a_write_alone_answers_its_entry(calls: Calls) -> None:
+class _RefusesInvalid(KnowledgeUpsertInput):
+    """knowledge.upsert's body, refusing one address its bulk entry accepted."""
+
+    @field_validator("source_uri")
+    @classmethod
+    def _refused_here(cls, uri: str) -> str:
+        if uri == "invalid.md":
+            raise ValueError("not taken by a single write")
+        return uri
+
+
+async def test_a_4xx_of_a_write_alone_answers_its_entry(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a labelled entry its own write refuses, or whose body the single write
+    rejects, fails the call or answers without the code and the message that names what
+    to fix, or when a 5xx is answered on the entry."""
     calls.raises = {
         "locked.md": HTTPException(status_code=423, detail={"code": "LOCKED", "message": "no"}),
         "down.md": BackendUnavailableError("down"),
     }
+    monkeypatch.setattr(writes, "KnowledgeUpsertInput", _RefusesInvalid)
     out = await writes.handle_knowledge_bulk_add_op(
         KnowledgeBulkAddInput(
             org="acme",
             namespace="c",
-            entries=_entries("plain.md") + _entries("locked.md", labels=["r1"]),
+            entries=_entries("plain.md") + _entries("locked.md", "invalid.md", labels=["r1"]),
         )
     )
     assert out.outcomes is not None
-    locked = out.outcomes[1]
-    assert (locked.outcome, locked.refused and locked.refused.code) == ("refused", "LOCKED")
+    _, locked, invalid = out.outcomes
+    assert locked.refused is not None and invalid.refused is not None
+    assert (locked.outcome, locked.refused.code, locked.refused.message) == (
+        "refused",
+        "LOCKED",
+        "no",
+    )
+    assert (invalid.outcome, invalid.refused.code, invalid.refused.message) == (
+        "refused",
+        "VALIDATION_FAILED",
+        "source_uri: Value error, not taken by a single write",
+    )
+    assert invalid.input_namespaces == ["r1"]
     with pytest.raises(BackendUnavailableError):
         await writes.handle_knowledge_bulk_add_op(
             KnowledgeBulkAddInput(
@@ -183,13 +216,29 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(calls: Calls) -> None:
         )
 
 
-async def test_more_entries_to_write_alone_than_the_bound_refuse_the_call_first(
+async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
     calls: Calls,
 ) -> None:
+    """Fails when entries past the bound on writes alone refuse the whole call, or are
+    written, or answer without the reason and the message that says to send them again."""
     uris = [f"d{i}.md" for i in range(write_labels.ALONE_MAX + 1)]
-    with pytest.raises(ValidationError) as e:
-        await writes.handle_knowledge_bulk_add_op(
-            KnowledgeBulkAddInput(org="acme", namespace="c", entries=_entries(*uris, labels=["r1"]))
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(
+            org="acme",
+            namespace="c",
+            entries=_entries(*uris, labels=["r1"]) + _entries("plain.md"),
         )
-    assert e.value.to_detail()["reason"] == "labelled_entries_over_limit"
-    assert calls.alone == [] and calls.batched == []
+    )
+    assert calls.batched == [["plain.md"]]
+    assert calls.alone == [("c~derived", u) for u in uris[:-1]]
+    assert out.outcomes is not None
+    past = out.outcomes[-2]
+    assert (past.source_uri, past.outcome, past.written) == (uris[-1], "refused", False)
+    assert past.refused is not None
+    assert (past.refused.code, past.refused.reason, past.refused.message) == (
+        "VALIDATION_FAILED",
+        "labelled_entries_over_limit",
+        write_labels.past_alone_max().message,
+    )
+    assert [w.source_uri for w in out.written] == [*uris[:-1], "plain.md"]
+    assert out.labels_applied == len(uris)

@@ -134,6 +134,7 @@ from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, RowLabel
 from server.memory.domain.lineage import source_name_of
 from server.observability import audit, metrics
+from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
 from server.settings import settings
 
@@ -3807,15 +3808,18 @@ async def handle_knowledge_bulk_add(
 async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:
     """knowledge.bulk_add over the wire: each entry labelled on its own before anything is
     written, from one read of the request's run evidence (`labels.one_call`) and the label
-    of the document the caller is served at its address. An entry whose label a write of
-    it alone would refuse answers `refused` with that refusal's code and reason, and the
-    others are stored. An entry whose label names no namespace and drops none is written
-    with the rest (`handle_knowledge_bulk_add`); one whose label does is written alone,
-    as knowledge.upsert stores a labelled write (`_bulk_entry_alone`), at most
-    `labels.ALONE_MAX` of them a call. The link counts and `unchanged` take in the
-    entries written alone. A failed read refuses the whole call before any write; a 5xx
-    of an entry written alone fails the call after the batch and the entries before it
-    were stored, which a retry restates."""
+    of the document the caller is served at its address (version and label columns
+    only). An entry whose label a write of it alone would refuse answers `refused` with
+    that refusal's code, reason and message, and the others are stored. An entry whose
+    label names no namespace and drops none is written with the rest
+    (`handle_knowledge_bulk_add`); one whose label does is written alone, as
+    knowledge.upsert stores a labelled write (`_bulk_entry_alone`): the first
+    `labels.ALONE_MAX` of them, each one past them refused `labelled_entries_over_limit`.
+    The link counts and `unchanged` take in the entries written alone, and
+    `labels_applied` counts the entries whose `labels` were applied. A failed read
+    refuses the whole call before any write; a 5xx of an entry written alone fails the
+    call after the batch and the entries before it were stored, which a retry
+    restates."""
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
@@ -3840,7 +3844,10 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
             apart.append((e, f))
         else:
             plain.append(e)
-    write_labels.refuse_past_alone_max(len(apart))
+    past = write_labels.past_alone_max().to_detail()
+    for e, _ in apart[write_labels.ALONE_MAX :]:
+        outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
+    apart = apart[: write_labels.ALONE_MAX]
     if plain:
         out = await handle_knowledge_bulk_add(input.model_copy(update={"entries": plain}))
     else:
@@ -3868,17 +3875,21 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     out.written = [written[u] for u in uris if u in written]
     out.outcomes = [outcomes[u] for u in uris]
     out.unchanged = [u for u in uris if input.replace and outcomes[u].outcome == "unchanged"]
+    out.labels_applied = sum(
+        e.labels is not None and isinstance(f, LabelSet)
+        for e, f in zip(input.entries, found, strict=True)
+    )
     return out
 
 
-def _row_label(row: DocumentRow | None) -> RowLabel | None:
+def _row_label(row: Mapping[str, Any] | None) -> RowLabel | None:
     """The label of a served document, None for none."""
     return None if row is None else label_rules.row_label(row)
 
 
 def _refused_as_alone(uri: str, detail: Mapping[str, Any]) -> _KnowledgeBulkEntryOutcome:
     """The outcome of an entry its label, or its write alone, refused (`detail`, the
-    refusal's wire detail): the code and reason it would answer alone."""
+    refusal's wire detail): the code, reason and message it would answer alone."""
     return _KnowledgeBulkEntryOutcome(
         source_uri=uri,
         outcome="refused",
@@ -3888,6 +3899,7 @@ def _refused_as_alone(uri: str, detail: Mapping[str, Any]) -> _KnowledgeBulkEntr
             code=str(detail.get("code", "")),
             reason=str(detail.get("reason", "")),
             refused_action=str(detail.get("refused_action", "") or "bulk_add"),
+            message=str(detail.get("message", "")),
         ),
     )
 
@@ -3919,7 +3931,7 @@ async def _bulk_entry_alone(
             w.body, duplicate_hints=False, stamp=w.stamp, review_route=KNOWLEDGE_BULK_ADD
         )
     except InvalidBody as err:
-        refused = ValidationError(str(err.errors()[0].get("msg", ""))).to_detail()
+        refused = ValidationError(validation_error_text(err.errors())).to_detail()
         return _refused_as_alone(e.source_uri, refused).model_copy(
             update=write_labels.reply_fields(label)
         )

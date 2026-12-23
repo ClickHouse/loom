@@ -34,7 +34,7 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -54,6 +54,7 @@ from server.core.errors import (
 )
 from server.core.label_scope import RemovalRule
 from server.core.ttl_cache import TtlCache
+from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -146,12 +147,12 @@ DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
 )
-# The entries of one bulk call written alone for their label, at most (not a setting: the
-# bulk ops' wire contract).
+# The entries of one bulk call written alone for their label, at most; each past them is
+# refused on its own (not a setting: the bulk ops' wire contract).
 ALONE_MAX: Final = 100
 ALONE_MAX_TEXT: Final = (
-    "{n} entries of this call carry a label that names or drops a namespace, and each is "
-    "stored as a single write: send at most {limit} such entries per call"
+    "This entry is stored as a single write for its label, past the first {limit} such "
+    "entries of this call: send it again in another call."
 )
 # The derived_from items read at once.
 _ITEM_READS: Final = 8
@@ -226,21 +227,24 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
-def source_derived(options: Mapping[str, Any]) -> bool:
-    """Whether a source carries content built from Loom reads: its options' `derived`,
-    False when absent."""
-    return options.get("derived") is True
+def source_derived(source: KnowledgeSource) -> bool:
+    """Whether a source carries content built from Loom reads: the `derived` of the
+    options its worker registration stored; False when absent, and for a source with no
+    worker registration."""
+    history = source.worker_history
+    return history is not None and json_object(history.options_json).get("derived") is True
 
 
-def source_entry_declaration(options: Mapping[str, Any], entry: Declares) -> Declared:
-    """The declaration an entry a source carries in is labelled from: its own `labels` and
+def source_entry_declaration(source: KnowledgeSource, entry: Declares) -> Declared:
+    """The declaration an entry `source` carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
-    `labels: []`, unless its source's options say `derived`, which refuses it (422
-    `derivation_required`, cause `derived_source`)."""
+    `labels: []`, unless the source carries content built from Loom reads
+    (`source_derived`), which refuses it (422 `derivation_required`, cause
+    `derived_source`)."""
     if entry.labels is not None or entry.derived_from_run:
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
-    if source_derived(options):
+    if source_derived(source):
         raise DerivationRequiredError(DERIVED_SOURCE_TEXT, cause="derived_source")
     return Declared.implicit_empty()
 
@@ -652,23 +656,24 @@ async def key_pair(
     return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
 
 
-async def key_pairs(identity: Identity, memory_keys: Sequence[str]) -> dict[str, Pair[MemoryRow]]:
+async def key_pairs(
+    identity: Identity, memory_keys: Sequence[str]
+) -> dict[str, Pair[dict[str, Any]]]:
     """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
-    key's live head under the target and under its derived shadow, in one sequentially
-    consistent read, split by the request's label scope of the target. A key with no live
-    head under either name is absent."""
+    key's live head under the target and under its derived shadow, with its version and
+    label columns alone, in one sequentially consistent read, split by the request's label
+    scope of the target. A key with no live head under either name is absent."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(identity.namespace)
-    held = await memory_repo.memory_rows_by_identity_keys(
+    held = await memory_repo.label_heads_by_identity_keys(
         [
             (identity.org, name, identity.agent, identity.user_id, identity.session_id, key)
             for name in (target, naming.shadow_of(target))
             for key in dict.fromkeys(memory_keys)
-        ],
-        sequential=True,
+        ]
     )
-    rows: dict[str, list[MemoryRow]] = {}
+    rows: dict[str, list[dict[str, Any]]] = {}
     for key, row in held.items():
         rows.setdefault(key[5], []).append(row)
     current = await label_scope.scope(identity.org, [target])
@@ -856,16 +861,16 @@ async def entry_label(
         return e
 
 
-def refuse_past_alone_max(n: int) -> None:
-    """Refuse a bulk call with more than `ALONE_MAX` entries to write alone (a label that
-    names or drops a namespace, over its own or the version it replaces), before any
-    write: each is a single write, with its own embedding, check and inserts."""
-    if n > ALONE_MAX:
-        raise ValidationError(
-            ALONE_MAX_TEXT.format(n=n, limit=ALONE_MAX),
-            reason="labelled_entries_over_limit",
-            limit=ALONE_MAX,
-        )
+def past_alone_max() -> ValidationError:
+    """The refusal of a bulk entry to write alone (a label that names or drops a namespace,
+    over its own or the version it replaces) past the first `ALONE_MAX` of its call: each
+    is a single write, with its own embedding, check and inserts. It refuses that entry
+    alone, before any write; the call's other entries are stored."""
+    return ValidationError(
+        ALONE_MAX_TEXT.format(limit=ALONE_MAX),
+        reason="labelled_entries_over_limit",
+        limit=ALONE_MAX,
+    )
 
 
 def refusal_text(e: LoomServerError) -> str:

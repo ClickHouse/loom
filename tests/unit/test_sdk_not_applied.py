@@ -605,14 +605,24 @@ async def test_a_whole_identifier_search_an_older_server_answered_raises(
     assert (err.fields, err.stored, err.code) == (("contains_whole",), False, "NOT_APPLIED")
 
 
-def test_an_import_whose_entries_labels_an_older_server_dropped_raises() -> None:
-    """Fails when an import whose entries sent `labels` is taken from an answer without
-    `labels_applied`: a server a release behind drops each entry's `labels` unnamed."""
-    payload = {"entries": [{"value": "a", "labels": []}, {"value": "b"}]}
-    older = {"totals": {"written": 2}, "results": [], "dry_run": True}
+@pytest.mark.parametrize(
+    ("op", "entry", "older"),
+    [
+        ("memory.import", {"value": "a"}, {"totals": {"written": 2}, "results": []}),
+        ("memory.bulk_set", {"memory_key": "a", "value": "a"}, {"written": []}),
+        ("knowledge.bulk_add", {"source_uri": "a", "content": "a"}, {"written": []}),
+    ],
+)
+def test_a_bulk_write_whose_entries_labels_an_older_server_dropped_raises(
+    op: str, entry: dict[str, Any], older: dict[str, Any]
+) -> None:
+    """Fails when a bulk write whose entries sent `labels` is taken from an answer without
+    `labels_applied`: a server a release behind drops each entry's `labels` unnamed and
+    stores the entry unlabelled."""
+    payload = {"entries": [{**entry, "labels": []}, entry]}
     with pytest.raises(NotAppliedError) as raised:
-        _post("memory.import", payload, older)
-    assert raised.value.fields == ("labels",)
+        _post(op, payload, older)
+    assert (raised.value.fields, raised.value.stored) == (("labels",), True)
     applied = {**older, "labels_applied": 1}
-    assert _post("memory.import", payload, applied) == applied
-    assert _post("memory.import", {"entries": [{"value": "b"}]}, older) == older
+    assert _post(op, payload, applied) == applied
+    assert _post(op, {"entries": [entry]}, older) == older

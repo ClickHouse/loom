@@ -3038,6 +3038,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("entries[].derived_from", "sources_linked"),
             ("entries[].expected_revision", "outcomes"),
+            ("entries[].labels", "labels_applied"),
             ("entries[].replaces", "replaces_linked"),
             ("audience", "audience"),
         ],
@@ -3266,7 +3267,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.backlinks", &[("audience", "audience")]),
     ("memory.brief", &[("audience", "audience")]),
     ("memory.bulk_get", &[("audience", "audience")]),
-    ("memory.bulk_set", &[("audience", "audience")]),
+    (
+        "memory.bulk_set",
+        &[
+            ("entries[].labels", "labels_applied"),
+            ("audience", "audience"),
+        ],
+    ),
     ("memory.chain", &[("audience", "audience")]),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.definitions.disputes", &[("audience", "audience")]),
@@ -43615,6 +43622,8 @@ pub struct KnowledgeEntryRefusal {
     pub refused_action: String,
     #[serde(default = "default_knowledge_entry_refusal_declared")]
     pub declared: String,
+    #[serde(default = "default_knowledge_entry_refusal_message")]
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43668,6 +43677,8 @@ pub struct KnowledgeBulkAddOutput {
     pub sources_linked: Option<Integer>,
     #[serde(default = "default_knowledge_bulk_add_output_replaces_linked")]
     pub replaces_linked: Option<Integer>,
+    #[serde(default = "default_knowledge_bulk_add_output_labels_applied")]
+    pub labels_applied: Option<Integer>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -67403,6 +67414,8 @@ pub struct MemoryBulkSetOutput {
     pub retyped: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_identity_duplicates")]
     pub identity_duplicates: std::collections::HashMap<String, String>,
+    #[serde(default = "default_memory_bulk_set_output_labels_applied")]
+    pub labels_applied: Integer,
     #[serde(default = "default_memory_bulk_set_output_stage_ms")]
     pub stage_ms: std::collections::HashMap<String, f64>,
 }
@@ -76949,6 +76962,8 @@ pub enum MemoryImportResultReason {
     DeclaresDerivationRequired,
     #[serde(rename = "person_entry_user")]
     PersonEntryUser,
+    #[serde(rename = "labelled_entries_over_limit")]
+    LabelledEntriesOverLimit,
     #[serde(rename = "write_refused")]
     WriteRefused,
 }
@@ -126275,6 +126290,9 @@ fn default_knowledge_entry_refusal_refused_action() -> String {
 fn default_knowledge_entry_refusal_declared() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_entry_refusal_message() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -126306,6 +126324,9 @@ fn default_knowledge_bulk_add_output_sources_linked() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_bulk_add_output_replaces_linked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_add_output_labels_applied() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_catalog_output_audience() -> Option<String> {
@@ -130526,6 +130547,9 @@ fn default_memory_bulk_set_output_retyped() -> Vec<String> {
 fn default_memory_bulk_set_output_identity_duplicates() -> std::collections::HashMap<String, String>
 {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_memory_bulk_set_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_bulk_set_output_stage_ms() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")

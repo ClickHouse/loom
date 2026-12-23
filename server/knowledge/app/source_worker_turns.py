@@ -1412,7 +1412,7 @@ async def _screen_policy(turn: Turn) -> screening.ScreenPolicy:
 
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     now = utc_now()
-    declared = write_labels.source_entry_declaration(_source_options(turn.src), input)
+    declared = write_labels.source_entry_declaration(turn.src, input)
     try:
         turn, permissions, home = await _write_home(turn, input, now)
     except AccessRefused as e:
@@ -1446,12 +1446,6 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
     label = await _upload_label(turn.src.org, home, declared)
     async with _mirror_scope(turn.src, home):
         return await _store_upload(turn, input, text, permissions, home, now, label)
-
-
-def _source_options(src: KnowledgeSource) -> dict[str, Any]:
-    """The options a worker source's registration stored; {} for any other row."""
-    history = src.worker_history
-    return domain.json_object(history.options_json) if history is not None else {}
 
 
 async def _upload_label(org: str, home: str, declared: write_labels.Declared) -> LabelSet:
