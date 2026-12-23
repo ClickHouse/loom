@@ -1214,7 +1214,9 @@ each a short request before its first write and stops if one does not answer.
 `<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
 output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
 `<out>.csv` has one row per answer, with whether the old and the new session were served
-and which mark the old one carried (`superseded`, `conflicted`, `upstream_changes`).
+and which mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory
+is not served, so it leaves no mark: the old session shows as not served, unless another of
+its memories was.
 
 The cases are everyday topics, not code. They do not say how often Loom marks a fact that
 still holds in a team's namespace.

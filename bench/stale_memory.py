@@ -489,10 +489,10 @@ class Run:
 
 
 def marks_of(hit: Mapping[str, Any]) -> set[str]:
-    """What a served memory says against itself. A server without a field gives no such mark."""
-    status = str(hit.get("status") or "")
+    """What a served memory says against itself. A server without a field gives no such mark,
+    and a superseded memory is not served."""
     return {
-        *([status] if status in ("superseded", "conflicted") else []),
+        *(["conflicted"] if hit.get("status") == "conflicted" else []),
         *(["upstream_changes"] if hit.get("upstream_change") else []),
     }
 
