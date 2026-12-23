@@ -89,6 +89,7 @@ def _cp(hour: int, *, h: str = "", note: str = "") -> Checkpoint:
         receipts_digest="r" * 64,
         note=note,
         key_id="ak-1" if note else "",
+        receipts_chain="c" * 64,
     )
 
 
@@ -191,6 +192,7 @@ async def test_the_first_walk_hands_every_checkpoint_oldest_first_with_its_row(
         "receipts_digest": "r" * 64,
         "note": "signed note\n\n— loom k1\n",
         "key_id": "ak-1",
+        "receipts_chain": "c" * 64,
     }
     assert records[1]["record_id"] == _record_id(body)
     assert (p.journalled_through, p.journalled_record) == (_epoch(1), _record_id(body))
@@ -208,8 +210,13 @@ async def test_a_record_id_covers_the_whole_row(outbox: Outbox, sealed: Sealed) 
     await mod.journal_checkpoints(verify.Progress(through=0))
     first, again = (r["record_id"] for r in outbox.evidence("audit.checkpoint"))
     assert first == again
-    others = [_cp(0, h="f" * 64), _cp(0, note="signed note\n"), replace(_cp(0), receipt_count=3)]
-    assert len({first, *(mod.checkpoint_change(cp).record_id for cp in others)}) == 4
+    others = [
+        _cp(0, h="f" * 64),
+        _cp(0, note="signed note\n"),
+        replace(_cp(0), receipt_count=3),
+        replace(_cp(0), receipts_chain="e" * 64),
+    ]
+    assert len({first, *(mod.checkpoint_change(cp).record_id for cp in others)}) == 5
 
 
 async def test_the_walk_resumes_after_the_last_window_handed(

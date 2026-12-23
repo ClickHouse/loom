@@ -47,7 +47,6 @@ from server.core import governance_journal, pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text, sha256_text
 from server.insights.domain import audit_verify as verify
-from server.insights.domain.audit_checkpoints import Checkpoint
 from server.observability import audit, metrics
 from server.observability.audit import row_matches_hash
 from server.settings import settings
@@ -301,7 +300,7 @@ async def _seal_closed(
         )
         prev_hash, seq = cp.checkpoint_hash, seq + 1
         if result.first_sealed is None:
-            result.first_sealed = int(_epoch(ws))
+            result.first_sealed = chain_mod.epoch(ws)
         result.windows_sealed += 1
         result.receipts_sealed += sealed
         metrics.record_receipts_sealed(sealed)
@@ -351,10 +350,12 @@ def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
     (a pass that stopped before its progress row, an older build's progress row that drops
     the field) is the same record, and a window sealed again with any other contents, its
     note or receipts alone included, is another."""
-    start = int(_epoch(cp.window_start))
+    from server.insights.domain.audit_chain import epoch
+
+    start = epoch(cp.window_start)
     body = {
         "window_start": start,
-        "window_end": int(_epoch(cp.window_end)),
+        "window_end": epoch(cp.window_end),
         "row_count": cp.row_count,
         "rows_digest": cp.rows_digest,
         "prev_checkpoint_hash": cp.prev_checkpoint_hash,
@@ -363,6 +364,7 @@ def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
         "receipts_digest": cp.receipts_digest,
         "note": cp.note,
         "key_id": cp.key_id,
+        "receipts_chain": cp.receipts_chain,
     }
     return governance_journal.evidence_change(
         "audit.checkpoint",
@@ -384,6 +386,7 @@ async def journal_checkpoints(p: verify.Progress) -> int:
     checkpoint rows are inserted first, so a stop between the two is repaired by the next
     pass, which hands them again. A failed outbox write raises
     GovernanceOutboxUnavailable, and `p` does not move."""
+    from server.insights.domain.audit_chain import epoch
     from server.insights.store import audit as audit_repo
 
     after = p.journalled_through
@@ -398,7 +401,7 @@ async def journal_checkpoints(p: verify.Progress) -> int:
         return 0
     changes = [checkpoint_change(cp) for cp in sealed]
     await governance_journal.record(changes)
-    p.journalled_through = int(_epoch(sealed[-1].window_start))
+    p.journalled_through = epoch(sealed[-1].window_start)
     p.journalled_record = changes[-1].record_id
     return len(changes)
 
