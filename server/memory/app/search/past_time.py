@@ -38,7 +38,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import label_scope, tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -254,7 +254,10 @@ async def _legs(
     async def by_vector() -> list[Candidate]:
         if vector is None:
             return []
-        sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
+        label = await label_scope.scope(input.org, [input.namespace])
+        sql, params = store.vector_leg(
+            as_of, input.org, input.namespace, model, vector, limit, label=label
+        )
         codes_clause = await store.codes_settings(limit)
         with tenant_slots.vector_scan(input.org):
             return await store.candidates(sql + codes_clause, params, "value_distance")
@@ -445,7 +448,10 @@ async def _shared_legs(
     async def by_vector() -> list[Candidate]:
         if vector is None:
             return []
-        sql, params = store.shared_vector_leg(org, namespace, model, vector, limit, *types)
+        label = await label_scope.scope(org, [namespace])
+        sql, params = store.shared_vector_leg(
+            org, namespace, model, vector, limit, *types, label=label
+        )
         sql += await store.codes_settings(limit)
         # The scan of the shared vectors runs on the request's slot, as the private one.
         with tenant_slots.vector_scan(org):

@@ -2931,12 +2931,18 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document", ""),
             ("document_day", ""),
             ("document_source", ""),
+            ("term_kind", ""),
+            ("term_name", ""),
             ("reply_offset", ""),
         ],
     ),
     (
         "code.bisect_candidates",
         &[("page", ""), ("audience", "audience")],
+    ),
+    (
+        "code.context_pack",
+        &[("page", ""), ("reply_offset", ""), ("audience", "audience")],
     ),
     (
         "code.review_brief",
@@ -3461,7 +3467,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "code.changed_paths",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("code.context_pack", &[("audience", "audience")]),
     (
         "code.context_packs",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -14688,6 +14693,17 @@ pub struct AuditListOutput {
     pub document_sha256s: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AuditListInputTermKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AuditListInput {
@@ -14787,6 +14803,18 @@ pub struct AuditListInput {
         deserialize_with = "present_nullable"
     )]
     pub document_day: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub term_kind: Option<Option<AuditListInputTermKind>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub term_name: Option<Option<String>>,
 }
 impl Default for AuditListInput {
     fn default() -> Self {
@@ -14812,6 +14840,8 @@ impl AuditListInput {
             document: None,
             document_source: None,
             document_day: None,
+            term_kind: None,
+            term_name: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -14932,6 +14962,22 @@ impl AuditListInput {
     }
     pub fn document_day_null(mut self) -> Self {
         self.document_day = Some(None);
+        self
+    }
+    pub fn term_kind(mut self, term_kind: AuditListInputTermKind) -> Self {
+        self.term_kind = Some(Some(term_kind));
+        self
+    }
+    pub fn term_kind_null(mut self) -> Self {
+        self.term_kind = Some(None);
+        self
+    }
+    pub fn term_name(mut self, term_name: impl Into<String>) -> Self {
+        self.term_name = Some(Some(term_name.into()));
+        self
+    }
+    pub fn term_name_null(mut self) -> Self {
+        self.term_name = Some(None);
         self
     }
     pub async fn send(
@@ -20011,6 +20057,24 @@ pub struct CodeContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub include_lessons: Option<bool>,
@@ -20077,6 +20141,12 @@ pub struct CodeContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -20091,6 +20161,9 @@ impl CodeContextPackInput {
         Self {
             audience: None,
             reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
             org: None,
@@ -20102,6 +20175,7 @@ impl CodeContextPackInput {
             task: None,
             token_budget: None,
             sections: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -20119,6 +20193,30 @@ impl CodeContextPackInput {
     }
     pub fn reply_chars_null(mut self) -> Self {
         self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
         self
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -20166,6 +20264,10 @@ impl CodeContextPackInput {
     }
     pub fn sections(mut self, sections: Vec<CodeContextPackInputSectionsItem>) -> Self {
         self.sections = Some(sections);
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -70052,6 +70154,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_update_output_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_update_output_hint")]
+    pub hint: String,
     #[serde(default = "default_knowledge_source_update_output_optout_reaction")]
     pub optout_reaction: Option<String>,
     #[serde(default = "default_knowledge_source_update_output_recording_links")]
@@ -116471,6 +116575,8 @@ pub struct OrgAdminChangeOutput {
     pub org: String,
     pub subject: String,
     pub is_org_admin: bool,
+    #[serde(default = "default_org_admin_change_output_changed")]
+    pub changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117271,6 +117377,8 @@ pub struct OrgRetentionOutput {
     pub retention_changed_at: Option<String>,
     #[serde(default = "default_org_retention_output_retention_applies_by")]
     pub retention_applies_by: Option<String>,
+    #[serde(default = "default_org_retention_output_changed")]
+    pub changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152489,6 +152597,9 @@ fn default_knowledge_source_update_output_read_floor_days() -> Option<Integer> {
 fn default_knowledge_source_update_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_update_output_hint() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_update_output_optout_reaction() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -158334,6 +158445,9 @@ fn default_projection_failure_retry_output_results() -> Vec<ProjectionFailureRet
 fn default_projection_failure_retry_output_abandoned() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_org_admin_change_output_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_claimed_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -158395,6 +158509,9 @@ fn default_org_retention_output_retention_changed_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_org_retention_output_retention_applies_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_retention_output_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_policy_check_output_judged() -> bool {

@@ -35,6 +35,7 @@ import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
 import { detailView } from "./sourceDetail/view";
+import { MINING_GROUP_ID } from "./sourceDetail/WaitingChannels";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
 const SourcePrivacyDialog = lazy(() =>
@@ -81,6 +82,7 @@ export function SourceDetailsDialog({
   onShowDocuments,
   onClose,
   focusChannels = false,
+  focusWaiting = false,
   siblings = [],
 }: {
   org: string;
@@ -90,6 +92,9 @@ export function SourceDetailsDialog({
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
   focusChannels?: boolean;
+  /** Opened from the mining switch's answer: the waiting list's group of channels waiting
+   *  for the mining notice takes the focus, else the Channels heading. */
+  focusWaiting?: boolean;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
   /** Who looks at the source: decides which sections show and which exclusion buttons
@@ -145,7 +150,9 @@ export function SourceDetailsDialog({
   // else the Channels heading).
   const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
+  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(
+    focusChannels || focusWaiting ? { row: focusWaiting ? MINING_GROUP_ID : null } : null,
+  );
   const channelsId = useId();
   const channelRows = useRef(new Map<string, HTMLLIElement>());
   const channelRow = (id: string, el: HTMLLIElement | null) => {
@@ -155,22 +162,32 @@ export function SourceDetailsDialog({
   useEffect(() => {
     if (!channelFocus || !detail) return;
     const row = channelFocus.row ? channelRows.current.get(channelFocus.row) : undefined;
-    const target = row ?? document.getElementById(channelsId);
+    const group = channelFocus.row === MINING_GROUP_ID ? document.getElementById(MINING_GROUP_ID) : null;
+    const target = row ?? group ?? document.getElementById(channelsId);
     if (!target) return;
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
   // The channels as the list answers them now: one list call, in place. The list leaves out
   // the channels waiting for their notice, which neither change touches: the details keep
-  // theirs.
+  // theirs. It holds the read ones waiting for the mining notice.
   const reloadChannels = async (focus: string | null) => {
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       const fresh = listed.sources.find((src) => src.name === name);
-      if (fresh)
+      if (fresh) {
+        const answered = fresh.channels ?? [];
+        const ids = new Set(answered.map((c) => c.id));
         setDetail((d) =>
-          d ? { ...d, channels: [...(fresh.channels ?? []), ...waitingChannels(d)], items: fresh.items ?? d.items } : d,
+          d
+            ? {
+                ...d,
+                channels: [...answered, ...waitingChannels(d).filter((c) => !ids.has(c.id))],
+                items: fresh.items ?? d.items,
+              }
+            : d,
         );
+      }
     } catch (e) {
       setError(e);
       return;
@@ -307,6 +324,7 @@ export function SourceDetailsDialog({
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  waitingAtMining={focusWaiting}
                   onWaitingChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();

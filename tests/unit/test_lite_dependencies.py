@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from server.core import paths
 from tests.unit.workflow_expressions import expression_value
@@ -74,6 +75,25 @@ def test_pillow_source_is_scoped_to_the_local_embedder() -> None:
         f"Pillow @ {source['url']} --hash={pillow['sdist']['hash']}"
         in renderer.read_text().splitlines()
     )
+
+
+def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first() -> None:
+    """The lock builds Pillow from source for this extra: on a runner without the JPEG and
+    zlib headers the install fails before a test runs."""
+    unprepared = []
+    for workflow in sorted((paths.REPO_ROOT / ".github/workflows").glob("*.yml")):
+        for name, job in yaml.safe_load(workflow.read_text())["jobs"].items():
+            installed: set[str] = set()
+            for step in job.get("steps", []):
+                run = step.get("run", "")
+                if (
+                    "--extra local-embedder" in run
+                    and not {"libjpeg-dev", "zlib1g-dev"} <= installed
+                ):
+                    unprepared.append(f"{workflow.name}: {name}")
+                if "apt-get install" in run:
+                    installed |= set(run.split())
+    assert unprepared == []
 
 
 def test_lite_checks_both_pypi_pins_before_publication(

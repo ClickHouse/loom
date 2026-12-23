@@ -59,7 +59,7 @@ def test_past_time_where_is_semi_join_without_live_state() -> None:
     # vector whose text is unchanged since stands for the version held then.
     for live in ("tombstoned_at", "expires_at", "valid_to", "e.status", "now()", "hasAny("):
         assert live not in joined, live
-    assert "e.org = {org:String}" in where and "e.namespace = {ns:String}" in where
+    assert "e.org = {org:String}" in where and "(e.namespace = {ls_t0:String})" in where
 
 
 @pytest.mark.parametrize("model", ["memory.search", "memory.ask"])

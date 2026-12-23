@@ -335,6 +335,8 @@ directory; the clause then has the same size for any number of namespaces. There
   namespace of the org without its own `retention_days`; `org.retention` reads it. It
   answers 409 on a ClickHouse-only deployment and while a process of an older build is
   live. A table whose backfill still runs applies the default at the next reconcile pass.
+  Its answer and its audit row carry `changed`: false when the days sent are the days the
+  org already stored, a call that writes nothing.
 - **A lengthening holds at the next pass.** The TTL holds the rows of a lengthened
   namespace, or of a lengthened org default's namespaces, at the new value until their
   restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces
@@ -605,7 +607,10 @@ flowchart TD
   ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
   a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
-  the call answers `in_progress` and the worker resumes it.
+  the call answers `in_progress` and the worker resumes it. So does a saga whose steps
+  all ran when the governance outbox refuses its receipt
+  ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
+  attempt is given back, and the worker completes it once the outbox takes the record.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -37,6 +38,8 @@ import {
   MAX_BACKFILL_DAYS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
+  miningPending,
+  miningWaitLine,
   okChannelNames,
   patternItemChanged,
   proposeItem,
@@ -86,6 +89,9 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
+  /** Closes the dialog and opens the source's waiting list at its channels waiting for the
+   *  mining notice; absent where the page offers no details. */
+  onShowWaiting?: () => void;
 }
 
 /** A definite refusal: the server answered that it wrote nothing. A lost answer, a timeout,
@@ -129,7 +135,16 @@ export function EditSourceItemsDialog(props: Props) {
   );
 }
 
-function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus }: Props) {
+function EditSourceItems({
+  org,
+  namespace,
+  source,
+  canManage,
+  onClose,
+  onUpdated,
+  onCloseAutoFocus,
+  onShowWaiting,
+}: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
   // An ended session keeps the dialog and its input; changes wait for sign-in.
@@ -248,6 +263,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [needsReload, setNeedsReload] = useState(false);
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
+  // A save that turned mining on while read channels wait for the notice that names it:
+  // the answer's step left and how many wait.
+  const [miningWait, setMiningWait] = useState<{ hint: string; n: number } | null>(null);
   const links = sourceLinks(linksText);
   const stamp = JSON.stringify([
     links,
@@ -361,9 +379,14 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         }
         onUpdated();
         // The notice says whether a language model reads the channels: a switch alone
-        // rewrote it after the members were told (added channels showed it before).
+        // rewrote it after the members were told (added channels showed it before). Mining
+        // turned on, links added or not, also answers the read channels left waiting for it.
         const notice = out.notice ?? "";
-        if (slack && !links.length && miningChanged && notice && notice !== (source.notice ?? "")) {
+        const hint = slack ? (out.hint ?? "") : "";
+        const waiting = hint ? (out.channels ?? []).filter(miningPending).length : 0;
+        const rewrote = slack && !links.length && miningChanged && notice !== (source.notice ?? "");
+        if (notice && (rewrote || waiting)) {
+          setMiningWait(waiting ? { hint, n: waiting } : null);
           setChangedNotice(notice);
           return;
         }
@@ -550,6 +573,18 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         }}
         title={`Edit items · ${source.name}`}
       >
+        {miningWait && (
+          <p className="text-sm" role="status">
+            {miningWait.hint}{" "}
+            {onShowWaiting ? (
+              <Link component="button" type="button" size="sm" onClick={onShowWaiting}>
+                {miningWaitLine(miningWait.n)}
+              </Link>
+            ) : (
+              `${miningWaitLine(miningWait.n)}.`
+            )}
+          </p>
+        )}
         <NoticeChanged notice={changedNotice} names={okChannelNames(source.channels)} onDone={onClose} />
       </DialogFrame>
     );

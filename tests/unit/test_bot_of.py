@@ -31,6 +31,25 @@ def test_the_token_subject_wins_over_the_principal_it_acts_for() -> None:
 
 
 @pytest.mark.parametrize(
+    ("auth", "bearer"),
+    [
+        (auth_shapes("b1")["acting_for"], True),
+        (auth_shapes("b1")["own"], False),
+        (auth_shapes("b1")["delegation"], False),
+        (dataclasses.replace(auth_shapes("b1")["own"], impersonated_by="sa:b2"), False),
+        (dataclasses.replace(person(), impersonated_by="svc:gw"), False),
+        (person(), False),
+    ],
+)
+def test_the_bot_is_the_bearers_only_for_a_bot_acting_for_no_service_account(
+    auth: AuthInfo, bearer: bool
+) -> None:
+    """Fails when a bearer the receipts do not name as the bot reads as named: a bot acting
+    for another bot is the subject's call, and a trusted caller that is no bot names none."""
+    assert agents.bot_is_bearer(auth) is bearer
+
+
+@pytest.mark.parametrize(
     ("shape", "op", "traffic_class", "admitted"),
     [
         ("person", "memory.get", "", True),

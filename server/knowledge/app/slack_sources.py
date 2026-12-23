@@ -17,6 +17,12 @@ needs no attestation. A propose item offers the workspace's public channels its 
 match, joining and reading none: an admin confirms each the same way, and it is read from
 that confirmation once a person adds the app to it.
 
+Each read channel records whether the notice its members were last told named decision
+mining (`mining_notice`). Turning a source's mining on leaves every read channel whose
+notice did not name it read and unmined until an admin confirms, the same way, a notice
+that names it (`mining_pending_notice`); its documents wait in the mining leg
+(`slack.mining_hold`).
+
 A source of private channels (`private_channels`, behind
 `knowledge_slack_private_channels_enabled`) goes only to a restricted namespace, never
 beside a public source of the same workspace (`require_private_allowed`,
@@ -95,6 +101,7 @@ from server.knowledge.domain.sources import (
     PRIVATE_CHANNEL_ID_RE,
     SLACK_CHANNEL_ID_RE,
     SLACK_FOLLOW_MIGRATION,
+    SLACK_MINING_NOTICE_MIGRATION,
     SLACK_NAME_RULES_MIGRATION,
     SLACK_PRIVATE_MIGRATION,
     KnowledgeSource,
@@ -167,6 +174,11 @@ WAITS_FOR_A_PLACE = (
     "leaves a place"
 )
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
+# An update that turned mining on, to the admin, when read channels wait for the notice.
+MINING_NOTICE_HINT = (
+    "Post this notice in each listed channel, then confirm them; until then they sync "
+    "without being mined."
+)
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
 # The sources whose lost config was logged by this process, by source id: once each.
 _CONFIG_LOST: TtlCache[str, bool] = TtlCache(math.inf, name="slack.config_lost", maxsize=10_000)
@@ -204,19 +216,24 @@ async def require_attested(
     channel's notice is confirmed, so it asks none. Another kind takes no attestation."""
     if kind != "slack" or input.dry_run or input.members_notified or not channel_items(items):
         return
-    audience = audience_of(source_ops.sent_options(input.kind_options))
     notice = await notice_for(
         input.org,
         input.namespace,
         backfill_days=backfill_days,
-        # Member access keeps the copies in the mirror, which is never mined.
-        mining=input.mine_decisions and audience != "members",
+        mining=add_mining(input),
         retention_days=retention_days,
-        audience=audience,
+        audience=audience_of(source_ops.sent_options(input.kind_options)),
     )
     raise source_notices.notice_required(
         notice, message=MEMBERS_NOT_NOTIFIED, reason="members_not_notified"
     )
+
+
+def add_mining(input: KnowledgeSourceAddInput) -> bool:
+    """Whether a slack add's notice names decision mining: the switch as sent, and never
+    for member access, which keeps the copies in the mirror, where nothing is mined."""
+    audience = audience_of(source_ops.sent_options(input.kind_options))
+    return input.mine_decisions and audience != "members"
 
 
 def audience_of(options: Mapping[str, Any]) -> str:
@@ -622,12 +639,17 @@ def stamp(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
 
 
 def initial_state(
-    items: list[dict[str, Any]], found: source_probes.Probe, config: dict[str, Any]
+    items: list[dict[str, Any]],
+    found: source_probes.Probe,
+    config: dict[str, Any],
+    *,
+    mining: bool,
 ) -> dict[str, Any]:
     """The sync-state keys an add writes for its stamped `items`: an entry per channel
-    item with the name the probe read, and the copy of the config. The follow item's
-    channels get theirs at the first sync turn."""
-    entries = _entries(channel_items(items), found)
+    item with the name the probe read and whether the add's notice named mining
+    (`mining`), and the copy of the config. The follow item's channels get theirs at the
+    first sync turn."""
+    entries = _entries(channel_items(items), found, mining=mining)
     return {"slack_channels": entries, "slack_config": config_copy(config)}
 
 
@@ -637,20 +659,33 @@ def config_copy(config: dict[str, Any]) -> dict[str, Any]:
     return {"team_id": str(config.get("team_id") or ""), "backfill_days": config["backfill_days"]}
 
 
-def _entries(items: list[dict[str, Any]], found: source_probes.Probe) -> dict[str, Any]:
+def _mining_notice(mining: bool) -> str:
+    """The `mining_notice` of a channel whose members were told the notice a call built,
+    which named mining or not (`mining`)."""
+    return "named" if mining else "not_named"
+
+
+def _entries(
+    items: list[dict[str, Any]], found: source_probes.Probe, *, mining: bool
+) -> dict[str, Any]:
     return {
         i["id"]: slack_domain.stored_entry(
-            slack_domain.channel_entry(read_from=i["read_from"], name=found.names.get(i["id"], ""))
+            slack_domain.channel_entry(
+                read_from=i["read_from"],
+                name=found.names.get(i["id"], ""),
+                mining_notice=_mining_notice(mining),
+            )
         )
         for i in items
     }
 
 
 def _read_again(
-    items: list[dict[str, Any]], found: source_probes.Probe, prior: dict[str, Any]
+    items: list[dict[str, Any]], found: source_probes.Probe, prior: dict[str, Any], *, mining: bool
 ) -> dict[str, Any]:
     """The entries of channels read again: started over from their new `read_from`, as
-    the next turn would start them, keeping when each was last seen stopped."""
+    the next turn would start them, keeping when each was last seen stopped, and told the
+    call's notice, which named mining or not (`mining`)."""
     out = {}
     for i in items:
         prev = prior.get(i["id"])
@@ -659,6 +694,7 @@ def _read_again(
             read_from=i["read_from"],
             name=found.names.get(i["id"], "") or entry["name"],
             stopped_at=entry["stopped_at"],
+            mining_notice=_mining_notice(mining),
         )
         out[i["id"]] = slack_domain.stored_entry(started)
     return out
@@ -716,17 +752,27 @@ def channels_answer(
     step that is left (`hint`, `_awaiting_step`); an offered one whose confirmation the
     notice outlived is shown back to its notice, as the next sync pass sends it; one its
     patterns no longer match is left out (`slack_follow.waits`,
-    `slack_follow.awaits_confirmation`). Without
+    `slack_follow.awaits_confirmation`). A read channel that waits for a notice that names
+    mining (`mining_waiting`) shows status `mining_pending_notice`. Without
     `every_follow`, only the followed and offered channels read: the others are counted
     in `follow` and `propose`."""
     entries = _stored_entries(detail)
     cutoff = retention_cutoff(retention_days, utc_now())
+    unmined = mining_waiting(src, detail)
     answer = []
     for item in channel_items(src.items):
         read_from = str(item.get("read_from") or "")
         entry, current = _entry_of(entries, item)
         answer.append(
-            _channel(item["id"], entry, read_from, backfill_days, cutoff, current=current)
+            _channel(
+                item["id"],
+                entry,
+                read_from,
+                backfill_days,
+                cutoff,
+                current=current,
+                unmined=unmined.get(item["id"]),
+            )
         )
     rules = slack_follow.rules_by_origin(src.items)
     if not rules:
@@ -747,11 +793,72 @@ def channels_answer(
         step = _awaiting_step(entry, hint) if shown["follow"] == "awaiting_member" else ""
         followed.append(
             _channel(
-                cid, shown, read_from, backfill_days, cutoff, current=True, followed=True, hint=step
+                cid,
+                shown,
+                read_from,
+                backfill_days,
+                cutoff,
+                current=True,
+                followed=True,
+                hint=step,
+                unmined=unmined.get(cid),
             )
         )
     order = {state: n for n, state in enumerate(slack_domain.FOLLOW_STATES)}
     return answer + sorted(followed, key=lambda c: (order[c.follow], c.name, c.id))
+
+
+class MiningWait(NamedTuple):
+    """A read channel waiting for a notice that names mining: since when, and its name."""
+
+    since: str
+    name: str
+
+
+def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, MiningWait]:
+    """The read channels of `src` that wait for a notice that names mining
+    (`slack_domain.waits_for_mining_notice`) by id, from its sync state's `detail`; {}
+    while the source does not mine. A channel item's entry counts while it is the item's
+    (the same `read_from`), and a followed or offered channel's while the source holds its
+    item. A confirmation no sync turn has taken yet (`slack_domain.MINING_CONFIRMED`)
+    settles a channel at once."""
+    if not domain.mines(src):
+        return {}
+    items = {i["id"]: str(i.get("read_from") or "") for i in channel_items(src.items)}
+    rules = slack_follow.rules_by_origin(src.items)
+    confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+    on_at = str(detail.get(slack_domain.MINING_ON_AT) or "")
+    waiting = {}
+    for cid, raw in _stored_entries(detail).items():
+        if not isinstance(raw, dict):
+            continue
+        entry = slack_domain.channel_entry(raw)
+        own = entry["origin"] in rules if entry["follow"] else items.get(cid) == entry["read_from"]
+        conf = confirmed.get(cid)
+        at = conf.at if conf is not None else ""
+        if own and slack_domain.waits_for_mining_notice(entry, confirmed_at=at):
+            waiting[cid] = MiningWait(slack_domain.mining_since(entry, on_at), entry["name"])
+    return waiting
+
+
+async def copy_mining_hold(
+    org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
+) -> slack_domain.MiningHold:
+    """Why a Slack copy in `namespace` is not mined now (`slack_domain.mining_hold_of`),
+    from the follow members of the sync state of the source its `source_name` names there
+    (`follow_states`), an entry an older build wrote read by that source's own mining:
+    `notice` while its channel's members were not told that a model reads it, `no_entry`
+    when no such Slack source records an entry for its channel. '' for a document of
+    another address. A failed read raises."""
+    channel = slack_domain.channel_of(source_uri)
+    if not channel:
+        return ""
+    name = str(metadata.get("source_name") or "")
+    src = await store.get_source(org, namespace, name) if name else None
+    if src is None or src.kind != "slack":
+        return "no_entry"
+    detail = (await follow_states(org, namespace, [src])).get(src.source_id, {})
+    return slack_domain.mining_hold_of(detail, source_mines=domain.mines(src))(channel)
 
 
 def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
@@ -806,25 +913,31 @@ def _channel(
     current: bool,
     followed: bool = False,
     hint: str = "",
+    unmined: MiningWait | None = None,
 ) -> KnowledgeSourceChannel:
     """One channel as an answer shows it, from its entry; `current`: the entry is the
     item's, so its status, walk and members read show; `followed`: the follow or propose
-    item's, so its follow state and origin show."""
+    item's, so its follow state and origin show; `unmined`: it waits for a notice that
+    names mining, shown as its status, since when in `pending_since`."""
     floor = slack_domain.channel_floor(read_from, backfill_days, cutoff) if read_from else None
     seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
     beyond = entry["beyond_api_window"] if current else ""
     shown = entry if followed else _NOT_FOLLOWED
+    status = _shown_status(entry, current)
+    since = shown["pending_since"]
+    if unmined is not None:
+        status, since = slack_domain.MINING_PENDING_NOTICE, unmined.since
     return KnowledgeSourceChannel(
         id=cid,
         name=entry["name"],
-        status=_shown_status(entry, current),
+        status=status,
         read_from=read_from,
         read_floor=floor.isoformat() if floor is not None else "",
         oldest_seen=slack_domain.utc_day(seen).isoformat() if seen is not None else "",
         beyond_api_window=int(beyond) if beyond.isdecimal() else 0,
         follow=shown["follow"],
         followed_since=shown["followed_since"],
-        pending_since=shown["pending_since"],
+        pending_since=since,
         confirmed_at=shown["confirmed_at"],
         acl_state=entry["acl_state"] if current else "",
         origin=(entry["origin"] or "follow") if followed else "",
@@ -1392,7 +1505,8 @@ async def _write(
                 f"source {src.name!r} was removed and added again while its new items were "
                 "probed; update the current source"
             )
-        if source_ops._moved(fresh, src):
+        # The fleet gate and the notice the call attested were judged on `src`'s mining.
+        if source_ops._moved(fresh, src) or fresh.mine_decisions != src.mine_decisions:
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         # Read before any write, so controls turned unreadable refuse with nothing written.
         controls = await _stored_controls(fresh) if optout is not None else None
@@ -1415,16 +1529,25 @@ async def _write(
         state = await state_of(updated)
         detail = domain.json_object(state.get("detail", ""))
         keys: dict[str, Any] = {}
+        prior = _stored_entries(detail)
+        if _turns_on(fresh, input):
+            # A turn running now writes its channels back as it read them: one marked
+            # here still waits, as every read channel that does not show `named` does.
+            prior = slack_domain.mining_turned_on(prior)
+            keys["slack_channels"] = prior
+            keys[slack_domain.MINING_ON_AT] = slack_domain.iso_second(utc_now())
         if change.found is not None:
-            stored = detail.get("slack_channels")
-            prior = stored if isinstance(stored, dict) else {}
+            # The call's notice named mining as the source now does.
+            mining = domain.mines(updated)
             again = [i for i in channel_items(items) if i["id"] in change.again]
             keys["slack_channels"] = {
                 **prior,
-                **_entries(stamped, change.found),
-                **_read_again(again, change.found, prior),
+                **_entries(stamped, change.found, mining=mining),
+                **_read_again(again, change.found, prior, mining=mining),
             }
-            detail["slack_channels"] = keys["slack_channels"]
+        for key in ("slack_channels", slack_domain.MINING_ON_AT):
+            if key in keys:
+                detail[key] = keys[key]
         if change.backfill_changed:
             keys["slack_config"] = config_copy(updated.config)
         if change.follow_changed and change.follow is None:
@@ -1447,15 +1570,22 @@ async def _write(
     return updated, detail
 
 
+def _turns_on(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
+    """Whether an update turns the decision mining of `src` (as stored) on."""
+    return input.mine_decisions is True and not src.mine_decisions
+
+
 async def _confirm(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Start reading follow channels waiting for their notice, and confirm the channels a
-    propose item offered, after a person posted the source's notice in each:
-    `confirm_channels`, with `members_notified` true and nothing else in the call. Each
-    confirmation is stored with the hash of the notice it was given for
-    (`follow_confirmed`, which no sync turn writes), and the next turn reads each channel
-    from it; an offered one once a person adds the app to it. Refused with nothing
+    """Start reading follow channels waiting for their notice, confirm the channels a
+    propose item offered, and let the read channels waiting for a notice that names mining
+    be mined, after a person posted the source's notice in each: `confirm_channels`, with
+    `members_notified` true and nothing else in the call. Each confirmation is stored with
+    the hash of the notice it was given for (`follow_confirmed`, and for a channel waiting
+    for the mining notice `slack_domain.MINING_CONFIRMED`; no sync turn writes either), and
+    the next turn reads each waiting channel from it, an offered one once a person adds the
+    app to it, and marks each mining one `named`, keeping its walk. Refused with nothing
     written when the notice cannot be built or changed since the one the person posted
     (`expected_notice_sha256`), without the attestation (with the notice to post), and
     when a channel no longer waits: another admin confirmed it, a pattern no longer
@@ -1479,19 +1609,7 @@ async def _confirm(
     if expected and expected != digest:
         raise BadConfigError(NOTICE_CHANGED, reason="notice_changed", notice=notice)
     if input.members_notified is not True:
-        entries = _stored_entries(detail)
-        channels = [
-            {
-                "id": i,
-                "name": str((entries.get(i) or {}).get("name") or ""),
-                # Waiting for its notice, or offered by the propose item.
-                "status": str((entries.get(i) or {}).get("follow") or "pending_notice"),
-            }
-            for i in ids
-        ]
-        raise BadConfigError(
-            MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
-        )
+        raise _not_notified(src, detail, ids, notice)
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await source_ops._source_or_404(src.org, src.namespace, src.name)
@@ -1501,6 +1619,12 @@ async def _confirm(
             raise SourceReplacedError(
                 f"source {src.name!r} was removed and added again; confirm the current "
                 "source's channels"
+            )
+        # The notice and its hash were built on `src`'s mining: one turned on meanwhile
+        # would store a notice without mining as the one that names it.
+        if domain.mines(fresh) != domain.mines(src):
+            raise OverloadedError(
+                "the source changed during the confirmation; retry", retry_after_s=1
             )
         state = await state_of(fresh)
         detail = domain.json_object(state.get("detail", ""))
@@ -1513,14 +1637,17 @@ async def _confirm(
         }
         follow = rules.get("", slack_follow.FollowItem())
         confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
-        proposed = _require_waiting(ids, entries, confirmed, rules, digest)
+        unmined = mining_waiting(fresh, detail)
+        for_mining = [cid for cid in ids if cid in unmined]
+        followed = [cid for cid in ids if cid not in unmined]
+        proposed = _require_waiting(followed, entries, confirmed, rules, digest)
         now = slack_domain.iso_second(utc_now())
         kept = {
             cid: {"at": c.at, "notice_sha256": c.notice_sha256}
             for cid, c in confirmed.items()
             if cid in entries
         }
-        kept |= {cid: {"at": now, "notice_sha256": digest} for cid in ids}
+        kept |= {cid: {"at": now, "notice_sha256": digest} for cid in followed}
         waiting, oldest = slack_follow.pending_summary(
             entries,
             slack_follow.confirmations(kept),
@@ -1528,11 +1655,15 @@ async def _confirm(
             digest,
             named=not domain.private_slack(fresh),
         )
-        keys = {
+        keys: dict[str, Any] = {
             "follow_confirmed": kept,
             "follow_pending_count": waiting,
             "follow_pending_oldest": oldest,
         }
+        if for_mining or slack_domain.MINING_CONFIRMED in detail:
+            keys[slack_domain.MINING_CONFIRMED] = _mining_confirmed(
+                detail, for_mining, now, digest, source_mines=domain.mines(fresh)
+            )
         request = await write_own(fresh, state, keys, ask=True)
         await source_ops.start_soon(fresh, state)
         keys |= request
@@ -1556,6 +1687,46 @@ async def _confirm(
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
     )
+
+
+def _not_notified(
+    src: KnowledgeSource, detail: dict[str, Any], ids: list[str], notice: str
+) -> BadConfigError:
+    """A confirmation's refusal without the attestation: the `notice` to post and each of
+    `ids` with its name and status, from the sync state's `detail`."""
+    entries = _stored_entries(detail)
+    unmined = mining_waiting(src, detail)
+    channels = [
+        {
+            "id": i,
+            "name": str((entries.get(i) or {}).get("name") or ""),
+            # Waiting for its notice or the mining one, or offered by the propose item.
+            "status": slack_domain.MINING_PENDING_NOTICE
+            if i in unmined
+            else str((entries.get(i) or {}).get("follow") or "pending_notice"),
+        }
+        for i in ids
+    ]
+    return BadConfigError(
+        MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
+    )
+
+
+def _mining_confirmed(
+    detail: dict[str, Any], for_mining: list[str], now: str, digest: str, *, source_mines: bool
+) -> dict[str, Any]:
+    """The mining confirmations a confirmation writes: the stored ones no sync turn took
+    yet (the channel's entry is not `named`, read as a source that mines when
+    `source_mines`; a turn that takes one names it), and one per id of `for_mining`, given
+    `now` for the notice of hash `digest`."""
+    entries = _stored_entries(detail)
+    held = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+    kept = {
+        cid: {"at": c.at, "notice_sha256": c.notice_sha256}
+        for cid, c in held.items()
+        if slack_domain.mining_hold(entries, cid, source_mines=source_mines) == "notice"
+    }
+    return kept | {cid: {"at": now, "notice_sha256": digest} for cid in for_mining}
 
 
 def _confirmed_ids(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> list[str]:
@@ -1626,7 +1797,9 @@ async def update(
     notice of its waiting and offered channels (`_confirm`). Every refusal runs and every
     added or read-again channel is found readable before the attestation is asked: without
     `members_notified` true, an update naming channels to add or read again, or widening
-    the window, answers the notice and writes nothing."""
+    the window, answers the notice and writes nothing. Turning mining on waits for every
+    live process to hold unmined the read channels whose members were not told of it; its
+    answer lists them with the notice to post, and says so (`hint`)."""
     if input.confirm_channels:
         return await _confirm(src, input)
     require_private_unchanged(input)
@@ -1649,7 +1822,9 @@ async def update(
         config = {**config, "backfill_days": input.backfill_days}
     gate = source_gates.gate_of("slack", [*held, *added], sent, config)
     controls = SOURCE_CONTROLS_MIGRATION if name is not None else 0
-    await source_gates.require_fleet(max(gate, controls))
+    # An older build's mining leg would mine every read channel, whatever its notice said.
+    mining = SLACK_MINING_NOTICE_MIGRATION if _turns_on(src, input) else 0
+    await source_gates.require_fleet(max(gate, controls, mining))
     change = await _change(src, input, added, removed, options)
     await _require_attested_update(src, input, change)
     optout = name if name is not None and await _optout_change(src, input, name) else None
@@ -1682,6 +1857,7 @@ async def update(
     channels = channels_answer(
         updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
     )
+    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in channels)
     # The channels the call removed are judged as their items were, by id.
     judged = [*channels, *source_items_view.item_channels(change.removed)]
     view = await source_items_view.update_view(updated, judged)
@@ -1700,6 +1876,7 @@ async def update(
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
         optout_reaction=optout,
+        hint=MINING_NOTICE_HINT if _turns_on(src, input) and unmined else "",
     )
 
 
@@ -1708,24 +1885,29 @@ __all__ = [
     "ADD_THE_APP",
     "CONFIRM_ALONE",
     "MEMBERS_NOT_NOTIFIED",
+    "MINING_NOTICE_HINT",
     "NOTICE_CHANGED",
     "OPTOUT_NAME",
     "OPTOUT_SCOPE",
     "PRIVATE_OFF",
     "READ_AT_NEXT_SYNC",
     "WAITS_FOR_A_PLACE",
+    "MiningWait",
     "add_answer",
+    "add_mining",
     "audience_of",
     "channels_answer",
     "check_summary",
     "config_copy",
     "config_of",
+    "copy_mining_hold",
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",
     "follow_states",
     "initial_state",
     "listed",
+    "mining_waiting",
     "notice_for",
     "optout_asked",
     "probe_for_add",

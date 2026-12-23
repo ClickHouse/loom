@@ -85,9 +85,17 @@ BODY_PAGE_IDS: Final = 200
 TEXT_RECORD_MAX: Final = 4096
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
-# The namespace of the deterministic record ids: a widening change's, and a removal's that
-# may be recorded again (`stable_record_id`).
+# The namespace of the deterministic record ids: a widening change's, a removal's that may
+# be recorded again, and an evidence record's (`stable_record_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+# The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
+# evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
+# `evidence_change` builds each one `restrictive`, since it widens nothing, under a
+# `stable_record_id` that every attempt at it shares. A restore never applies one: it is
+# read when the journal is checked against what the stores hold.
+EVIDENCE_KINDS: Final = frozenset(
+    {"audit.checkpoint", "compliance.export", "erasure.receipt", "restore.reconciled"}
+)
 
 
 @dataclass(frozen=True)
@@ -999,8 +1007,9 @@ def text_field(key: str, value: str) -> dict[str, Any]:
 
 def stable_record_id(kind: str, key: str) -> str:
     """The record id of a removal that may be recorded again, an erasure's saga run or an
-    org deletion's job pass: the same for every attempt at the removal `key` names, so the
-    outbox keeps one record of it."""
+    org deletion's job pass, and of an evidence record (`EVIDENCE_KINDS`): the same for
+    every attempt at the removal or evidence `key` names, so the outbox keeps one record
+    of it."""
     return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
 
 
@@ -1092,6 +1101,32 @@ def removal_change(
         user_id=user_id,
         session_id=session_id,
         record_id=record_id or str(uuid.uuid4()),
+    )
+
+
+def evidence_change(
+    kind: str,
+    key: str,
+    *,
+    body: Mapping[str, Any],
+    actor: str,
+    filed_on: FiledOn,
+    org: str = "",
+    namespace: str = "",
+) -> Change:
+    """The record of an evidence kind (`EVIDENCE_KINDS`) that `key` names: restrictive,
+    under the `stable_record_id` every attempt at it shares."""
+    if kind not in EVIDENCE_KINDS:
+        raise ValueError(f"not an evidence kind: {kind}")
+    return Change(
+        kind,
+        "restrictive",
+        org,
+        namespace,
+        filed_on,
+        body,
+        actor=actor,
+        record_id=stable_record_id(kind, key),
     )
 
 

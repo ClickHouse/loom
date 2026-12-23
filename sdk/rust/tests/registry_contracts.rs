@@ -6839,6 +6839,11 @@ fn knowledge_source_update() {
         "knowledge.source.update:notice"
     );
     assert_eq!(
+        encoded["hint"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:hint"
+    );
+    assert_eq!(
         encoded["optout_reaction"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:optout_reaction"
@@ -13548,6 +13553,11 @@ fn org_admin_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.admin.add:changed"
+    );
 }
 #[test]
 fn org_admin_remove() {
@@ -13560,6 +13570,11 @@ fn org_admin_remove() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.admin.remove:changed"
+    );
 }
 #[test]
 fn org_set_model_calls() {
@@ -13673,6 +13688,11 @@ fn org_set_retention() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.set_retention:retention_applies_by"
     );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_retention:changed"
+    );
 }
 #[test]
 fn org_retention() {
@@ -13703,6 +13723,11 @@ fn org_retention() {
         encoded["retention_applies_by"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.retention:retention_applies_by"
+    );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.retention:changed"
     );
 }
 #[test]

@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
+import { listOntologyNames, type OntologyEntry } from "../../api/structure";
 import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
 import { ApiError } from "../../lib/errors";
@@ -29,6 +31,12 @@ vi.mock("../../api", async (importOriginal) => {
 vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   listKnowledgeSources: vi.fn(async () => ({ sources: [] })),
+}));
+
+// The team vocabulary entries a term with no audit row reads its last save from.
+vi.mock("../../api/structure", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/structure")>()),
+  listOntologyNames: vi.fn(async () => []),
 }));
 
 // The health answer the page and the problem notice both read: none, unless a case says so.
@@ -1428,5 +1436,189 @@ describe("Audit previews and passes", () => {
       useStore.setState({ identity: { org: "dev", namespace: "ns2", agent: "loom-ui" } });
     });
     await waitFor(() => expect(screen.getByLabelText("Address or link")).toHaveValue(""));
+  });
+});
+
+describe("Audit: a term's history", () => {
+  const SAVED =
+    '{"kind":"entity_type","name":"customer","before":{"status":"accepted"},"after":{"status":"tombstoned"}}';
+  const entry = (name: string, more: Partial<OntologyEntry> = {}) =>
+    ({ kind: "entity_type", name, status: "accepted", created_by: "", updated_at: "", ...more }) as OntologyEntry;
+
+  // Fails when the term rides a period (a term changed months ago would list nothing), or
+  // when the time window still offers a period the read does not use, or drops its options
+  // from the keyboard, which then never reaches the reason.
+  it("the address's term reads the term's whole history, with no period", async () => {
+    at("/admin/activity?period=30&term=entity_type%2Fcustomer");
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("ann", SAVED, "namespace.register_ontology")] });
+    render(<Audit />);
+    expect(await screen.findByText("Retired customer (entity type)")).toBeInTheDocument();
+    expect(sent()[0]).toMatchObject({ term_kind: "entity_type", term_name: "customer" });
+    expect(sent()[0]).not.toHaveProperty("since");
+    expect(within(toolbar()).getByText("Term: customer (entity type)")).toBeInTheDocument();
+    const buttons = within(period()).getAllByRole("button");
+    for (const b of buttons) {
+      expect(b).toBeEnabled();
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b).toHaveAttribute("aria-pressed", "false");
+      expect(b).toHaveAccessibleDescription("A term's history is listed in full.");
+    }
+    buttons[1].focus();
+    expect(buttons[1]).toHaveFocus();
+    fireEvent.click(buttons[1]);
+    expect(sent()).toHaveLength(1);
+    expect(window.location.search).toBe("?period=30&term=entity_type%2Fcustomer");
+    // The event filter names the event by its label.
+    fireEvent.click(screen.getByRole("button", { name: /Details/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Only this event type" }));
+    expect(await within(toolbar()).findByText("Event: Term saved")).toBeInTheDocument();
+  });
+
+  it("splits the term at its first slash, and reads no term from an address the op would refuse", async () => {
+    at("/admin/activity?term=entity_type%2FSales%2FOrder");
+    render(<Audit />);
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).toMatchObject({ term_kind: "entity_type", term_name: "Sales/Order" });
+    cleanup();
+    vi.mocked(api.listAuditLog).mockClear();
+    at("/admin/activity?term=column%2Fcustomer");
+    render(<Audit />);
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).not.toHaveProperty("term_kind");
+    expect(daysBack(sent()[0].since)).toBe(7);
+    expect(screen.queryByText(/^Term:/)).toBeNull();
+  });
+
+  it("removing the term chip reads the period again, and moves focus to the search", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer");
+    // The focus goes to the search field inside the page's main landmark.
+    render(
+      <main>
+        <Audit />
+      </main>,
+    );
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    fireEvent.click(within(toolbar()).getByRole("button", { name: "Remove filter: term customer" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(lastSent()).not.toHaveProperty("term_kind");
+    expect(daysBack(lastSent().since)).toBe(7);
+    expect(window.location.search).toBe("");
+    expect(screen.getByRole("textbox", { name: "Filter audit events" })).toHaveFocus();
+    expect(within(period()).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("Load more keeps the term and sends no period, and the line names the term", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer");
+    vi.mocked(api.listAuditLog)
+      .mockResolvedValueOnce({ rows: [row("ann", SAVED, "namespace.register_ontology")], next_cursor: "c1" })
+      .mockResolvedValueOnce({ rows: [row("bo", SAVED, "namespace.register_ontology")] });
+    render(<Audit />);
+    expect(
+      await screen.findByText("Showing the newest 1 event of customer. Load more to look further back."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]).toMatchObject({ cursor: "c1", term_kind: "entity_type", term_name: "customer" });
+    expect(sent()[1]).not.toHaveProperty("since");
+  });
+
+  // Fails when a term with no row reads as an empty period, or the registry is read for a
+  // term whose rows are listed.
+  it("a term with no row says so, then when it was last saved and by whom", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer");
+    const updated = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+    vi.mocked(listOntologyNames).mockResolvedValueOnce([
+      entry("Customer", { created_by: "bo", updated_at: updated }),
+      entry("customer", { created_by: "ann", updated_at: updated }),
+    ]);
+    render(<Audit />);
+    expect(await screen.findByText("No audit events for customer.")).toBeInTheDocument();
+    const line = await screen.findByText(/^Updated/);
+    expect(line).toHaveTextContent(/^Updated 2d ago.* by ann\.$/);
+    expect(vi.mocked(listOntologyNames).mock.calls[0].slice(0, 2)).toEqual([
+      { org: "dev", namespace: "ns1" },
+      ["customer"],
+    ]);
+    expect(screen.queryByText(/No audit events in the last/)).toBeNull();
+  });
+
+  it("reads the registry only for a term with no row, and never for an org-wide read", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer");
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("ann", SAVED, "namespace.register_ontology")] });
+    render(<Audit />);
+    await screen.findByText("Retired customer (entity type)");
+    cleanup();
+    signIn({ roles: ["org_admin"] });
+    render(<Audit />);
+    expect(await screen.findByText("No audit events for customer.")).toBeInTheDocument();
+    expect(listOntologyNames).not.toHaveBeenCalled();
+  });
+
+  it("a seed term no one saved, or a failed read, adds no line", async () => {
+    at("/admin/activity?term=relation_verb%2Ffixes");
+    vi.mocked(listOntologyNames).mockResolvedValueOnce([entry("fixes", { kind: "relation_verb" })]);
+    render(<Audit />);
+    expect(await screen.findByText("No audit events for fixes.")).toBeInTheDocument();
+    await waitFor(() => expect(listOntologyNames).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/^Updated/)).toBeNull();
+    cleanup();
+    vi.mocked(listOntologyNames).mockRejectedValueOnce(new Error("down"));
+    render(<Audit />);
+    expect(await screen.findByText("No audit events for fixes.")).toBeInTheDocument();
+    await waitFor(() => expect(listOntologyNames).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/^Updated/)).toBeNull();
+  });
+
+  // Fails when the page presents a server's unfiltered answer as the term's history: the
+  // notice or the line above Load more naming the term the rows are not filtered by.
+  it("a server that ignored the term filter is named, and its rows are drawn as answered", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer");
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("ann", '{"memory_key":"k"}', "memory.set")],
+      next_cursor: "c1",
+      ignored_args: ["term_kind", "term_name"],
+    });
+    render(<Audit />);
+    const note = await screen.findByText(
+      "This server is a release behind and ignored the term filter. The list shows every event, not only this term's.",
+    );
+    expect(note.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByText('Saved memory "k"')).toBeInTheDocument();
+    expect(screen.getByText("Showing the newest 1 event. Load more to look further back.")).toBeInTheDocument();
+    expect(screen.queryByText(/of customer\./)).toBeNull();
+  });
+
+  // Fails on an axe violation in the term's chip, the unavailable time window and its
+  // reason, the empty state or the release-behind notice.
+  it("has no axe violations with the term's rows, with none, and behind a release", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer");
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({ rows: [row("ann", SAVED, "namespace.register_ontology")] });
+    const { container } = render(<Audit />);
+    await screen.findByText("Retired customer (entity type)");
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    vi.mocked(listOntologyNames).mockResolvedValueOnce([
+      entry("customer", { created_by: "ann", updated_at: new Date().toISOString() }),
+    ]);
+    const empty = render(<Audit />);
+    await screen.findByText(/^Updated/);
+    expect(await axeViolations(empty.container)).toEqual([]);
+    cleanup();
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("ann", '{"memory_key":"k"}', "memory.set")],
+      ignored_args: ["term_kind", "term_name"],
+    });
+    const behind = render(<Audit />);
+    await screen.findByText(/ignored the term filter/);
+    expect(await axeViolations(behind.container)).toEqual([]);
+  });
+
+  it("Clear filters drops the term with the other filters", async () => {
+    at("/admin/activity?term=entity_type%2Fcustomer&actor=nobody");
+    render(<Audit />);
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(lastSent()).not.toHaveProperty("term_kind");
+    expect(window.location.search).toBe("");
   });
 });
