@@ -300,7 +300,10 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
 precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
 and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
-never resend the empty hash.
+never resend the empty hash. A key whose live row the caller may not read
+([labels](../../architecture/labels.md)) meets no precondition, `absent` included: its 409
+says so and carries an empty `current_sha256`, and no retry with a hash lands, so store the
+value under another key.
 
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
@@ -1125,7 +1128,9 @@ definition row, which the keep flags and only an edit replaces; `replaces_total`
 them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
 Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
 waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
-read scope is left out of both.
+read scope is left out of both. A row the caller may not read for a lapsed label removal
+([labels](../../architecture/labels.md)) is counted and never named, since a keep replaces
+or flags it all the same.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'

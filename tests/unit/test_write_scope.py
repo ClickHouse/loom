@@ -100,6 +100,8 @@ def store(monkeypatch):
         calls["writes"].extend(rows)
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    # The store holds no label column: a write's read of the key is the same read.
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many_by_keys)
     monkeypatch.setattr(memory_repo, "record_usage_event", record_usage_event)
@@ -750,6 +752,7 @@ _V_PINNED_ROW = {
     "memory_key": "v-fact",
     "value": "V lives in Oslo",
     "pinned": 1,
+    "namespace": "n",
     "agent": "bot",
     "user_id": "V",
     "session_id": "-",
@@ -765,7 +768,7 @@ def _type(r: dict[str, Any]) -> str:
 
 
 def _ident_only(r: dict[str, Any]) -> dict[str, Any]:
-    return {k: r[k] for k in ("agent", "user_id", "session_id", "memory_key", "dist")}
+    return {k: r[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key", "dist")}
 
 
 def _vector_type(r: dict[str, Any]) -> str:
@@ -794,7 +797,7 @@ class _NamespaceCH(_SqlCH):
             return [
                 r
                 for r in self.rows
-                if tuple(_ident_only(r).values())[:4] in ids and _type(r) == p.get("mt")
+                if tuple(_ident_only(r).values())[:5] in ids and _type(r) == p.get("mt")
             ]
         if "LIMIT {k:UInt32}" in sql:  # stage A ranks every vector, any type
             if "memory_type = {mt:String}" in sql:  # a vector-side type filter
@@ -1253,12 +1256,15 @@ def test_a_postgres_sets_verdict_reads_its_peers_rows_from_the_heads(
     clickhouse = _set_verdict(monkeypatch, ch, auth, memory_type, user)
     reread = [tuple(i) for s, p in ch.sql if "IN {ids:" in s for i in p["ids"]]
 
-    heads = {(r["agent"], r["user_id"], r["session_id"], r["memory_key"]): r for r in rows}
+    heads = {
+        (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]): r
+        for r in rows
+    }
     asked: list[tuple[str, ...]] = []
 
     async def heads_by_keys(keys: list[tuple[str, ...]], **_kw: Any) -> dict[Any, Any]:
-        asked.extend(k[2:] for k in keys)
-        return {k: _head(heads[k[2:]]) for k in keys if k[2:] in heads}
+        asked.extend(k[1:] for k in keys)
+        return {k: _head(heads[k[1:]]) for k in keys if k[1:] in heads}
 
     async def erased_ids(*_a: Any) -> set[str]:
         return set()
@@ -1281,7 +1287,8 @@ class _NoLivePeers(_SqlCH):
         await super().query_all(sql, params)
         if "LIMIT {k:UInt32}" not in sql:
             return []
-        vector = {"agent": "bot", "user_id": "-", "session_id": "-", "dist": 0.01}
+        vector = {"namespace": "n", "agent": "bot", "user_id": "-", "session_id": "-"}
+        vector["dist"] = 0.01
         return [{**vector, "memory_key": f"x{j}"} for j in range((params or {})["k"])]
 
 
