@@ -795,7 +795,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
-  ClickHouse holds at an older version; then runs the erasures, skipping their Postgres
+  ClickHouse holds at an older version or not at all, leaving out the head of a document
+  whose privacy removal record reads `purged`; then runs the erasures, skipping their Postgres
   steps (they hold, and running them again would delete what the user wrote after the
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
   ([republication](#republication)), and publishes the held knowledge deliveries only
@@ -862,6 +863,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse while the full request recorded with them was lost, so its documents' older
   files would otherwise wait for the next full listing. A request that already waits is
   kept. The dry run prints the count;
+- after a Postgres restore, after those requests (step `purged_heads`): deletes the head,
+  live or deleted, of each document whose privacy removal record in ClickHouse reads
+  `purged`, with its deliveries and its source's content key, keeps the document's id as
+  deletion evidence, takes a live head from the org's document count and rewrites the key
+  partition of each org a key went from. A head that carries another document id than
+  the record names, as a document written again at the address does, is kept. The dry
+  run prints the count. If the step fails, nothing else runs, and the reconcile exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where
