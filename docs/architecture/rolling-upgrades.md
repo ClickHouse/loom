@@ -16318,7 +16318,34 @@ in ClickHouse as before.
      `tests/unit/test_local_embedder.py` and `tests/unit/test_embed_purpose_census.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-710. **A call's result count, exception class, bot and mark in the analyst's event views**
+710. **A tracker source's changes take turns** (no migration; no stored form; wire
+     change: two refusals on `tracker.source.add`, `tracker.source.set_mapping`,
+     `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
+     N writes a row of `loom.qa_sources` under a claim on the source
+     (`grant_claims.source_change`), after the call's checks: it reads the row again
+     under the claim and writes that row with the call's one change, so a change another
+     call made during the checks is kept, one add of a name finds it free, and a call
+     whose source was removed meanwhile answers `NOT_A_SOURCE`. N answers 503
+     `GRANT_BUSY` and writes nothing when another change held the claim past its 10 s
+     wait, when a change finds the name registered again since the call read the source
+     (the row holds another `created_at`, a time in whole seconds), when a mapping change
+     or a rotation finds the source's endpoint, credential or mapping replaced since its
+     probe, or when one of those two or a removal finds the source's namespaces are not
+     the ones its caller was checked for; the same call sent again checks the row as it
+     is. N answers 503 `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` and
+     `retryable: true`, and writes nothing, when the registry could not be read under the
+     claim. N-1 answers none of these and takes no claim on the source: it writes the
+     row it read before its checks, or for `tracker.source.set_audience` the row it read
+     again after its check, and holds nothing from that read to its write, so two
+     changes of one source made at once through different builds, or both through N-1,
+     can write one over the other until every replica is N. N writes each row at a
+     version past the newest stored for the name, on ClickHouse's clock
+     (`next_version`); N-1 writes its host's clock in the same unit, and each build
+     reads a row either wrote. Rollback: nothing stored; the claim's key expires by its
+     TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+711. **A call's result count, exception class, bot and mark in the analyst's event views**
      (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
      `mirror_marked` ([the event columns](assistant.md#the-analysis-op)), and N's ledger
      adds `out_served_n` to the `args` of a call of a list read
