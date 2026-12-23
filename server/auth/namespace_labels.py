@@ -20,7 +20,8 @@ The read condition of a labelled table comes from `request_scope`, the loader bo
 behind `label_scope.scope` (`install`): per request and per set of targets, the removal
 entries whose rule lapsed and which the caller does not hold, from one cached read per org of
 `loom.label_removals`. A read of the removals that fails, or an org that holds more than
-`label_removals_max` entries, hides every row that carries a removal.
+`label_removals_max` entries, hides every row that carries a removal; a failed read is
+tried again a watermark poll interval later, not on every request.
 """
 
 from __future__ import annotations
@@ -297,7 +298,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     `org`): the entries of each target whose removal lapsed and which the caller does not
     hold. A request with no caller (a worker, auth off) has no reader to hide a row from
     and reads the plain filter. A read of the removals that fails hides every row that
-    carries one; a grant that cannot be read raises, and the request fails."""
+    carries one (`_removals`); a grant that cannot be read raises, and the request fails."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -311,18 +312,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     found = memo.get((org, targets))
     if found is not None:
         return found
-    try:
-        removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
-    except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
-        log.warning(
-            "label removals of org %s unread: every row carrying one is hidden, and document"
-            " search scans every vector index namespace: %s",
-            log_value(org),
-            error_summary(e),
-        )
-        found = LabelScope(targets=targets, summary_unread=True)
-    else:
-        found = await _scope(org, targets, removals)
+    found = await _scope(org, targets, await _removals(org))
     memo[(org, targets)] = found
     log.debug(
         "label scope: org %s, %s targets, %d with unheld entries, summary unread %s",
@@ -334,13 +324,43 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     return found
 
 
+# The orgs whose removals this process last failed to read, each with when (monotonic).
+_unread_at: dict[str, float] = {}
+
+
+async def _removals(org: str) -> tuple[Removal, ...] | None:
+    """The org's removal entries, kept as `grant_cache.org_value` keeps a value; None,
+    which hides every row that carries one, past `label_removals_max` or when the read
+    fails. A failed read is warned of once until a read succeeds, and is tried again once
+    a watermark poll interval has passed, not on every request: each request until then
+    hides every row that carries an entry, with no read."""
+    failed = _unread_at.get(org)
+    if failed is not None and time.monotonic() - failed < settings.acl_watermark_poll_seconds:
+        return None
+    try:
+        removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
+    except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
+        if failed is None:
+            log.warning(
+                "label removals of org %s unread: every row carrying one is hidden, and"
+                " document search scans every vector index namespace: %s",
+                log_value(org),
+                error_summary(e),
+            )
+        _unread_at[org] = time.monotonic()
+        return None
+    if _unread_at.pop(org, None) is not None:
+        log.info("label removals of org %s read again", log_value(org))
+    return removals
+
+
 async def _scope(
     org: str, targets: tuple[str, ...] | None, removals: tuple[Removal, ...] | None
 ) -> LabelScope:
-    """The scope over `targets` under the org's `removals` (None: the org holds more than
-    `label_removals_max` entries). An entry whose rule lapsed is held only by a caller the
-    gate admits to its namespace now, at the incarnation the entry names; an answer the
-    gate could not verify holds nothing."""
+    """The scope over `targets` under the org's `removals` (None: they could not be read,
+    or the org holds more than `label_removals_max`). An entry whose rule lapsed is held
+    only by a caller the gate admits to its namespace now, at the incarnation the entry
+    names; an answer the gate could not verify holds nothing."""
     from server.auth import authz
     from server.auth.fail_closed import note_answered_unverified
 

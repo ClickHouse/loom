@@ -375,9 +375,7 @@ async def known_uris(
     if not source_uris:
         return set()
     scope = await label_scope.scope(org, [namespace])
-    columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
-    newest = await _newest(org, namespace, source_uris, True, ch, columns)
-    return set(_admitted(newest, namespace, scope))
+    return (await _by_label(org, namespace, source_uris, scope, ch))[0]
 
 
 # What a reader that compares a stored reference with a document's head selects: no
@@ -529,8 +527,24 @@ async def label_hidden(
     scope = await label_scope.scope(org, [namespace])
     if not scope.leaves_out(namespace):
         return set()
-    newest = await _newest(org, namespace, source_uris, True, ch, _SOURCE_LABELS, own_write)
-    return newest.keys() - _admitted(newest, namespace, scope).keys()
+    return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
+
+
+async def _by_label(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    scope: label_scope.LabelScope,
+    ch: _CHClient | None,
+    own_write: bool = False,
+) -> tuple[set[str], set[str]]:
+    """The sources among `source_uris` that have a document, deleted ones included, split
+    into those whose newest row `scope` keeps and those it leaves out. The label columns
+    are read only while `scope` leaves rows of the namespace out."""
+    columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
+    newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
+    kept = _admitted(newest, namespace, scope).keys()
+    return set(kept), set(newest.keys() - kept)
 
 
 _SOURCE_METADATA = (
@@ -892,7 +906,7 @@ async def section_slice(
         if head is None or head.row.get("superseded_at") is not None:
             return None
         row = head.row
-        if not await label_scope.admitted(org, namespace, {**row, "namespace": namespace}):
+        if not await label_scope.admits_row(org, namespace, {**row, "namespace": namespace}):
             return None
         body = str(row.get("content") or "")[start:end]
         return SectionSlice(

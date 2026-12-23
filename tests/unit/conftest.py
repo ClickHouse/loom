@@ -1805,6 +1805,7 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
+    namespace_labels._unread_at.clear()
     label_scope._loader = loader
 
 

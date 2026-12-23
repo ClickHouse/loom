@@ -4,6 +4,7 @@ caller holds, the fail-closed summary, and the per-request memo."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -114,6 +115,44 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), summary_unread=True)
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
+
+
+async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read of the removals that keeps failing warns, or reads again, on every
+    request, or when the read that succeeds once a poll interval passed leaves the scope
+    failed closed."""
+    loads: list[str] = []
+    entries: tuple[Removal, ...] | None = None  # None: the read fails
+
+    async def load(org: str) -> tuple[Removal, ...]:
+        loads.append(org)
+        if entries is None:
+            raise ConnectionError("the read failed")
+        return entries
+
+    async def ask() -> LabelScope:
+        set_current_auth(_caller())  # a new request
+        return await namespace_labels.request_scope(ORG, ("t",))
+
+    def poll_passes() -> None:
+        namespace_labels._unread_at[ORG] -= settings.acl_watermark_poll_seconds
+
+    monkeypatch.setattr(namespace_labels, "_load_removals", load)
+    caplog.set_level(logging.INFO, logger=namespace_labels.__name__)
+    for _ in range(3):
+        assert (await ask()).summary_unread
+    assert loads == [ORG]
+    poll_passes()
+    assert (await ask()).summary_unread
+    assert loads == [ORG, ORG]
+    entries = ()
+    poll_passes()
+    assert await ask() == LabelScope(targets=("t",))
+    assert loads == [ORG, ORG, ORG] and ORG not in namespace_labels._unread_at
+    logged = [r.levelno for r in caplog.records if r.name == namespace_labels.__name__]
+    assert logged == [logging.WARNING, logging.INFO]
 
 
 @pytest.mark.label_state

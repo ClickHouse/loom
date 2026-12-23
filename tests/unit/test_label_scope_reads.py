@@ -43,6 +43,10 @@ _BUILDER = (
     "took from label_scope, handed to it directly or in the reads object that holds it"
 )
 _STATISTICS = "a corpus statistic or a namespace-wide fact a reply reports: no row is served"
+_SHARED_COUNT = (
+    "a count kept once per namespace and served to each of its readers: it counts only "
+    "rows that carry no removal entry, which every reader of the namespace reads"
+)
 _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
     "the decision cascade read every row"
@@ -155,14 +159,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.insights.store.mentor:live_documents",
             "server.knowledge.app.bm25:_corpus",
-            "server.knowledge.store.catalog:pushed_sets",
-            "server.knowledge.store.catalog:repo_sets",
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
             "server.knowledge.store.vector_index:live_chunks",
         ),
         _STATISTICS,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.catalog:pushed_sets",
+            "server.knowledge.store.catalog:repo_sets",
+        ),
+        _SHARED_COUNT,
     ),
     **dict.fromkeys(
         (
@@ -870,6 +879,19 @@ def test_a_plain_filter_is_kept_only_for_a_table_not_yet_converted(
         fn.key for _, fn in _reads(server) if fn.key in plain and fn.tables <= CONVERTED_TABLES
     )
     assert converted == []
+
+
+def test_a_count_kept_for_every_reader_counts_no_row_that_carries_a_removal(
+    server: dict[str, Module],
+) -> None:
+    """Fails when a read exempt as a count kept for every reader of its namespace counts a
+    row that carries a removal entry: the count would tell one reader of rows hidden from
+    them."""
+    shared = {key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _SHARED_COUNT}
+    counting = {
+        fn.key for _, fn in _reads(server) if any("empty(reach_removed)" in t for t in fn.texts)
+    }
+    assert sorted(shared - counting) == []
 
 
 def test_every_category_names_its_reason() -> None:

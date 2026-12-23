@@ -148,10 +148,10 @@ erase the namespace.
 
 A read of a labelled or dependent table takes its whole namespace condition from
 `label_scope`: `where` (ClickHouse), `where_pg` (Postgres), or `admits` for a row a keyed
-read already fetched (`admitted` under the request's scope of the row's namespace). An
-org-wide read asks `context.resolve_org_scope(labelled=True)`, which holds the same
-condition in place of its namespace term, and `key`, the filter over the names alone for a
-statement that holds no label column.
+read already fetched (`admits_row` and `kept_rows` under the request's scope of the
+namespace it read). An org-wide read asks `context.resolve_org_scope(labelled=True)`,
+which holds the same condition in place of its namespace term, and `key`, the filter over
+the names alone for a statement that holds no label column.
 
 The condition starts from the namespaces the gate authorized for the request. A removal
 entry lapses once its rule no longer holds (`label_scope.lapsed`): the target's default
@@ -168,13 +168,15 @@ an org-wide read), so a read in an org with no removal entry tests no label colu
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
 kind `label_removals`). Where entries of those namespaces lapsed, it reads their label
 state and the grants to everyone once for every target together, and asks the gate once
-per removed namespace. A read that fails, or one that finds more than
-`label_removals_max` entries, fails closed: the condition becomes `empty(reach_removed)`,
-hiding every row that carries any entry. It also leaves rows of every namespace out, so a
-document search scans every vector index namespace of that org, for every reader, until
-the entries can be read again. A request with no caller (a worker, auth off) has no
-reader to hide a row from and reads the plain filter; so does a process with no loader,
-such as the CLI. A serving replica reports not ready until the loader is installed.
+per removed namespace. A read that fails, or one that finds more than `label_removals_max`
+entries, fails closed: the condition becomes `empty(reach_removed)`, hiding every row that
+carries any entry. It also leaves rows of every namespace out, so a document search scans
+every vector index namespace of that org, for every reader, until the entries can be read
+again. A failed read is logged once until a read succeeds, and tried again a watermark
+poll interval later rather than on every request. A request with no caller (a worker, auth
+off) has no reader to hide a row from and reads the plain filter; so does a process with
+no loader, such as the CLI. A serving replica reports not ready until the loader is
+installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, at the
 outer level of an `argMax` read, or on the rows a keyed read returns. `chunks` is
@@ -195,9 +197,10 @@ drafts at an address whose newest row the condition hides. An org-wide read neve
 a shadow row; a member reads a labelled row by naming its namespace. A result kept for
 later requests, such as a repository's document listing, is kept and served only while
 the request reads the plain filter (`LabelScope.plain`), so one reader's rows never serve
-another. Write paths read every row, so each rewrite carries the row's label columns; so
-do a write's draft limits and its check that a row every reader of the namespace reads
-cites no one user's document.
+another. A count kept once per namespace for all its readers, such as the document sets of
+a catalogue card, counts only rows that carry no entry. Write paths read every row, so
+each rewrite carries the row's label columns; so do a write's draft limits and its check
+that a row every reader of the namespace reads cites no one user's document.
 
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a

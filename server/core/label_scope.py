@@ -450,10 +450,17 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
-async def admitted(org: str, namespace: str, row: object) -> bool:
+async def admits_row(org: str, namespace: str, row: object) -> bool:
     """`admits` of `row`, one row a keyed read of `namespace` fetched, under the current
     request's `scope(org, [namespace])`."""
     return admits(row, await scope(org, [namespace]))
+
+
+async def kept_rows[R](org: str, namespace: str, rows: Iterable[R]) -> list[R]:
+    """Those of `rows`, fetched by a keyed read of `namespace`, that `admits` keeps under
+    the current request's `scope(org, [namespace])`."""
+    held = await scope(org, [namespace])
+    return [row for row in rows if admits(row, held)]
 
 
 async def where(

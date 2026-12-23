@@ -1,5 +1,5 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits`, `admitted`, `plain` and `present`."""
+ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `plain` and `present`."""
 
 from __future__ import annotations
 
@@ -194,16 +194,22 @@ async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:
     assert params == {"ls_g0": ["a", "b"]}
 
 
-async def test_admitted_tests_a_fetched_row_under_the_requests_scope() -> None:
-    """Fails when a keyed read's row test ignores the installed loader's scope."""
+async def test_a_keyed_reads_row_tests_run_under_the_requests_scope() -> None:
+    """Fails when a keyed read's test of one row, or of the rows it fetched, ignores the
+    installed loader's scope of the namespace it read."""
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
         return LabelScope(targets=targets, unheld={"a": ("r#0:public",)})
 
     label_scope.install(loader)
-    assert await label_scope.admitted("acme", "a", {"namespace": "a", "reach_removed": []})
+    shown = {"namespace": "a", "reach_removed": []}
     hidden = {"namespace": "a", "reach_removed": ["r#0:public"]}
-    assert not await label_scope.admitted("acme", "a", hidden)
+    assert await label_scope.admits_row("acme", "a", shown)
+    assert not await label_scope.admits_row("acme", "a", hidden)
+    assert await label_scope.kept_rows("acme", "a", [hidden, shown, hidden]) == [shown]
+    assert asked == [("acme", ("a",))] * 3
 
 
 def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:

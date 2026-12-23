@@ -336,8 +336,7 @@ async def _compared(
         # Asked again: a source may pass the bound between the two reads.
         served = await copy_freshness.served(org, ns, [d.key for d in documents])
         read = await documents_repo.get_many_by_uris(org, ns, served, own_write=True)
-        scope = await label_scope.scope(org, [ns])
-        rows = {row.source_uri: row for row in read if label_scope.admits(row, scope)}
+        rows = {row.source_uri: row for row in await label_scope.kept_rows(org, ns, read)}
         for document in documents:
             row = rows.pop(document.key, None)
             if row is None:

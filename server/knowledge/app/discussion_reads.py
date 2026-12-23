@@ -118,12 +118,10 @@ async def turn_texts(
     if not uris:
         return {}
     heads = await documents_repo.get_many_by_uris(org, namespace, uris)
-    scope = await label_scope.scope(org, [namespace])
     return {
         (h.source_uri, h.revision): h.content
-        for h in heads
+        for h in await label_scope.kept_rows(org, namespace, heads)
         if (h.source_uri, h.revision) in wanted
-        and label_scope.admits(h, scope)
         and hidden_text.served(h.content, h.hidden_json, h.hidden_visible).text == h.content
     }
 

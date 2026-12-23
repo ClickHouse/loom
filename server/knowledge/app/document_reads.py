@@ -957,7 +957,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-    if doc is not None and not await label_scope.admitted(input.org, input.namespace, doc):
+    if doc is not None and not await label_scope.admits_row(input.org, input.namespace, doc):
         doc = None
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
@@ -1707,7 +1707,7 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
         include_superseded=input.include_superseded,
         own_write=True,
     )
-    if row is None or not await label_scope.admitted(input.org, input.namespace, row):
+    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
         return None
     return row
 
