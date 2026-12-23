@@ -19,16 +19,26 @@ export function answerBody(toolResponse) {
   return inner[0] ?? (outer && !Array.isArray(outer) && !("content" in outer) ? outer : null);
 }
 
+const rows = (value) => (Array.isArray(value) ? value : []);
+
+/** Whether a row says that the index does not hold its file, as an outline, a read, a
+ *  citation, a blame and code.why each say it: the row repeats the path asked for. */
+const lacksFile = (row) =>
+  row.indexed === false ||
+  row.status === "not_indexed" ||
+  [row.reason, ...rows(row.causes)].some((why) => why === "path_not_indexed" || why === "not_covered");
+
 /** The first `max` repository paths a code op's answer points at, each once, whatever
- *  the answer's shape. The tests and co-changed files of code.impact are left out: they
- *  are not in its list of callers. */
+ *  the answer's shape. A file the index does not hold is left out, and so are the tests
+ *  and co-changed files of code.impact: they are not in its list of callers. */
 export function codeResponsePaths(body, { max = 50 } = {}) {
   const out = new Set();
-  const rows = (value) => (Array.isArray(value) ? value : []);
   const take = (value) => {
-    for (const row of rows(value)) if (row?.path && typeof row.path === "string") out.add(row.path);
+    for (const row of rows(value)) {
+      if (row?.path && typeof row.path === "string" && !lacksFile(row)) out.add(row.path);
+    }
   };
-  take([body, body.symbol]); // outline; symbol_history
+  take([body, body.symbol]); // outline, blame_range, why; symbol_history
   take(body.results); // search, read
   take(body.bundle?.files); // read of a prefix
   take(body.definitions); // symbol, trace, grep
@@ -46,6 +56,8 @@ export function codeResponsePaths(body, { max = 50 } = {}) {
   take(body.frames); // trace (resolved frames)
   take(rows(body.paths).map((path) => ({ path }))); // history (plain strings)
   take(body.examples); // examples
+  take(rows(body.tests).filter((row) => row?.lines)); // tests_for (`closest` rows show no line)
+  take([body.declaration, body.randomized_in_ci].map((row) => ({ path: row?.file }))); // setting_facts
   for (const definition of rows(body.definitions)) take(definition?.examples);
   // symbol, grep: the callers read beside the first definition
   take(body.lead);

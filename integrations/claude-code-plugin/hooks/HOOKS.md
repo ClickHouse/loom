@@ -1514,17 +1514,25 @@ in.
   The indexed commit is the one the answer names in `as_of`. An answer that
   names none (`loom_code_symbol`, `loom_code_callers`, `loom_code_callees`,
   `loom_code_impact`) is compared with the commit of the cached repository
-  entry, which can be ten minutes old. An answer about another namespace, a
-  pull request (`pr_number`), a chosen commit (`at_commit`) or several
-  repositories gets no line, nor does one in a checkout that is not indexed or
-  has no commit. A call that names no namespace is about the repository of the
-  directory the session started in (`CLAUDE_PROJECT_DIR`), as the MCP
-  connection is, so it gets no line while the agent works in another one. File
-  names are read from an answer's rows: one that is a single text
-  (`loom_code_context_pack`, `loom_code_map`) gets no line, nor do a listing of
-  files (`loom_code_files`), which shows no line of them, and a rename plan,
-  which runs with the changed files left out. Git gets 2.4 s; after two answers in a row that it did not
-  compare in time, the hook starts no git in the session for 10 minutes.
+  entry, which can be ten minutes old. An answer about another org or
+  namespace, a pull request (`pr_number`), a chosen commit (`at_commit`, or the
+  `to_sha` or `to_version` of `loom_code_blame_range`) or a search of several
+  repositories (`namespaces`, `repo_group`) gets no line, nor does one in a
+  checkout that is not indexed or has no commit. A call that names no namespace
+  is about the repository of the directory the session started in
+  (`CLAUDE_PROJECT_DIR`), as the MCP connection is, so it gets no line while
+  the agent works in another one. With `LOOM_MCP_CODE_SCOPE` off the connection
+  names no repository and the server takes its own default, so only a call that
+  names its namespace gets a line.
+
+  File names are read from an answer's rows, so one that is a single text
+  (`loom_code_context_pack`, `loom_code_map`) gets no line. Nor does an answer
+  that names files and shows no line of them (`loom_code_files`,
+  `loom_code_history`, `loom_code_bisect_candidates`, `loom_code_test_home`),
+  or a rename plan, which runs with the changed files left out. A file the
+  answer says is not in the index is not named. Git gets 2.4 s; after two
+  answers in a row that it did not compare in time, the hook starts no git in
+  the session for 10 minutes.
 
 - **loom-blast-radius.** After Edit/Write/MultiEdit in a loom-indexed repo,
   diffs the file against HEAD, sends its paths, hunk ranges and function names
@@ -3886,7 +3894,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SESSION_MEMORY` (on), `LOOM_SESSION_MEMORY_EVERY_TURNS` (40), `LOOM_SESSION_MEMORY_IDLE_MINUTES` (30)                                   | session-memory, test-report, loom-record, session-start                                                      | the session hand-off and when a Stop makes one (0 turns a rule off); the test cost note, the command conventions note and the command cost note                                                                                                                                                                                                                                      |
 | `LOOM_MENTOR_HINTS` (on)                                                                                                                      | mentor-hint                                                                                                  | mentor hints                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_NAMESPACE_HEALTH` (on)                                                                                                                  | namespace-health                                                                                             | the session's namespace audit                                                                                                                                                                                                                                                                                                                                                        |
-| `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start                                                                                | the X-Loom-Code-Scope header                                                                                                                                                                                                                                                                                                                                                         |
+| `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start, loom-code-note                                                                | the X-Loom-Code-Scope header; off, `loom-code-note` adds no line to an answer whose call names no `namespace`                                                                                                                                                                                                                                                                        |
 | `LOOM_MCP_HOOK_WAIT_MS` (5000)                                                                                                                | headers helper                                                                                               | how long a helper with no token waits for the hook to save one                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_MCP_CONTEXT_WAIT_MS` (1500)                                                                                                             | headers helper                                                                                               | how long the helper waits for the checkout context SessionStart publishes                                                                                                                                                                                                                                                                                                            |
 | `LOOM_SHUNT_REPORT` (on)                                                                                                                      | code hook, headers helper, session-start                                                                     | off: the code hook records no event, the MCP connection names no session (`X-Loom-Conversation-Id`), and no recording notice is shown                                                                                                                                                                                                                                                |

@@ -101,7 +101,7 @@ function missingLine(files, { cut, name }) {
  * a file named again the short one. The files a list lacks are named each time. A
  * deleted one is not among them: it holds no call.
  */
-export function driftNote({ paths, changed, mine, isList, name, cut, compared = true, prefixes = [], state }) {
+export function driftNote({ paths, changed, mine, isList, name, cut, compared, prefixes, state }) {
   const lines = [];
   // A file that changed only in the indexed branch has no mark, or is not here at all.
   const theirs = (p) => (changed.get(p) === "deleted" ? " (not in your checkout)" : "");

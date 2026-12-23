@@ -126,7 +126,7 @@ test("an answer that holds no list is said to lack nothing", async (t) => {
   assert.equal(await ask([], impact({ summary_only: true })), "");
 });
 
-test("a file only an example, a caller or a grep by file names gets the line, one in a listing does not", async (t) => {
+test("a file only an example, a caller or a grep by file names gets the line, one named without a line does not", async (t) => {
   const { dir, ask } = await session(t);
   write(dir, "a.py", "a = 2\n");
   const row = { path: "a.py", line: 1 };
@@ -135,6 +135,18 @@ test("a file only an example, a caller or a grep by file names gets the line, on
   assert.equal(await only("symbol", { lead: [{ path: "b.py", callers: { top: [row] } }] }), NEWER("a.py"));
   assert.equal(await only("grep", { matches: [], files: [row] }), NEWER("a.py"));
   assert.equal(await only("files", { files: [row] }), "");
+  assert.equal(await only("history", { prs: [], paths: ["a.py"] }), "");
+  assert.equal(await only("bisect_candidates", { candidates: [], paths: ["a.py"] }), "");
+  assert.equal(await only("test_home", { candidates: [{ path: "a.py", score: 2 }] }), "");
+});
+
+test("an outline of a file the index does not hold gets no line", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  write(dir, "new.py", "a = 1\n");
+  const outline = (path, body) => ask([], { tool: "outline", input: { path }, body: { path, entries: [], ...body } });
+  assert.equal(await outline("new.py", { indexed: false }), "");
+  assert.equal(await outline("a.py"), NEWER("a.py"));
 });
 
 test("compares with the answer's commit, not an older cached one", async (t) => {
@@ -217,12 +229,27 @@ test("a call without a namespace is about the repository the session started in"
   assert.equal(await ask(["a.py"], { env }), "Loom: older lines: a.py.", "another checkout of the repository");
 });
 
+test("a call without a namespace gets nothing where the connection carries none", async (t) => {
+  const { dir, ask } = await session(t);
+  write(dir, "a.py", "a = 2\n");
+  const env = { LOOM_MCP_CODE_SCOPE: "off" };
+  assert.equal(await ask(["a.py"], { env }), "");
+  assert.equal(await ask(["a.py"], { env, input: { name: "f", namespace: "code-x" } }), NEWER("a.py"));
+});
+
 test("an answer about another repository, commit or pull request gets nothing", async (t) => {
   const { dir, ask } = await session(t);
   write(dir, "a.py", "a = 2\n");
   for (const over of [
     { input: { name: "f", namespace: "code-other" } },
+    { input: { name: "f", org: "other" } },
+    { tool: "search", input: { query: "f", namespaces: ["code-other"] } },
+    { tool: "search", input: { query: "f", repo_group: "g" } },
+    { tool: "why", input: { path: "a.py", repo: "y/z" }, body: { path: "a.py", namespace: "code-other" } },
+    { tool: "why", input: { path: "a.py", repo: "y/z" }, body: { path: "a.py", namespace: "" } },
     { input: { name: "f", at_commit: "abc1234" } },
+    { tool: "blame_range", input: { path: "a.py", to_version: "26.3" }, body: { path: "a.py" } },
+    { tool: "blame_range", input: { path: "a.py", to_sha: "abc1234" }, body: { path: "a.py" } },
     { input: { name: "f", pr_number: 7 } },
     { body: { source_basis: "only_readable" } },
     { body: { fanout: { namespaces: ["code-x", "code-other"] } } },
@@ -231,5 +258,12 @@ test("an answer about another repository, commit or pull request gets nothing", 
   ]) {
     assert.equal(await ask(["a.py"], over), "", JSON.stringify(over));
   }
-  assert.equal(await ask(["a.py"], { input: { name: "f", namespace: "code-x" } }), NEWER("a.py"));
+  for (const [agent_id, over] of Object.entries({
+    symbol: { input: { name: "f", namespace: "code-x", org: "o" } },
+    search: { input: { query: "f", namespaces: ["code-x"] } },
+    callers: { input: { name: "f", repo_group: "g" }, body: { edges: [{ path: "a.py" }] } },
+    why: { input: { path: "a.py", repo: "x/y" }, body: { path: "a.py", namespace: "code-x" } },
+  })) {
+    assert.equal(await ask(["a.py"], { tool: agent_id, agent_id, ...over }), NEWER("a.py"), agent_id);
+  }
 });

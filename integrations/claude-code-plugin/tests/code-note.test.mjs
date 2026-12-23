@@ -20,6 +20,8 @@ const note = (paths, changed, over = {}) =>
     isList: false,
     name: "",
     cut: false,
+    compared: true,
+    prefixes: [],
     state: FRESH,
     ...over,
   });
@@ -159,6 +161,18 @@ test("codeResponsePaths covers every code op response shape", () => {
   const at = (path) => [{ path }];
   assert.deepEqual(codeResponsePaths({ results: [...at("a"), ...at("a")] }), ["a"]);
   assert.deepEqual(codeResponsePaths({ path: "o", entries: [{ name: "f" }] }), ["o"]);
+  assert.deepEqual(
+    codeResponsePaths({
+      tests: [
+        { path: "t", lines: [3] },
+        { path: "like", similarity: 0.5 },
+      ],
+    }),
+    ["t"],
+  );
+  const facts = { declaration: { file: "d", line: 3 }, randomized_in_ci: { randomized: true, file: "r", line: 9 } };
+  assert.deepEqual(codeResponsePaths(facts), ["d", "r"]);
+  assert.deepEqual(codeResponsePaths({ declaration: {}, randomized_in_ci: { randomized: false } }), []);
   assert.deepEqual(codeResponsePaths({ definitions: [{ path: "d", examples: [...at("test"), ...at("d")] }] }), [
     "d",
     "test",
@@ -194,6 +208,20 @@ test("codeResponsePaths covers every code op response shape", () => {
   assert.deepEqual(codeResponsePaths({ hops: at("hop") }), ["hop"]);
   assert.deepEqual(codeResponsePaths({ symbol: { path: "def" } }), ["def"]);
   assert.deepEqual(codeResponsePaths({ context: "pack" }), []);
+});
+
+test("a file the index does not hold is not among an answer's files", () => {
+  const read = { path: "a", status: "complete" };
+  assert.deepEqual(codeResponsePaths({ path: "new", entries: [], indexed: false }), []);
+  assert.deepEqual(codeResponsePaths({ results: [read, { path: "new", status: "not_indexed" }] }), ["a"]);
+  const citations = [
+    { path: "a", reason: "line_beyond_eof" },
+    { path: "new", reason: "path_not_indexed" },
+    { path: "docs/new", reason: "not_covered" },
+  ];
+  assert.deepEqual(codeResponsePaths({ citations }), ["a"]);
+  assert.deepEqual(codeResponsePaths({ path: "new", causes: ["path_not_indexed"] }), []);
+  assert.deepEqual(codeResponsePaths({ path: "a", causes: ["ledger_failed"] }), ["a"]);
 });
 
 test("codeOp and answerBody read a call as each host hands it over", () => {

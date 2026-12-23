@@ -1699,14 +1699,14 @@ that arrives later replaces that close
 - The launcher also runs, in its own process, the scripts whose answer the session waits
   for and prints what they answered as one answer, so an event starts one process: at a
   prompt the code pointers, a bug report's test cost, command conventions and command cost
-  lines and the
-  recall, after a tool call the file's memory, the mentor hint, the code answer's changed
-  files, the blast radius and the test line (the last only after a command that may have
-  written a file), at Stop the gates the install runs. Each script's text is unchanged and on a line of its own; gates
-  that hold the same stop give one block. A script that throws, or is still running when
-  the wait for its answer is over, has no answer, and the others keep theirs. Before a
-  tool call the host starts the one script wired for the tool, and before a shell command
-  none unless the command runs a program the shunt judges.
+  lines and the recall, after a tool call the file's memory, the mentor hint, the code
+  answer's changed files, the blast radius and the test line (the last only after a command
+  that may have written a file), at Stop the gates the install runs. Each script's text is
+  unchanged and on a line of its own; gates that hold the same stop give one block. A
+  script that throws, or is still running when the wait for its answer is over, has no
+  answer, and the others keep theirs. Before a tool call the host starts the one script
+  wired for the tool, and before a shell command none unless the command runs a program the
+  shunt judges.
 - Before a compaction the launcher runs the event's scripts itself and returns when they
   have, so the working-memory note is written before the compaction's primer reads it.
 - The namespace audit is asked once per session by the first prompt's detached process,
@@ -3591,11 +3591,12 @@ Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep t
 
 When the hook cannot compare the checkout with the indexed commit, it says so once a session.
 It uses `git` alone and makes no request, so it also runs off the record. An answer about
-another repository, a pull request or a chosen commit gets no line. A call that names no
-`namespace` is about the repository the session started in, so its answer gets none while
-the agent works in another repository. An answer that does not name its commit, such as a
-list of callers, is compared with the commit of the last repository lookup, at most ten
-minutes old.
+another repository, a pull request or a chosen commit gets no line, nor does one that names
+files without a line of them, such as a listing or a list of pull requests. A call that names
+no `namespace` is about the repository the session started in, so its answer gets none while
+the agent works in another repository, or with `LOOM_MCP_CODE_SCOPE=off`, where the server
+picks the repository. An answer that does not name its commit, such as a list of callers, is
+compared with the commit of the last repository lookup, at most ten minutes old.
 
 ### A rename plan's changed files
 

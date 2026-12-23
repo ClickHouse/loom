@@ -8,18 +8,16 @@
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
 // bug report's test cost, command conventions and command cost lines, the
 // context, the note on a code answer, the test line and a PR's decisions block
-// offer after a tool call,
-// the gates at Stop) run in the hook itself,
-// side by side, and what they answer goes to the host as one answer: what has
-// come when the wait for each is over, so one that is still running then has
-// no answer and the others keep theirs. Of those it starts only the ones
-// wired for the call's tool whose plane the install's mode runs, of a
-// prompt's three scripts and the test gate at Stop only the ones the
-// install's options turn on, and after a shell command the tests line only
-// when the command may have written a file, the test report only when it
-// starts a test runner or shows a pytest refusing the report's option, and the
-// offer only when it ran `gh pr create` or `gh pr edit`: where none is, the
-// hook loads no script.
+// offer after a tool call, the gates at Stop) run in the hook itself, side by
+// side, and what they answer goes to the host as one answer: what has come when
+// the wait for each is over, so one that is still running then has no answer
+// and the others keep theirs. Of those it starts only the ones wired for the
+// call's tool whose plane the install's mode runs, of a prompt's three scripts
+// and the test gate at Stop only the ones the install's options turn on, and
+// after a shell command the tests line only when the command may have written a
+// file, the test report only when it starts a test runner or shows a pytest
+// refusing the report's option, and the offer only when it ran `gh pr create`
+// or `gh pr edit`: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
