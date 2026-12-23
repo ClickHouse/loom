@@ -1,9 +1,10 @@
-"""`namespace.register` writes the owner as the account `owner_email` names: an account's
-verified email as its login handle, so `admin.users` lists the person once, and an owner
-no account of the org holds is refused (422 `owner_unknown`) before anything is written.
-No owner, the caller, the stored owner and any owner on a server without sign-in are
-written as sent, with nothing read. The same calls on the deployment's stores, under each
-memory authority, are `tests/integration/test_namespace_register_owner.py`'s."""
+"""`namespace.register` writes the owner as the directory stores the person `owner_email`
+names: an account's verified email as its login handle, so `admin.users` lists the person
+once, and a handle or email a row is owned under or a grant is stored under as spelled
+there. An owner who is nobody in the org is refused (422 `owner_unknown`) before anything is
+written. No owner, the caller, the stored owner and any owner on a server that requires no
+token are written as sent, with nothing read. The same calls on the deployment's stores,
+under each memory authority, are `tests/integration/test_namespace_register_owner.py`'s."""
 
 from __future__ import annotations
 
@@ -32,9 +33,11 @@ class _Past(Exception):
 
 @pytest.fixture
 def register(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`namespace.register` by `ops` on a server that requires sign-in, up to the step
+    """`namespace.register` by `ops` on a server that requires a token, up to the step
     after its owner check, which records the input it got. The directory holds lee's
-    account, and `kim`, who has a live grant and no account row."""
+    account; `kim` and `bob@corp.example`, who hold live grants and no account row; and
+    `ann@corp.example`, who owns a row no account verifies the email of, as a person whose
+    tokens carry their email does."""
     state: dict[str, Any] = {"existing": None, "sent": None, "reads": []}
 
     @asynccontextmanager
@@ -57,11 +60,11 @@ def register(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def account_handle(org: str, subject: str, **_: Any) -> str | None:
         state["reads"].append(subject)
-        return "lee" if subject.lower() == "lee" else None
+        return {"lee": "lee", "ann@corp.example": "ann@corp.example"}.get(subject.lower())
 
     async def granted_spelling(org: str, subject: str, **_: Any) -> str | None:
         state["reads"].append(subject)
-        return "kim" if subject.lower() == "kim" else None
+        return {"kim": "kim", "bob@corp.example": "bob@corp.example"}.get(subject.lower())
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -89,13 +92,21 @@ async def _owner_written(owner: str) -> None:
 
 @pytest.mark.parametrize(
     ("sent", "written"),
-    [("Lee@Corp.example", "lee"), ("LEE", "lee"), ("lee", "lee"), ("kim", "kim")],
+    [
+        ("Lee@Corp.example", "lee"),
+        ("LEE", "lee"),
+        ("lee", "lee"),
+        ("kim", "kim"),
+        ("BOB@corp.example", "bob@corp.example"),
+        ("Ann@Corp.example", "ann@corp.example"),
+    ],
 )
-async def test_an_owner_an_account_holds_is_written_as_its_login_handle(
+async def test_an_owner_of_the_org_is_written_as_the_directory_stores_them(
     register: dict[str, Any], sent: str, written: str
 ) -> None:
     """Fails when an account's email is written as sent, which `admin.users` then lists as
-    a second user beside the account's handle."""
+    a second user beside the account's handle, or when a person whose tokens carry their
+    email, with a grant or a row under it, is refused."""
     await _owner_written(sent)
     assert register["sent"].owner_email == written
 
@@ -161,10 +172,11 @@ async def test_no_owner_the_caller_and_the_stored_owner_are_written_as_sent(
     assert register["reads"] == []
 
 
-async def test_a_server_without_sign_in_writes_any_owner_as_sent(
+async def test_a_server_that_requires_no_token_writes_any_owner_as_sent(
     register: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With sign-in off (as Loom Lite runs by default) there are no accounts to name."""
+    """Where no token is required (as Loom Lite runs by default) there are no accounts to
+    name."""
     monkeypatch.setattr(settings, "auth_required", False)
     await _owner_written("ops@example.com")
     assert register["sent"].owner_email == "ops@example.com"

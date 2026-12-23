@@ -4561,9 +4561,9 @@ def test_a_requested_copy_rule_run_tells_a_non_reader_of_the_source_nothing_of_i
     assert whole["last_run"]["reason"] == "owner_lost_access", whole
 
 
-def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str]:
-    """Two memories in `ns`, which vic's token `owner` registers, flagged as conflicting
-    with each other; their ids."""
+def _conflicted_pair(base: str, owner: str, subject: str, org: str, ns: str) -> tuple[str, str]:
+    """Two memories in `ns`, which `owner`, the token of `subject`, registers, flagged as
+    conflicting with each other; their ids."""
     ident = {"org": org, "namespace": ns, "agent": "a"}
     # 0.60 admits the fake n-gram embedder's distance for these two texts
     # (test_memory_conflicts uses the same pair).
@@ -4571,7 +4571,7 @@ def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str
         base,
         owner,
         "namespace.register",
-        {**ident, "owner_email": "vic", "conflict_threshold": 0.60},
+        {**ident, "owner_email": subject, "conflict_threshold": 0.60},
     )
     assert r.status_code == 200, r.text
     first = "Always use 2-space indentation"
@@ -4610,7 +4610,7 @@ def test_conflicts_resolve_cannot_reach_another_namespaces_rows(
     ns_v, ns_x = f"victim-{uuid.uuid4().hex[:6]}", f"attacker-{uuid.uuid4().hex[:6]}"
     owner = mint_test_token(org=org, namespaces=[ns_v], roles=["admin", "writer"], subject="vic")
     attacker = mint_test_token(org=org, namespaces=[ns_x], roles=["admin", "writer"], subject="mal")
-    target, peer = _conflicted_pair(control_plane_url, owner, org, ns_v)
+    target, peer = _conflicted_pair(control_plane_url, owner, "vic", org, ns_v)
 
     def _snapshot() -> dict[str, tuple[Any, ...]]:
         out = {}

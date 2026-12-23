@@ -214,6 +214,12 @@ async def account_subject(org: str, person: str) -> str | None:
     what was meant for it."""
     if "@" in person:
         return await aliases.verified_owner(org, person)
+    return await listed_subject(org, person)
+
+
+async def listed_subject(org: str, person: str) -> str | None:
+    """The owner of an active row of `org`, or the subject of a live grant there, that is
+    `person` in any case, as stored and as `admin.users` lists it; None when neither is."""
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
 

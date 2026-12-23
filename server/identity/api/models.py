@@ -151,8 +151,9 @@ class NamespaceRegisterInput(BaseModel):
     # not EmailStr — local-only dev may use non-email strings
     owner_email: str = Field(
         description=(
-            "The namespace's owner; an account with a login (an email, or an agent's claim "
-            "code) keeps its stored owner exactly, so send that value back to update settings."
+            'The owner: your own subject, "" for none, or a person of the org (a verified email '
+            "is stored as their handle), else 422 owner_unknown where a token is required; send "
+            "a login account's stored owner back to update its settings."
         )
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the

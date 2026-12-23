@@ -81,7 +81,7 @@ from server.identity.app import (
     retention_stamp,
     reviewers,
 )
-from server.identity.app.grants import account_subject, public_reserved
+from server.identity.app.grants import account_subject, listed_subject, public_reserved
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
@@ -1021,9 +1021,9 @@ async def _with_owner(
     """`input` with the owner the call writes: the subject of the account `owner_email`
     names, as stored (`account_subject`), so an account's verified email names its login
     handle and `admin.users` lists the person once. No owner, the caller, the stored owner
-    and any owner on a server without sign-in, which has no accounts to name, are written
-    as sent, with nothing read. An owner no account of the org holds is refused: written,
-    it would list a user nobody signs in as."""
+    and any owner on a server that requires no token, which has no accounts to name, are
+    written as sent, with nothing read. An owner who is nobody in the org is refused:
+    written, it would list a user nobody signs in as."""
     from server.settings import settings
 
     owner = input.owner_email
@@ -1032,11 +1032,15 @@ async def _with_owner(
     if owner in ("", caller, stored) or not settings.auth_actually_required():
         return input
     held = await account_subject(input.org, owner)
+    if held is None and "@" in owner:
+        # A person whose tokens carry their email (a gateway's, an issuer's or a minted one)
+        # has no account to verify it, and owns rows and holds grants under it.
+        held = await listed_subject(input.org, owner)
     if held is None:
         raise ValidationError(
-            f"owner_email {quoted_name(owner)} names no account in org "
-            f"{quoted_name(input.org)}: send your own subject, the login handle of a person "
-            "in the org, or an email verified for one",
+            f"owner_email {quoted_name(owner)} names nobody in org {quoted_name(input.org)}: "
+            'send your own subject, "" for no owner, or the subject a person of the org '
+            "holds a grant or a namespace under, or an email verified for their account",
             field="owner_email",
             reason="owner_unknown",
         )

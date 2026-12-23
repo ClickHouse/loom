@@ -371,8 +371,10 @@ live grant there (a person whose tokens Loom did not mint at sign-in has no acco
 row), under the spelling stored for it. The answer names the subject as `grants.create`
 writes it: a handle that is itself another account's verified email moves onto that
 account's handle. Only a verified tie counts for an email: a row's `owner_email` and a
-grant's subject are whatever their writer typed. `namespace.register` names an owner by
-the same rule on a server with sign-in, and refuses one it finds nobody for
+grant's subject are whatever their writer typed. `namespace.register`, on a server that
+requires a token, names an owner by the same rule, except that an email a row is owned
+under or a grant is stored under counts too, since `admin.users` lists it already, and
+refuses an owner it finds nobody for
 ([registering a namespace](../features/namespaces-and-sharing.md#registering-a-namespace)).
 A handle may count on the same fields because sign-up refuses a name a namespace is
 owned under or a grant names (`self_signup.refuse_empowered`), so no account made later

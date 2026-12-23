@@ -21623,7 +21623,7 @@ export interface NamespaceRegisterInput {
   org: string;
   /** Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it */
   namespace: string;
-  /** The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. */
+  /** The owner: your own subject, "" for none, or a person of the org (a verified email is stored as their handle), else 422 owner_unknown where a token is required; */
   owner_email: string;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;

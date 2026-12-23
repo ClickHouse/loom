@@ -50,13 +50,15 @@ write registers a name with no owner answers with an `ownerless_namespace` advis
 a namespace **No owner**.
 
 `owner_email` names the owner `namespace.register` writes, whom `admin.users` lists as the namespace's admin. On a
-server with sign-in it is the caller's own subject, `""` for no owner, or a person of the org: an email verified for an
-account (an SSO account's, or one an `sso_links` row links), stored as the account's login handle so the person is
-listed once, or a login handle that owns an active namespace of the org or holds a live grant there, stored as spelled
-there. That is the rule [`grants.invite`](../architecture/sharing.md#invitations) finds a person by. Any other owner
-answers 422 (`reason` `owner_unknown`) and writes nothing; the stored owner, sent back with a settings change, is kept.
-A row whose owner no account holds keeps it until an admin of the namespace registers it with another. On a server
-without sign-in (Loom Lite by default) the owner is written as sent.
+server that requires a token it is the caller's own subject, `""` for no owner, or a person of the org: an email
+verified for an account (an SSO account's, or one an `sso_links` row links), stored as the account's login handle so
+the person is listed once, or a handle or email that owns an active namespace of the org or holds a live grant there,
+stored as spelled there. An email counts that way because a person whose tokens carry it (a gateway's, an issuer's,
+`loom mint-token --subject`'s) has no account to verify it, and `admin.users` lists that subject already;
+[`grants.invite`](../architecture/sharing.md#invitations) counts an email only when an account verifies it. Any other
+owner answers 422 (`reason` `owner_unknown`) and writes nothing; the stored owner, sent back with a settings change, is
+kept. A row whose owner no account holds keeps it until an admin of the namespace registers it with another. On a
+server that requires no token (Loom Lite by default) the owner is written as sent.
 
 Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
 replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
