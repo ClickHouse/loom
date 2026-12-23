@@ -16316,6 +16316,7 @@ export interface MemoryGetOutput {
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
   shared?: boolean | null;
+  embedding_models?: string[] | null;
 }
 
 export interface EventRef {
@@ -17580,6 +17581,7 @@ export interface MemoryGetInput {
   follow?: boolean;
   include_reviews?: boolean;
   include_shared?: boolean;
+  include_embedding_models?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -27791,7 +27793,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, everyAgent: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"include_documents": "", "reply_offset": "", "audience": "audience"} },
-  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"include_embedding_models": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

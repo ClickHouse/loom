@@ -623,6 +623,11 @@ with more than 200 entries is refused with 422, and each call draws from its own
 listed on no MCP toolset: an MCP client calls `loom_memory_import` by name. Fields:
 [operations reference](../../reference/operations/memory.md#memoryimport).
 
+To check that an imported item is searchable, read its `key` with `memory.get` and
+`include_embedding_models=true`: `embedding_models` lists the embedding models holding a
+vector of its text, and vector search reads only the configured model's
+([re-embedding](../../operations/maintenance.md#re-embed-and-re-extract)).
+
 ## Proposals
 
 `memory.set(proposed=true)` writes a fact on trial (`status='proposed'`). It is served only

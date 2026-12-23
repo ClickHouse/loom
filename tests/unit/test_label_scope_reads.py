@@ -611,6 +611,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:live_embedding_rows_for_key",
             "server.memory.store.embeddings:live_shared_embedding_rows_for_key",
             "server.memory.store.embeddings:status_divergence_sql",
+            "server.memory.store.embeddings:vector_models",
             "server.memory.store.entities:_mirror_rows_for_keys",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:heal_divergent_entities",

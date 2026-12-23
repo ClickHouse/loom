@@ -3322,6 +3322,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "memory.get",
+        &[
+            ("include_embedding_models", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
         "memory.search",
         &[
             ("exclude_tags", ""),
@@ -3827,10 +3835,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.extraction_status", &[("reply_offset", "")]),
     ("memory.extraction_status_mine", &[("reply_offset", "")]),
-    (
-        "memory.get",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
     (
         "memory.get_by_id",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -10899,6 +10903,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub shared: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub embedding_models: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -11055,6 +11065,12 @@ pub struct MemoryGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_embedding_models: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -11084,6 +11100,7 @@ impl MemoryGetInput {
             follow: None,
             include_reviews: None,
             include_shared: None,
+            include_embedding_models: None,
             include_per_item: None,
         }
     }
@@ -11205,6 +11222,10 @@ impl MemoryGetInput {
     }
     pub fn include_shared(mut self, include_shared: bool) -> Self {
         self.include_shared = Some(include_shared);
+        self
+    }
+    pub fn include_embedding_models(mut self, include_embedding_models: bool) -> Self {
+        self.include_embedding_models = Some(include_embedding_models);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -85404,6 +85425,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub shared: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub embedding_models: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

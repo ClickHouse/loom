@@ -16559,6 +16559,7 @@ type MemoryGetInput struct {
 	Follow                 *bool            `json:"follow,omitempty"`
 	IncludeReviews         *bool            `json:"include_reviews,omitempty"`
 	IncludeShared          *bool            `json:"include_shared,omitempty"`
+	IncludeEmbeddingModels *bool            `json:"include_embedding_models,omitempty"`
 	IncludePerItem         json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -16655,6 +16656,7 @@ type MemoryGetOutput struct {
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
 	Shared              Optional[bool]              `json:"shared,omitempty"`
+	EmbeddingModels     Optional[[]string]          `json:"embedding_models,omitempty"`
 }
 
 // MemoryHealthFootprint is a model used by Loom operations.
@@ -19238,6 +19240,7 @@ type ModelMemoryGetOutput struct {
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
 	Shared              Optional[bool]              `json:"shared,omitempty"`
+	EmbeddingModels     Optional[[]string]          `json:"embedding_models,omitempty"`
 }
 
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.

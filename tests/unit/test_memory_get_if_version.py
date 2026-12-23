@@ -288,3 +288,39 @@ async def test_include_shared_says_whether_the_namespace_shares_the_key(
     assert asked == [("o", "ns", "k")] * 3
     with pytest.raises(PastTimeUnsupportedError, match="include_shared"):
         await mem.handle_memory_get(_input(include_shared=True, known_as_of=datetime.now(UTC)))
+
+
+@pytest.mark.asyncio
+async def test_include_embedding_models_names_the_models_holding_a_vector_of_the_served_text(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read cannot tell which embedding models hold a vector of the row it
+    serves: an operator cannot check that an import or a re-embed left the row searchable.
+    The vectors are those of the served row's own key and text, read only on request; none
+    answers an empty list, and a time field refuses the flag."""
+    from server.core.errors import PastTimeUnsupportedError
+    from server.core.hashing import served_content_sha256
+
+    asked: list[tuple[Any, ...]] = []
+    models: list[str] = []
+
+    async def vector_models(org: str, namespace: str, ident: Any, sha: str) -> list[str]:
+        asked.append((org, namespace, ident, sha))
+        return list(models)
+
+    monkeypatch.setattr(mem, "vector_models", vector_models)
+    out = await mem.handle_memory_get(_input())
+    assert out.embedding_models is None and "embedding_models" not in out.model_dump()
+    assert asked == []
+    out = await mem.handle_memory_get(_input(include_embedding_models=True))
+    assert out.model_dump()["embedding_models"] == []
+    models.append("m1")
+    out = await mem.handle_memory_get(_input(include_embedding_models=True))
+    assert out.model_dump()["embedding_models"] == ["m1"]
+    sha = served_content_sha256({"text": "deploys on Tuesday"})
+    assert out.content_sha256 == sha
+    assert asked == [("o", "ns", ("a", "-", "-", "k"), sha)] * 2
+    with pytest.raises(PastTimeUnsupportedError, match="include_embedding_models"):
+        await mem.handle_memory_get(
+            _input(include_embedding_models=True, known_as_of=datetime.now(UTC))
+        )

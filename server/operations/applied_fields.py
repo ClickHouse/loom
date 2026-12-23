@@ -325,6 +325,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind answers no `embedding_models`, which a miss, an unchanged
+    # poll and a chunk key leave out too: `ignored_args` alone tells.
+    "memory.get": {"include_embedding_models": ""},
     # A server a release behind answers every hit, whatever its date, any one of `tags`
     # enough and no tag left out, and names the date window and the tag fields in
     # `ignored_args`.
