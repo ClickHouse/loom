@@ -16619,9 +16619,13 @@ in ClickHouse as before.
      computed by one build and sent to the other can answer `preview_stale` with the
      receiving build's preview: confirm that one. The preview of an attribution opt-out
      change on N leaves the meeting map of such a document out of the maps it would
-     rewrite and counts it as held, and a server of N-1 takes the map as free: a confirm
-     computed by one build and sent to the other answers `preview_changed`, and the client
-     sends the dry run again. Change the opt-out list of such a namespace once every
+     rewrite and counts it as held, and a server of N-1 takes the map as free, in its
+     preview and in each run of the list's rewrite (after a confirm, after a move of a
+     meeting into the namespace and in the worker's run of a listed namespace, which needs
+     no change of the list), whose purge leg purges the versions below such a map, until
+     every server runs N: a confirm computed by one build and sent to the other answers
+     `preview_changed`, and the client sends the dry run again. Change the opt-out list of
+     such a namespace once every
      server runs N. Both builds store rows of one form, so a
      rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
      `tests/unit/test_speaker_saga_steps.py`,
