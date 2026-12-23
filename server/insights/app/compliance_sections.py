@@ -16,7 +16,6 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from typing import Any, Final, Protocol
 
-from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
 from server.erasure.app import as_caller as erasures
@@ -138,7 +137,7 @@ class _Audit:
 
 async def _reads_scope(org: str) -> ReadsScope | None:
     """The receipts the caller reads in the org, by the one rule `audit.reads` follows."""
-    return await reads_scope(org, None, current_auth())
+    return await reads_scope(org, None)
 
 
 class _ReadsSummary:

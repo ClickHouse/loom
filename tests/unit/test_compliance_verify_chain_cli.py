@@ -447,12 +447,12 @@ async def test_the_key_history_is_read_only_for_a_note_to_check(
 def test_an_sdk_compliance_command_keeps_the_server_parser(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """Once the SDK names `compliance`, `compliance verify-chain` still runs here and its
+    """With the SDK's `compliance` family, `compliance verify-chain` still runs here and its
     other words go to the SDK, and every command still builds its parser: the SDK's entry
-    of the name is skipped, the server's parser listed."""
+    of the name is skipped, the server's parser listed once with the SDK's line, which
+    names both families' commands."""
     from server.cli import app, login
 
-    monkeypatch.setitem(login.SDK_COMMANDS, "compliance", "An SDK compliance command.")
     sent: list[list[str]] = []
     monkeypatch.setattr(app, "run_sdk_command", lambda argv: sent.append(argv) or 0)
     assert _run(monkeypatch, [_w(0, "verified")]) == 0
@@ -463,5 +463,6 @@ def test_an_sdk_compliance_command_keeps_the_server_parser(
         with pytest.raises(SystemExit) as done:
             app.main(argv)
         assert done.value.code == 0
-    out = capsys.readouterr().out
-    assert "An SDK compliance command." not in out and "(verify-chain)" in out
+    listed = " ".join(capsys.readouterr().out.split())
+    assert " ".join(login.SDK_COMMANDS["compliance"].split()) in listed
+    assert "verify-chain" in login.SDK_COMMANDS["compliance"]

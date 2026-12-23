@@ -272,8 +272,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
-        _init_audit_chain_instruments(meter)
-        _init_compliance_instruments(meter)
+        _init_audit_instruments(meter)
         _init_auth_instruments(meter)
         _init_code_audience_instruments(meter)
         _init_egress_instruments(meter)
@@ -1034,6 +1033,12 @@ def _init_worker_instruments(meter: Any) -> None:
         description="Wall-clock duration of one background worker pass",
         unit="ms",
     )
+
+
+def _init_audit_instruments(meter: Any) -> None:
+    """The audit plane's instruments: the checkpoint chain's and the evidence pack's."""
+    _init_audit_chain_instruments(meter)
+    _init_compliance_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:

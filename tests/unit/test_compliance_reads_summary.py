@@ -132,11 +132,10 @@ async def test_the_section_closes_the_summary_it_reads(monkeypatch) -> None:
         finally:
             closed.append(True)
 
-    async def reads_scope(org: str, namespace: str | None, auth: Any) -> ReadsScope:
+    async def reads_scope(org: str, namespace: str | None) -> ReadsScope:
         return SCOPE
 
     monkeypatch.setattr(sections, "reads_scope", reads_scope)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)
     monkeypatch.setattr(sections, "get_client", lambda: None)
     monkeypatch.setattr(sections.receipts, "summary_page", summary_page)
     pages = sections.READERS["reads_summary"].pages("acme", Window(JAN_20, FEB_10))
@@ -172,7 +171,7 @@ async def test_the_section_reads_the_scope_audit_reads_reads(monkeypatch) -> Non
     ch = FakeCH({datetime(2026, 1, 1, tzinfo=UTC): [{**_group("2026-01-21", "ana"), "x": 1}]})
     asked: list[tuple[str, str | None]] = []
 
-    async def reads_scope(org: str, namespace: str | None, auth: Any) -> ReadsScope:
+    async def reads_scope(org: str, namespace: str | None) -> ReadsScope:
         asked.append((org, namespace))
         return SCOPE
 
@@ -181,7 +180,6 @@ async def test_the_section_reads_the_scope_audit_reads_reads(monkeypatch) -> Non
 
     monkeypatch.setattr(sections, "reads_scope", reads_scope)
     monkeypatch.setattr(sections, "org_wide_scope", org_wide_scope)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)
     monkeypatch.setattr(sections, "get_client", lambda: ch)
     window = Window(JAN_20.replace(microsecond=250000), FEB_10)
     reader = sections.READERS["reads_summary"]
@@ -199,11 +197,10 @@ async def test_the_section_reads_the_scope_audit_reads_reads(monkeypatch) -> Non
 
 
 async def test_a_scope_with_no_namespace_gives_one_empty_page(monkeypatch) -> None:
-    async def no_scope(org: str, namespace: str | None, auth: Any) -> None:
+    async def no_scope(org: str, namespace: str | None) -> None:
         return None
 
     monkeypatch.setattr(sections, "reads_scope", no_scope)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)
     reader = sections.READERS["reads_summary"]
     pages = [page async for page in reader.pages("acme", Window(JAN_20, FEB_10))]
     assert pages == [[]]

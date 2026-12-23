@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
+agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
+tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 

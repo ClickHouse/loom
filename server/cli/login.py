@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity | compliance`:
+compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
+agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
+tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -46,6 +46,9 @@ SDK_COMMANDS = {
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
+    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
+    "--help); the operator's loom compliance verify-chain checks the audit chain with "
+    "database access.",
     "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
     "person's words and items across a namespace's sources, with the accounts matched, what "
     "could not be checked, names they may appear under and titles that name them, and erase "
@@ -113,9 +116,6 @@ SDK_COMMANDS = {
     "(`loom questions --help`).",
     "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
     "coverage, recall and identifier parity (`loom parity --help`).",
-    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
-    "--help); the operator's loom compliance verify-chain checks the audit chain with "
-    "database access.",
 }
 # The SDK families whose name a server command family shares: `loom --help` lists the
 # server's parser, whose help is the SDK's line, and `main` hands every subcommand but the
