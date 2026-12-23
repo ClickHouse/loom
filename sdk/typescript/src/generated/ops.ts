@@ -12024,6 +12024,9 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  origin?: string;
+  proposed_since?: string;
+  hint?: string;
   documents?: number | null;
   listing_state?: string;
   acl_state?: string;
@@ -12590,6 +12593,17 @@ export interface KnowledgeSourceFollow {
   overlap?: string[];
 }
 
+export interface KnowledgeSourcePropose {
+  include?: string[];
+  exclude?: string[];
+  listed_at?: string;
+  read?: string;
+  proposed?: number;
+  awaiting?: number;
+  awaiting_place?: number;
+  skipped_count?: number;
+}
+
 export interface SourceRetirements {
   days: number;
   counts?: RetirementCount[];
@@ -12741,6 +12755,8 @@ export interface KnowledgeSourceInspectOutput {
   notice?: string;
   /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
   follow?: KnowledgeSourceFollow | null;
+  /** Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. */
+  propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -12860,6 +12876,8 @@ export interface KnowledgeSourceEntry {
   notice?: string;
   /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
   follow?: KnowledgeSourceFollow | null;
+  /** Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. */
+  propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -13521,6 +13539,7 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   confirmed?: string[];
+  proposed_channels?: string[];
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;

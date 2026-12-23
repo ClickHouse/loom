@@ -1,14 +1,15 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
-the regression suites whose draft cases wait and the Slack channels waiting for their
-notice, to its admins, the corrections that stopped or whose change plan waits for review
-and the agents' document drafts waiting for a person, to its writers, and the document
-sections that may be stale, to every reader, each with the open drafts of its document to
-a writer."""
+the regression suites whose draft cases wait, the Slack channels waiting for their
+notice and the ones a propose item offered, to its admins, the corrections that stopped
+or whose change plan waits for review and the agents' document drafts waiting for a
+person, to its writers, and the document sections that may be stale, to every reader,
+each with the open drafts of its document to a writer."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.ch import own_write_reads
@@ -22,7 +23,12 @@ from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
-from server.knowledge.domain.sources import follow_item, served, slack_mirrored
+from server.knowledge.domain.sources import (
+    follow_item,
+    propose_item,
+    served,
+    slack_mirrored,
+)
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import document_drafts, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
@@ -32,6 +38,7 @@ from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
+    CHANNEL_PROPOSED,
     DOCUMENT_DRAFT,
     LISTING_ROLES,
     STALE_SECTION,
@@ -199,54 +206,104 @@ async def channels_waiting(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The namespace's Slack channels a follow item matched that wait for their notice,
-    one entry a channel: the whole count, and at most `limit` of them, the longest waiting
-    first. The kind's listing role already asked the caller for admin, the role that
-    confirms a notice. A channel a confirmation settled is left out at once, before the
-    next sync turn writes its entry. The count is exact: a namespace holds few Slack
-    sources, each with a bounded set of followed channels. An entry names the source, the
-    channel's id and name and when it began to wait; never a message. One confirmed for
-    a notice that changed since still waits, as the source's details show it: the notice
-    is built, from the namespace title and the source's controls, only for a source with a
-    confirmation no sync turn has taken yet. A source of private channels whose copies
-    live in the namespace's mirror keeps its channels' state there, where they are read
-    (`slack_sources.follow_states`); its admins confirm them, so they are named here."""
+    one entry a channel (`_channels`), the longest waiting first. One confirmed for a
+    notice that changed since still waits, as the source's details show it. A source of
+    private channels whose copies live in the namespace's mirror keeps its channels'
+    state there, where they are read (`slack_sources.follow_states`); its admins confirm
+    them, so they are named here."""
+    return await _channels(org, namespace, limit, _FOLLOWED)
+
+
+async def channels_proposed(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The public Slack channels a propose item offered that wait for an admin's
+    confirmation (`slack_follow.awaits_confirmation`), one entry a channel (`_channels`),
+    the longest offered first; an offer goes to admins alone. A source of private
+    channels offers none."""
+    return await _channels(org, namespace, limit, _PROPOSED)
+
+
+@dataclass(frozen=True, slots=True)
+class _Waiting:
+    """One kind of Slack channel waiting for an admin: the item that finds it, whether a
+    confirmation since it began to wait makes the current notice decide (`confirmed`),
+    the channels that wait (`listed`, each (since, id, name)), and the entry's kind and
+    state."""
+
+    item: Callable[[Iterable[Mapping[str, Any]]], dict[str, Any] | None]
+    confirmed: Callable[[Mapping[str, Any]], bool]
+    listed: Callable[[Mapping[str, Any], slack_follow.FollowItem, str], list[tuple[str, str, str]]]
+    kind: str
+    state: str
+
+
+_FOLLOWED = _Waiting(
+    follow_item,
+    slack_follow.confirmed_waiting,
+    slack_follow.waiting,
+    CHANNEL_PENDING_NOTICE,
+    "pending_notice",
+)
+_PROPOSED = _Waiting(
+    propose_item,
+    slack_follow.confirmed_offer,
+    slack_follow.awaiting_confirmation,
+    CHANNEL_PROPOSED,
+    "proposed",
+)
+
+
+async def _channels(
+    org: str, namespace: str, limit: int, waiting: _Waiting
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's Slack channels of one `waiting` kind: the whole count, and at most
+    `limit` of them, the longest waiting first. The kind's listing role already asked the
+    caller for admin, the role that confirms one. A channel a confirmation settled is left
+    out at once, before the next sync turn writes its entry, while the confirmed notice
+    still reads as it did: the notice is built, from the namespace title and the source's
+    controls, only for a source with a confirmation the notice still decides (`confirmed`
+    of the kind): one no sync turn has taken yet, or a confirmed offer's. The count
+    is exact: a namespace holds few Slack sources, each with a bounded set of channels. An
+    entry names the source, the channel's id and name and when it began to wait; never a
+    message."""
     # A confirmation another replica just wrote leaves the list on the next read.
     with own_write_reads():
-        followed = [
+        found = [
             (s, slack_follow.FollowItem.of(item))
             for s in await sources_store.list_sources(org, namespace)
             if s.kind == "slack"
             and (served(s) or slack_mirrored(s))
-            and (item := follow_item(s.items)) is not None
+            and (item := waiting.item(s.items)) is not None
         ]
-        if not followed:
+        if not found:
             return 0, False, []
-        states = await slack_sources.follow_states(org, namespace, [s for s, _ in followed])
+        states = await slack_sources.follow_states(org, namespace, [s for s, _ in found])
         rows = []
-        for s, follow in followed:
+        for s, rules in found:
             detail = states.get(s.source_id, {})
             digest = (
                 await slack_sources.follow_notice_sha256(s, detail)
-                if slack_follow.confirmed_waiting(detail)
+                if waiting.confirmed(detail)
                 else ""
             )
             rows += [
                 (at, s.name, cid, name)
-                for since, cid, name in slack_follow.waiting(detail, follow, digest)
+                for since, cid, name in waiting.listed(detail, rules, digest)
                 if (at := parse_iso_aware(since)) is not None
             ]
     rows.sort()
     entries = [
         Entry(
-            kind=CHANNEL_PENDING_NOTICE,
+            kind=waiting.kind,
             target_kind="channel",
-            # The source whose notice the channel waits for.
+            # The source whose confirmation the channel waits for.
             target_key=source,
             agent="-",
             # The channel id the confirmation takes.
             ref=cid,
             revision=None,
-            state="pending_notice",
+            state=waiting.state,
             label=f"#{name or cid}"[:LABEL_CHARS],
             waiting_since=to_naive_utc(at),
         )

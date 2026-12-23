@@ -166,7 +166,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond its prefixes,
-    `exclude` and the compiler tier (migrations 235, 236 and 352): what it embeds, its further
+    `exclude` and the compiler tier (migrations 235, 236 and 353): what it embeds, its further
     tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
     absent from a row an earlier build wrote, leaves the field at the default a row has
     always had."""

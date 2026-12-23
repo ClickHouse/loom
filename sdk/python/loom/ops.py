@@ -25312,6 +25312,9 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     followed_since: NotRequired[str]
     pending_since: NotRequired[str]
     confirmed_at: NotRequired[str]
+    origin: NotRequired[str]
+    proposed_since: NotRequired[str]
+    hint: NotRequired[str]
     documents: NotRequired[Optional[int]]
     listing_state: NotRequired[str]
     acl_state: NotRequired[str]
@@ -25606,6 +25609,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     follow: NotRequired[Optional["KnowledgeSourceFollow"]]
+    propose: NotRequired[Optional["KnowledgeSourcePropose"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -25866,6 +25870,19 @@ class KnowledgeSourceFollow(TypedDict, total=False):
     overlap: NotRequired[list[str]]
 
 
+class KnowledgeSourcePropose(TypedDict, total=False):
+    "A Slack source's propose item, its last public channel listing and its offers."
+
+    include: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    listed_at: NotRequired[str]
+    read: NotRequired[str]
+    proposed: NotRequired[int]
+    awaiting: NotRequired[int]
+    awaiting_place: NotRequired[int]
+    skipped_count: NotRequired[int]
+
+
 class SourceRetirements(TypedDict, total=False):
     "How a source's documents were retired and removed over a window of days."
 
@@ -26029,6 +26046,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     follow: NotRequired[Optional["KnowledgeSourceFollow"]]
+    propose: NotRequired[Optional["KnowledgeSourcePropose"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -26692,6 +26710,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     confirmed: NotRequired[list[str]]
+    proposed_channels: NotRequired[list[str]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]

@@ -427,7 +427,8 @@ def test_the_journal_files() -> None:
         "349_require_audience_gate.sql",
         "350_label_state.sql",
         "351_group_consents.sql",
-        "352_code_repo_excluded_producers.sql",
+        "352_slack_name_rules_gate.sql",
+        "353_code_repo_excluded_producers.sql",
     ]
 
 
