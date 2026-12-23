@@ -256,20 +256,8 @@ async def test_doctors_setup_lines_pass_on_a_locked_bucket_and_fail_on_a_plain_o
     bucket: Bucket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a setup read does not run against the store's API, passes a bucket with
-    no object lock or no versioning, or fails the bucket the journal needs."""
-    bucket.client.put_bucket_lifecycle_configuration(
-        Bucket=bucket.name,
-        LifecycleConfiguration={
-            "Rules": [
-                {
-                    "ID": "noncurrent",
-                    "Status": "Enabled",
-                    "Filter": {"Prefix": f"{PREFIX}/"},
-                    "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
-                }
-            ]
-        },
-    )
+    no object lock or no versioning, or fails the bucket the journal needs. The journal's
+    lines leave the lifecycle rule to `document_bucket_lifecycle`: none is set here."""
     lines = await health.store_setup("bucket")
     assert {grade for grade, _ in lines} == {"PASS"}, lines
 

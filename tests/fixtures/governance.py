@@ -333,7 +333,7 @@ class JournalPg:
             return self.keys.get(args[0])
         raise AssertionError(sql)
 
-    async def execute(self, sql: str, *args: Any) -> None:
+    async def execute_in_transaction(self, sql: str, *args: Any) -> None:
         self._check()
         if sql == journal_store.PG_KEY_INSERT:
             self.keys.setdefault(args[0], args[1])
@@ -343,7 +343,7 @@ class JournalPg:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.core import pg
 
-        for name in ("fetch", "fetchrow", "fetchval", "execute", "transaction"):
+        for name in ("fetch", "fetchrow", "fetchval", "execute_in_transaction", "transaction"):
             monkeypatch.setattr(pg, name, getattr(self, name))
 
 

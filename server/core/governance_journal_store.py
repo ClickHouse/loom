@@ -682,7 +682,9 @@ class _Object:
 
 
 def _bounded_put[K, V](cache: dict[K, V], key: K, value: V, bound: int) -> None:
-    """`cache[key] = value`, dropping the oldest entry first once `cache` holds `bound`."""
+    """`cache[key] = value`, dropping the oldest entry first once `cache` holds `bound`.
+    A store's own map, not a `TtlCache`, which is one module-level map a process shares:
+    a parsed object names its signers by the key history of the store that read it."""
     if key not in cache and len(cache) >= bound:
         del cache[next(iter(cache))]
     cache[key] = value
@@ -1432,7 +1434,8 @@ class PostgresStore:
     async def data_key_for_seal(self, period: str) -> bytes:
         self._writable()
         if period not in self._seal_keys:
-            await self._call(pg.execute, PG_KEY_INSERT, period, new_data_key())
+            # The first writer's key stands; every writer seals with the one read back.
+            await self._call(pg.execute_in_transaction, PG_KEY_INSERT, period, new_data_key())
             stored = await self._call(pg.fetchval, PG_KEY_READ, period)
             if stored is None:
                 raise JournalUnavailable("a journal data key was written and is not there")

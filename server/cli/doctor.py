@@ -938,6 +938,26 @@ def _in_force(snapshot: Any, name: str) -> Any:
     return settings_overrides.started_with(name)
 
 
+async def _doctor_client_read[T](
+    purpose: str, read: Callable[[Any], Awaitable[T]], *, check_authority: bool = False
+) -> T:
+    """`read(client)` on a client connected for the org-free read `purpose`, disconnected
+    after. Raises what the read raises, kept when the close raises too."""
+    from server.core.ch import get_client
+
+    client = get_client()
+    try:
+        await connect_declared(client, org_free=reads(purpose), check_authority=check_authority)
+        return await read(client)
+    finally:
+        first = sys.exception()
+        try:
+            await disconnect(client)
+        except BaseException:  # keep the diagnostic failure when close also fails
+            if first is None:
+                raise
+
+
 def _doctor_overrides_read[T](
     purpose: str, timeout_s: float, read: Callable[[Any, Any], Awaitable[T]]
 ) -> T:
@@ -948,22 +968,15 @@ def _doctor_overrides_read[T](
     import asyncio
 
     from server.core import runtime_overrides
-    from server.core.ch import get_client
 
-    async def go() -> T:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads(purpose), check_authority=True)
-            return await read(client, await runtime_overrides.load(ch=client))
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def with_overrides(client: Any) -> T:
+        return await read(client, await runtime_overrides.load(ch=client))
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=timeout_s))
+    return asyncio.run(
+        asyncio.wait_for(
+            _doctor_client_read(purpose, with_overrides, check_authority=True), timeout=timeout_s
+        )
+    )
 
 
 def _not_checked(name: str, e: Exception, timeout_s: float) -> tuple[str, str, str]:
@@ -1102,28 +1115,19 @@ def _doctor_governance_journal_check() -> tuple[str, str, str]:
 
     from server.core import governance_journal_store as journal_store
     from server.core import pg
-    from server.core.ch import get_client
     from server.workers import governance_journal_health as journal_health
 
+    async def read(client: Any) -> tuple[Any, list[tuple[str, str]]]:
+        h = await journal_health.health(ch=client)
+        return h, await _governance_journal_setup(h)
+
     async def go() -> tuple[Any, list[tuple[str, str]]]:
-        client = get_client()
         try:
-            await connect_declared(
-                client, org_free=reads("loom doctor reads the governance journal")
-            )
-            h = await journal_health.health(ch=client)
-            return h, await _governance_journal_setup(h)
+            return await _doctor_client_read("loom doctor reads the governance journal", read)
         finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
-            finally:
-                # No pool keyed by this loop stays behind once it closes.
-                if journal_store.configured() == "postgres":
-                    await pg.close_pool()
+            # No pool keyed by this loop stays behind once it closes.
+            if journal_store.configured() == "postgres":
+                await pg.close_pool()
 
     try:
         h, setup = asyncio.run(asyncio.wait_for(go(), timeout=_GOVERNANCE_JOURNAL_READ_S))

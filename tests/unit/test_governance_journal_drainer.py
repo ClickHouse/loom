@@ -614,6 +614,21 @@ def test_a_control_record_leaves_the_straggler_count_alone(env: Env) -> None:
     assert "window_count" in env.box.calls and "window_ids" not in env.box.calls
 
 
+def test_a_removal_recorded_again_leaves_the_straggler_count_balanced(env: Env) -> None:
+    """Fails when the rows a pass has seen are keyed by record id alone: a removal recorded
+    again is a second outbox row with that id and its own time, so the window count would
+    stay one above them and every pass read the window's ids for a row already journalled."""
+    now = datetime.now(UTC)
+    first = env.box.add(now - 5 * HOLD)
+    env.box.add(now - 4 * HOLD, record_id=first["record_id"])
+    env.run()
+    env.box.add(now - timedelta(seconds=1))
+    env.box.calls.clear()
+    env.run()
+    assert "window_count" in env.box.calls and "window_ids" not in env.box.calls
+    assert env.journalled().count(first["record_id"]) == 1
+
+
 def test_a_pass_that_fails_on_an_outbox_read_reports_no_stale_age(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -627,7 +642,55 @@ def test_a_pass_that_fails_on_an_outbox_read_reports_no_stale_age(
         raise ConnectionError("the outbox store is unreachable")
 
     monkeypatch.setattr(outbox, "read_since", unreachable)
+    monkeypatch.setattr(outbox, "undrained", unreachable)
     with pytest.raises(ConnectionError):
+        env.run()
+    assert not drainer.state().measured
+
+
+def test_a_failure_every_pass_repeats_still_measures_the_outbox(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that raises something other than a store error reports no reading:
+    a row that fails every pass would wait with no series for `LoomGovernanceJournalFailing`
+    to fire on."""
+    env.box.add(datetime.now(UTC) - timedelta(seconds=90))
+
+    def malformed(_row: Any) -> journal_store.Pending:
+        raise ValueError("a malformed outbox row")
+
+    monkeypatch.setattr(journal_store.Pending, "from_row", malformed)
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            env.run()
+        state = drainer.state()
+        assert state.measured and not state.held
+        assert state.undrained == 1 and state.oldest_undrained_seconds >= 90
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [leases.LeaseUnavailable("the lease store did not answer"), leases.LeaseLost("lost")],
+    ids=["lease-unread", "lease-lost"],
+)
+def test_a_pass_that_fails_without_the_lease_reports_no_reading(
+    env: Env, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Fails when a pass that could not take the lease, or lost it, measures the outbox
+    from its own watermark: another holder may have drained the rows it would count, and
+    the age alert would fire on them."""
+    env.box.add(datetime.now(UTC) - timedelta(seconds=90))
+    taking = failure if isinstance(failure, leases.LeaseUnavailable) else None
+
+    @contextlib.asynccontextmanager
+    async def lease(_name: str, **_: Any) -> AsyncIterator[None]:
+        if taking is not None:
+            raise taking
+        yield
+        raise failure
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    with pytest.raises(type(failure)):
         env.run()
     assert not drainer.state().measured
 

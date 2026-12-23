@@ -753,6 +753,22 @@ def test_export_writes_the_records_it_verified_and_not_one_appended_since(
     assert (tmp_path / "keys" / "ak-1.vkey").read_text() == ring.vkey("ak-1") + "\n"
 
 
+@pytest.mark.parametrize("taken", ["file", "dir"])
+def test_export_refuses_an_out_that_is_not_an_empty_or_new_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], taken: str
+) -> None:
+    """Fails when `--out` names an existing file or a directory that holds one: the command
+    would end in a traceback, or mix the export with what is there."""
+    out = tmp_path / "out"
+    if taken == "file":
+        out.write_text("")
+    else:
+        out.mkdir()
+        (out / "held").write_text("")
+    assert journal_cli._cmd_export(argparse.Namespace(out=str(out))) == 2
+    assert "is not an empty or new directory" in capsys.readouterr().err
+
+
 def test_a_journal_table_without_the_grants_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     class Refused(Exception):
         sqlstate = "42501"

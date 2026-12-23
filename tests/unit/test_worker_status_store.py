@@ -592,7 +592,7 @@ async def test_newest_pass_answers_aware_utc_and_raises_when_the_store_cannot_an
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
             assert sql == store.NEWEST_PASS_SQL
             self.params = params
-            return {"finished": finished, "detail": '{"configured":1}'}
+            return {"finished": finished, "last_detail": '{"configured":1}'}
 
     ch = Answers()
     assert await store.newest_pass(

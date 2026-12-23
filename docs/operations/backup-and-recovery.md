@@ -1262,10 +1262,10 @@ it, and replays none of it.
 
 `loom doctor` prints a `governance_journal` line: the store, its genesis and coverage
 start, the declared failure domain, then the store's setup (object lock with no default
-retention, versioning, the lifecycle rule and the create-if-absent refusal on a bucket;
-both triggers, the journal table's owner and the server role's privileges in Postgres),
-once the store answers. `FAIL` when the store is unreachable or misset, `WARN`
-when the recovery target is not met.
+retention, versioning and the create-if-absent refusal on a bucket; both triggers, the
+journal table's owner and the server role's privileges in Postgres), once the store
+answers. `FAIL` when the store is unreachable or misset, `WARN` when the recovery target is
+not met. Its `document_bucket_lifecycle` line checks the lifecycle rule.
 
 `loom reconcile` verifies the journal before any step: the key history whole, then each
 note from the last one appended an hour before the point, less the write margin, through

@@ -604,9 +604,10 @@ def _finished(value: Any) -> datetime | None:
 # The newest pass of one worker among the deployment's processes (no label, or one whose
 # first segment is DEPLOY_SEGMENT: `is_deployment_label`) that started in the last
 # `within_s` seconds and declared the count `counted` ('' for any pass), with the detail it
-# left. The bound keeps a frequent worker's read to its recent passes.
+# left. The bound keeps a frequent worker's read to its recent passes. The detail is not
+# aliased to its column: `detail` is in the WHERE (code 184 ILLEGAL_AGGREGATION).
 NEWEST_PASS_SQL = f"""
-SELECT max(pass_finished) AS finished, argMax(detail, pass_finished) AS detail
+SELECT max(pass_finished) AS finished, argMax(detail, pass_finished) AS last_detail
 FROM {TABLE}
 WHERE worker = {{worker:String}}
   AND (instance_label = '' OR splitByChar(':', instance_label)[1] = '{DEPLOY_SEGMENT}')
@@ -636,7 +637,7 @@ async def newest_pass(
     value = (row or {}).get("finished")
     if not isinstance(value, datetime) or value.year < 2000:
         return None, ""
-    return _utc(value), str(row.get("detail") or "")
+    return _utc(value), str(row.get("last_detail") or "")
 
 
 async def read_resume_cursor(

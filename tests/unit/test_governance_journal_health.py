@@ -18,11 +18,12 @@ from typing import Any
 import pytest
 
 from server.core import governance_journal_store as journal_store
-from server.core import pg
+from server.core import object_store, pg
 from server.settings import settings
 from server.workers import governance_journal_health as health_mod
 from server.workers import status_store
 from tests.fixtures.governance import JournalPg, MemoryJournalStore, genesis_pending, journal_env
+from tests.unit import clickhouse_local
 
 ROOT = Path(__file__).resolve().parents[2]
 ANCHOR = re.compile(r"docs/operations/[a-z-]+\.md#[a-z0-9-]+")
@@ -65,9 +66,9 @@ class StatusRows:
             and (not params["counted"] or params["counted"] in json.loads(r["detail"]))
         ]
         if not mine:
-            return {"finished": datetime(1970, 1, 1), "detail": ""}
+            return {"finished": datetime(1970, 1, 1), "last_detail": ""}
         newest = max(mine, key=lambda r: r["pass_finished"])
-        return {"finished": newest["pass_finished"], "detail": newest["detail"]}
+        return {"finished": newest["pass_finished"], "last_detail": newest["detail"]}
 
 
 @pytest.fixture
@@ -115,6 +116,40 @@ def test_a_draining_store_in_its_own_domain_is_met(
     assert h.coverage_start == datetime(2026, 3, 1, 9, 58, tzinfo=UTC)
     assert h.detail().startswith("journal on the document bucket, genesis ")
     assert "failure domain zone-b; first covered restore point: none yet" in h.detail()
+
+
+def _pass_row(label: str, age_s: int, detail: str) -> str:
+    return (
+        f"(generateUUIDv4(), '{health_mod.WORKER}', '{label}', "
+        f"now64(3) - INTERVAL {age_s + 1} SECOND, now64(3) - INTERVAL {age_s} SECOND, 'ok', "
+        f"'{detail}', 1)"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_healthy_drainer_pass_meets_the_check_on_clickhouse(
+    store: MemoryJournalStore, tmp_path: Path
+) -> None:
+    """Fails when `NEWEST_PASS_SQL` does not run on ClickHouse, such as an aggregate aliased
+    to a column its WHERE reads (code 184): every check would answer an unread status store
+    while the drainer appends."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("worker_status"))
+    rows = (
+        _pass_row(
+            "deploy:workers", 3, '{"configured":1,"head_seq":1,"oldest_undrained_seconds":2}'
+        ),
+        # Newer, and left out: a pass that stood aside for the lease, and a bench server's.
+        _pass_row("deploy:workers-2", 1, '{"lease_held_elsewhere":1}'),
+        _pass_row("bench:run", 1, '{"configured":1,"store_fault":1}'),
+    )
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.worker_status (pass_id, worker, instance_label, pass_started, "
+            "pass_finished, status, detail, version) VALUES " + ", ".join(rows)
+        )
+    )
+    h = asyncio.run(health_mod.health(ch=ch))
+    assert (h.ok, h.reason, h.head_seq, h.oldest_undrained_seconds) == (True, "", 1, 2)
 
 
 @pytest.mark.parametrize(
@@ -465,3 +500,42 @@ def test_postgres_setup_checks_the_owner_and_the_grants_the_drain_needs(
     assert lines[0] == ("PASS", "append-only triggers present")
     assert lines[1][0] == grade and lines[1][1].startswith(text), lines[1]
     assert grade == "PASS" or ANCHOR.search(lines[1][1])
+
+
+@pytest.mark.parametrize(
+    ("rules", "grade", "text"),
+    [
+        (object_store.BucketRules(True, None), "PASS", "versioning enabled"),
+        (object_store.BucketRules(True, None, error="AccessDenied"), "PASS", "versioning enabled"),
+        (
+            object_store.BucketRules(False, None, error="AccessDenied"),
+            "WARN",
+            "the bucket's versioning was not read (AccessDenied)",
+        ),
+        (object_store.BucketRules(False, None), "FAIL", "versioning is not enabled"),
+    ],
+    ids=["no-lifecycle-rule", "lifecycle-unread", "versioning-unread", "not-versioned"],
+)
+def test_bucket_setup_grades_what_the_journal_needs_and_not_the_lifecycle(
+    store: MemoryJournalStore,
+    monkeypatch: pytest.MonkeyPatch,
+    rules: object_store.BucketRules,
+    grade: str,
+    text: str,
+) -> None:
+    """Fails when the journal's lines grade the noncurrent-version lifecycle, which the
+    `document_bucket_lifecycle` line grades already, or read a bucket's replicas."""
+    asked: list[bool] = []
+
+    def bucket_rules(_bucket: str, _prefix: str, *, replicas: bool = True) -> Any:
+        asked.append(replicas)
+        return rules
+
+    monkeypatch.setattr(object_store, "object_lock", lambda _b: {"ObjectLockEnabled": "Enabled"})
+    monkeypatch.setattr(object_store, "bucket_rules", bucket_rules)
+    lines = asyncio.run(health_mod.store_setup("bucket"))
+    assert lines[0] == ("PASS", "object lock enabled, no default retention")
+    assert lines[1][0] == grade and lines[1][1].startswith(text), lines[1]
+    assert lines[2] == ("PASS", "the bucket refuses a second create-if-absent write")
+    assert asked == [False]
+    assert not any("lifecycle" in line for _, line in lines)

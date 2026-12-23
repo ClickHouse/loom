@@ -427,7 +427,7 @@ so no walk of the originals lists it:
 | `seq/<n>`                | the n-th object: up to 64 consecutive notes, its header naming the first one's seq, under compliance-mode object lock |
 | `id/<record id>`         | the record's seq, under the same lock: whether the journal holds a record                                             |
 | `control/<seq>-<object>` | one marker per genesis, coverage and rotation record, so the key history is read by listing                           |
-| `keys/data/<YYYY-MM>`    | the month's data key, sealed under the secrets root, outside the lock                                                 |
+| `keys/data/<YYYY-MM>`    | the month's data key, sealed under the sealing root, outside the lock                                                 |
 | `probe/<id>`             | a ping's write, deleted after it                                                                                      |
 
 Each object is written once with create-if-absent (`If-None-Match: *`), so two writers
@@ -492,7 +492,7 @@ blacklist pattern and the org-salted person hashes, at any depth of the body) ar
 before signing: each value becomes `s1:<YYYY-MM>:<base64url of nonce and AES-256-GCM
 ciphertext>`, bound to the record id and the field's name, under the data key of the month
 the record is appended in. `'-'`, empty values and the other fields stay plain. The data key
-is 32 random bytes, created on a month's first append and sealed under the secrets root.
+is 32 random bytes, created on a month's first append and sealed under the sealing root.
 Destroying a month's key leaves its notes whole, so the chain still verifies, and its sealed
 values unreadable; a read then names the month (`DataKeyDestroyed`).
 
@@ -535,10 +535,12 @@ lease over. While the store is down, removals and governance changes are served,
 rows wait in the outbox, and the watermark stays put, so no undrained row leaves. The pass
 reports the undrained rows and the oldest one's age: rows past the watermark once the
 process has read it from the journal, else rows committed since it first held the lease
-without it. A process reports no reading while another holds the lease, while the
-genesis waits for the fleet, or after a pass that raised until a later pass measures the
-outbox again. `LoomGovernanceJournalFailing` fires when that age passes 60
-seconds ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
+without it. A pass that fails under the lease measures the outbox too, so a failure that
+repeats every pass still reports the wait. A process reports no reading while another
+holds the lease, while the genesis waits for the fleet, after a pass that could not take
+the lease or lost it, or after a pass whose outbox read failed.
+`LoomGovernanceJournalFailing` fires when that age passes 60 seconds
+([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
 
 ## Verification
 

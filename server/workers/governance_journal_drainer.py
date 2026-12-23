@@ -63,7 +63,7 @@ PASS_BUDGET_S: Final = 20.0  # a pass with work left past this is marked behind
 OUTBOX_KEEP: Final = timedelta(days=8)
 # The watermark before any record: before every outbox row.
 START: Final = datetime(1970, 1, 1, tzinfo=UTC)
-# How many hold-backs of committed rows the straggler check and `_seen` cover.
+# How many hold-backs of committed rows the straggler check and `seen` cover.
 STRAGGLER_HOLDS: Final = 10
 
 
@@ -77,7 +77,9 @@ class _State:
     watermark_read: bool = False  # a take-over read the watermark from the journal
     # While the watermark is unread: when this process first held the lease without it.
     floor: datetime | None = None
-    seen: dict[str, datetime] = field(default_factory=dict)  # record id -> committed_at
+    # (record id, committed_at) of each outbox row the journal holds: a removal recorded
+    # again is a second ClickHouse row with the same record id and its own time.
+    seen: set[tuple[str, datetime]] = field(default_factory=set)
     current_kid: str | None = None
     known_kids: set[str] = field(default_factory=set)
     genesis_migration: int | None = None
@@ -141,8 +143,10 @@ async def run_pass() -> None:
             pass_context.public_counts(configured=0)
             return
         ch = get_client()
+        leased = False
         try:
             async with leases.cluster_lease(LEASE, ttl_s=LEASE_TTL_S):
+                leased = True
                 out = await _drain(st, ch)
         except leases.LeaseBusy:
             # Another process drains: its readings are the deployment's, never this one's.
@@ -156,9 +160,16 @@ async def run_pass() -> None:
         except (JournalUnavailable, ObjectStoreError, audit_keys.AuditKeyUnavailable) as e:
             await _failed(e, ch, journal_store.reason(e))
             return
+        except Exception as e:
+            # Neither the drain state nor the readings of a pass that failed stand. One that
+            # failed under the lease measures the outbox again, so a failure that repeats
+            # every pass still fires the age alert; without the lease, or with it lost,
+            # another process may have drained the rows it would count.
+            _STATE.held = _STATE.measured = False
+            if leased and not isinstance(e, leases.LeaseLost):
+                await _gauges_from_outbox(ch)
+            raise
         except BaseException:
-            # Neither the drain state nor the readings of a pass that failed stand: the
-            # gauges report nothing rather than the last good pass's age.
             _STATE.held = _STATE.measured = False
             raise
         _STATE.store_error = ""
@@ -390,11 +401,10 @@ async def _journal_rows(
     st: journal_store.JournalStore, rows: Sequence[Mapping[str, Any]], out: _Out
 ) -> None:
     """Append the rows the journal does not hold yet, in order."""
-    fresh = [r for r in rows if r["record_id"] not in _STATE.seen]
+    fresh = [r for r in rows if (r["record_id"], r["committed_at"]) not in _STATE.seen]
     held = await st.holds([r["record_id"] for r in fresh]) if fresh else set()
     await _append_absent(st, [r for r in fresh if r["record_id"] not in held], out)
-    for r in rows:
-        _STATE.seen[r["record_id"]] = r["committed_at"]
+    _STATE.seen.update((r["record_id"], r["committed_at"]) for r in rows)
 
 
 async def _append_absent(
@@ -404,8 +414,7 @@ async def _append_absent(
     process appended. Each is seen once the journal holds it: only outbox rows are, as only
     they are in the straggler window's count."""
     appended = {p.record_id for p in await _append(st, [Pending.from_row(r) for r in rows], out)}
-    for r in rows:
-        _STATE.seen[r["record_id"]] = r["committed_at"]
+    _STATE.seen.update((r["record_id"], r["committed_at"]) for r in rows)
     return [r for r in rows if r["record_id"] in appended]
 
 
@@ -428,7 +437,7 @@ async def _new_rows(
             out.behind = True
             break
     floor = _STATE.watermark - STRAGGLER_HOLDS * hold
-    _STATE.seen = {k: t for k, t in _STATE.seen.items() if t >= floor}
+    _STATE.seen = {k for k in _STATE.seen if k[1] >= floor}
 
 
 async def _stragglers(
@@ -442,7 +451,7 @@ async def _stragglers(
     if b <= a or b <= START:
         return
     count = await outbox.window_count(a, b, in_pg=_in_pg(), ch=ch)
-    if count == sum(1 for t in _STATE.seen.values() if a <= t < b):
+    if count == sum(1 for _, t in _STATE.seen if a <= t < b):
         return
     cursor, page = (a, outbox.FIRST_ID), _page(st)
     while True:
@@ -466,14 +475,12 @@ async def _window_page(
 ) -> None:
     """One page of the straggler window's ids: those not seen asked of the journal, and
     the absent ones appended as stragglers."""
-    unseen = [record_id for record_id, _ in ids if record_id not in _STATE.seen]
+    unseen = [row for row in ids if row not in _STATE.seen]
     if not unseen:
         return
-    held = await st.holds(unseen)
-    for record_id, at in ids:
-        if record_id in held:
-            _STATE.seen[record_id] = at
-    absent = [i for i in unseen if i not in held]
+    held = await st.holds([record_id for record_id, _ in unseen])
+    _STATE.seen.update(row for row in unseen if row[0] in held)
+    absent = [record_id for record_id, _ in unseen if record_id not in held]
     if not absent:
         return
     rows = await outbox.rows_by_id(a, b, absent, in_pg=_in_pg(), ch=ch)

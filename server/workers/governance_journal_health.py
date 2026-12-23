@@ -286,9 +286,10 @@ _TRIGGERS: Final = ("governance_journal_no_change", "governance_journal_no_trunc
 
 async def store_setup(kind: Literal["bucket", "postgres"]) -> list[tuple[str, str]]:
     """(FAIL, WARN or PASS, text) for each part of the store's setup: on a bucket, object
-    lock with no default retention, the noncurrent-version lifecycle on the document
-    prefix and the create-if-absent refusal; on Postgres, both append-only triggers, a
-    table owner that is not the server's role, and the server role's privileges."""
+    lock with no default retention, versioning and the create-if-absent refusal (the
+    `document_bucket_lifecycle` doctor line grades how long noncurrent versions stay); on
+    Postgres, both append-only triggers, a table owner that is not the server's role, and
+    the server role's privileges."""
     if kind == "postgres":
         return await _postgres_setup()
     return await _bucket_setup()
@@ -339,27 +340,15 @@ async def _bucket_setup() -> list[tuple[str, str]]:
         lines.append(_lock_line(await asyncio.to_thread(object_store.object_lock, bucket)))
     except Exception as e:  # noqa: BLE001 — an unread configuration is its own line
         lines.append(("FAIL", f"the bucket's object lock was not read ({type(e).__name__})"))
-    rules = await asyncio.to_thread(object_store.bucket_rules, bucket, object_store.root_prefix())
-    if rules.error:
-        lines.append(("WARN", f"the bucket's lifecycle was not read ({rules.error})"))
-    elif not rules.versioned:
-        lines.append(("FAIL", f"versioning is not enabled on the bucket; see {STORE_DOCS}"))
-    elif rules.days is None:
-        lines.append(
-            (
-                "WARN",
-                "no lifecycle rule expires noncurrent versions on the document prefix, so "
-                f"an erased original stays as a version; see {STORE_DOCS}",
-            )
-        )
+    rules = await asyncio.to_thread(
+        object_store.bucket_rules, bucket, object_store.root_prefix(), replicas=False
+    )
+    if rules.versioned:
+        lines.append(("PASS", "versioning enabled"))
+    elif rules.error:
+        lines.append(("WARN", f"the bucket's versioning was not read ({rules.error})"))
     else:
-        lines.append(
-            (
-                "PASS",
-                f"noncurrent versions expire after {rules.days} day(s): an erased original "
-                f"is gone within {object_store.bound_hours(rules.days)} h",
-            )
-        )
+        lines.append(("FAIL", f"versioning is not enabled on the bucket; see {STORE_DOCS}"))
     st = journal_store.open_store("bucket")
     assert st is not None
     try:

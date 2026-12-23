@@ -33,8 +33,11 @@ def _add_governance_journal_parser(sub: Any) -> None:
 
 def _cmd_export(args: argparse.Namespace) -> int:
     out = Path(args.out)
-    if out.exists() and any(out.iterdir()):
-        print(f"loom governance-journal export: {out} is not empty", file=sys.stderr)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        print(
+            f"loom governance-journal export: {out} is not an empty or new directory",
+            file=sys.stderr,
+        )
         return 2
 
     async def _go(_ch: Any) -> int:

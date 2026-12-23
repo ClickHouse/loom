@@ -987,7 +987,8 @@ Before the upgrade, give the document bucket object lock, with no default retent
 
 3. Add the bucket policy and the noncurrent-version lifecycle [the store's
    setup](./backup-and-recovery.md#governance-journal-store) lists, then check the bucket
-   with `loom doctor`, whose `governance_journal` line names each part.
+   with `loom doctor`: its `governance_journal` line names each part of the journal's
+   setup, and its `document_bucket_lifecycle` line the lifecycle rule.
 
 A store that cannot enable object lock on the bucket, or does not refuse a second
 create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the Postgres

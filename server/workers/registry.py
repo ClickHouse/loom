@@ -1857,6 +1857,10 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "(b) the head row's lock orders it against a later writer, which appends after it "
         "or finds its ids held"
     ),
+    "server.core.governance_journal_store.PostgresStore.data_key_for_seal": (
+        "(b) its month's primary key: a later writer's insert does nothing, and every writer "
+        "seals with the key it reads back"
+    ),
     "server.auth.pg_attempts._expire_sql": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
