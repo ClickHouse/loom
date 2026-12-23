@@ -139,14 +139,14 @@ def answer(url: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
         return refused.code, refused.read().decode()
 
 
-def call(url: str, name: str, /, **body: Any) -> tuple[int, str]:
-    """The status and the text the op `name` answers the one user: a call with no token,
-    in this run's org. A 5xx the server calls retryable is sent again after the wait it
-    names: a server that is starting can be too busy for one statement of its store. A
-    second send of a write changes no answer the check reads: a memory and a document
-    are written by a key, a checkout added twice is refused, and a webhook the outbound
-    host check refuses is answered 422 at once, so a send answered 5xx was not refused
-    and wrote no row."""
+def call(url: str, name: str, /, **body: Any) -> tuple[int, str, int]:
+    """The status and the text the op `name` answers the one user, and the number of
+    sends that took: a call with no token, in this run's org. A 5xx the server calls
+    retryable is sent again after the wait it names: a server that is starting can be
+    too busy for one statement of its store. A second send of a write changes no answer
+    the check reads but the path add's, which `added_by_path` reads: a memory and a
+    document are written by a key, and a webhook the outbound host check refuses is
+    answered 422 at once, so a send answered 5xx was not refused and wrote no row."""
     for left in reversed(range(SENDS)):
         status, said = answer(f"{url}/v1/{name}", {"org": ORG, **body})
         detail = None
@@ -156,12 +156,12 @@ def call(url: str, name: str, /, **body: Any) -> tuple[int, str]:
             break
         print(f"{name} answered {status} {detail.get('code')}, retryable: sent again", flush=True)
         time.sleep(float(detail.get("retry_after_s") or POLL_S))
-    return status, said
+    return status, said, SENDS - left
 
 
 def op(url: str, name: str, /, **body: Any) -> dict[str, Any]:
     """What the op `name` answers `call` with a 200."""
-    status, said = call(url, name, **body)
+    status, said, _ = call(url, name, **body)
     assert status == 200, f"{name} answered {status}: {said}"
     return dict(json.loads(said))
 
@@ -178,15 +178,22 @@ class Launch(NamedTuple):
 
 
 def source() -> Launch:
-    """This checkout's server on a free loopback port, on the caller's ClickHouse."""
+    """This checkout's server on a free loopback port, on the caller's ClickHouse. It
+    serves once Health answers from the started process."""
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
 
     def serving(server: subprocess.Popen[bytes]) -> tuple[str, int] | None:
-        with contextlib.suppress(OSError):
-            if answer(f"{url}/v1/health")[0] == 200:
+        # The port was free when it was picked, and the server binds it only when its
+        # start has ended: another server can take it in between. Health names its
+        # process (`instance` is hostname:pid), so an answer from another one is not
+        # this server's, whose start then fails on the port.
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            status, said = answer(f"{url}/v1/health")
+            process = str(json.loads(said).get("instance", "")).rpartition(":")[2]
+            if status == 200 and process == str(server.pid):
                 return url, server.pid
         return None
 
@@ -263,9 +270,11 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
     finally:
         # A server from source and what it started are one group. Loom Lite's supervisor
         # stops its own children, each the leader of a session: asked to stop, it asks
-        # them, and kills them 30 s later. A supervisor that did not end in time is
-        # killed, and its server with it, by the process id the ready file gave; nothing
-        # names its extractor to this script.
+        # them, and kills them 30 s later. The kill follows every stop, whether or not
+        # the wait ended: a process that ended can leave a child in its group, a
+        # supervisor may not have ended, and a group that is gone is no error. Loom
+        # Lite's server is killed by the process id the ready file gave; nothing names
+        # its extractor to this script.
         server.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             server.wait(STOP_WAIT_S)
@@ -339,8 +348,20 @@ def memories_and_documents(url: str) -> None:
 
 def added_by_path(url: str, repo: Path) -> str:
     """The namespace of the checkout at `repo`, added by its path: an entry named by a
-    hash of the path, on the branch the checkout is on."""
-    added = op(url, "code.repo.add", repo=str(repo))
+    hash of the path, on the branch the checkout is on. The registry refuses a checkout
+    it holds, so that refusal of a send after the first says an earlier send's add
+    landed, and the entry is the one path entry the listing holds. The same refusal of
+    the first send is an entry this run did not add, and fails."""
+    status, said, sends = call(url, "code.repo.add", repo=str(repo))
+    refused = json.loads(said).get("detail") if status == 422 and sends > 1 else None
+    if isinstance(refused, dict) and refused.get("code") == "REPO_EXISTS":
+        listed = op(url, "code.repos")["repos"]
+        paths = [entry for entry in listed if entry["repo"].startswith("local/")]
+        assert len(paths) == 1, f"code.repo.add was refused as a second add, of {listed}"
+        added = paths[0]
+    else:
+        assert status == 200, f"code.repo.add answered {status}: {said}"
+        added = dict(json.loads(said))
     assert re.fullmatch("local/[0-9a-f]{10}/fixture", added["repo"]), added
     assert added["branch"] == "main", added
     print(f"added {added['repo']} on {added['branch']} as {added['namespace']}", flush=True)
@@ -444,7 +465,7 @@ def refused_and_counted(url: str, since: float | None) -> None:
     of a server from source holds one row since `since`: the row one refused call
     writes."""
     hook = {"namespace": NAMESPACE, "secret_ref": SECRET_REF, "url": f"https://{UNLISTED}/hook"}
-    status, said = call(url, "webhook.register", **hook)
+    status, said, _ = call(url, "webhook.register", **hook)
     refusal = f"{UNLISTED} is not on the outbound host allowlist"
     assert status == 422 and refusal in said, f"webhook.register answered {status}: {said}"
     time.sleep(HEALTH_READ_S)
