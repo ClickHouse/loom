@@ -5,14 +5,15 @@ none was read (`FreshUnavailable`).
 `item_of` names the copy a document row is (`FreshItem`), or None for a row no reader
 can re-read. `verify` reads it:
 
-- the caller's role on the source's namespace is checked first, so a namespace the caller
-  may not read says nothing of its sources and reads `not_permitted`;
+- the caller's role on the source's namespace is checked before the registry is read, so
+  a namespace the caller may not read says nothing of its sources and reads
+  `not_permitted`;
 - a shared source reads under its own credential, a connected one only for its owner,
   under the owner's own account: a connected source whose owner no longer has standing,
-  or one read other than in its owner's own sign-in session, reads `not_permitted`; any
-  other source, a kind with no reader, an address its reader does not bind, a copy of an
-  earlier source of the same name and a shared source's mirrored copy of a kind whose
-  reader reads no access list read `no_binding`;
+  or one read other than in its owner's own sign-in session, reads `not_permitted`; a
+  source neither shared nor connected, a kind with no reader, an address its reader does
+  not bind, a copy of an earlier source of the same name and a shared source's mirrored
+  copy of a kind whose reader reads no access list read `no_binding`;
 - a mirrored copy and a copy of a connected source read as one person, so a read for an
   audience other than the caller or the person it reads as (`LiveReach.narrowed`)
   answers them `not_permitted`;

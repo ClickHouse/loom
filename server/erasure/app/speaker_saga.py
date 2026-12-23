@@ -1302,10 +1302,10 @@ async def step_rewrite(run: SpeakerRun) -> int:
     page loaded, and in a mirror each document a stored version of which names them
     (`_rewrite_mirror`). After the live pages, before the deleted pages and the retitled
     notes (in an included mirror, after its pages), each document recorded with a turn
-    removed is recorded again with no turn removed (`_record_kept`) when a source wrote
-    its head just above the revision recorded, and that head has nothing left to change
-    and holds a turn the record names as removed. Page by page: each page's documents are
-    recorded before its writes."""
+    removed is recorded again with no turn removed (`_record_kept`) when its head is the
+    revision just above the one recorded, has nothing left to change and holds a turn the
+    record names as removed. Page by page: each page's documents are recorded before its
+    writes."""
     written = names = 0
     for ns in run.namespaces:
         held = await legal_holds.held_set(run.org, ns)
