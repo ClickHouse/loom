@@ -413,7 +413,7 @@ indexed; they are read whole until retention drops them.
 | `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                        |
 | `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                      |
 | `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                      |
-| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                                                                                                                                      |
+| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's. A session the request does not name is the conversation its client declared ([the session](#the-session-of-a-read-that-names-none)).                                                                                                 |
 | `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                            |
 | `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                              |
 | `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                  |
@@ -515,8 +515,20 @@ a malformed value off rather than refuse the answer. No token subject and no
 `X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case (`subject_refusal` in
 `server/core/principals.py`), so such a value never names a Loom principal.
 
-Over MCP, a read that names no session carries the id of its connection, which groups
-one client's reads; the exposure row of the same request has `-`.
+#### The session of a read that names none
+
+A read that names no session carries the conversation its client declared, in the
+`X-Loom-Conversation-Id` header or as `conversation_id` in an MCP call's `_meta.loom`, as
+its op ledger row does (`with_declared_session` in `server/transport/_common.py`). The
+Claude Code plugin declares its session on its MCP connection, so the receipts of the
+agent's reads name the session its hooks name. The session a call names and the one a
+narrowed token is pinned to win over it. It is a label the client chooses: it scopes no
+read, earns no recall credit and widens no access. Over MCP, a read whose client declares
+none (the plugin with `LOOM_SHUNT_REPORT=off`, and Codex) carries the id of its
+connection, which groups one client's reads, and its ledger row has `-`. The exposure row
+of the request has `-` in every one of these cases.
+
+#### The run of a read
 
 The run is the one every ledger files the request under (`ledger_run_for` in
 `server/observability/run_context.py`): the `run_id` of the op's input when the request
@@ -882,9 +894,10 @@ have no statement:
 - **A begin sent again from another MCP session** replaces the stored id with that
   session's, so the first session's reads leave the answer.
 - **A run opened over HTTP whose agent reads over MCP** has those reads under the
-  session's run, and its row names no session run, so nothing ties them to the run. The
+  session's run, and its row names no session run, so no run id ties them to the run. The
   coding-agent plugins work this way: a hook calls `run.begin`, the model calls the MCP
-  tools.
+  tools. Where the client declares its conversation, the receipts name the run's
+  `session_id`.
 
 When writing a statement over the table:
 

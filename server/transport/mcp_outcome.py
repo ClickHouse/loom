@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Final
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
-from server.core.naming import present
+from server.core.naming import named, present
 from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
@@ -707,18 +707,15 @@ def _span_identity(
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
-    # The conversation session the caller sent. "-" is the unset sentinel and must
-    # not become a literal session named "-".
-    # Payload session first, transport session as the fallback. The payload
-    # `session_id` is the CONVERSATION — a loom concept that scopes memory — and
-    # is what an operator means by "this conversation". `Mcp-Session-Id` is the
-    # transport connection, which is still far better than nothing: it groups one
-    # client's tool calls together.
-    sid = str(getattr(input_obj, "session_id", filed["session_id"]) or "")
-    if sid == "-":
-        sid = ""
-    if not sid:
-        sid = str(mcp_session_id or "")
+    # The conversation is what an operator means by a session: the input's `session_id`,
+    # which scopes memory, else the ledger row's, which is the conversation the client
+    # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
+    # last: it still groups one client's tool calls.
+    sid = (
+        named(getattr(input_obj, "session_id", None))
+        or named(filed["session_id"])
+        or str(mcp_session_id or "")
+    )
     return {
         "op_name": getattr(op, "name", "") or "",
         "org": str(org or getattr(input_obj, "org", "") or "-"),

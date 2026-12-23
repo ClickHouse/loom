@@ -279,7 +279,11 @@ read that returned items, and where its time and money went.
   `operation: assistant.ask` keeps the answer's own, whose `cache_read_tokens` and
   `cache_write_tokens` are those of its completion
   ([how an answer ran](../../architecture/assistant.md#how-an-answer-ran)).
-- **Session**: the `session_id` of the call's identity.
+- **Session**: the `session_id` of the call's identity. A call that names none is filed
+  under the conversation its client declared, the `X-Loom-Conversation-Id` header or
+  `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
+  count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
+  calls of Codex declare none and are found by run.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
@@ -534,6 +538,32 @@ FROM loom.agent_events
 WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
 GROUP BY toolset, agent
 ORDER BY cost_usd DESC
+```
+
+### Automatic recalls by trigger
+
+A coding-agent hook's request names what started it. Each value is a label the client
+declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
+ledger row keeps it in `args`:
+
+| `args` key       | Header                  | Value                                                                                                                     |
+| ---------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `hook_event`     | `X-Loom-Hook-Event`     | the host event the hook ran on, such as `UserPromptSubmit`                                                                |
+| `recall_trigger` | `X-Loom-Recall-Trigger` | `session_start`, `first_prompt`, `prompt`, `topic`, `error`, `file`, `subagent` or `compaction`; any other word is dropped |
+| `recall_cause`   | `X-Loom-Recall-Cause`   | one line of at most 80 characters: the program and subcommand, or the end of the file path; a longer one is cut           |
+
+A row without a key declared none. The cause can name a file, so it goes to no span and no
+metric, and the row of a call in a restricted namespace, under no org or namespace, or to
+an op that retains no payload keeps the trigger without it. A
+[marked](../../architecture/document-sources.md) request's row keeps none of the three.
+
+```sql
+SELECT args['recall_trigger'] AS trigger, count() AS calls, countIf(args['out_abstain'] = 'true') AS empty
+FROM loom.agent_events
+WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
+  AND args['recall_trigger'] != ''
+GROUP BY trigger
+ORDER BY calls DESC
 ```
 
 ## Which agents are talking to Loom

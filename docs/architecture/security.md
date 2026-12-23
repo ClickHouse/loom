@@ -1809,7 +1809,10 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
+field, `-` for one it did not send, and the user a token is pinned to. The session of a
+call that names none is the conversation its client declared (`with_declared_session`). A
+history rule keyed on session counts by the declared session, which the client chooses; a
+limit that must hold against the client is keyed on agent or user. Over MCP a call
 that names no agent, or names its connection's, is filed under the connection's agent,
 whatever the op (`request_work.connection_agent`, noted where the transport binds the
 caller). For a call addressed
@@ -1850,7 +1853,8 @@ read. Where the call names no agent, that agent is the op's own default or the o
 transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
 lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
 to the three of the judged call's validated input and to the user a token is pinned to, and
-in a handler's ask to the ones the call's ledger row is filed under. For user and session
+in a handler's ask to the ones the call's ledger row is filed under, but for a declared
+conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
 is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
 files no exposure row, so the leaf's statement also reads whether the trace holds a marked

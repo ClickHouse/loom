@@ -1874,6 +1874,10 @@ Each leaf takes `within` (`30s`, `15m`, `1h`, `7d`; capped by `LOOM_POLICY_MAX_W
 compiler pins the caller, so a rule never reads another principal's events. `args_equal` compares event arguments to
 a literal or to `$args.<field>` of the current call.
 
+The session of a call that names none is the conversation its client declared
+(`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts
+by the declared session, which the client chooses; a limit that must hold against the client is keyed on agent or user.
+
 ```python
 await agent.policy.set(
     "read-before-delete",
@@ -1919,10 +1923,10 @@ as a missing document, and no rule is read for it.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
-or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call that
-names no agent, or names its connection's, is recorded under the connection's agent
-([sessions and identity](../reference/mcp.md#sessions-and-identity)), whatever the op. The decision row carries
-the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is
+or not the op takes the field, `-` for one it did not send, the user a token is pinned to, and the declared conversation
+as the session of a call that names none. Over MCP a call that names no agent, or names its connection's, is recorded
+under the connection's agent ([sessions and identity](../reference/mcp.md#sessions-and-identity)), whatever the op. The
+decision row carries the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is
 judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
 call of that op sent with the same three.
@@ -1936,9 +1940,9 @@ holds the agent the transport fills in instead: the connection's, or `*` for the
 ([sessions and identity](../reference/mcp.md#sessions-and-identity)); a `code.*` call is filled none, a `memory.update`
 holds an empty agent, and a call on the assistant toolset keeps the op's own default where it has one. The leaf is bound
 to the agent, user and session of the judged call's input, to the user a token is pinned to whether or not the op takes
-a user, and for a call judged in its handler to the ones the call is recorded under. For user and session it is bound to
-the label without the white space around it, `-` when nothing is left, which is the label the exposure rows carry; an
-empty agent is bound to `-` too. A call that reads a per-reader mirror of a connected source is marked in the trace and
+a user, and for a call judged in its handler to the ones the call is recorded under, but for a declared conversation: no
+exposure row carries it, so the session is then `-`. For user and session it is bound to the label without the white
+space around it, `-` when nothing is left, which is the label the exposure rows carry; an empty agent is bound to `-` too. A call that reads a per-reader mirror of a connected source is marked in the trace and
 files no exposure row ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while
 the namespace's trace holds a marked call in its window, among its `operation` where it names any, under either label of
 the judged call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the
