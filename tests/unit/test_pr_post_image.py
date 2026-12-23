@@ -2708,8 +2708,9 @@ def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:
 def test_a_deleted_file_whose_merge_raises_stays_hidden_and_is_counted(
     monkeypatch: pytest.MonkeyPatch, raises: bool, kind: str
 ) -> None:
-    """Its removed calls are not in `changes`, which the note says and `changes_known` does
-    not claim; a brief does not say it."""
+    """Its removed calls are not in `changes`, which a working tree's note says and
+    `changes_known` does not claim; a pull request's answer lists no changes and serves the
+    same rows, so its note does not say it, nor does a brief."""
     real = po.merge_file
 
     def merge(path: str, **kw: Any) -> Any:
@@ -2735,22 +2736,31 @@ def test_a_deleted_file_whose_merge_raises_stays_hidden_and_is_counted(
     assert po.apply_overlay(index.edges[:2], ov, [run], direction="callees").rows == []
     removed = [("removed", "pkg.util::load"), ("removed", "pkg.util::store")]
     assert [(c.change, c.callee) for c in ov.changes] == ([] if raises else removed)
-    assert ov.note == ("calls of 1 deleted file(s) not listed as removed" if raises else "")
+    unlisted = raises and kind == "working"
+    assert ov.note == ("calls of 1 deleted file(s) not listed as removed" if unlisted else "")
     assert po.brief_note(ov.note) == "" and not po.note_may_change(ov.note)
 
 
+@pytest.mark.parametrize("kind", ["pr", "working"])
 def test_the_deleted_files_past_the_checked_ones_are_hidden_and_counted(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     monkeypatch.setattr(po, "DELETED_MAX", 1)
     monkeypatch.setattr(po, "LOST_MAX", 1)
-    ov = _overlay_of(_index(), {}, GONE_DIFF + GONE_DIFF.replace(UTIL, APP))
+    img = (
+        po.PostImage(pr_number=0, files={}, diff="", kind="working", deleted=(UTIL, APP))
+        if kind == "working"
+        else po.PostImage(pr_number=7, files={}, diff=GONE_DIFF + GONE_DIFF.replace(UTIL, APP))
+    )
+    ov = asyncio.run(po.load_posted_overlay(_index(), "acme", "code-ch", img))
     assert ov.replaced == {UTIL, APP} and len(ov.gone) == 1
-    # the file past the cut has no index rows read, so its removed calls are not listed
+    # the file past the cut has no index rows read, so its removed calls are not listed,
+    # which only a working tree's answer would list
     assert not ov.changes_known
+    unlisted = "; calls of 1 deleted file(s) not listed as removed" if kind == "working" else ""
     assert ov.note == (
         "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not"
-        " checked; calls of 1 deleted file(s) not listed as removed"
+        f" checked{unlisted}"
     )
     assert po.brief_note(f"{ov.note}; {po.INDEX_ROWS_UNREAD}") == po.INDEX_ROWS_UNREAD
 

@@ -668,11 +668,12 @@ its parse, its calls, their binding or their merge failed, it was not reached in
 over the size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
 `PrOverlay.unused` holds the reason. `overlay_note` counts the files past those two limits and
 the ones without text, and the deleted files and removed definitions whose callers were not
-checked. A deleted file past the first 200 whose callers were checked, or whose merge failed,
-stays hidden, and `overlay_note` counts it too: the calls it removes are not listed as removed,
-so a working tree's answer leaves out `overlay_changes_known`. A review brief leaves these counts out of its own `overlay_note`
-(`brief_note`): only callers and callees lack something then, and the brief's verdict rests on
-the changed lines.
+checked. A deleted file past the first 200, or one whose merge failed, stays hidden, and a
+working tree's `overlay_note` counts it too: the calls it removes are not listed as removed, so
+its answer leaves out `overlay_changes_known`. A pull request's answer lists no changes and
+serves the same rows either way, so its note leaves this count out. A review brief leaves these
+counts out of its own `overlay_note` (`brief_note`): only callers and callees lack something
+then, and the brief's verdict rests on the changed lines.
 
 The rows of a renamed file are looked for in the text at its new path. A row found has the new
 path, and the callers and callees that moved with the file have the names of its new module.

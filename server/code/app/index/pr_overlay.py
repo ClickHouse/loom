@@ -1527,10 +1527,13 @@ async def _merge_index(
     )
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
     # a deleted file past the first DELETED_MAX, or whose merge raised, has no parsed calls to
-    # keep in place of its rows: they stay hidden, and the calls it removes are not in `changes`
+    # keep in place of its rows: they stay hidden, and the calls it removes are not in
+    # `changes`, which only a working tree's answer lists
     unlisted = len(ov.replaced - changed.keys() - set(moved.values()) - merged.keys())
     ov.changes_known = not unlisted
-    return [f"calls of {unlisted} deleted file(s) not listed as removed"] if unlisted else []
+    if not unlisted or ov.kind != "working":
+        return []
+    return [f"calls of {unlisted} deleted file(s) not listed as removed"]
 
 
 async def _declined_calls(

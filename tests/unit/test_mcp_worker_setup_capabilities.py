@@ -176,8 +176,8 @@ def test_the_op_is_a_viewer_read_that_is_never_replayed() -> None:
     assert op_class_for(op.name) == "knowledge.read"
     status = WorkerCapabilitiesOutput.model_fields["status"].annotation
     assert set(get_args(status)) == PRIVATE_STATUSES
-    # The request's fields, the reply budget every read takes, and the resume fields of a
-    # read whose cut replays it.
+    # The request's fields, the reply budget every read takes, and the resume fields a
+    # cut.next sends (RESUME_ARGS).
     assert set(WorkerCapabilitiesInput.model_fields) == {*_body(), "reply_chars", *RESUME_ARGS}
     assert list(WorkerCapabilitiesOutput.model_fields) == ["status", *_WORDS]
 

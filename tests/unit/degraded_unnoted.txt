@@ -80,7 +80,7 @@ server/code/app/index/packs.py::_reviews_for::1                                 
 server/code/app/index/packs.py::_tracker_lines::1                                      logged_only_nonanswer  # the ingest's PR pack
 server/code/app/index/pr_overlay.py::_file_edges::1                                    noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_index_head::1                                    cache_fallback  # the names are read, nothing kept
-server/code/app/index/pr_overlay.py::_merged_files::1                                  noted_by_caller  # returns the paths it raised for: _merge_index marks a changed file's calls failed, which _note_left_out counts in overlay_note, and counts a deleted one in its own part of overlay_note
+server/code/app/index/pr_overlay.py::_merged_files::1                                  noted_by_caller  # leaves out the paths it raised for: _merge_index marks a changed one's calls failed, which _note_left_out counts in overlay_note, and counts a deleted one in its own part of a working tree's overlay_note (a pull request's answer lists no changes and serves the same rows)
 server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
