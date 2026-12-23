@@ -13,6 +13,7 @@ import functools
 import heapq
 import logging
 import time
+from collections.abc import Collection
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -70,6 +71,7 @@ from server.knowledge.app import (
     hit_priors,
     lexical_leg,
     lifecycle,
+    link_filters,
     links_expand,
     links_read,
     live_search,
@@ -81,6 +83,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.coverage_sources import Sources, SourcesUnread, beside
+from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.marks_read import Key
 from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import (
@@ -978,6 +981,9 @@ async def _ordinary_search(
 ) -> KnowledgeSearchOutput:
     if input.live_sources:
         return await _search_with_live_sources(input)  # records no miss (`_missed`)
+    if link_filtered(input) and input._links is None:
+        # Onto `input`, once a request: the glossary's pass copies it after this search.
+        await compile_links(input)
     checked = await checked_knowledge_search(input, gaps=gaps)
     source_publication.retain(checked.proofs)
     return _sourced(checked.output, checked.sources)
@@ -1178,6 +1184,8 @@ async def resolve_search(
         after = search_cursor.decode(input.cursor, _cursor_digest(input))
     if scope is None:
         scope = await resolve_scope(input)
+    if input._links is None:
+        await compile_links(input, scope=scope)
     return SearchRequest(
         input,
         scope.namespaces,
@@ -1222,6 +1230,30 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
         # count what it cut there.
         cut = AudienceCut(uncounted=bool(cut.names) or cut.uncounted)
     return SearchScope(tuple(namespaces), tuple(skipped), selection, cut)
+
+
+def link_filtered(input: KnowledgeSearchInput) -> bool:
+    """Whether `input` sends a link filter."""
+    return input.linked_to is not None or input.not_linked is not None
+
+
+async def compile_links(
+    input: KnowledgeSearchInput,
+    *,
+    scope: SearchScope | None = None,
+    among: Collection[tuple[str, str]] | None = None,
+) -> None:
+    """Compile `input`'s link filters over the documents its search reads (`scope`,
+    resolved here when not given) onto it (`input._links`), so a caller refuses a filter
+    before any section reads and the search compiles it no second time. With `among`, the
+    documents a later page serves again, `not_linked` reads theirs alone
+    (`link_filters.compile_link_filters`)."""
+    if scope is None:
+        # A later page serves what its first answer kept: a source gone since refuses none.
+        scope = await resolve_scope(input, refuse=among is None)
+    input._links = await link_filters.compile_link_filters(
+        input, scope.namespaces, scope.sources, among=among
+    )
 
 
 def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
@@ -1509,6 +1541,8 @@ _HARD_FILTERS = (
     "contains",
     "sources",
     "kinds",
+    "linked_to",
+    "not_linked",
 )
 
 # The filters a live source cannot honour. `namespaces` is not one: it is how a request
@@ -1803,11 +1837,17 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # The kinds an unset date compares by creation: a listing whose dated arm differs never
     # pages on the same cursor.
     by_creation = _created_kinds(input)
+    links = {
+        name: sent.model_dump(mode="json")
+        for name in ("linked_to", "not_linked")
+        if (sent := getattr(input, name)) is not None
+    }
     return filters_digest(
         {
             "tokens": query_words(input),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
             **({"created_kinds": list(by_creation)} if by_creation else {}),
+            **links,
         }
     )
 
@@ -2043,10 +2083,20 @@ def scoped_query(
         block_types=list(input.block_types),
         every_token=words if input.match == "all" else [],
         docset=docset_of(input),
+        **_link_docs(input),
         brute_force=input.brute_force,
         include_hidden=input.include_hidden,
         **legs,
     )
+
+
+def _link_docs(input: KnowledgeSearchInput) -> dict[str, Any]:
+    """The documents `input`'s compiled link filters keep and leave out, as the legs
+    take them. A filter sent and not compiled reads nothing rather than unfiltered."""
+    links: LinkFilterTerms | None = input._links
+    if links is None:
+        return {"linked_docs": ()} if link_filtered(input) else {}
+    return {"linked_docs": links.linked, "unlinked_docs": links.unlinked}
 
 
 def _namespaces_search(

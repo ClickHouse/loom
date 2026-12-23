@@ -111,6 +111,11 @@ def clear_times(head: Mapping[str, Any]) -> tuple[datetime | None, datetime | No
     return head.get("confirmed_at"), head.get("verified_at") if bound else None
 
 
+def last_said(confirmed_at: datetime | None, verified_at: datetime | None) -> datetime | None:
+    """The last of a memory's `clear_times`; None when nobody said that it is still true."""
+    return max((to_naive_utc(t) for t in (confirmed_at, verified_at) if t), default=None)
+
+
 def standing(
     links: Sequence[Mapping[str, Any]], confirmed_at: datetime | None, verified_at: datetime | None
 ) -> list[dict[str, Any]]:
@@ -119,7 +124,7 @@ def standing(
     cleared. Its link reads `fresh` with `confirmed`, and keeps the state the last check
     left under `stored_state`; a changed callee marked by then is left out. A mark of the
     same second counts as seen. The stored links do not change."""
-    until = max((to_naive_utc(t) for t in (confirmed_at, verified_at) if t), default=None)
+    until = last_said(confirmed_at, verified_at)
     out = []
     for a in links:
         cleared = until is not None and a["state"] in STALE and marked_at(a) <= until

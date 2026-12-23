@@ -216,6 +216,27 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
+/** The error recall where nobody set it. */
+const ERROR_RECALL_DEFAULT = "off";
+
+/** What a failed shell command does (hooks/loom-error-recall.mjs) and which switch says so,
+ *  `{ mode, source }`. `on`: it is looked up once in memory. LOOM_ERROR_RECALL, else the
+ *  `error_recall` option: `on` for any word `envSwitch` reads as on, `off` for any other.
+ *  With neither set it follows ERROR_RECALL_DEFAULT, and is `off` with the prompt recall
+ *  off; with the prompt's context off it is `off` whatever is set. */
+export function errorRecallSetting(env = process.env) {
+  if (!promptContextOn(env)) return { mode: "off", source: "prompt_context is off" };
+  const variable = settingWord(env.LOOM_ERROR_RECALL);
+  const word = variable || settingWord(env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL);
+  if (word)
+    return { mode: ON_WORDS.has(word) ? "on" : "off", source: variable ? "LOOM_ERROR_RECALL" : "plugin option" };
+  if (promptRecallMode(env) === "off") return { mode: "off", source: "prompt_recall is off" };
+  return { mode: ERROR_RECALL_DEFAULT, source: "default" };
+}
+
+/** The mode of errorRecallSetting. */
+export const errorRecallMode = (env = process.env) => errorRecallSetting(env).mode;
+
 /** Whether the agent is told the namespace's team vocabulary (lib/vocabulary.mjs), `on`
  *  or `off`: LOOM_VOCABULARY, else the `vocabulary` option, else `vocabulary` in
  *  ~/.loom/config.json, else the plugin's plugin-defaults.json (Codex has no plugin

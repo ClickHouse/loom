@@ -1,7 +1,8 @@
 """The wire shapes of reading an item's links: the `links` request field and the `graph`
-an answer carries (docs/features/knowledge.md#reading-an-items-links), and a search's
+an answer carries (docs/features/knowledge.md#reading-an-items-links), a search's
 `expand` field and the `linked` items each hit then carries
-(docs/features/knowledge.md#expanding-hits-with-links).
+(docs/features/knowledge.md#expanding-hits-with-links), and a search's link filters,
+`linked_to` and `not_linked` (docs/features/knowledge.md#link-filters).
 
 `LinksRequest` declares every field and bound a links read takes, so no build refuses a
 value another build serves: a field this build does not serve yet is named in
@@ -26,6 +27,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import NextCall
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.item_links import (
     CURSOR_CHARS_MAX,
     LINKS_DEPTH_WIRE_MAX,
@@ -87,6 +89,34 @@ class ExpandRequest(ClosedModel):
 
     # Each knowledge hit's readable links, both directions, under `linked`.
     links: ExpandLinks | None = None
+
+
+class LinkedTo(ClosedModel):
+    """Keep only documents with a link to the item at `address`."""
+
+    # The item's address, as a search hit or a graph node names it.
+    address: str = Field(min_length=1, max_length=ADDRESS_CHARS_MAX)
+    # The namespace that holds the item (`@me`: your personal collection), as a search
+    # hit or a graph node names it; unset is the namespace the search addresses.
+    namespace: str | None = Field(default=None, min_length=1, max_length=256)
+    # Relations to follow, by name, inverse name or upstream spelling; unset follows
+    # every relation.
+    relations: RelationNames | None = None
+    # Read from the address's side. out: links from it; in: links to it; both (default).
+    direction: Literal["out", "in", "both"] = "both"
+    # strong (default): strong links only; all adds leads.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
+
+
+class NotLinked(ClosedModel):
+    """Keep only documents with no link of these relations."""
+
+    # Relations, by name, inverse name or upstream spelling.
+    relations: RelationNames
+    # Read from the document's side. out: links from it; in: links to it; both.
+    direction: Literal["out", "in", "both"]
+    # strong (default): only a strong link counts; all counts leads too.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
 
 
 class _Sparse(BaseModel):

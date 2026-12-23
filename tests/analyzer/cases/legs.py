@@ -1148,6 +1148,7 @@ async def _link_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         ch=ch,
     )
+    await code_links.deps_unchecked(ORG, "code-a", after="p.py", limit=5, ch=ch)
     await code_links._heads(ch, [(ORG, NS, AGENT, "-", "-", "k")], ["code-a"])
     # under Postgres: a page's links of every org, and the delete of those no head holds
     mid = "00000000-0000-0000-0000-000000000001"
