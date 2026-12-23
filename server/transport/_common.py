@@ -240,9 +240,17 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     logged as the caller, never as that user. A history rule keyed on the user counts
     the caller's own calls, whatever its body names.
 
-    Last, a row under an org that still names no user is filed under the unmapped person
+    Then a row under an org that still names no user is filed under the unmapped person
     a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
-    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`)."""
+    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`). That is
+    `sent_identity`. Last, one that still names no session is filed under the
+    conversation the client declared (`with_declared_session`)."""
+    return with_declared_session(sent_identity(op_name, args, failed=failed))
+
+
+def sent_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
+    """`ledger_identity` before the declared conversation: the session is the one the call
+    or its token names, which its exposure rows carry too."""
     from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -266,6 +274,19 @@ def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
     person = unmapped_person.person()
     if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
         return {**out, "user_id": person}
+    return out
+
+
+def with_declared_session(out: dict[str, str]) -> dict[str, str]:
+    """`out` filed under the conversation the client declared (`X-Loom-Conversation-Id`, or
+    `conversation_id` in an MCP call's `_meta.loom`), when the call names no session and
+    the row is under an org. A label: it scopes no read and earns no credit."""
+    from server.core.naming import SENTINEL, named
+    from server.observability import invocation
+
+    conversation = invocation.declared("conversation_id")
+    if conversation and named(out["session_id"]) is None and out["org"] != SENTINEL:
+        return {**out, "session_id": conversation}
     return out
 
 

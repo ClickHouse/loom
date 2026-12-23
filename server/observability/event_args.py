@@ -712,20 +712,24 @@ def text_digest(value: Any) -> str:
 _RESTRICTED = "_restricted"
 
 
+def namespace_is_restricted(org: str, namespace: str) -> bool:
+    """Whether a ledger row of (`org`, `namespace`) keeps no text: the directory's cached
+    check (no I/O). A process with no directory wired cannot tell, and says True."""
+    try:
+        return directory().is_restricted_cached(org, namespace)
+    except DirectoryNotWired:
+        return True
+
+
 def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> dict[str, Any] | None:
     """The request arguments with every text-class value removed when the
     addressed namespace is restricted; unchanged otherwise. Identifiers
     (memory_key, path, pattern, …) stay: they are names, not content, and
-    the ledger needs them to attribute the read. The check is the
-    directory's cached one (no I/O); a process with no directory wired
-    cannot tell, and redacts."""
+    the ledger needs them to attribute the read. The check is
+    `namespace_is_restricted`."""
     if not raw_args or not org or not namespace:
         return raw_args
-    try:
-        restricted = directory().is_restricted_cached(str(org), str(namespace))
-    except DirectoryNotWired:
-        restricted = True
-    if not restricted:
+    if not namespace_is_restricted(str(org), str(namespace)):
         return raw_args
     out = {k: v for k, v in raw_args.items() if k not in TEXT_KEYS}
     out[_RESTRICTED] = 1

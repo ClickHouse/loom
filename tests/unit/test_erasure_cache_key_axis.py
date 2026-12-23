@@ -491,6 +491,7 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
             "handoff_id",
             "entity",
             "subject",
+            "recall_cause",
         ):
             assert f"'{key}'" in sql, key
         # A gateway's end user is named by its subject too, and a call answered to the
