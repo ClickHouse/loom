@@ -562,14 +562,15 @@ class ReadPlan:
 
     async def _answers(self, age: RecheckAge, uri: str) -> bool:
         """Whether `fresh.verify` can answer for the copy at `uri` for the plan's caller:
-        its kind's reader re-reads the address, and a connected account's only its owner."""
+        its kind's reader re-reads the address, a shared source's reader reads the item's
+        access list, and a connected account's copy is asked by its owner alone."""
         from server.knowledge.app import read_item
 
         entry = read_item.reader_for(age.kind)
         if entry is None or not entry.binds(uri):
             return False
         if age.owner is None:
-            return True
+            return entry.reads_access
         own = await _reader_own_subject(self, self._auth) if self._auth is not None else ""
         return bool(own) and own == age.owner
 

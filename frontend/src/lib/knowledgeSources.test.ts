@@ -78,7 +78,6 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
-  takesRecheck,
   unconvertedDetail,
   workerModeWords,
   type KnowledgeSourceSync,

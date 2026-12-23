@@ -442,8 +442,8 @@ class _Upstream:
     probe: Callable[[], Any] | None = None
     seen: list[Any] = dataclasses.field(default_factory=list)
 
-    def item_of(self, org: str, namespace: str, row: Any, range: Any) -> Any:
-        assert (org, namespace, range) == (ORG, NS, None)
+    def item_of(self, org: str, namespace: str, row: Any) -> Any:
+        assert (org, namespace) == (ORG, NS)
         return SimpleNamespace(
             source_uri=row["source_uri"], mirrored=True, copy_namespace=row["namespace"]
         )
@@ -476,7 +476,9 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> _Upstream:
     monkeypatch.setattr(
         permission_recheck.broker,
         "request_reach",
-        lambda auth: SimpleNamespace(reader=ANN.subject, audience=fake.audience),
+        lambda auth: SimpleNamespace(
+            audience=fake.audience, list_reader=lambda: (ANN.subject, "")
+        ),
     )
     return fake
 
@@ -566,8 +568,8 @@ def test_every_copy_past_the_age_is_asked_at_once_with_the_reads_deadline(
         calls.append((org, [(ns, row["source_uri"]) for ns, row in targets], auth, deadline))
         return ["admits"] * len(targets)
 
-    def deadline(*, budgeted: bool = True, waited: float = 0.0) -> float:
-        assert not budgeted and waited == 0.0
+    def deadline(*, waited: float = 0.0) -> float:
+        assert waited == 0.0
         return 1234.5
 
     monkeypatch.setattr(permission_recheck, "recheck", recheck)
@@ -733,6 +735,20 @@ def test_a_copy_its_kinds_reader_cannot_reread_is_withheld_unread_and_unasked(
     """A chat source's reader re-reads a thread, never a channel-day, whose address the
     copies here hold: past the age they are withheld before any row read."""
     mirror.kind = "slack"
+    assert _served([1, 2]) == ([[]], {"recheck_unavailable": 2})
+    assert upstream.verified == [] and mirror.page_reads == []
+
+
+def test_a_shared_copy_whose_reader_reads_no_access_list_is_withheld_unread_and_unasked(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the item's current access list could admit the caller to a shared source's
+    copy, so the live re-read of a kind whose reader reads none gives no answer before any
+    upstream call: past the age such copies are withheld before any row read. Fails when
+    the plan reads their rows and asks."""
+    entry = read_item.reader_for("gdrive")
+    assert entry is not None
+    monkeypatch.setitem(read_item.READERS, "gdrive", dataclasses.replace(entry, reads_access=False))
     assert _served([1, 2]) == ([[]], {"recheck_unavailable": 2})
     assert upstream.verified == [] and mirror.page_reads == []
 
@@ -1119,7 +1135,13 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
         permission_recheck.broker,
         "request_reach",
         lambda auth: SimpleNamespace(
-            org=ORG, reader=auth.subject, audience="", unreadable=False, admits=admits
+            org=ORG,
+            reader=auth.subject,
+            audience="",
+            narrowed=False,
+            unreadable=False,
+            admits=admits,
+            list_reader=lambda: (auth.subject, ""),
         ),
     )
 

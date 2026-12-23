@@ -117,6 +117,7 @@ def _row(namespace: str, uri: str, source_date: str | None, written: str) -> Any
         "namespace": namespace,
         "source_uri": uri,
         "title": uri,
+        "source_class": "",
         "tags": [],
         "ingested_at": _at(written),
         "dated_at": _at(source_date or written),

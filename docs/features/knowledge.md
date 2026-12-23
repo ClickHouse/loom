@@ -5277,8 +5277,9 @@ answer, so past the age their copies are withheld until the next listing:
 2. A read of a connected account's copies by anyone but the account's owner: only the
    owner's own session reads the account live.
 
-A copy Loom cannot read live, such as a Slack source's channel-day, is the same: for such
-copies the age works as a tighter bound on their stored lists. A crawl source takes no
+A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
+copy whose live reader reads no access list, is the same: for such copies the age works as
+a tighter bound on their stored lists. A crawl source takes no
 age: its copies are never re-read live. `0` turns the age off, and the age is at most
 `knowledge_source_acl_stale_seconds`, the bound within which a copy's list must be read at
 all; a larger value is refused with `VALIDATION_FAILED` naming the bound. The age is set
