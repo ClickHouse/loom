@@ -866,12 +866,37 @@ def test_a_lost_fence_says_the_task_was_taken_and_exits_1(
                 "message": "the outcome and the note are too large",
                 "errors": [
                     {"loc": ["outcome"], "msg": "at most 262144 bytes"},
-                    {"loc": ["note"], "msg": "at most 4000 characters"},
+                    {"loc": ["note"], "msg": "at most 8000 characters"},
                 ],
             },
             "loom tasks complete: this run claimed the task, which stays in progress under that"
             " claim, and the server refused note, outcome; fix them and run the command again"
             " to complete it",
+        ),
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "a field is refused",
+                "errors": [{"loc": ["out\x1bput"], "msg": "at most 262144 bytes"}],
+            },
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused out\\x1bput; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            422,
+            {"code": "VALIDATION_FAILED", "message": "the request is refused"},
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused its input; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            413,
+            {"code": "PAYLOAD_TOO_LARGE", "message": "the request body is over 33554432 bytes"},
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused its input; fix it and run the command again to"
+            " complete it",
         ),
         (
             409,
@@ -880,7 +905,14 @@ def test_a_lost_fence_says_the_task_was_taken_and_exits_1(
             " failed; run the command again to complete it",
         ),
     ],
-    ids=["refused-input", "refused-inputs", "other-failure"],
+    ids=[
+        "refused-input",
+        "refused-inputs",
+        "refused-name-escaped",
+        "refused-unnamed",
+        "body-too-large",
+        "other-failure",
+    ],
 )
 def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
     monkeypatch: pytest.MonkeyPatch,
@@ -897,7 +929,11 @@ def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
     # A refusal the transport never sends again.
     server.refusals[COMPLETE] = (status, refusal)
     refused = f"loom tasks: [{refusal['code']}] {refusal['message']}"
-    fields = [f"  {e['loc'][0]}: {e['msg']}" for e in refusal.get("errors", ())]
+    # The CLI shows a server's text escaped, so a control character never reaches the terminal.
+    fields = [
+        f"  {e['loc'][0].encode('unicode_escape').decode()}: {e['msg']}"
+        for e in refusal.get("errors", ())
+    ]
     code, out, err = _run(capsys, "complete", TID)
     assert (code, out) == (1, "")
     assert err.splitlines() == [line, refused, *fields]

@@ -47,10 +47,11 @@ holds, is completed with the fence read, and the line printed names the holder.
 `--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as
 `@-` for standard input. `--note` is free text. When another claimant takes the task
 between the calls, nothing is completed, nothing is sent again and the command says so.
-When the server refuses the outcome or the note after this run's claim, the task stays
-in progress under that claim and the command names the refused fields to fix before
-running it again; after any other failure it says to run it again, since a call that got
-no answer may have completed the task.
+When the server refuses the outcome or the note after this run's claim, as invalid or
+as a request larger than it takes, the task stays in progress under that claim and the
+command names what to fix before running it again; after any other failure it says to
+run it again, and not that nothing was completed, since a call that got no answer may
+have completed the task.
 
 `dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is
 how a weekly reminder is closed. `reassign` cancels a task and posts its copy to another
@@ -717,12 +718,17 @@ async def _claim_then_complete(
         return task, answer
 
 
+# The refusals of what the call sent, which the same call meets again.
+_REFUSED_INPUT = frozenset({"VALIDATION_FAILED", "PAYLOAD_TOO_LARGE"})
+
+
 def _after_claim(e: LoomError) -> str:
     """The line after this run's claim when the call that completes the task failed: a
-    refused input names the fields to fix, since the same call is refused again; any other
-    failure says to run the command again, and not that nothing was completed, since a call
-    that got no answer may have completed the task."""
-    if e.code == "VALIDATION_FAILED":
+    refused input names the fields to fix, or the input as a whole when the refusal names
+    none, since the same call is refused again; any other failure says to run the command
+    again, and not that nothing was completed, since a call that got no answer may have
+    completed the task."""
+    if e.code in _REFUSED_INPUT:
         errors = [err for err in e.detail.get("errors") or () if isinstance(err, Mapping)]
         named = sorted({_line(err["loc"][0]) for err in errors if err.get("loc")})
         return (

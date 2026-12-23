@@ -325,6 +325,26 @@ async def test_unstorable_text_is_refused_naming_its_column(store: _Store) -> No
     assert store.writes() == []
 
 
+async def test_a_task_key_past_what_postgres_indexes_is_refused_before_any_statement(
+    store: _Store,
+) -> None:
+    """Fails when a task whose org, inbox, poster and idempotency key take more than
+    `pg.KEY_MAX_BYTES` together reaches the insert, where Postgres would refuse the btree
+    entry of `tasks_key` with no answer a caller can act on, or when a key at the bound is
+    refused. A poster's subject comes from its token, with no bound of its own."""
+    fixed = sum(len(str(_record()[c]).encode()) for c in ("org", "inbox", "from_subject"))
+    over = _record(idempotency_key="é" * ((pg.KEY_MAX_BYTES - fixed) // 2 + 1))
+    async with pg_tasks.writing() as w:
+        with pytest.raises(ValidationError) as e:
+            await pg_tasks.create(w, over)
+    assert e.value.to_detail()["field"] == "idempotency_key"
+    assert str(pg.KEY_MAX_BYTES) in e.value.message
+    assert store.writes() == []
+    async with pg_tasks.writing() as w:
+        await pg_tasks.create(w, _record(idempotency_key="k" * (pg.KEY_MAX_BYTES - fixed)))
+    assert [sql for sql in store.writes() if sql.startswith("INSERT INTO loom.tasks")]
+
+
 def test_a_row_maps_to_taskrow_as_clickhouse_only_reads_it() -> None:
     parent = uuid.uuid4()
     record = _record(

@@ -35,6 +35,7 @@ from typing import Any, NamedTuple, cast, get_args
 from uuid import UUID
 
 from server.core import org_registry, pg
+from server.core.errors import ValidationError
 from server.observability import metrics
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
@@ -486,6 +487,8 @@ async def triage_waiting(org: str, inbox: str) -> int:
 # A new row's columns, a question's `q_` columns among them (Postgres migration
 # 089_task_questions.sql): written from its brief, never changed after.
 _INSERTED = [*(c for c in COLUMNS if c not in ("version", "updated_at")), *QUESTION_COLUMNS]
+# The text columns of `tasks_key`, the widest index on a task's poster.
+_KEY = ("org", "inbox", "from_subject", "idempotency_key")
 _CREATE = (
     f"INSERT INTO loom.tasks AS t ({', '.join(_INSERTED)}, version, updated_at, ended_at) "
     f"VALUES ({', '.join(f'${n}' for n in range(1, len(_INSERTED) + 1))}, "
@@ -537,6 +540,15 @@ async def create(w: Write, row: Mapping[str, Any]) -> TaskRow | None:
     caller reads it, `fetch_task_by_key`). A task with no key is a plain insert."""
     row = {**row, **question_columns(str(row.get("kind") or ""), str(row.get("brief") or "{}"))}
     pg.refuse_unstorable({c: row.get(c) for c in _INSERTED})
+    # `tasks_key` indexes these together, and every other index on the poster a part of
+    # them: past the btree entry limit Postgres would refuse the insert.
+    if pg.unstorable_key([str(row.get(c) or "") for c in _KEY]):
+        raise ValidationError(
+            f"the task's org, inbox, poster and idempotency_key take more than"
+            f" {pg.KEY_MAX_BYTES} bytes together, more than Postgres indexes: send a shorter"
+            " idempotency_key",
+            field="idempotency_key",
+        )
     rows = await w.rows(_CREATE, *(_bind(c, row.get(c)) for c in _INSERTED))
     return rows[0] if rows else None
 
