@@ -928,12 +928,11 @@ def _owed_world(
 
     tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
     kept_tables = ("legal_holds", "knowledge_mirrors", "blob_uploads", "erasure_hold_waits")
-    # A census reads the memories that name its user from their versions: none here.
-    read_tables = ("memory_versions",)
     ch = clickhouse_local.KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
-        *map(clickhouse_local.ddl, (*tables, *kept_tables, *read_tables)),
+        # A census reads the memories that name its user from their versions: none here.
+        *map(clickhouse_local.ddl, (*tables, *kept_tables, "memory_versions")),
     )
     for rows in (_OWED_DOCUMENTS, _OWED_UPLOADS, _SOURCE_HOLD):
         asyncio.run(ch.execute(rows))
