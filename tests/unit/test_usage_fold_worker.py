@@ -909,6 +909,30 @@ async def test_a_marked_cursor_resumes_and_keeps_its_mark(monkeypatch) -> None:
         assert (after, saved) == ((_utc(T0), "", "", ""), marked)
 
 
+async def test_a_pass_cut_while_it_asks_about_the_fleet_leaves_a_cold_start(monkeypatch) -> None:
+    """A stop or a lost lease at that read: the next pass of the process still starts at
+    the saved cursor, and saves it whole."""
+
+    async def cut(ch: Any, migration: int) -> bool:
+        raise asyncio.CancelledError
+
+    behind = usage_fold.fleet_at
+    monkeypatch.setattr(usage_fold, "fleet_at", cut)
+    saved = _watermark_form(T0)
+    ctx = pass_context.begin("usage_fold", resume_cursor=saved)
+    ch = StubCH()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await run_pass(ch=ch)
+        monkeypatch.setattr(usage_fold, "fleet_at", behind)
+        await run_pass(ch=ch)
+        cursor = ctx.cursor
+    finally:
+        pass_context.clear()
+    assert ch.query_all_calls[0][1]["after"] == (_utc(T0), "", "", "")
+    assert cursor == saved
+
+
 async def test_a_running_leader_folds_everything_again_after_the_rollout(monkeypatch) -> None:
     """Its own watermark goes back, and the `acted` pass's state is not the fold's."""
     ch = StubCH()

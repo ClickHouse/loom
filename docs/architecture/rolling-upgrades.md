@@ -16357,12 +16357,16 @@ in ClickHouse as before.
      only ever recalled back to its write-time count, also where the row names no memory, as
      rows older than rule 142's migration do. From then on the cursor N saves in
      `worker_status` holds a fifth element, the count's name, so no later leader starts
-     over. N-1 reads such a cursor as none: after a rollback its first pass folds the totals
+     over. An org whose work this cell does not take during that pass keeps its earlier
+     counts, and each of its memories is folded by N's count when its usage next moves.
+     N-1 reads such a cursor as none: after a rollback its first pass folds the totals
      from the start by its own count and saves four elements, and N starts over after the
      next upgrade. N-1's `memory.list` by score and stack order by the totals on the row,
-     which N keeps writing. `tests/unit/test_usage_fold_worker.py` and
-     `tests/integration/test_rank_by_use.py` check N's side; the mixed-version gate does not
-     check this rule.
+     which N keeps writing for each memory it folds. N writes no row for a memory that was
+     only recalled and has none, so until N-1 folds that memory its stack leaves it out and
+     its list ranks it by the counts of its `loom.memory` row.
+     `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_rank_by_use.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

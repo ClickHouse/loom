@@ -67,8 +67,10 @@ def test_no_fold_rows_still_scales_the_sql_bases() -> None:
     assert changed == 3 and g > s > f and abs(g + s + f) < 1e-9
 
 
-def _boosts(rows, holds, now) -> dict[str, float]:
-    apply_folded_reinforcement(rows, {}, weight=0.15, half_life_days=90, holds=holds, now=now)
+def _boosts(rows, holds, now, eligible=None) -> dict[str, float]:
+    apply_folded_reinforcement(
+        rows, {}, weight=0.15, half_life_days=90, holds=holds, eligible=eligible, now=now
+    )
     return {r["memory_key"]: r["reinforcement_sql"] for r in rows}
 
 
@@ -96,3 +98,15 @@ def test_pinned_row_moves_no_other() -> None:
     with_pinned = _boosts(rows, held, now)
     alone = _boosts(_rows()[0][1:], {}, now)
     assert with_pinned == {"generic": 0.0, **alone}
+
+
+def test_a_row_whose_class_may_earn_no_boost_gets_none_and_moves_no_other() -> None:
+    """The SQL gave the extracted row no boost; the step after the fetch adds none."""
+    rows, now = _rows()
+    for r, source_class in zip(rows, ("extracted", "asserted", "observed"), strict=True):
+        r["source_class"] = source_class
+    rows[0]["reinforcement_sql"] = 0.0
+    boosts = _boosts(rows, {}, now, eligible=["asserted", "observed"])
+    alone = _boosts(_rows()[0][1:], {}, now)
+    assert boosts == {"generic": 0.0, **alone}
+    assert rows[0]["rank_score"] == 0.60 and boosts["specific"] > 0 > boosts["fresh"]

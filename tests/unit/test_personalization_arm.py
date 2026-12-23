@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core.datetimes import naive_utc_now
 from server.memory.app.retrieval import SearchQuery, search, vector_search
 from server.memory.app.retrieval.side_legs import _fetch_unmatched_candidates
 from server.memory.store.reads import Hold, HoldKey
@@ -225,6 +226,24 @@ def test_eligibility_gates_priors_on_provenance(monkeypatch):
         "if(has({sc_eligible:Array(String)}, e.source_class), least(" in sql
         or "if(has({sc_eligible:Array(String)}, e.source_class), {confidence_weight:Float32}" in sql
     )
+
+
+def test_eligibility_gates_the_boost_after_the_fetch_and_the_unmatched_rows_order():
+    """Both read the write-time count of a class the setting leaves out, and neither
+    ranks by it."""
+    used = {"reinforcement_base": 9, "last_reinforced_base": naive_utc_now()}
+    asserted = _row(memory_key="k2", source_class="asserted", **used)
+    unused = _row(memory_key="k3", source_class="asserted", reinforcement_base=1)
+    q = _q(search_mode="hybrid", source_class_boost_eligible=["asserted"])
+    hits = asyncio.run(vector_search(q, ch=StubCH([_row(**used), asserted, unused])))
+    boost = {h.memory_key: h.score_components.get("reinforcement", 0.0) for h in hits}
+    assert boost["k1"] == 0.0 and boost["k2"] > 0 > boost["k3"]
+
+    ch = StubCH()
+    asyncio.run(_fetch_unmatched_candidates(ch, q, [], limit=5))
+    sql, params = ch.calls[0]
+    gate = "if(has({sc_eligible:Array(String)}, e.source_class), e.reinforcement_count, 0.0)"
+    assert f"{gate} AS reinforcement_count" in sql and params["sc_eligible"] == ["asserted"]
 
 
 def test_no_eligibility_means_no_gate():

@@ -260,6 +260,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
             for sid, key, mid in memories
         )
     )
+    scores = {s1_k: 3, s2_k: 4, s1_j: 2}
     recalls = {s1_k: 2, s2_k: 3, s1_j: 1}
     await kept.insert(
         "loom.memory_usage_totals",
@@ -285,7 +286,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
                 agent="z",
                 memory_key=key,
                 memory_id=mid,
-                reinforcement_count=1 + recalls[mid],
+                reinforcement_count=scores[mid],
                 version=version,
             )
             for version, (_, key, mid) in enumerate(memories, start=1)

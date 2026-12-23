@@ -655,8 +655,10 @@ async def _resume(ch: _CHClient) -> tuple[_Cursor, bool]:
     global _watermark, _watermark_resumed
     text = pass_context.resume_cursor()
     marked = _saved_parts(text)[4:] == [FORMULA_MARK]
+    # A pass cancelled at this read leaves the next one a cold start.
+    refolds = not marked and await fleet_at(ch, USAGE_FORMULA_MIGRATION)
     resumed, _watermark_resumed = _watermark_resumed, True
-    if not marked and await fleet_at(ch, USAGE_FORMULA_MIGRATION):
+    if refolds:
         _watermark = UNIX_EPOCH
         log.info("usage fold: folding every memory again by the formula %s", FORMULA_MARK)
         return _START, True

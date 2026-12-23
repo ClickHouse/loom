@@ -142,6 +142,7 @@ async def _fold_reinforcement_into_rows(
         half_life_days=float(q.reinforcement_half_life_days or 90.0),
         use_scale=float(q.reinforcement_half_life_use_scale),
         holds=holds,
+        eligible=q.source_class_boost_eligible,
     )
 
 

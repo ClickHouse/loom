@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -239,6 +239,7 @@ def apply_folded_reinforcement(
     half_life_days: float,
     use_scale: float = 0.0,
     holds: Mapping[HoldKey, Hold] | None = None,
+    eligible: Collection[str] | None = None,
     now: datetime | None = None,
 ) -> int:
     """Re-score `rows` with the folded counts, pool-centred: each row's share
@@ -248,14 +249,21 @@ def apply_folded_reinforcement(
     past a count of ~29), never exceeds `weight`, and lifts the pool by zero
     net. The SQL's own boost is replaced. Rows carrying `plane="chunk"` join
     through `parent_memory_key`. `holds` names the pinned rows, which
-    get no boost, and the held ones, which do not decay. Returns the number of
-    rows re-scored."""
+    get no boost, and the held ones, which do not decay. A row whose
+    `source_class` is not in `eligible` gets no boost either (None: every class may).
+    Returns the number of rows re-scored."""
     if weight <= 0.0:
         return 0
     plan = _plan_rows(rows, folded, holds or {})
-    # The pool is centred on its mean: in it, a pinned row at a share of 0 would be pushed
-    # down and move the others.
-    pool = [p for p in plan if not p.hold.pinned]
+    # The pool is centred on its mean: in it, a row that takes no boost, at a share of 0,
+    # would be pushed down and move the others.
+    pool: list[_Plan] = []
+    boosted: list[tuple[dict[str, Any], float]] = []
+    for p in plan:
+        if p.hold.pinned or (eligible is not None and p.row.get("source_class") not in eligible):
+            boosted.append((p.row, 0.0))
+        else:
+            pool.append(p)
     raws = [
         _raw_reinforcement(
             p.n,
@@ -268,7 +276,6 @@ def apply_folded_reinforcement(
         )
         for p in pool
     ]
-    boosted = [(p.row, 0.0) for p in plan if p.hold.pinned]
     boosted += zip((p.row for p in pool), _pool_boosts(raws, weight=weight), strict=True)
     changed = 0
     for r, new_boost in boosted:

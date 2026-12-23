@@ -12,7 +12,7 @@ from typing import Any
 from server.core.background import gather_or_cancel
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
-from server.memory.app.retrieval.fact_rank import no_priors
+from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
@@ -423,7 +423,7 @@ async def _fetch_unmatched_candidates(
     downstream rerank/evidence packing. Rows are not required to clear lexical
     or vector relevance; they are bounded by the same identity filters and
     sorted by reinforcement/mention/creation signals, without the first when the
-    query takes no priors.
+    query takes no priors or the row's class may earn none.
     """
 
     if limit <= 0:
@@ -434,6 +434,7 @@ async def _fetch_unmatched_candidates(
     exclude_pooled(where, params, pooled)
     by_use = not no_priors(q)
     order = "reinforcement_count DESC, " if by_use else ""
+    use = eligible_sql(q, params, "e.reinforcement_count")
 
     where_sql = " WHERE " + " AND ".join(where)
     sql = f"""
@@ -452,7 +453,7 @@ async def _fetch_unmatched_candidates(
             e.source_class AS source_class,
             e.verified AS verified,
             e.confidence AS confidence,
-            e.reinforcement_count AS reinforcement_count,
+            {use} AS reinforcement_count,
             coalesce(e.mentioned_at, e.last_reinforced_at, e.created_at) AS freshness,
             e.agent AS agent,
             e.user_id AS user_id,
