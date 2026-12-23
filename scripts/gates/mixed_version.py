@@ -6549,8 +6549,7 @@ class Scenario:
             self.check(False, "loom.analysis_secrets opens under the servers' sealing root")
             return
         secrets = boundary.key_spellings(opened[0])
-        # An older build's probe errors can hold the pads in clear in the
-        # server log: its search starts now.
+        # N's entities are written: a refused read from now on quotes N's policies.
         since = sql(self.ch_port, "SELECT now()")
         self.logs_hold_no_key(since, {"k": "[" + ", ".join(map(sql_string, secrets)) + "]"})
 
@@ -6678,9 +6677,11 @@ class Scenario:
             time.sleep(2)
 
     def logs_hold_no_key(self, since: str, needles: dict[str, str]) -> None:
-        """No statement text or error in query_log, and no server log error
-        since `since`, holds a spelling of the key; each search first shows a
-        refused read of the probe reached that log."""
+        """No statement text or error in query_log, and no server log error,
+        holds a spelling of the key. Both logs are searched whole, so both
+        builds' entity writes, whose text holds the key, are searched too. Each
+        search first shows that a refused read of the probe reached its log, in
+        the server log one since `since`."""
         sql(self.ch_port, "SYSTEM FLUSH LOGS query_log")
         refused = sql(
             self.ch_port,
@@ -6717,9 +6718,9 @@ class Scenario:
         self.check(quoted != "0", f"a probe's refused read reached the server log ({quoted})")
         errors = sql(
             self.ch_port,
-            "SELECT count() FROM system.text_log WHERE event_time >= {since:DateTime} "
-            "AND level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
-            {"since": since, **needles},
+            "SELECT count() FROM system.text_log "
+            "WHERE level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
+            needles,
             boundary.LOG_TEXT_CUT,
         )
         self.check(errors == "0", "no server log error holds the scope key")

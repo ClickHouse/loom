@@ -610,10 +610,11 @@ def test_the_statement_text_stays_out_of_the_query_log(
 
 def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix: str) -> None:
     """The policies hold the key and its pads as `decrypt` arguments: no
-    logged statement text or error carries one. The whole query_log is read,
-    the boot's writes included: an older build that kept the pads in clear also
-    kept the analyst out of query_log. text_log is read from the start of this
-    test, since an older build's probe errors can hold the pads there."""
+    logged statement text or error carries one. query_log and text_log are
+    searched whole, so the boot's entity writes, whose text holds the key, are
+    searched too. Each search first finds a refused read of the probe since the
+    start of this test in its log: an error that quotes the policies as they
+    are now."""
     start = ch_client.query("SELECT now()").result_rows[0][0]
     secrets = _key_spellings(ch_client)
 
@@ -650,9 +651,9 @@ def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix
     ).result_rows[0][0]
     assert quoting > 0, "no refused read reached the server log, so it was not checked"
     errors = ch_client.query(
-        "SELECT count() FROM system.text_log WHERE event_time >= {start:DateTime} "
-        "AND level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
-        parameters={"start": start, "k": secrets},
+        "SELECT count() FROM system.text_log "
+        "WHERE level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
+        parameters={"k": secrets},
         settings=boundary.LOG_TEXT_CUT,
     ).result_rows[0][0]
     assert errors == 0

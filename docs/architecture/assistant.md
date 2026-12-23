@@ -1108,19 +1108,19 @@ reads nothing. A statement can read its own scope with `getSetting`, but the pol
 signs the query id Loom sends with the statement (`initialQueryID()`, the same on every
 server the statement fans out to), so a signature lifted from one statement reads
 nothing when sent with another, by the same caller or any other. The policy reads every
-setting through `toString`, so a statement that sets one to a number or an array cannot
-make the policy raise an error, whose message would quote the policy and its key; and
-Loom never answers with a ClickHouse message that names one of Loom's analysis settings
-(any `<prefix>loom_` setting, the scope settings and the profiles' stamps among them).
-Where the probe, `insights.query` or `loom ch-setup` quotes a ClickHouse message, in an
-answer, the server log or the command's output, it first cuts out every `unhex('…')`
-literal, the form a policy holds its key in, and the start of one where ClickHouse's own
-quote of a statement ends (a syntax error quotes 160 characters), and only then cuts the
-message to length, so no part of a literal is left. ClickHouse quotes the statement in
-its messages, so a scope setting's name or a hex literal in a message does not show what
-went wrong: Loom answers that a statement must not set Loom's analysis settings only
-when ClickHouse refused a setting change that names a scope setting or a profile's
-stamp.
+setting through `toString`, so a statement that sets one to a number or an array reads
+nothing, as any other changed scope does, rather than making the policy raise an error
+that quotes it; and Loom never answers with a ClickHouse message that names one of
+Loom's analysis settings (any `<prefix>loom_` setting, the scope settings and the
+profiles' stamps among them). Where an `insights.query` answer, the probe's server log
+lines or `loom ch-setup`'s analyst line quote a ClickHouse message, Loom first cuts out
+every `unhex('…')` literal, the form a policy holds its key in, and the start of one
+where ClickHouse's own quote of a statement ends (a syntax error quotes 160 characters),
+and only then cuts the message to length, so no part of a literal is left. ClickHouse
+quotes the statement in its messages, so a scope setting's name or a hex literal in a
+message does not show what went wrong: Loom answers that a statement must not set Loom's
+analysis settings only when ClickHouse refused a setting change that names a scope
+setting or a profile's stamp.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,
@@ -1183,7 +1183,11 @@ changes it. It keeps the secrets out of what is logged instead:
   `system.opentelemetry_span_log` (Cloud traces a share of statements), as only the
   number of characters it removed, and writes no `formatted_query`, which the cut does
   not reach. The printed SQL sets both first, for the session it runs in.
-- ClickHouse itself leaves the password out of a logged `IDENTIFIED BY`.
+- ClickHouse itself leaves the password out of a logged `IDENTIFIED BY` it parsed. A
+  statement it cannot parse is quoted as sent in its syntax error, which
+  `system.query_log`'s `exception` column and the server log keep whatever the cut, so
+  Loom cuts every `BY '…'` after an `IDENTIFIED` out of its own copy of a ClickHouse
+  message (`error_line` in `server/core/ch_errors.py`).
 - With `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` on, `log_comment` carries a statement's
   shape and first 200 characters; a statement that carries a secret, or one run as the
   analyst, carries the literal-masked shape alone.
@@ -1254,8 +1258,9 @@ keeps:
   loosens N's policies. N-1 keeps answering on N's entities: its statements that name a
   column N dropped are refused until the roll forward.
 - **The order of a write.** The version is the last of the entities. The main
-  profile's pins come after every policy, the canary's included, and before every grant,
-  so a new pin is in force before the grant it guards. A first draw by a boot or
+  profile's pins come after every policy, the canary's included, so a pin this build
+  drops holds until no older policy is left, and before every grant, so a new pin is in
+  force before the grant it guards. A first draw by a boot or
   `loom ch-setup`, made while no analyst user exists, stores the secrets row before it
   creates the user. A rotation, by the CLI or the printed SQL
   (both with [analysis key rotation](#analysis-key-rotation-limits)), is a short maintenance step that keeps analysis
