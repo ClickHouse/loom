@@ -78,7 +78,8 @@ def _served_row(row: FactRow, served: relation_map.Served, rmap: RelationMap) ->
 
 def _combined(held: FactRow, row: FactRow) -> FactRow:
     """Two served rows of one fact as one: counts summed, the latest sighting and the
-    strongest tier, the sources of both, stale only when both are, current only when both
+    strongest tier, the source keys and sources of both, held first and at most
+    `SOURCE_KEYS` as a row read alone, stale only when both are, current only when both
     are, and the first of each optional field that one sets."""
     sources: dict[str, SourceRef] = {ref.memory_key: ref for ref in held.sources}
     for ref in row.sources:
@@ -91,7 +92,7 @@ def _combined(held: FactRow, row: FactRow) -> FactRow:
             "subject_type": held.subject_type or row.subject_type,
             "object_type": held.object_type or row.object_type,
             "source_keys": list(dict.fromkeys([*held.source_keys, *row.source_keys]))[:SOURCE_KEYS],
-            "sources": list(sources.values()),
+            "sources": list(sources.values())[:SOURCE_KEYS],
             "stale": held.stale and row.stale,
             "current": held.current and row.current,
             "not_current_reason": held.not_current_reason or row.not_current_reason,

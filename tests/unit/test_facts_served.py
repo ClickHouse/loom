@@ -10,6 +10,7 @@ from server.identity.domain import relation_map
 from server.identity.domain.relations import RelationDef
 from server.memory.api.models_facts import FactRow, FactsListInput, SourceRef
 from server.memory.app.facts_served import anchor_of, asked_forms, serve_edges, serve_rows
+from server.memory.store.graph_support import SOURCE_KEYS
 
 OWNS = RelationDef("owns", inverse="owned_by", aliases=("holds",))
 RMAP = relation_map.build([OWNS])
@@ -114,6 +115,18 @@ def test_merged_rows_are_stale_or_not_current_only_when_both_are() -> None:
     assert not row.stale and not row.current
     assert row.not_current_reason == "identity: bob is the same entity as robert"
     assert [ref.memory_key for ref in row.sources] == ["k1", "k2"]
+
+
+def test_a_merged_row_keeps_as_many_sources_as_source_keys_as_a_row_read_alone() -> None:
+    def keyed(subject: str, relation: str, object: str, first: int) -> FactRow:
+        keys = [f"k{i}" for i in range(first, first + SOURCE_KEYS)]
+        refs = [SourceRef(memory_key=k, status="active") for k in keys]
+        return _row(subject, relation, object, source_keys=keys, sources=refs)
+
+    rows = [keyed("bob", "own", "acme", 0), keyed("acme", "own_by", "bob", 5)]
+    (row,) = serve_rows(rows, RMAP, asked=None, anchor="none")
+    assert row.source_keys == [f"k{i}" for i in range(SOURCE_KEYS)]
+    assert [ref.memory_key for ref in row.sources] == row.source_keys
 
 
 def test_an_identity_map_serves_the_rows_as_read() -> None:

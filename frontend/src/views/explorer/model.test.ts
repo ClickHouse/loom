@@ -179,6 +179,16 @@ describe("facts read from a relation's inverse", () => {
     expect(mergeFacts([row({}), row({ provenance: "facet" })])[0].provenance).toBe("extracted");
   });
 
+  it("keeps as many sources as source keys on a merged row, the ones the keys name", () => {
+    const keyed = (from: number) => {
+      const keys = Array.from({ length: 10 }, (_, i) => `k${from + i}`);
+      return row({ source_keys: keys, sources: keys.map((k) => ({ memory_key: k, status: "active" })) });
+    };
+    const [merged] = mergeFacts([keyed(0), keyed(5)]);
+    expect(merged.source_keys).toEqual(keyed(0).source_keys);
+    expect(merged.sources.map((s) => s.memory_key)).toEqual(merged.source_keys);
+  });
+
   it("marks each arrow of a closure's chain whose fact is read from the inverse", () => {
     const edge = (a: string, b: string, read: object = {}) => ({
       entity_a: a,

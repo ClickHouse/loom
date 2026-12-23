@@ -105,7 +105,7 @@ function readFrom(e: { via_inverse?: boolean; read_from?: string | null }): Pick
   return e.via_inverse ? { via_inverse: true, read_from: e.read_from ?? null } : {};
 }
 
-// The most `source_keys` `facts.list` serves on a row, a merged one too.
+// The most `source_keys` and `sources` `facts.list` serves on a row, a merged one too.
 const SOURCE_KEYS = 10;
 
 // A tier's rank, strongest first as the chips list them; a tier this build does not know
@@ -119,8 +119,9 @@ function tierRank(tier: string): number {
  *  read the other way from its inverse, comes once from each. Keyed by the displayed
  *  subject, relation and object, in the order first read, and merged as `facts.list`
  *  merges a fact's rows: co-mentions summed, the latest sighting and the strongest tier,
- *  each end's type, the sources of both, stale only when both are and current only when
- *  both are, and the inverse a row is read from when either is. */
+ *  each end's type, the source keys and sources of both up to `SOURCE_KEYS`, stale only
+ *  when both are and current only when both are, and the inverse a row is read from when
+ *  either is. */
 export function mergeFacts(rows: readonly FactRow[]): FactRow[] {
   const out = new Map<string, FactRow>();
   for (const row of rows) {
@@ -142,7 +143,7 @@ export function mergeFacts(rows: readonly FactRow[]): FactRow[] {
       subject_type: held.subject_type || row.subject_type,
       object_type: held.object_type || row.object_type,
       source_keys: [...new Set([...held.source_keys, ...row.source_keys])].slice(0, SOURCE_KEYS),
-      sources: [...sources.values()],
+      sources: [...sources.values()].slice(0, SOURCE_KEYS),
       stale: held.stale && row.stale,
       ...(current ? {} : { current: false, not_current_reason: held.not_current_reason || row.not_current_reason }),
       ...(inverse ? { via_inverse: true, read_from: held.read_from || row.read_from || null } : {}),
