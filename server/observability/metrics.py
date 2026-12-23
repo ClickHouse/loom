@@ -1412,9 +1412,9 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
 # grants-only bot's op or route, the person erasure's preview and export included;
 # `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
-# included, answered as a missing namespace
-# (server/auth/bot_flags.py). `delegation_inactive`: a delegation token while delegation is
-# off or its bot or person is no longer active (server/auth/consent.py);
+# included, answered as a missing namespace (server/auth/bot_flags.py).
+# `delegation_inactive`: a delegation token while delegation is off or its bot or person is
+# no longer active (server/auth/consent.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
