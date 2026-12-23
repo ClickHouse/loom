@@ -834,7 +834,7 @@ const DERIVED_NOUNS: [string, string, string][] = [
 ];
 
 /** "2 documents · 1 memory" of a derived count by kind; "" when every kind is 0. */
-export function derivedText(byKind: Record<string, number> | null | undefined): string {
+function derivedText(byKind: Record<string, number> | null | undefined): string {
   return DERIVED_NOUNS.filter(([kind]) => (byKind?.[kind] ?? 0) > 0)
     .map(([kind, one, many]) => {
       const n = byKind?.[kind] ?? 0;

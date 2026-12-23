@@ -12981,23 +12981,29 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
-595. **A person erasure erases the derived rows its preview lists once every process runs
-     the step that does** (`363_person_erasure_derived_gate.sql`, no statement;
+595. **A person erasure erases the derived rows its preview records once every process
+     runs the step that does** (`363_person_erasure_derived_gate.sql`, no statement;
      `scopes.PERSON_DERIVED_MIGRATION`). N's `erasure.speaker_preview` lists the
      documents, memories and shadow rows built from the person's items and writes them to
      the preview record (`preview_derived`, kind `document`, `memory` or `shadow`), and its
      saga runs `speaker.derived` after `speaker.decisions`. N-1's saga has no such step:
      a run on N-1 of a saga N started would skip it, and its census, which knows no
      `derived:` key, would pass with the rows left. So N answers a confirmation whose
-     preview lists a derived row other than a decision with 503 `OVERLOADED`, reason
+     preview record holds a derived row other than a decision, in any state (the step
+     scrubs a kept row's earlier versions too), with 503 `OVERLOADED`, reason
      `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 363; the preview is served meanwhile, and a preview that lists none is
+     migration 363; the preview is served meanwhile, and a preview that holds none is
      confirmed at once. N-1 reads the new record rows as no decision of its own, and a
-     preview N-1 took lists none, so its erasure on N erases none. The new answer and
-     status fields are additions an N-1 client ignores. After a rollback, N-1 resumes such
-     a saga without the step, as it resumes any saga, and the derived rows the step had
-     not yet erased stay: a new erasure of the person on N erases them. N-1's release leg
+     preview N-1 took holds none, so its erasure on N erases none. N-1 has no gate: a
+     confirmation of an N preview sent to an N-1 replica during the rollout is accepted,
+     and its saga runs without the step, so its receipt answers no derived field and its
+     census passes with the derived rows left. An N replica that resumes such a saga
+     before it ends runs the step from the record `speaker.suppress` copied; else a new
+     erasure of the person on N erases them. The new answer and status fields are
+     additions an N-1 client ignores. After a rollback, N-1 resumes such a saga without
+     the step, as it resumes any saga, and the derived rows the step had not yet erased
+     stay: a new erasure of the person on N erases them. N-1's release leg
      has no runner for the held derived documents' wait rows (scope types
      `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting.
      `tests/unit/test_speaker_derived_step.py` checks the gate.

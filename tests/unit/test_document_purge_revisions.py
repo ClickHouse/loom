@@ -114,17 +114,10 @@ async def test_the_named_revisions_go_and_the_head_and_the_others_stay(world: _W
     deletes = [s for s in ch.statements(kind="execute") if s.sql.startswith("DELETE FROM")]
     tables_hit = [s.sql.split(" WHERE ")[0].removeprefix("DELETE FROM ") for s in deletes]
     assert tables_hit[-1] == "loom.documents"
-    for table in (
-        "loom.chunk_supersessions",
-        "loom.knowledge_held_items",
-        "loom.document_parses",
-        "loom.discussion_turns",
-        "loom.document_anchors",
-        "loom.dataset_rows",
-        "loom.datasets",
-        document_purge.AUDIT_TABLE,
-    ):
-        assert table in tables_hit, table
+    # Every table the residue counts, but the chunks `delete_versions` takes, and the
+    # extractor audit samples.
+    named = {t for t, _p, _w in document_purge._NAMED} - {"loom.chunks"}
+    assert named | {document_purge.AUDIT_TABLE} == set(tables_hit)
     for s in deletes:
         bound = {k: v for k, v in s.params.items() if k in ("pairs", "vpairs", "ppairs", "rows")}
         named = {tuple(p) for v in bound.values() for p in v}
@@ -158,10 +151,9 @@ async def test_the_residue_counts_the_plans_rows_still_stored(world: _World) -> 
     )
 
 
-def test_every_table_the_revision_purge_names_exists() -> None:
+def test_the_revision_purge_names_every_floored_table_of_the_whole_purge() -> None:
     known = {f"loom.{t}" for t in tables()}
-    for table in document_purge.REVISION_TABLES:
-        assert table.removeprefix("pg:") in known or table.startswith("pg:"), table
+    named = [t for t, _p, _w in document_purge._NAMED]
+    assert set(named) <= known
     # Every floored table of the whole purge loses a named revision's rows too.
-    floored = {t for t, _f, _w in document_purge._FLOORED}
-    assert floored <= set(document_purge.REVISION_TABLES)
+    assert sorted(named) == sorted(t for t, _f, _w in document_purge._FLOORED)

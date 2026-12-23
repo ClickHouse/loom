@@ -267,16 +267,19 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
       `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
     );
   }
-  const derived = derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length;
+  // The rows not listed are judged the same way, so they count as rows that may go.
+  const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const derived =
+    derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length + derivedMore;
   if (derived > 0) {
     lines.push(
-      `${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
+      `${derivedMore > 0 ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
     );
   }
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
   if (derivedOutside > 0) {
     lines.push(
-      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces you don't administer and ${derivedOutside === 1 ? "stays" : "stay"}; an org admin's erasure reaches ${derivedOutside === 1 ? "it" : "them"}.`,
+      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces this erasure does not reach and ${derivedOutside === 1 ? "stays" : "stay"}; an org admin's erasure reaches ${derivedOutside === 1 ? "it" : "them"}.`,
     );
   }
   if (answer.derived_line) lines.push(answer.derived_line);
@@ -1291,8 +1294,8 @@ const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: strin
 ];
 
 /** The rows built from the person's items that quote or name them, per kind, each with its
- *  basis and the link it records; the counts past the list and outside the caller's
- *  reach; and the fixed line on how an erasure judges them. */
+ *  basis and the link it records; the counts of those in the erasure's reach it does not
+ *  list and of those outside its reach; and the fixed line on how an erasure judges them. */
 function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: string }) {
   const rows = blocks.flatMap((b) => b.derived_rows ?? []);
   const more = blocks.reduce((n, b) => n + (b.derived_more ?? 0), 0);
@@ -1305,15 +1308,16 @@ function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: st
       ))}
       {more > 0 && (
         <p>
-          {plural(more, "other derived record quotes or names", "other derived records quote or name")} this person past
-          the 500 of each kind listed; an erasure judges {more === 1 ? "it" : "them"} too.
+          {plural(more, "other derived record quotes or names", "other derived records quote or name")} this person and{" "}
+          {more === 1 ? "is" : "are"} not listed: past the 500 of each kind, or where you cannot read{" "}
+          {more === 1 ? "it" : "them"}; an erasure judges {more === 1 ? "it" : "them"} too.
         </p>
       )}
       {outside > 0 && (
         <p>
           {plural(outside, "derived record that quotes or names", "derived records that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
-          {outside === 1 ? "it" : "them"}.
+          {outside === 1 ? "is" : "are"} in namespaces this erasure does not reach: only an org admin's erasure can
+          change {outside === 1 ? "it" : "them"}.
         </p>
       )}
       {line && <p className="text-xs text-text-muted">{line}</p>}

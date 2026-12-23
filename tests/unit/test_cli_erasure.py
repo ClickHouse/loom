@@ -1134,12 +1134,12 @@ def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:
         "  memory · wiki/notes/owner · names them · derived_from zoom://1/rest · Owner: Ana Ruiz"
     )
     assert lines[start + 3] == (
-        "eng: 3 more derived records quote or name this person than Loom lists (500 of each "
-        "kind); an erasure judges them too."
+        "eng: 3 more derived records quote or name this person than Loom lists (past the 500 "
+        "of each kind, or where you cannot read them); an erasure judges them too."
     )
     assert lines[start + 4] == (
-        "1 derived record that quotes or names this person is in namespaces you don't "
-        "administer: only an org admin's erasure can change it."
+        "1 derived record that quotes or names this person is in namespaces this erasure "
+        "does not reach: only an org admin's erasure can change it."
     )
     assert lines[start + 5] == line
 

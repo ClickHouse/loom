@@ -2,8 +2,8 @@
 before any write, a held document is left to its hold with a wait row (erased whole at
 the release, or losing its quoting revisions when kept), a row whose sources were all
 left out is kept, one outside the reach is counted and left, a decision is counted once,
-the census skips held documents, and a confirmation of a preview listing a derived row
-waits for the rollout.
+the census skips held documents, and a confirmation of a preview holding a derived row
+in any state waits for the rollout.
 
 A defect these fail on: a purge before its record (a resume loses the count), a held
 document erased or counted, a wait row with no revisions for a kept one, a decision
@@ -208,7 +208,7 @@ def test_the_gate_is_the_comment_only_migration_of_its_number() -> None:
     assert all(ln.startswith("--") for ln in lines)
 
 
-async def test_a_confirmation_listing_a_derived_row_waits_for_the_rollout(
+async def test_a_confirmation_holding_a_derived_row_waits_for_the_rollout(
     d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[int] = []
@@ -233,8 +233,9 @@ async def test_a_confirmation_listing_a_derived_row_waits_for_the_rollout(
     )
     await handlers.require_derived_rollout(req)
     assert asked == []
+    # A kept row counts too: the step scrubs its earlier versions.
     d.world.item_store[(sw.PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, "m")] = (
-        speaker_items.dumps({"kind": "memory"})
+        speaker_items.dumps({"kind": "memory", "state": "kept"})
     )
     with pytest.raises(OverloadedError) as e:
         await handlers.require_derived_rollout(req)

@@ -198,11 +198,13 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
-  /** Derived rows that quote or name the person, in namespaces the caller administers; at
-   *  most 500 of each kind, the rest counted in `derived_more`. */
+  /** Derived rows that quote or name the person, within the erasure's reach and where the
+   *  caller may read them; at most 500 of each kind, each listed once across the blocks. */
   derived_rows?: SpeakerDerivedRow[];
+  /** Derived rows within the erasure's reach that are not listed: past the 500 of their
+   *  kind, or where the caller may not read them. */
   derived_more?: number;
-  /** Derived rows that quote or name the person where the caller may not list them. */
+  /** Derived rows that quote or name the person outside the erasure's reach. */
   derived_outside_scope?: number;
 }
 

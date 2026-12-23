@@ -60,9 +60,9 @@ HOLD_WAITS_MIGRATION = 253
 SPEAKER_ERASURE_MIGRATION = 261
 
 # The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
-# a confirmation whose preview lists a derived document, memory or shadow row is accepted
-# only once every live replica runs it, so no older build resumes the saga without the
-# step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
+# a confirmation whose preview record holds a derived document, memory or shadow row is
+# accepted only once every live replica runs it, so no older build resumes the saga without
+# the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
 PERSON_DERIVED_MIGRATION = 363
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a

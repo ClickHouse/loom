@@ -1,20 +1,23 @@
-"""A preview's derived rows (`speaker_derived.PreviewFinder`): each document and memory
-row a recorded `derived_from` edge links to the person's listed items, judged against the
-person's words in those items. A quoting row is listed with its basis and path, a row
-that only names the person is listed as naming, a row that does neither is recorded as
-kept and not listed, one the caller cannot administer (or a shadow row whose label the
-caller cannot read) is counted outside the scope, one past the per-kind cap is counted,
-the person's own listed item is never its own derived row, and a decision is left to the
-decision step.
+"""A preview's derived rows (`speaker_derived.PreviewFinder`, `finish_blocks`): each
+document and memory row a recorded `derived_from` edge links to the person's listed items,
+judged against the person's words in those items. A quoting row is listed with its basis
+and path, a row that only names the person is listed as naming, a row that does neither is
+recorded as kept and not listed, one outside the erasure's reach is counted outside, one in
+reach the caller may not read (a namespace it does not administer, a shadow row whose
+label it cannot read) or past the per-kind cap is counted and not listed, a row several
+blocks found is listed once, the person's own listed document is never a derived row
+whatever page or block lists it, a decision is left to the decision step, and a row whose
+text holds a high shape is listed without it.
 
 A defect these fail on: a row judged against every item of the page rather than its own
 sources, an unreadable shadow row listed, a decision listed twice, the person's own item
-listed as derived, or a row with no basis listed."""
+listed as derived (from a later page or another block), a row counted once per block that
+found it, a row with no basis listed, or a credential shown in a preview."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -52,12 +55,19 @@ class Fake:
         self.links += [derived_rows.DocumentLink(ns, uri, item_ns, f) for f in froms]
 
     def memo(
-        self, key: str, value: str, *froms: str, ns: str = WIKI, label: int = 0, gone: bool = False
+        self,
+        key: str,
+        value: str,
+        *froms: str,
+        ns: str = WIKI,
+        label: int = 0,
+        gone: bool = False,
+        sensitivity: str = "",
     ) -> derived_rows.MemoryHead:
         edge_ns = ns.removesuffix("~derived")
         self.edges += [derived_rows.MemoryEdge(edge_ns, key, f) for f in froms]
         head = derived_rows.MemoryHead(
-            ns, "bot", "-", "-", key, f"id-{key}", 100, value, label, gone
+            ns, "bot", "-", "-", key, f"id-{key}", 100, value, label, gone, gone, sensitivity
         )
         self.heads.append(head)
         return head
@@ -115,12 +125,25 @@ async def _admin(ns: str) -> bool:
     return ns != "restricted"
 
 
+def _org_reach(ns: str) -> bool:
+    return True
+
+
 async def _finish(
-    fake: Fake, listed: Sequence[str] = (PLANNING,), decisions: Sequence[Any] = ()
+    fake: Fake,
+    listed: Sequence[str] = (PLANNING,),
+    decisions: Sequence[Any] = (),
+    *,
+    in_reach: Callable[[str], bool] = _org_reach,
 ) -> speaker_derived.BlockRows:
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
     await finder.page(_runs(), listed)
-    return await finder.finish(set(decisions), _admin)
+    finder.decisions.update(decisions)
+    own = {(NS, u) for u in listed}
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], own, in_reach=in_reach, may_admin=_admin
+    )
+    return rows[NS]
 
 
 def _states(rows: speaker_derived.BlockRows) -> dict[str, str]:
@@ -144,7 +167,7 @@ async def test_a_quoting_document_is_listed_with_its_basis_and_path(fake: Fake) 
         NS,
         derived_rows.document_key(WIKI, "wiki://acme/notes"),
     )
-    assert json.loads(value)["source_keys"] == [PLANNING]
+    assert json.loads(value)["sources"] == [[NS, PLANNING]]
 
 
 async def test_a_row_is_judged_against_its_own_sources_only(fake: Fake) -> None:
@@ -163,18 +186,29 @@ async def test_a_naming_row_is_listed_as_naming(fake: Fake) -> None:
     assert (row.kind, row.basis, row.memory_id) == ("memory", "names", "id-notes/owner")
 
 
-async def test_a_row_the_caller_cannot_administer_is_counted_outside(fake: Fake) -> None:
+async def test_a_row_outside_the_erasures_reach_is_counted_outside(fake: Fake) -> None:
+    # A namespace admin's erasure reaches only its own namespace.
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    rows = await _finish(fake, in_reach=lambda ns: ns == NS)
+    assert rows.listed == [] and rows.outside == 1 and rows.more == 0
+    assert list(_states(rows).values()) == ["outside"]
+
+
+async def test_a_row_in_reach_the_caller_cannot_administer_is_counted_not_listed(
+    fake: Fake,
+) -> None:
+    # An org admin's erasure reaches it, but the caller may not read its namespace.
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING, ns="restricted")
     rows = await _finish(fake)
-    assert rows.listed == [] and rows.outside == 1
-    assert list(_states(rows).values()) == ["outside"]
+    assert rows.listed == [] and rows.more == 1 and rows.outside == 0
+    assert list(_states(rows).values()) == ["hidden"]
 
 
 async def test_a_shadow_row_is_listed_only_when_its_label_is_readable(fake: Fake) -> None:
     fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, ns=f"{WIKI}~derived", label=7)
     fake.caller = object()
     rows = await _finish(fake)
-    assert rows.listed == [] and rows.outside == 1
+    assert rows.listed == [] and rows.more == 1 and rows.outside == 0
     fake.shadow_ids = {f"{WIKI}~derived": (7,)}
     [row] = (await _finish(fake)).listed
     assert (row.kind, row.namespace) == ("shadow", WIKI)
@@ -200,6 +234,70 @@ async def test_the_persons_own_listed_item_is_not_its_own_derived_row(fake: Fake
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
     rows = await _finish(fake, listed=(PLANNING, RETRO))
     assert [r.key for r in rows.listed] == ["wiki://acme/notes"]
+
+
+async def test_an_own_item_a_later_page_lists_is_no_derived_row(fake: Fake) -> None:
+    # The retro, built from the planning, is the person's own item on the block's second
+    # page: the first page finds it, the block's end drops it.
+    fake.page(RETRO, f"Retro: {SAID}", PLANNING, ns=NS)
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await finder.page(_runs(), [PLANNING])
+    await finder.page(_runs(), [RETRO])
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], {(NS, PLANNING), (NS, RETRO)}, in_reach=_org_reach, may_admin=_admin
+    )
+    assert rows[NS].listed == [] and rows[NS].record == []
+
+
+async def test_an_own_item_another_block_lists_is_no_derived_row(fake: Fake) -> None:
+    # The notes in `ops` quote the planning, and are the person's own item there.
+    notes = "doc://acme/ops/notes"
+    fake.page(notes, f"Notes: {SAID}", PLANNING, ns="ops")
+    eng = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await eng.page(_runs(), [PLANNING])
+    ops = speaker_derived.PreviewFinder(ORG, "ops", NEEDLES)
+    own = {(NS, PLANNING), ("ops", notes)}
+    rows = await speaker_derived.finish_blocks(
+        ORG, [eng, ops], own, in_reach=_org_reach, may_admin=_admin
+    )
+    assert rows[NS].record == rows["ops"].record == []
+
+
+async def test_a_row_several_blocks_found_is_listed_once_and_recorded_in_each(
+    fake: Fake,
+) -> None:
+    standup = "zoom://acme/meetings/standup"
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", standup, item_ns="ops")
+    eng = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await eng.page(_runs(), [PLANNING])
+    ops = speaker_derived.PreviewFinder(ORG, "ops", NEEDLES)
+    await ops.page({standup: sm.quote_runs([OTHER])}, [standup])
+    rows = await speaker_derived.finish_blocks(
+        ORG, [ops, eng], {(NS, PLANNING), ("ops", standup)}, in_reach=_org_reach, may_admin=_admin
+    )
+    # Listed and counted in the first block by namespace, recorded in both with every
+    # source either found it from.
+    assert [r.key for r in rows[NS].listed] == ["wiki://acme/notes"]
+    assert rows["ops"].listed == [] and rows["ops"].more == rows["ops"].outside == 0
+    [(_k, eng_ns, key, eng_value)] = rows[NS].record
+    [(_k, ops_ns, ops_key, ops_value)] = rows["ops"].record
+    assert (eng_ns, ops_ns) == (NS, "ops") and key == ops_key
+    assert json.loads(eng_value) == json.loads(ops_value)
+    assert json.loads(eng_value)["sources"] == [[NS, PLANNING], ["ops", standup]]
+
+
+async def test_a_row_holding_a_credential_is_listed_without_its_text(fake: Fake) -> None:
+    fake.memo("notes/deploy", f"Decided: {SAID}. Deploy key AKIAIOSFODNN7EXAMPLE", PLANNING)
+    fake.memo("notes/badge", f"Decided: {SAID}", PLANNING, sensitivity="high")
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    rows = await _finish(fake)
+    summaries = {r.key: r.summary for r in rows.listed}
+    assert summaries == {
+        "notes/badge": "",
+        "notes/deploy": "",
+        "wiki://acme/notes": "Notes",
+    }
 
 
 async def test_a_decision_is_left_to_the_decision_step(fake: Fake) -> None:

@@ -3248,6 +3248,52 @@ async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
     return {table: int(n) for table, n in counts.items() if n}
 
 
+def _holds_text(row: str) -> str:
+    """The predicate that the stored row `row` (a jsonb expression) still holds its text:
+    not redacted, and a value or a sealed one's ciphertext."""
+    return (
+        f"({row}->>'redacted_at' IS NULL "
+        f"AND ({row} ? '{SEALED}' OR coalesce({row}->>'value', '') <> ''))"
+    )
+
+
+_ONE_KEY = (
+    "org = $1 AND namespace = $2 AND agent = $3 AND user_id = $4 AND session_id = $5 "
+    "AND memory_key = $6"
+)
+
+
+async def key_text_left(
+    key: IdentityKey, versions: Sequence[tuple[str, int]] | None = None
+) -> dict[str, int]:
+    """What a redaction of one key's versions left on the authority, by table: with no
+    `versions`, its head in `memory_current` while it is not deleted or holds its text,
+    and each `memory_journal` revision of the key holding its text; with `versions`, only
+    those (memory_id, version) revisions. A table with none is absent."""
+    if pg.unstorable_key(key):
+        return {}
+    counts: dict[str, Any] = {}
+    journal = f"SELECT count(*) FROM loom.memory_journal WHERE {_ONE_KEY} AND " + _holds_text(
+        _PAYLOAD_ROW
+    )
+    if versions is None:
+        counts["memory_current"] = await pg.fetchval(
+            f"SELECT count(*) FROM loom.memory_current c WHERE {_ONE_KEY} "
+            f"AND (c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')})",
+            *key,
+        )
+        counts["memory_journal"] = await pg.fetchval(journal, *key)
+    elif versions:
+        counts["memory_journal"] = await pg.fetchval(
+            journal
+            + " AND (memory_id, version) IN (SELECT * FROM unnest($7::uuid[], $8::bigint[]))",
+            *key,
+            [UUID(str(m)) for m, _ in versions],
+            [int(v) for _, v in versions],
+        )
+    return {table: int(n) for table, n in counts.items() if n}
+
+
 # Only a head holding one of the two texts can answer, so no other head's row is read.
 _PAIR_HELD = (
     "SELECT 1 FROM loom.memory_current "

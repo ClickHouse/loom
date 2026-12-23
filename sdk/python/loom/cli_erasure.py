@@ -527,8 +527,8 @@ _DERIVED_NOUNS: Final = {
 
 def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
     """The block's rows built from the person's items that quote or name them, each with
-    its kind, address, basis and link, then those past the list and outside the caller's
-    reach, counted."""
+    its kind, address, basis and link, then those in the erasure's reach it does not list
+    and those outside its reach, counted."""
     ns = _line(block.get("namespace"))
     rows = block.get("derived_rows") or []
     lines: list[str] = []
@@ -556,15 +556,16 @@ def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
         what = _plural(
             more, "more derived record quotes or names", "more derived records quote or name"
         )
+        them = "it" if more == 1 else "them"
         lines.append(
-            f"{ns}: {what} this person than Loom lists (500 of each kind); an erasure judges "
-            f"{'it' if more == 1 else 'them'} too."
+            f"{ns}: {what} this person than Loom lists (past the 500 of each kind, or where "
+            f"you cannot read {them}); an erasure judges {them} too."
         )
     if outside := int(block.get("derived_outside_scope") or 0):
         lines.append(
             f"{_plural(outside, 'derived record that quotes', 'derived records that quote')} or "
             f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces you don't administer: only an org admin's erasure can change "
+            "in namespaces this erasure does not reach: only an org admin's erasure can change "
             f"{'it' if outside == 1 else 'them'}."
         )
     return lines

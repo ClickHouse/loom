@@ -1075,9 +1075,9 @@ async def delete_pg_knowledge_by_uris(
     return {u for u, was, now in zip(uris, flags, kept, strict=True) if was and not now}
 
 
-# The deliveries of named (address, revision) pairs of one namespace.
+# The deliveries `d` of named (address, revision) pairs of one namespace.
 _REVISION_DELIVERIES = (
-    "FROM loom.knowledge_deliveries d WHERE d.org = $1 AND d.namespace = $2"
+    "d.org = $1 AND d.namespace = $2"
     " AND (d.source_uri, COALESCE((d.row->>'revision')::bigint, 0)) IN"
     " (SELECT * FROM unnest($3::text[], $4::bigint[]))"
 )
@@ -1092,7 +1092,8 @@ async def delete_revision_deliveries(
     if not pairs:
         return []
     rows = await pg.fetch(
-        f"DELETE {_REVISION_DELIVERIES} RETURNING {pg.LEASE_LEFT_S} AS left_s",
+        f"DELETE FROM loom.knowledge_deliveries d WHERE {_REVISION_DELIVERIES} "
+        f"RETURNING {pg.LEASE_LEFT_S} AS left_s",
         org,
         namespace,
         [u for u, _ in pairs],
@@ -1108,7 +1109,7 @@ async def revision_deliveries_left(
     if not pairs:
         return 0
     n = await pg.fetchval(
-        f"SELECT count(*) {_REVISION_DELIVERIES}",
+        f"SELECT count(*) FROM loom.knowledge_deliveries d WHERE {_REVISION_DELIVERIES}",
         org,
         namespace,
         [u for u, _ in pairs],

@@ -178,12 +178,12 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
-| `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's derived rows (None for other scopes): the documents, memories and shadow rows built from the person's items that it erased with every version, by kind (`document`, `memory`, `shadow`); those it kept whose earlier… |
-| `derived_scrubbed` | `dict[str, int] \| None` |  |
-| `derived_outside_scope` | `int \| None` |  |
+| `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's documents, memories and shadow rows built from the person's items that it erased with every version, by kind; a held document counts once its hold is released, in a namespace you administer. |
+| `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
+| `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
-| `held_sentence` | `str \| None` | How held derived documents are erased and what the census covers of them, and how derived rows are judged: the same words on every person receipt. |
-| `derived_line` | `str \| None` |  |
+| `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |
+| `derived_line` | `str \| None` | How the erasure judges derived rows: the same words on every person preview and receipt. |
 
 ## `erasure.suppressions_list`
 

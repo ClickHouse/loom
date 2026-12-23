@@ -1149,7 +1149,7 @@ describe("derived rows", () => {
     };
   }
 
-  function derived(): SpeakerPreview {
+  function derived(more = 0): SpeakerPreview {
     return {
       ...answer(
         block({
@@ -1158,7 +1158,7 @@ describe("derived rows", () => {
             row(),
             row({ kind: "memory", key: "notes/owner", memory_id: "m-1", basis: "names", summary: "Owner: Ana Ruiz" }),
           ],
-          derived_more: 0,
+          derived_more: more,
           derived_outside_scope: 2,
         }),
       ),
@@ -1177,21 +1177,35 @@ describe("derived rows", () => {
     expect(screen.getByText("Owner: Ana Ruiz · wiki/notes/owner · Names · derived_from zoom://a")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "2 derived records that quote or name this person are in namespaces you don't administer: only an org admin's erasure can change them.",
+        "2 derived records that quote or name this person are in namespaces this erasure does not reach: only an org admin's erasure can change them.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("counts the derived records in reach it does not list", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(derived(3));
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText(
+        "3 other derived records quote or name this person and are not listed: past the 500 of each kind, or where you cannot read them; an erasure judges them too.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("counts the derived records an erasure removes, the naming ones only with the option", () => {
     const quoting = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
     expect(quoting).toContain("1 derived record built from this person's items is erased with every version.");
     expect(quoting).toContain(
-      "2 derived records that quote or name this person are in namespaces you don't administer and stay; an org admin's erasure reaches them.",
+      "2 derived records that quote or name this person are in namespaces this erasure does not reach and stay; an org admin's erasure reaches them.",
     );
     expect(quoting.at(-1)).toBe(LINE);
     const naming = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: true, retitleLater: false });
     expect(naming).toContain("2 derived records built from this person's items are erased with every version.");
+    // The rows it does not list are judged too, so the count is a bound.
+    const more = confirmSummary(derived(3), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
+    expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
   });
 
   it("offers the naming option for derived records as for decisions", () => {

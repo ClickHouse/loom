@@ -8,7 +8,7 @@ reads and writes.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -80,19 +80,20 @@ class DerivedWorld:
         key: str,
         kind: str,
         stored_ns: str,
-        sources: Sequence[str],
+        sources: Sequence[str | tuple[str, str]],
         *,
         ns: str = NS,
         state: str = "listed",
     ) -> None:
-        """A preview_derived row, as the saga copied it under its erasure id."""
+        """A preview_derived row of block `ns`, built from `sources` (addresses there, or
+        (namespace, address) pairs), as the saga copied it under its erasure id."""
         value = {
             "kind": kind,
             "basis": "quotes",
             "state": state,
             "reach": state != "outside",
             "namespace": stored_ns,
-            "source_keys": sorted(sources),
+            "sources": sorted([ns, s] if isinstance(s, str) else list(s) for s in sources),
             "path": "derived_from",
         }
         self.world.item_store[(ERASURE_ID, speaker_items.PREVIEW_DERIVED, ns, key)] = (
@@ -136,14 +137,16 @@ class DerivedWorld:
             return {u: doc_row(d.pages[(ns, u)]) for u in uris if (ns, u) in d.pages}
 
         async def document_revisions(
-            org: str, ns: str, uri: str, head_revision: int, **kw: Any
-        ) -> list[derived_rows.Version]:
+            org: str, ns: str, uri: str, head_revision: int, *, limit: int = 2, **kw: Any
+        ) -> AsyncIterator[list[derived_rows.Version]]:
             p = d.pages[(ns, uri)]
-            return [
+            below = [
                 derived_rows.Version(r, "", ("Notes", t))
                 for r, t in sorted(p.revisions.items())
                 if r < head_revision
             ]
+            for i in range(0, len(below), limit):  # pages of two: a read past the first
+                yield below[i : i + limit]
 
         async def revision_plan(
             org: str, ns: str, revisions: Mapping[str, Sequence[int]]
@@ -204,15 +207,16 @@ class DerivedWorld:
                     value=m.values[top],
                     label_set_id=0,
                     gone=m.tombstoned or top in m.redacted,
+                    tombstoned=m.tombstoned,
                 )
             return out
 
         async def memory_versions(
-            org: str, key: MemoryKey, **kw: Any
-        ) -> list[derived_rows.MemoryVersion]:
+            org: str, key: MemoryKey, *, limit: int = 2, **kw: Any
+        ) -> AsyncIterator[list[derived_rows.MemoryVersion]]:
             m = d.memos.get(key)
             if m is None:
-                return []
+                return
             out = [
                 derived_rows.MemoryVersion(f"id-{key[4]}", m.version(i), v, i in m.redacted, False)
                 for i, v in enumerate(m.values)
@@ -221,7 +225,8 @@ class DerivedWorld:
                 out[-1] = derived_rows.MemoryVersion(
                     out[-1].memory_id, out[-1].version, out[-1].value, out[-1].redacted, True
                 )
-            return out
+            for i in range(0, len(out), limit):  # pages of two: a read past the first
+                yield out[i : i + limit]
 
         async def memory_left(
             org: str, key: MemoryKey, versions: Sequence[tuple[str, int]] | None = None, **kw: Any

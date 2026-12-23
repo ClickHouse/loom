@@ -1221,8 +1221,10 @@ answers, per namespace:
   quoting them, and how many mentions by other speakers there are;
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge) that quote the person's words from those items, or only
-  name them, each with its basis and path, 500 of each kind listed and the rest counted;
-  those in namespaces the caller does not administer are counted only;
+  name them, each with its basis and path, 500 of each kind listed. Those the erasure
+  reaches that are past the list, in namespaces the caller does not administer or
+  behind a label the caller cannot read are counted in `derived_more`, and those outside
+  its reach in `derived_outside_scope`;
 - the forms a text may name the person by: emails, ids, `@` handles and names.
 
 The preview changes nothing in the sources. It writes its record, which the erasure reads

@@ -955,27 +955,10 @@ async def residue(
 
 # --- The purge of named revisions below a head ---
 
-# Every table `purge_revisions` deletes a named revision's rows from, in this order
-# (tests/unit/test_document_purge_revisions.py). A row is named by its revision, its
-# `loom.documents` version (the chunks, their postings and supersessions, the datasets'
-# rows) or its parse's version (the anchors). The head, every revision not named and the
-# tables of WHOLE_ONLY stay: they hold the document's current state.
-REVISION_TABLES: Final = (
-    "pg:loom.knowledge_deliveries",
-    "loom.chunks",
-    "loom.chunk_terms",
-    "loom.chunk_supersessions",
-    "loom.chunk_vectors",
-    "loom.knowledge_held_items",
-    "loom.document_parses",
-    "loom.discussion_turns",
-    "loom.document_anchors",
-    "loom.dataset_rows",
-    "loom.datasets",
-    AUDIT_TABLE,
-    "loom.document_blobs",
-    "loom.documents",
-)
+# A named revision's rows: by its revision, its `loom.documents` version (the chunks,
+# their postings and supersessions, the datasets' rows) or its parse's version (the
+# anchors). The head, every revision not named and the tables of WHOLE_ONLY stay: they
+# hold the document's current state.
 _PAIRS: Final = "(source_uri, revision) IN {pairs:Array(Tuple(String, UInt64))}"
 _VPAIRS: Final = "(source_uri, doc_version) IN {vpairs:Array(Tuple(String, UInt64))}"
 _PPAIRS: Final = "(source_uri, version) IN {ppairs:Array(Tuple(String, UInt64))}"
@@ -983,7 +966,9 @@ _AUDIT_PAIRS: Final = (
     "org = {org:String} AND owner_namespace = {ns:String}"
     " AND (owner_uri, owner_revision) IN {pairs:Array(Tuple(String, UInt64))}"
 )
-# Each table `revision_residue` counts, the pairs it binds and its predicate.
+# Each table of _FLOORED, the pairs that name a revision's rows in it and its predicate:
+# what `purge_revisions` deletes and `revision_residue` counts. The chunks go a slice of
+# versions at a time with their postings and supersessions, and the documents last.
 _NAMED: Final = (
     ("loom.documents", "pairs", _PAIRS),
     ("loom.chunks", "vpairs", _VPAIRS),
@@ -995,6 +980,7 @@ _NAMED: Final = (
     ("loom.dataset_rows", "vpairs", _VPAIRS),
     ("loom.datasets", "pairs", _PAIRS),
 )
+_NAMED_APART: Final = frozenset({"loom.documents", "loom.chunks", "loom.chunk_supersessions"})
 
 
 @dataclass(slots=True)
@@ -1085,13 +1071,14 @@ async def purge_revisions(
     ch: _CHClient | None = None,
 ) -> RevisionPlan:
     """Delete the named revisions of each document (address -> revisions, at most
-    `MAX_ADDRESSES` addresses) with every row of `REVISION_TABLES` that holds them, the
-    head and every other revision untouched: a revision at or above the head is never
-    named. Under the Postgres authority their undelivered deliveries go first and their
-    publishers are waited out. A released or purged held value of a named revision is
-    stored again at the head's revision without its text first
-    (`held_items.carry_decisions`). Each delete names literal keys read before the first,
-    so a repeat is a no-op. Answers the plan it purged."""
+    `MAX_ADDRESSES` addresses) with every row that holds them (`_NAMED`, their postings,
+    vectors, extractor audit samples and the originals only they name), the head and every
+    other revision untouched: a revision at or above the head is never named. Under the
+    Postgres authority their undelivered deliveries go first and their publishers are
+    waited out. A released or purged held value of a named revision is stored again at
+    the head's revision without its text first (`held_items.carry_decisions`). Each delete
+    names literal keys read before the first, so a repeat is a no-op. Answers the plan it
+    purged."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     client = ch or _default_client()
@@ -1118,17 +1105,9 @@ async def purge_revisions(
         )
     floors = {u: plan.heads[u] for u in sorted({u for u, _ in plan.pairs})}
     await held_items.carry_decisions(org, namespace, floors, ch=client)
-    for table, where in (
-        ("loom.knowledge_held_items", _PAIRS),
-        ("loom.document_parses", _PAIRS),
-        ("loom.discussion_turns", _PAIRS),
-        ("loom.document_anchors", _PPAIRS),
-        ("loom.dataset_rows", _VPAIRS),
-        ("loom.datasets", _PAIRS),
-    ):
-        if table == "loom.document_anchors" and not plan.ppairs:
-            continue
-        await client.execute(f"DELETE FROM {table} WHERE {_NS} AND {where}{_SYNC}", bound)
+    for table, pairs, where in _NAMED:
+        if table not in _NAMED_APART and getattr(plan, pairs):
+            await client.execute(f"DELETE FROM {table} WHERE {_NS} AND {where}{_SYNC}", bound)
     await client.execute(f"DELETE FROM {AUDIT_TABLE} WHERE {_AUDIT_PAIRS}{_SYNC}", bound)
     await _delete_originals(org, namespace, plan.shas, client)
     await client.execute(f"DELETE FROM loom.documents WHERE {_NS} AND {_PAIRS}{_SYNC}", bound)

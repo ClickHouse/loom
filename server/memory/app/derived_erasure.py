@@ -8,24 +8,78 @@ the tombstone included, is redacted in place (`curation.redact_version`, ungated
 erasure was authorized when it was confirmed). A kept row keeps its head; only the
 earlier versions the erasure names are redacted. The extractor's decisions never come
 here: `decision_purge` purges them.
+
+An erased key costs one history lookup per version and one redaction per distinct text:
+a redaction also scrubs the later versions that copy its text, whose lookup then finds
+them redacted and skips them. Each redaction is a head read, two mutations on
+`loom.memory` and `loom.memory_versions` that wait for every replica, and the key's
+derivative scrubs.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import server.memory.store as memory_repo
+from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import version_over
+from server.memory.store import pg_memory, version_over
 from server.memory.store.rows import Identity
 
 log = logging.getLogger(__name__)
 
 _OP = "erasure.speaker"
+
+
+@dataclass(frozen=True, slots=True)
+class HeadNow:
+    """A memory key's head as the Postgres authority holds it."""
+
+    memory_id: str
+    version: int
+    value: str  # as stored: JSON text
+    label_set_id: int
+    tombstoned: bool
+    redacted: bool
+    sensitivity: str
+
+
+async def authority_heads(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, HeadNow]:
+    """key -> its head on the Postgres authority, a deleted one too, for each of `keys`
+    it holds; nothing under ClickHouse's authority, whose heads the caller read."""
+    if not pg.enabled() or not keys:
+        return {}
+    rows = await memory_repo.memory_rows_by_identity_keys(
+        [(org, *k) for k in keys], include_tombstoned=True
+    )
+    return {
+        (r.namespace, r.agent, r.user_id, r.session_id, r.memory_key): HeadNow(
+            memory_id=str(r.memory_id),
+            version=int(r.version),
+            value=r.value if isinstance(r.value, str) else json.dumps(r.value, ensure_ascii=False),
+            label_set_id=int(r.label_set_id),
+            tombstoned=r.tombstoned_at is not None or r.status == "tombstoned",
+            redacted=r.redacted_at is not None,
+            sensitivity=r.sensitivity,
+        )
+        for r in rows.values()
+    }
+
+
+async def authority_left(
+    org: str, key: MemoryKey, versions: Sequence[tuple[str, int]] | None = None
+) -> dict[str, int]:
+    """What the erase (no `versions`) or the scrub of `versions` left of `key` on the
+    Postgres authority, by table (`pg_memory.key_text_left`); nothing under ClickHouse's."""
+    if not pg.enabled():
+        return {}
+    return await pg_memory.key_text_left((org, *key), versions)
 
 
 def _identity(org: str, key: MemoryKey) -> Identity:
@@ -84,4 +138,4 @@ async def redact(
     return done
 
 
-__all__ = ["redact", "tombstone"]
+__all__ = ["HeadNow", "authority_heads", "authority_left", "redact", "tombstone"]

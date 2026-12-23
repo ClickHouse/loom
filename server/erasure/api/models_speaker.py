@@ -355,13 +355,16 @@ class SpeakerPreviewNamespace(BaseModel):
     code_rows_more: int = 0
     mirrors: list[SpeakerMirrorLine] = Field(default_factory=list)
     # The documents, memories and shadow rows built from the person's items listed here
-    # that quote or name them, in namespaces the caller administers (a shadow row only
-    # where the caller reads every namespace of its label), at most 500 of each kind; the
-    # rest of those counted in derived_more. The extractor's decisions are listed above.
+    # that quote or name them, within the erasure's reach and where the caller may read
+    # them, at most 500 of each kind, each listed once across the blocks. The extractor's
+    # decisions are listed above.
     derived_rows: list[SpeakerDerivedRow] = Field(default_factory=list)
+    # Derived rows within the erasure's reach that are not listed: past the 500 of their
+    # kind, in a namespace the caller does not administer, or a shadow row whose label the
+    # caller cannot read. Counted, never listed.
     derived_more: int = 0
-    # Derived rows that quote or name the person where the caller may not list them:
-    # counted, never listed.
+    # Derived rows that quote or name the person outside the erasure's reach (another
+    # namespace, for an admin who is not an org admin): counted and left in place.
     derived_outside_scope: int = 0
 
 

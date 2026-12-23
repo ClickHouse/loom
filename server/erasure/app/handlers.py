@@ -68,6 +68,7 @@ from server.erasure.app.speaker_authz import saga_visible
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import codes_only
+from server.erasure.domain.scope_sentences import DERIVED_LINE, HELD_SENTENCE
 from server.erasure.domain.scopes import (
     PERSON_DERIVED_MIGRATION,
     SESSION_ERASURE_MIGRATION,
@@ -83,7 +84,6 @@ from server.erasure.domain.scopes import (
     shown_scope,
     speaker_summary_of,
 )
-from server.erasure.domain.speaker_match import DERIVED_KINDS
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import writes_left
@@ -196,13 +196,14 @@ async def require_speaker_rollout() -> None:
 
 
 async def require_derived_rollout(input: ErasureRequestInput) -> None:
-    """A confirmation of a preview that lists a derived document, memory or shadow row,
-    other than a decision, is accepted only once every live replica runs the step that
-    erases them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga
-    without `speaker.derived` and pass its census with the rows left. Until then a
-    retryable 503 `rollout_incomplete`, nothing erased; the preview is served meanwhile."""
+    """A confirmation of a preview whose record holds a derived document, memory or
+    shadow row, other than a decision, in any state (a kept row's earlier versions are
+    scrubbed too), is accepted only once every live replica runs the step that judges
+    them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga without
+    `speaker.derived` and pass its census with the rows left. Until then a retryable 503
+    `rollout_incomplete`, nothing erased; the preview is served meanwhile."""
     scope = parse_speaker_scope(input.scope_value)
-    if scope.preview_id and await speaker_derived.lists_derived(
+    if scope.preview_id and await speaker_derived.holds_derived(
         input.org, scope.preview_id, scope.namespaces
     ):
         await machines.require_fleet(ch.get_client(), PERSON_DERIVED_MIGRATION)
@@ -1040,19 +1041,14 @@ async def _set_derived_fields(
 ) -> None:
     """A person receipt's derived rows and its fixed lines; the held documents are read
     for the caller, and left out, noted in `degraded`, when they cannot be read."""
-    out.held_sentence = speaker_derived.RECEIPT_LINES["held_sentence"]
-    out.derived_line = speaker_derived.RECEIPT_LINES["derived_line"]
+    out.held_sentence = HELD_SENTENCE
+    out.derived_line = DERIVED_LINE
     try:
         fields = await speaker_derived.status_fields(org, out.erasure_id, counts)
     except Exception as e:  # noqa: BLE001 — an answer never fails on holds
         log.warning("erasure.status: held derived documents unread: %s", type(e).__name__)
         degradations.partial("erasure.status", "held_derived_unread", e)
-        fields = speaker_derived.DerivedFields(
-            erased={k: int(counts.get(f"derived_erased_{k}", 0)) for k in DERIVED_KINDS},
-            scrubbed={k: int(counts.get(f"derived_scrubbed_{k}", 0)) for k in DERIVED_KINDS},
-            outside=int(counts.get("derived_outside_scope", 0)),
-            held=[],
-        )
+        fields = speaker_derived.DerivedFields.of(counts, [])
     out.derived_erased = fields.erased
     out.derived_scrubbed = fields.scrubbed
     out.derived_outside_scope = fields.outside

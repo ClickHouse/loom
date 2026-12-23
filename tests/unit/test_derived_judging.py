@@ -1,14 +1,15 @@
 """How `speaker.derived` judges a derived row against the person's words in its erased
 sources: the runs a preview recorded still count once the source is gone, a row quoting
 the person from an item that is not among its sources or that the request left out is
-kept, a row revised to quote none keeps its head and loses the earlier versions that
-quoted, and a row that only names the person goes only with the name-only option.
+kept, one of the person's own listed documents is kept for the rewrite, a row revised to
+quote none keeps its head and loses the earlier versions that quoted (on every page of
+its history), and a row that only names the person goes only with the name-only option.
 
 A defect these fail on: judging only the sources still stored (a source removed since
 the preview leaves its quotes), every run of the person counted for every row (a row
-built from other items erased), a left-out item's runs counted, a kept row's quoting
-versions left (or its head purged with them), or a naming row erased without the
-option."""
+built from other items erased), a left-out item's runs counted, an own document erased
+as derived, a kept row's quoting versions left (or its head purged with them, or only
+its first page read), or a naming row erased without the option."""
 
 from __future__ import annotations
 
@@ -106,6 +107,15 @@ async def test_a_row_quoting_only_a_left_out_source_is_kept(d: DerivedWorld) -> 
     assert _action(d, dw.memo_key(other)) == "erase"
 
 
+async def test_one_of_the_persons_own_listed_documents_is_kept(d: DerivedWorld) -> None:
+    run = _run(d, _planning(), _retro())
+    d.page(RETRO, f"Recap: {SHIP}", ns=NS)
+    d.preview_row(dw.doc_key(RETRO, NS), "document", NS, [PLANNING])
+    await speaker_derived.step(run)
+    assert _action(d, dw.doc_key(RETRO, NS)) == "keep"
+    assert not any(c.startswith(("erase_document", "purge_revisions")) for c in d.calls)
+
+
 async def test_a_memory_revised_to_quote_none_loses_its_quoting_versions(
     d: DerivedWorld,
 ) -> None:
@@ -136,6 +146,22 @@ async def test_a_document_revised_to_quote_none_loses_its_quoting_revisions(
     assert sorted(d.pages[(WIKI, NOTES)].revisions) == [2, 3]
     assert run.counts["derived_scrubbed_document"] == 1
     assert run.counts["derived_erased_document"] == 0
+    assert await speaker_derived.residue(run) == {}
+
+
+async def test_a_quoting_version_past_the_first_page_of_a_history_is_scrubbed(
+    d: DerivedWorld,
+) -> None:
+    run = _run(d)
+    texts = (f"Decided: {SHIP}", "Decided: tidy", f"Again: {SHIP}", "Decided: done")
+    m = d.memo("notes/ship", *texts)
+    d.page(NOTES, *texts)
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING])
+    await speaker_derived.step(run)
+    assert d.items()[dw.memo_key(m)]["versions"] == [["id-notes/ship", 100], ["id-notes/ship", 300]]
+    assert d.items()[dw.doc_key(NOTES)]["revisions"] == [1, 3]
+    assert sorted(d.pages[(WIKI, NOTES)].revisions) == [2, 4]
     assert await speaker_derived.residue(run) == {}
 
 
