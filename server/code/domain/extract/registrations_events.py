@@ -19,8 +19,7 @@ import posixpath
 import re
 from collections import defaultdict
 from collections.abc import Iterator
-from functools import cached_property, lru_cache
-from itertools import takewhile
+from functools import cache, cached_property
 from typing import Any
 
 from server.code.domain.extract.edges_treesitter import _fallback_caller
@@ -69,6 +68,7 @@ _MAX_CONTAINER = 80
 _DOTTED = re.compile(r"[\w$#]+(?:\s*\??\.\s*[\w$#]+)*")
 _WORD = re.compile(r"[\w$]+")
 _DOT = re.compile(r"\s*\??\.\s*")
+_EXPORTS = re.compile(r"^(?:module\.)?exports\.")
 _EXTENSION = re.compile(r"\.(?:d\.ts|[cm]?[jt]sx?|vue|svelte|astro|pyi?|ipynb)$")
 
 
@@ -149,7 +149,7 @@ _FIELDS = {
 }
 
 
-@lru_cache(maxsize=8)
+@cache  # for the few grammars and the patterns above
 def _query(language: Any, pattern: str) -> Any:
     import tree_sitter
 
@@ -350,9 +350,9 @@ class _File:
         name = self._dotted(node)
         if not name or name in _SELF:
             return ""
-        origin = self._origin(node, name)
-        if origin and self._is_module(name):
+        if self._is_module(name) and self._local(node, name.partition(".")[0]) is None:
             return ""  # `asyncpg.connect(dsn)`
+        origin = self._origin(node, name)
         return f"signal:{origin[1] if origin else name.rpartition('.')[2]}"
 
     def _literal(self, node: Any) -> str:
@@ -528,7 +528,7 @@ class _File:
 
     def _read_fields(self, owner: Any) -> dict[str, bool]:
         """The names a class of a script gives a value -> whether each value is a function."""
-        fields: dict[str, bool] = {}
+        values: defaultdict[str, list[Any]] = defaultdict(list)
         for named in self._captures(_FIELDS[self._pf.lang], owner)["name"]:
             if self._class_node(named, "this") != owner:
                 continue  # of a class or a function inside
@@ -539,9 +539,12 @@ class _File:
                     continue  # `this.h = this.h.bind(this)` says nothing of what `h` is
             else:
                 value = holder.child_by_field_name("value")
-            name = self._text(named)
-            fields[name] = _is_function_like(value) and fields.get(name, True)
-        return fields
+            values[self._text(named)].append(value)
+        # `h: Handler;` has no value: what the class assigns to `h` says what it is
+        return {
+            name: any(given) and all(v is None or _is_function_like(v) for v in given)
+            for name, given in values.items()
+        }
 
     def _extends(self, owner: Any) -> bool:
         """Whether the class has a base class."""
@@ -580,9 +583,12 @@ class _File:
             return ""  # the typer has the fields of the class in every function inside it
         # to the typer a name of a namespace is one of the file's top level
         binders = [a for a in self._binders(node, name) if a.type not in _NAMESPACES]
-        if len(binders) > 1 or (binders and self._typer.type_of(0, name)):  # 0: in no function
+        several = len(binders) > 1
+        own = binders and self._bound[binders[0].id][name] is not None  # not by a `global`
+        if own and (several or self._typer.type_of(0, name)):  # 0: in no function
             return ""
-        return self._typer.type_of(_line(node), name)
+        # after a `global` the typer would answer with the name of a function further out
+        return self._typer.type_of(0 if several else _line(node), name)
 
     def _origin(self, node: Any, name: str) -> tuple[str, str] | None:
         """The module `name` comes from and its name there; None for a name that a function
@@ -600,23 +606,22 @@ class _File:
                 origin = posixpath.normpath(posixpath.join(module, there)), last
         elif name in self._top:
             module = self._module_path(self._path)
-            origin = module, name
+            origin = module, _EXPORTS.sub("", name)  # as its importers name it
         else:
             return None
         return origin if module and self._local(node, name.partition(".")[0]) is None else None
 
     def _binders(self, node: Any, name: str) -> list[Any]:
-        """The scopes around `node` that bind `name`, innermost first, without the file."""
+        """The scopes around `node` that bind `name` or declare it `global`, innermost first,
+        without the file."""
         around = [a for a in self._around(node) if a.type in self._scopes]
         if around and around[-1].id not in self._bound:
             self._read_bound(around[-1])
-        binders = (a for a in around if name in self._bound[a.id])
-        # after a `global name` it is the file's
-        return list(takewhile(lambda a: self._bound[a.id][name] is not None, binders))
+        return [a for a in around if name in self._bound[a.id]]
 
     def _local(self, node: Any, name: str) -> str | None:
         """The symbol that `name` is in the innermost scope around `node` that binds it, ''
-        for any other value; None for a name that no scope below the file's binds."""
+        for any other value; None for a name of the file's top level."""
         binders = self._binders(node, name)
         return self._bound[binders[0].id][name] if binders else None
 
@@ -654,17 +659,23 @@ class _File:
             }
         names: set[str] = set()
         for node in self._statements():
-            declares = node.type in ("lexical_declaration", "variable_declaration")
-            for item in node.named_children if declares else [node]:
-                named = item.child_by_field_name("name")
-                if named is None or not (declares or item.type in _CLASSES):
-                    continue
-                if named.type.endswith("_pattern"):  # `const { bus, hooks: [first] } = make()`
-                    found = self._captures(_BOUND[self._pf.lang], named)["bound"]
+            if node.type in _CLASSES:
+                named = [node.child_by_field_name("name")]
+            elif node.type in ("lexical_declaration", "variable_declaration"):
+                named = [child.child_by_field_name("name") for child in node.named_children]
+            elif node.type == "expression_statement":  # `exports.hooks = []`
+                assigned = (c for c in node.named_children if c.type == "assignment_expression")
+                named = [child.child_by_field_name("left") for child in assigned]
+            else:
+                continue
+            for n in filter(None, named):
+                if n.type.endswith("_pattern"):  # `const { bus, hooks: [first] } = make()`
+                    found = self._captures(_BOUND[self._pf.lang], n)["bound"]
                     names.update(map(self._text, found))
                 else:
-                    names.add(self._text(named))
-        return names
+                    names.add(self._dotted(n))
+        # the `this` of the top level is not the one of a class
+        return {name for name in names if name and not name.startswith("this.")}
 
     def _is_imported(self, name: str) -> bool:
         return name.partition(".")[0] in self._import_words and name in self._imported
@@ -723,7 +734,7 @@ class _File:
 
     def _is_module(self, name: str) -> bool:
         """Whether `name` is a module an import binds, which is neither a function nor a
-        signal."""
+        signal, or stands for two names, so that neither is known."""
         return self._is_imported(name) and self._imported[name][1] is None
 
     def _module(self, spec: str) -> str:

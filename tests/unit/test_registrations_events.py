@@ -177,9 +177,10 @@ def test_a_name_a_python_function_binds_is_not_the_modules(top: str) -> None:
     # and one it declares `global` is, whatever the functions around it bind
     [other] = _receivers(python % ("", "global bus; bus = make()"), "app/a.py")
     assert other.endswith("#bus")
-    nested = "\ndef f(bus):\n    def g():\n        global bus\n        bus.emit('k')\n"
-    [other] = _receivers(top + nested, "app/a.py")
-    assert other.endswith("#bus")
+    nested = "\ndef f(bus%s):\n    def g():\n        global bus\n        bus.emit('k')\n"
+    for typed in ("", ": Users"):
+        [other] = _receivers(top + nested % typed, "app/a.py")
+        assert other.endswith("#bus") and "Users" not in other, typed
 
 
 def test_a_name_imported_from_two_modules_is_neither_ones() -> None:
@@ -284,6 +285,20 @@ def test_each_name_of_a_top_level_assignment_is_the_modules() -> None:
         assert _receivers(source, "src/bus.ts") == [BUS, EVENTS], targets
 
 
+def test_an_assigned_export_is_the_modules_by_the_name_its_importers_use() -> None:
+    uses = "{0}.hooks = []; {0}.hooks.push(f); {0}.hooks.forEach((h) => h()); function f() {{}}"
+    for exports in ("exports", "module.exports"):
+        facts = _facts(uses.format(exports), "src/bus.js")
+        assert [(f.role, f.key, f.receiver) for f in facts] == [
+            ("list_add", "[]hooks", HOOKS),
+            ("list_call", "[]hooks", HOOKS),
+        ], exports
+    assert _receivers('exports.bus = new Bus(); exports.bus.emit("k");', "src/bus.js") == [BUS]
+    # the `this` of a class is another object than that of the top level
+    field = 'this.bus = make(); class A { go() { this.bus.emit("k"); } }'
+    assert _receivers(field, "src/bus.js") == [""]
+
+
 def test_a_decorated_function_that_is_no_symbol_has_its_bare_name() -> None:
     loop = "for sig in (saved, deleted):\n    @receiver(sig)\n    def clear(sender): ...\n"
     assert _handlers(loop, "app/a.py") == {"signal:sig": "clear"}
@@ -315,6 +330,8 @@ def test_a_handler_the_class_lacks_is_one_of_its_base(
         ("src/a.ts", "constructor(readonly x = make()) { super(); }", False),
         ("src/a.ts", "constructor(x: Store) { super(); }", True),
         ("src/a.ts", "x: Handler;", False),
+        ("src/a.ts", "x: Handler; constructor() { super(); this.x = () => {}; }", True),
+        ("src/a.ts", "x: Handler; constructor() { super(); this.x = make(); }", False),
         ("src/a.js", "x = 1;", False),
         ("src/a.js", "set(x) { this.x = x; }", False),
         ("src/a.js", "constructor() { this.x = this.x.bind(this); }", True),
@@ -407,6 +424,15 @@ def test_an_argument_is_that_of_the_function_that_binds_its_name() -> None:
         ("app/a.py", "import json\nxs = []\nxs.append(json)\n", []),
         ("app/a.py", "import app.plug as plug\nregistry.register(plug)\n", []),
         ("app/a.py", "import asyncpg\nfrom app.env import dsn\nasyncpg.connect(dsn)\n", []),
+        # one module when the other fails
+        (
+            "app/a.py",
+            "try:\n    import psycopg2 as db\nexcept ImportError:\n    import psycopg as db\n"
+            "from app.env import dsn\ndb.connect(dsn)\n",
+            [],
+        ),
+        # a parameter of the same name is no module
+        ("app/a.py", "import sig\nfrom app.b import g\ndef f(sig):\n    sig.connect(g)\n", ["g"]),
         ("app/a.py", "import mail\nmail.send()\n", []),
         ("app/a.py", "import app.plug as plug\nregistry.register(plug.run)\n", ["run"]),
         ("src/a.ts", 'import * as plug from "./plug"; registry.register(plug);', []),

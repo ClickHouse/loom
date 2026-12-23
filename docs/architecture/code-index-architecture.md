@@ -784,15 +784,16 @@ space, that say which emitter or list a row is about. `type:Billing` is the clas
 object as the file states it, and `module:src/bus#bus` is the module a name is imported
 from, or the file itself for a name of its top level (in Python also one assigned under
 `if`, `try` or `with` there, but not under `if __name__ == "__main__"`), and the name
-there. A path has no extension and no `/index` (in Python, no `/__init__`), so an import
-and the module it names give one token; a package is named as it is imported, and so is a
-path alias such as `@/bus`, which therefore shares no token with its file. Two rows are
-about one object only when they share a token. A type of a library (`EventEmitter`,
-`Subject`, `Signal`) gives none, nor does a local variable or a parameter whose type the
-file does not state, or that hides a name of an outer function or a typed one of the top
-level: `$(el).on("click", f)` is a fact that meets no other. Nor does a name that a Python
-file imports from two modules, or the `this` of a `function` or an object's method inside
-a class. A token over 200 characters is left out.
+there, which for the `exports.bus` of a CommonJS file is `bus`. A path has no extension and
+no `/index` (in Python, no `/__init__`), so an import and the module it names give one
+token; a package is named as it is imported, and so is a path alias such as `@/bus`, which
+therefore shares no token with its file. Two rows are about one object only when they
+share a token. A type of a library (`EventEmitter`, `Subject`, `Signal`) gives none, nor
+does a local variable or a parameter whose type the file does not state, or that hides a
+name of an outer function or a typed one of the top level: `$(el).on("click", f)` is a fact
+that meets no other. Nor does a name that a Python file imports from two modules, or the
+`this` of a `function` or an object's method inside a class. A token over 200 characters is
+left out.
 
 The extraction of these languages (`registrations_events.py`) finds the sites with a
 pattern over the bytes and asks the tree only there. A handler counts when the file
@@ -801,11 +802,12 @@ interface it implements holds none); a function written in place has no name to 
 name to which the class itself gives a value (`self.x = 1`, a field, a constructor's
 parameter that is one) is no method of a base class and states nothing, unless the value
 is a function written there in JavaScript or TypeScript. An imported module
-(`import json`, `import * as ns`) is neither a function nor a signal. A bare name is the
-function that the innermost scope around the call defines, so a parameter or a variable
-that hides a function of the file states nothing. Of keyword arguments only the `receiver`
-of `connect` is read. A `send` counts only on a name of a module, since on any other object
-it is mostly a socket's.
+(`import json`, `import * as ns`) is neither a function nor a signal, and a name that a
+Python file gives to two different imports states nothing, since it does not say which one
+it is. A bare name is the function that the innermost scope around the call defines, so a
+parameter or a variable that hides a function of the file states nothing. Of keyword
+arguments only the `receiver` of `connect` is read. A `send` counts only on a name of a
+module, since on any other object it is mostly a socket's.
 
 In every language a file over 512 KiB states nothing, and one file states at most 2,000
 facts. The size and the blob of a notebook are those of its file, not of the code cells.
