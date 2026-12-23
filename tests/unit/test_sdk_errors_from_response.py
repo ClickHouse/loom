@@ -148,6 +148,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
+    "SCOPE_UNKNOWN": ValidationError,  # a 422 a save kept to a session or branch it does not name
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "RULE_UNCHECKABLE": ValidationError,
     "SELF_LINK": ValidationError,  # a 422 memory.link answers for an edge from a key to itself
@@ -183,6 +184,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
     "READS_LLM_FREE": PreconditionFailed,
+    "LLM_DISABLED": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,
     "OVERLOADED": Overloaded,
     "RATE_LIMITED": RateLimited,
@@ -233,6 +235,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SECRET_REFUSED": SecretRefused,
+    "NO_ROOT_SECRET": ValidationError,  # a 422: the deployment has no sealing root
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
     "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,

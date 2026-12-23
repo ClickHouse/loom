@@ -913,6 +913,11 @@ def stops_when_cut() -> Iterator[None]:
         _stops_when_cut_var.reset(token)
 
 
+# `stops_when_cut()` as one statement's own settings, for a streamed read whose generator
+# no block can span: other tasks than the one that opened it take its rows and close it.
+STOPS_WHEN_CUT: Final[dict[str, Any]] = {"readonly": _READ_ONLY_WITH_SETTINGS}
+
+
 _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 
@@ -1472,6 +1477,45 @@ async def _make_driver(
         raise
 
 
+def timeout_cut_a_write(e: TimeoutError) -> bool:
+    """Whether the bound that raised `e` cut a write or DDL statement whose attempt had
+    started, so the server may run it all the same: `asyncio.timeout` raises `e` from the
+    cancel that cut its block, which `_cut_may_leave_a_write` marked. A statement awaited
+    behind a shield, in a task group or in a `gather` whose sibling ended first is not
+    seen: the cancel that reaches the block is then another one."""
+    return bool(getattr(e.__cause__, "write_in_flight", False))
+
+
+def cut_write_undone(e: BaseException) -> None:
+    """Take the mark of `_cut_may_leave_a_write` off `e`, for a caller that has undone what
+    the cut statement may have written and whose statement is not the work a bound guards:
+    a lease's take, which releases its key."""
+    if getattr(e, "write_in_flight", False):
+        e.write_in_flight = False  # type: ignore[attr-defined]
+
+
+def mark_write_in_flight(e: asyncio.CancelledError) -> None:
+    """Put the mark of `_cut_may_leave_a_write` on the cancel `e`, for a caller that waits
+    for its write behind a shield, where the cancel passes through no statement: the write
+    ran on after it, so it landed or may land (`timeout_cut_a_write`)."""
+    e.write_in_flight = True  # type: ignore[attr-defined]
+
+
+@contextmanager
+def _cut_may_leave_a_write(cls: str) -> Iterator[None]:
+    """Mark a cancel that leaves the block for `timeout_cut_a_write`, unless the statement
+    is a read. The block is one attempt of the statement, or what follows an attempt that
+    failed (a reconnect, a retry's wait for its slot, a re-describe). The client cannot
+    tell whether an attempt reached the server, and the server runs what it was sent even
+    when nobody waits for the answer."""
+    try:
+        yield
+    except asyncio.CancelledError as e:
+        if cls != "read":
+            e.write_in_flight = True  # type: ignore[attr-defined]
+        raise
+
+
 class CHClient:
     """Singleton-ish wrapper. Use `get_client()` to fetch."""
 
@@ -1737,32 +1781,34 @@ class CHClient:
         gen = int(self._generation)
         self._inflight[gen] = self._inflight.get(gen, 0) + 1
         limit = class_timeout_s(cls)
-        try:
-            if limit <= 0:
-                return await fn()
+        with _cut_may_leave_a_write(cls):  # the retirement below waits on the driver too
             try:
-                async with asyncio.timeout(limit) as cm:
+                if limit <= 0:
                     return await fn()
-            except TimeoutError:
-                if not cm.expired():
-                    raise
-                _POOL_TIMEOUTS_TOTAL += 1
-                from server.core.errors import BackendTimeoutError
+                try:
+                    async with asyncio.timeout(limit) as cm:
+                        return await fn()
+                except TimeoutError:
+                    if not cm.expired():
+                        raise
+                    _POOL_TIMEOUTS_TOTAL += 1
+                    from server.core.errors import BackendTimeoutError
 
-                log.warning(
-                    "ch %s: %s statement ran past its %.0f s deadline; slot released, not retried",
-                    op_name,
-                    cls,
-                    limit,
-                )
-                raise BackendTimeoutError(
-                    f"ClickHouse {cls} statement exceeded {limit:g} s",
-                    statement_class=cls,
-                    timeout_s=limit,
-                ) from None
-        finally:
-            self._inflight[gen] = self._inflight.get(gen, 1) - 1
-            await self._retire_if_done(gen)
+                    log.warning(
+                        "ch %s: %s statement ran past its %.0f s deadline; slot released, "
+                        "not retried",
+                        op_name,
+                        cls,
+                        limit,
+                    )
+                    raise BackendTimeoutError(
+                        f"ClickHouse {cls} statement exceeded {limit:g} s",
+                        statement_class=cls,
+                        timeout_s=limit,
+                    ) from None
+            finally:
+                self._inflight[gen] = self._inflight.get(gen, 1) - 1
+                await self._retire_if_done(gen)
 
     async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
         """Take one pool slot for `key` or raise 503 OVERLOADED after `ch_pool_wait_ms`; with
@@ -1947,43 +1993,44 @@ class CHClient:
         try:
             return await self._bounded(op_name, cls, fn)
         except Exception as e:
-            if is_transient_network_error(e):
-                log.warning(
-                    "ch %s: transient %s, reconnecting and retrying",
-                    op_name,
-                    type(e).__name__,
-                )
-                try:
-                    await self._reconnect(seen)
-                    return await self._bounded(op_name, cls, fn)
-                except Exception as retry_error:
-                    if not is_transient_network_error(retry_error):
-                        raise
-                    raise BackendUnavailableError(
-                        "ClickHouse is unavailable; check /v1/health and the server logs, "
-                        "then restart it with `loom up`.",
-                        operation=op_name,
-                    ) from retry_error
-            _raise_if_caller_cap(e)
-            if not is_replica_bound_error(e):
-                raise
-            last: BaseException = e
-            for attempt in range(1, settings.ch_replica_bound_retries + 1):
-                log.warning(
-                    "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
-                    op_name,
-                    str(last)[:80],
-                    attempt,
-                    settings.ch_replica_bound_retries,
-                )
-                await self._reconnect(int(self._generation))
-                try:
-                    return await self._bounded(op_name, cls, fn)
-                except Exception as e2:
-                    if not is_replica_bound_error(e2):
-                        raise
-                    last = e2
-            raise last from None
+            with _cut_may_leave_a_write(cls):  # the attempt that failed may have landed
+                if is_transient_network_error(e):
+                    log.warning(
+                        "ch %s: transient %s, reconnecting and retrying",
+                        op_name,
+                        type(e).__name__,
+                    )
+                    try:
+                        await self._reconnect(seen)
+                        return await self._bounded(op_name, cls, fn)
+                    except Exception as retry_error:
+                        if not is_transient_network_error(retry_error):
+                            raise
+                        raise BackendUnavailableError(
+                            "ClickHouse is unavailable; check /v1/health and the server logs, "
+                            "then restart it with `loom up`.",
+                            operation=op_name,
+                        ) from retry_error
+                _raise_if_caller_cap(e)
+                if not is_replica_bound_error(e):
+                    raise
+                last: BaseException = e
+                for attempt in range(1, settings.ch_replica_bound_retries + 1):
+                    log.warning(
+                        "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
+                        op_name,
+                        str(last)[:80],
+                        attempt,
+                        settings.ch_replica_bound_retries,
+                    )
+                    await self._reconnect(int(self._generation))
+                    try:
+                        return await self._bounded(op_name, cls, fn)
+                    except Exception as e2:
+                        if not is_replica_bound_error(e2):
+                            raise
+                        last = e2
+                raise last from None
 
     async def query_one(
         self,
@@ -2487,9 +2534,10 @@ class CHClient:
                     raise
                 # Once, with a quorum of the replicas active now: the same block and token,
                 # so a block that reached its quorum before the error lands once.
-                active = await self._active_replicas(table)
-                settings = {**(settings or {}), "insert_quorum": max(active, 1)}
-                await self._with_retry("insert", _q, cls="write")
+                with _cut_may_leave_a_write("write"):  # the first send may be in force
+                    active = await self._active_replicas(table)
+                    settings = {**(settings or {}), "insert_quorum": max(active, 1)}
+                    await self._with_retry("insert", _q, cls="write")
 
         try:
             await _run()
@@ -2506,27 +2554,28 @@ class CHClient:
                 or ((quorum or named_quorum) and error_code(e) in QUORUM_RETRY_CODES)
             ):
                 raise
-            _check_attempt()
-            _validate_required_insert_columns(table, rows, required_columns)
-            had_cache = type_names is not None or table in _COLUMN_TYPES
-            _COLUMN_TYPES.pop(table, None)
-            reprojected = columns
-            if project_onto_table:
-                # The cached column set may be stale (a migration ran, or the
-                # first describe failed): re-describe, re-project, and retry
-                # once with what the table has NOW.
-                reprojected = await self._project_columns(
-                    table, list(rows[0].keys()), required_columns
-                )
-            if reprojected != columns:
-                columns = reprojected
-                type_names = await self._column_type_names(table, columns)
-                data = _insert_data(rows, columns, type_names)
-            elif not had_cache:
-                raise
-            else:
-                type_names = None
-            await _run()
+            with _cut_may_leave_a_write("write"):  # the insert that failed may be in force
+                _check_attempt()
+                _validate_required_insert_columns(table, rows, required_columns)
+                had_cache = type_names is not None or table in _COLUMN_TYPES
+                _COLUMN_TYPES.pop(table, None)
+                reprojected = columns
+                if project_onto_table:
+                    # The cached column set may be stale (a migration ran, or the
+                    # first describe failed): re-describe, re-project, and retry
+                    # once with what the table has NOW.
+                    reprojected = await self._project_columns(
+                        table, list(rows[0].keys()), required_columns
+                    )
+                if reprojected != columns:
+                    columns = reprojected
+                    type_names = await self._column_type_names(table, columns)
+                    data = _insert_data(rows, columns, type_names)
+                elif not had_cache:
+                    raise
+                else:
+                    type_names = None
+                await _run()
         # The write marks of the plane tables are kept in-process and
         # flushed every few seconds; then the domains' observers.
         try:

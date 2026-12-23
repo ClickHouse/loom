@@ -1,6 +1,6 @@
 """Parked reference lists: the hits a reply budget cut from a relevance search
-(`search.query`, `knowledge.search`, `conversation.search`), kept by reference and served
-on a later page.
+(`search.query`, `knowledge.search`, `conversation.search`) or the candidates it cut from
+a `code.bisect_candidates` answer, kept by reference and served on a later page.
 
 A cut reply's continuation names a page, `page/<sha>@<offset>`, of one parked list: a
 version 3 blob in `loom.context_blobs` under the request's org, namespace and identity
@@ -14,12 +14,13 @@ under the caller's current access and the scope the fresh search would read with
 document chunk at its parked version (`knowledge.app.parked_reads`), a memory row under
 `memory.search`'s own page checks (`output.serve_parked_rows`), a conversation turn by its
 ref, a tracker record by its number (`tracker.app.parked_reads`) and a catalogue card by
-its key, as the caller is shown it now (`catalog_section.serve_parked`). A ref that fails is
-counted `withheld.changed_since_page`; the others are served in parked order. A section
-whose read raises is listed `unavailable`, or `refused` when the caller may not read it,
-and its refs are not counted. Under a reply budget a page reads its refs in two bounded
-windows (`serve_page`), and names the refs after them as the rest of its list. A handle
-that is unknown, expired, of another version or another op, or parked for another
+its key, as the caller is shown it now (`catalog_section.serve_parked`), and a bisect's
+candidate by its PR number where the bisect read it (`code.app.parked_reads`). A ref that
+fails is counted `withheld.changed_since_page`; the others are served in parked order. A
+section whose read raises is listed `unavailable`, or `refused` when the caller may not
+read it, and its refs are not counted. Under a reply budget a page reads its refs in two
+bounded windows (`serve_page`), and names the refs after them as the rest of its list. A
+handle that is unknown, expired, of another version or another op, or parked for another
 principal gets one expired answer, so none tells whether a page exists.
 
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
@@ -49,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -59,8 +61,14 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict
 
 from pydantic import BaseModel
 
+from server.auth import reach
 from server.auth.context import current_auth, principal_of
 from server.auth.fanout import named_scope
+from server.auth.gateway import personal_namespace
+from server.code.api.models_history import (
+    CodeBisectCandidatesInput,
+    CodeBisectCandidatesOutput,
+)
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
@@ -89,7 +97,8 @@ from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
 from server.knowledge.domain.session_refs import parse_ref
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.live.app import broker, handles
+from server.memory.api.models_loom_search import LiveSearchHit, SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import (
@@ -112,17 +121,39 @@ from server.tracker.app import parked_reads as tracker_reads
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.knowledge.api.models_live_search import KnowledgeLiveHit
     from server.knowledge.app.knowledge_search import SearchRequest
     from server.knowledge.app.source_access import ReadPlan
+
+log = logging.getLogger(__name__)
 
 PAGE_VERSION_REFS: Final = 3
 # A listing of a search ordered by date: parked refs and the cursor of the next documents.
 PAGE_VERSION_RECENT: Final = 4
 # Ends the query tag of each statement a page runs (`query_step_tag`).
 PAGE_TAG: Final = "search.page"
-# The sections whose hits a cut parks, in the order a `search.query` reply serves them.
-# Live hits are never parked.
-PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog")
+# The sections whose hits a cut parks, in the order a `search.query` reply serves them,
+# then a bisect's candidates. Live hits are never parked: they follow these, and a cut
+# stores the ones it left out as a live handle (`park_live`).
+PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog", "code")
+# The columns of a live handle's row of one live hit a cut left out: its place in the
+# answer's live list, the hit as served, its `source_class`, by which a page read fences
+# the hit's title and text as the search reply did (`prompt_fence.fence_untrusted`), and
+# the source it came from.
+LIVE_HIT_COLUMNS: Final = (
+    ("rank", "UInt64"),
+    "id",
+    "title",
+    "url",
+    "provider",
+    "content",
+    "source_class",
+    "source_namespace",
+    "source_name",
+)
+# The arguments of a cut search that the read of its live handle repeats as sent
+# (`live_next`), beside the audience the request named.
+_LIVE_CONTINUED: Final = frozenset({"org", "reply_chars"})
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -167,12 +198,18 @@ class ParkedRef(TypedDict, total=False):
     glossary_name: str  # knowledge: the definition's name that brought the hit in
     alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
     why: str  # knowledge: why an alternate folded into its hit
-    item: str  # conversations: the turn's ref; tracker: the record's number
+    item: str  # conversations: the turn's ref; tracker: the record's number; code: the PR number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
-    kind: str  # tracker: issue or pr
+    kind: str  # tracker: issue or pr; code: pr
     org: str  # tracker: the org the record was read in
     verdict: str  # tracker: the verdict of the duplicate check that served the record
-    reading: dict[str, Any]  # tracker: that check's reading of the record (`_READING`)
+    # tracker: that check's reading of the record (`_READING`); code: the candidate as the
+    # bisect served it
+    reading: dict[str, Any]
+    tracker: str  # code: the tracker namespace the candidate was read from, '' for the ledger
+    # code: the tracker the bisect read the candidate's `named_cause_by` from, the one bound
+    # to the code namespace
+    causes_in: str
     matched_by: list[str]
 
 
@@ -322,6 +359,10 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
         if not isinstance(result, ConversationSearchOutput):
             return []
         return [("conversations", hit) for hit in result.hits]
+    if op == "code.bisect_candidates":
+        if not isinstance(result, CodeBisectCandidatesOutput):
+            return []
+        return [("code", hit) for hit in result.candidates]
     if not isinstance(result, SearchOutput):
         return []
     rows = (result.memory or {}).get("results") or []
@@ -329,16 +370,21 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
-    for section in PARKABLE[1:]:
+    for section in PARKABLE[1:-1]:
         value = getattr(result, section, None) or {}
         out += [(section, hit) for hit in value.get("results") or []]
     return out
 
 
-def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> ParkedRef | None:
-    """The ref a dropped hit parks as; None for one that cannot be read again by key."""
+def _ref_of(
+    section: str, hit: Any, input: BaseModel, book: RefBook | None, result: Any = None
+) -> ParkedRef | None:
+    """The ref a dropped hit of `result`, the answer cut, parks as; None for one that
+    cannot be read again by key."""
     if hit is None:
         return None
+    if section == "code":
+        return _candidate_ref(hit, result)
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
     if section == "conversations":
@@ -365,6 +411,23 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
             ref["alternates"] = alternates
     elif section == "catalog":
         ref["matched_by"] = [str(m) for m in _field(hit, "matched_by") or ()]
+    return ref
+
+
+def _candidate_ref(hit: Any, result: Any) -> ParkedRef | None:
+    """The ref of a bisect's candidate: its PR number and the place it was read from
+    (`_read_in`), with the candidate as served, whose ranking and marks a page cannot
+    compute again, and for one a later PR names as the cause, the tracker that named it.
+    None for one with no number, or of an answer that names no place for it."""
+    number = int(_field(hit, "pr_number") or 0)
+    read_in: Mapping[int, str] = getattr(result, "_read_in", None) or {}
+    if not number or number not in read_in:
+        return None
+    ref = ParkedRef(
+        section="code", item=str(number), kind="pr", tracker=read_in[number], reading=dict(hit)
+    )
+    if _field(hit, "named_cause_by"):
+        ref["causes_in"] = str(getattr(result, "tracker_namespace", "") or "")
     return ref
 
 
@@ -432,14 +495,16 @@ _VALIDATED_BY: Final[Mapping[str, tuple[str, ...]]] = {
 
 def _next(op: str, input: Asked, handle: str) -> NextCall:
     """The call that reads the page `handle`: the handle, the budget, how the transport
-    shapes the hits (`fields`, a table) and what any build validates the call by (the
-    query, every field the op's input requires and the op's `_VALIDATED_BY`). The list
-    holds the first call's other arguments."""
+    shapes the hits (`fields`, a table), what any build validates the call by (the query,
+    every field the op's input requires and the op's `_VALIDATED_BY`) and the `audience`
+    the request named by its argument, header or token (`reach.sent_argument`), whose
+    reach the page is stored under. The list holds the first call's other arguments."""
     required = [name for name, field in type(input).model_fields.items() if field.is_required()]
     named = ("org", "namespace", "query", *required, *_VALIDATED_BY.get(op, ()), "reply_chars")
     sent = input.model_dump(mode="json", include=set(named))
     # A query may be empty: a search ordered by date that names a literal needs no word.
     arguments = {name: sent[name] for name in named if sent.get(name) is not None}
+    arguments.update(reach.sent_argument())
     if isinstance(input, (SearchInput, KnowledgeSearchInput)):
         arguments.update(shaping_arguments(input))
     return NextCall(op=op, arguments={"page": handle, **arguments})
@@ -492,7 +557,7 @@ def _dropped_refs(
     return [
         ref
         for section, hit in items[kept:]
-        if (ref := _ref_of(section, hit, input, book)) is not None
+        if (ref := _ref_of(section, hit, input, book, result)) is not None
     ]
 
 
@@ -583,16 +648,126 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
     return factory
 
 
+def live_parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
+    """The transport's parker factory for the live hits a cut of `op`'s answer left out,
+    over the handler's answer, the caller and the input the handler ran on: it stores them
+    as one live handle (`park_live`), read by position in the answer's live list."""
+
+    def factory(result: Any, auth: AuthInfo | None, input: BaseModel) -> Any:
+        # `LIVE_PARKERS` names a live parker for the relevance searches alone.
+        assert isinstance(input, SearchInput | KnowledgeSearchInput)
+
+        async def park_dropped(dropped: list[Any], kept: int) -> NextCall | None:
+            hits = _live_hits(op, result)
+            if not dropped or len(hits) != kept + len(dropped):
+                return None  # not the answer that was cut
+            return await park_live(hits[kept:], start=kept, auth=auth, input=input)
+
+        return park_dropped
+
+    return factory
+
+
+def _live_hits(op: str, result: Any) -> list[LiveSearchHit | KnowledgeLiveHit]:
+    """The live hits of `result`, `op`'s answer, in the order its reply serves them; none
+    of an answer that is no output model, such as a stored answer replayed."""
+    answer = KnowledgeSearchOutput if op == "knowledge.search" else SearchOutput
+    live = result.live if isinstance(result, answer) else None
+    return list(live.results) if live is not None else []
+
+
+async def park_live(
+    hits: Sequence[LiveSearchHit | KnowledgeLiveHit],
+    *,
+    start: int,
+    auth: AuthInfo | None,
+    input: SearchInput | KnowledgeSearchInput,
+) -> NextCall | None:
+    """Store `hits`, the live hits of the answer to `input` from its `start`-th on, as one
+    live handle that only the caller's principal set pages (`handles.read`), until
+    `live_handle_ttl_s`; the `live.query` call that pages it. Each row is filed under the
+    namespace its source is registered in, so that namespace's erasure removes it, and
+    under the call's identity and the caller's actor, so the caller's does; a hit that
+    names no source is not stored. None, with the cut's counts left whole and its
+    `degraded` naming the missing handle (`reply_budget.LIVE_HANDLE_UNSTORED`), when no
+    hit names a namespace (`@me` of a caller who is no end user), the caller's reach
+    cannot be read, or the handle is refused (`handles.store` counts the refusal) or fails
+    to store (logged). No live hit, text or locator, enters a parked list."""
+    live_reach = broker.request_reach(auth)
+    if live_reach.unreadable:
+        return None
+    org = input.org
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for rank, hit in enumerate(hits, start):
+        source = hit.source
+        if source is not None and (namespace := _live_namespace(auth, org, source.namespace)):
+            rows.setdefault(namespace, []).append(
+                {
+                    "rank": rank,
+                    "id": hit.id,
+                    "title": hit.title,
+                    "url": hit.url,
+                    "provider": hit.provider,
+                    "content": hit.content,
+                    "source_class": hit.source_class,
+                    "source_namespace": source.namespace,
+                    "source_name": source.name,
+                }
+            )
+    if not rows:
+        return None
+    # `KnowledgeSearchInput` declares no agent.
+    agent = input.agent if isinstance(input, SearchInput) else ""
+    owner = handles.owner_of(live_reach, agent=agent or "-")
+    held = handles.HandleRows(rows_by_namespace=rows, columns=LIVE_HIT_COLUMNS)
+    try:
+        [ref] = await handles.store(org, [held], owner=owner, ttl_s=settings.live_handle_ttl_s)
+    except Exception as e:  # noqa: BLE001 — an unstored live handle drops the continuation, never the reply
+        log.warning("search cut: live handle not stored: %s", type(e).__name__)
+        return None
+    if ref is None:
+        return None
+    sent = input.model_dump(mode="json", include=set(_LIVE_CONTINUED), exclude_unset=True)
+    return live_next(sent, ref.handle_id, ref.rows_total)
+
+
+def _live_namespace(auth: AuthInfo | None, org: str, named: str) -> str:
+    """The namespace a live hit's source is registered in, from the name the answer gives
+    it (`@me` read as the caller's personal collection); "" for none."""
+    try:
+        return personal_namespace(auth, org, named)
+    except ValueError:
+        return ""
+
+
+def live_next(call: Mapping[str, Any], handle: str, rows: int) -> NextCall:
+    """The `live.query` call that reads the `rows` rows of the live handle `handle`, for the
+    search whose arguments as sent are `call`: all of them, in its org, within its
+    `reply_chars` when it sent one, and for the audience the request named by its argument,
+    header or token (`reach.sent_argument`), whose principal set the handle is stored
+    under. It pages objects, the default, whatever the search's `format`: each build of a
+    rolling upgrade fences a page of objects by its rows' class (rolling upgrades, rule
+    661). The parker and the transport's placeholder (`reply_budget`) both build it here."""
+    arguments: dict[str, Any] = {"handle": handle, "offset": 0, "limit": rows}
+    if org := call.get("org"):
+        arguments = {"org": org, **arguments}
+    if (reply_chars := call.get("reply_chars")) is not None:
+        arguments["reply_chars"] = reply_chars
+    arguments.update(reach.sent_argument())
+    return NextCall(op="live.query", arguments=arguments)
+
+
 # ------------------------------------------------------------------------------ serving
 
 
 # The first call a parked list continues, as its op validates it.
-Asked = SearchInput | KnowledgeSearchInput | ConversationSearchInput
+Asked = SearchInput | KnowledgeSearchInput | ConversationSearchInput | CodeBisectCandidatesInput
 # Each op whose cut parks references, with the input its first call is validated as.
 _ASKED: Final[Mapping[str, type[Asked]]] = {
     "search.query": SearchInput,
     "knowledge.search": KnowledgeSearchInput,
     "conversation.search": ConversationSearchInput,
+    "code.bisect_candidates": CodeBisectCandidatesInput,
 }
 # What a section's read of its refs gives: each surviving hit with its ref's index, in
 # parked order, how many of the refs failed, and the request options it served otherwise
@@ -753,6 +928,14 @@ def _asked(op: str, args: Mapping[str, Any]) -> Asked:
 async def _serve_section(
     section: str, asked: Asked, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
 ) -> SectionPage:
+    if section == "code":
+        # Only a bisect's list parks a candidate, and it parks nothing else.
+        assert isinstance(asked, CodeBisectCandidatesInput)
+        from server.code.app import parked_reads as code_reads
+
+        hits, missed = await code_reads.serve_parked_candidates(asked.org, asked.namespace, refs)
+        return hits, missed, []
+    assert not isinstance(asked, CodeBisectCandidatesInput)
     if section == "knowledge":
         from server.knowledge.app import parked_reads
 
@@ -1049,15 +1232,15 @@ async def _listed_on(
 ) -> _ListedOn:
     """The documents after the cursor of the listing `note` continues, when it has one
     and the refs `answer` served left room in the knowledge section's `top_k`: the
-    knowledge section runs from the cursor under the first call's arguments `asked`, over
-    the scope the caller reads now (a named set's readable names, `named`, checked once
-    for the page), and its cursor is the next page's. When it does not
-    run the listing keeps its cursor. When it fails the listing ends there, its coverage
-    naming the leg that failed: a next page from the same cursor would repeat the
-    failure, and the caller searches again. A source the first call named that is gone
-    selects nothing (`build_plan`'s `continued`) and changes the scope's digest. Nothing
-    is read for a first call that searched no documents, whose note holds neither a
-    cursor nor a scope."""
+    knowledge section runs from the cursor under the first call's arguments `asked`, its
+    `recheck_permissions` included, over the scope the caller reads now (a named set's
+    readable names, `named`, checked once for the page), and its cursor is the next
+    page's. When it does not run the listing keeps its cursor. When it fails the listing
+    ends there, its coverage naming the leg that failed: a next page from the same cursor
+    would repeat the failure, and the caller searches again. A source the first call
+    named that is gone selects nothing (`build_plan`'s `continued`) and changes the
+    scope's digest. Nothing is read for a first call that searched no documents, whose
+    note holds neither a cursor nor a scope."""
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.plan import build_plan
@@ -1066,6 +1249,8 @@ async def _listed_on(
     if note.cursor is None and not note.scope:
         return _ListedOn(note)
     room = asked.top_k - len(answer.served.get("knowledge", ()))
+    # The page rechecks the top of what it lists as the first did: a hit an earlier page
+    # left out as revoked after its last kept row is read again here.
     leg = asked.model_copy(update={"top_k": max(room, 1), "sections": ["knowledge"], "live": False})
     plan = await build_plan(leg, cursor=note.cursor, continued=True, named=named)
     section: dict[str, Any] | None = None

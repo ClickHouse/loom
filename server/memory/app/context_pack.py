@@ -21,15 +21,23 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from server.auth import reach
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
 from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
-from server.core.read_envelope import SERVED_STATES, Coverage, LegCoverage, present_coverage
+from server.core.read_envelope import (
+    SERVED_STATES,
+    Coverage,
+    LegCoverage,
+    audience_marked,
+    present_coverage,
+)
 from server.identity.app import vocabulary
 from server.identity.app.request_scope import request_scope
 from server.identity.app.vocabulary import VocabularyPlan, VocabularyUnread
@@ -102,6 +110,7 @@ from server.memory.domain.context_layout import (
     author_label,
     disputed,
     escape_data,
+    fence_room,
     guide_item,
     home_tokens,
     label_part,
@@ -493,6 +502,7 @@ class _PackState:
         kinds: list[KindState | None] | None = None,
         discussion: list[DiscussionHit | None] | None = None,
         extra_chars: int = 0,
+        copied: bool = False,
     ) -> None:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
@@ -501,7 +511,10 @@ class _PackState:
         row, by line and never by key: two rows of one key share a citation. `discussion`
         names, in line order, who said each line cited from a meeting or chat.
         `extra_chars` is what the section holds past its budget, which it is cut to with
-        them and, when served on top of `token_budget`, adds to the pack's."""
+        them and, when served on top of `token_budget`, adds to the pack's. `copied` says
+        the section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`):
+        its body is escaped, cut to leave its fence the room it takes (`fence_room`), and
+        marked `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -540,7 +553,8 @@ class _PackState:
         _budget_chars = (
             _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
-        trimmed, was_truncated = _trim(body, _budget_chars)
+        room = fence_room(name) if copied else 0
+        trimmed, was_truncated = _trim(body, _budget_chars - room)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
         self.extra_chars[name] = extra_chars
@@ -550,10 +564,12 @@ class _PackState:
             "truncated": was_truncated,
             "char_count": len(trimmed),
             # Per-section pressure: how much of this section's own budget the
-            # body used BEFORE trimming (>1.0 means it was cut).
+            # body used BEFORE trimming, its fence counted (>1.0 means it was cut).
             "tokens_budget": _budget_chars // 4,
-            "fill_ratio": round(len(body) / _budget_chars, 3) if _budget_chars else 0.0,
+            "fill_ratio": round((len(body) + room) / _budget_chars, 3) if _budget_chars else 0.0,
         }
+        if copied:
+            meta["copied"] = True
         if extra_meta:
             meta.update(extra_meta)
         self.section_meta[name] = meta
@@ -748,6 +764,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     kinds: list[KindState | None] = []
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
+    copied = False  # a line prints a row or passage copied from outside Loom
     printed = _slot_memories(st.out_of_date_slot)  # slot 1's memories print there alone
     for entry in out.entries:
         layer = entry.section
@@ -764,6 +781,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         use_guidance = getattr(entry, "use_guidance", None)
         guidance.append(use_guidance)
         kinds.append(getattr(entry, "kind_state", None))
+        # A stack entry names its row's or document's class in its guidance.
+        copied = copied or _copied(use_guidance)
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
@@ -800,6 +819,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         guidance=guidance,
         kinds=kinds,
         source_count=len(citations),
+        copied=copied,
         extra_meta={
             "stack_layers": layers,
             "tokens_used": out.tokens_used,
@@ -1000,6 +1020,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
+            copied=_copied(r),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -1012,7 +1033,8 @@ async def _pack_startup_recall(st: _PackState) -> None:
             input,
             "memories",
             default_section_tokens.get("memories", 300),
-        ),
+        )
+        - _fence_reserve("memories", evidence),
     )
     row_of = {f"memory:{input.namespace}/{h.memory_key}": h.memory_key for h in hits}
     meta: dict[str, Any] = {
@@ -1031,6 +1053,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         guidance=[item.use_guidance for item in packed.kept],
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
         extra_meta=meta,
     )
 
@@ -1192,6 +1215,7 @@ def _other_pins(
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
+            copied=_copied(r),
         )
         for r, use_guidance, flag, changed, t in zip(
             pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
@@ -1228,8 +1252,13 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     served, rest = await _other_namespaces_to_serve(input, await st.taken_up_others())
     if not served:
         return
+    # A pin copied from outside Loom fences the section: its room is kept before the split.
     budget = _section_budget(
         input, "other_namespaces", st.default_section_tokens["other_namespaces"]
+    ) - (
+        fence_room("other_namespaces")
+        if any(_copied(pin) for other in served for pin in other.pins)
+        else 0
     )
     more = _more_namespaces(rest)
     # A share ends with the newline that joins it to the next part.
@@ -1241,6 +1270,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     kinds: list[KindState | None] = []
     shown: list[str] = []
     pins_cut: list[str] = []
+    copied = False  # a pin printed was copied from outside Loom
     # One guidance read for the pins of every namespace served.
     listed = await _listed_guidance(input.org, [pin for other in served for pin in other.pins])
     start = 0
@@ -1269,6 +1299,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
             kinds.append(None)
         if packed.rendered:
             parts.append(packed.rendered)
+            copied = copied or _any_copied(packed.kept)
             citations.extend(packed.citations)
             guidance.extend(item.use_guidance for item in packed.kept)
             kinds.extend(item.kind_state for item in packed.kept)
@@ -1295,6 +1326,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         source_count=len(rows),
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
         extra_chars=guides_chars,
+        copied=copied,
     )
 
 
@@ -1474,7 +1506,7 @@ _PLACES_PER_RECORD = 6
 def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
     """`code_places` for the memories section's meta, absent when it lists nothing: by
     citation, the `path`, `name` and `code_namespace` of the code each record served is
-    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    linked to and was found at (`code_change.located`, read from the hit's `_code_links`),
     each place once, in path order. A client that holds the checkout reads from it which
     records `memory.for_file` gives it at the read of one of those files, so a place is
     listed only where that read reaches the record: `memory.for_file` reads the request's
@@ -1492,7 +1524,7 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
                     str(link["code_namespace"]),
                 )
                 for link in getattr(hit, "_code_links", None) or ()
-                if link["state"] in code_change.LOCATED
+                if code_change.located(link)
                 and link["path"]
                 and home in (namespace, link["code_namespace"])
             }
@@ -1598,6 +1630,7 @@ async def _pack_decisions_from_hits(
         guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
+        copied=any(map(_copied, decision_hits)),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
             "abstain": search.abstain,
@@ -1678,6 +1711,24 @@ def _record_tail(rec: dict[str, Any], stage: str) -> str:
     return tail
 
 
+def _copied(row: Any) -> bool:
+    """Whether a row, a search hit, a passage or a use guidance names a class of text copied
+    from outside Loom or read live (`UNTRUSTED_CLASSES`)."""
+    return getattr(row, "source_class", None) in UNTRUSTED_CLASSES
+
+
+def _any_copied(items: list[EvidenceItem]) -> bool:
+    """Whether a line of `items` prints text copied from outside Loom or read live."""
+    return any(item.copied for item in items)
+
+
+def _fence_reserve(name: str, items: list[EvidenceItem]) -> int:
+    """The room a list of section `name` keeps for the section's fence
+    (`context_layout.fence_room`), when one of `items` it may print was copied from
+    outside Loom or read live; 0 otherwise."""
+    return fence_room(name) if _any_copied(items) else 0
+
+
 def _hit_citation(h: Any, home: str) -> str:
     """`memory:<namespace>/<key>` of a search hit, with `#<resource>` for one that names
     a source resource; a hit with no namespace is of the pack's own (`home`)."""
@@ -1734,6 +1785,7 @@ def _hit_evidence(
         # A meeting decision's words to check, which the item drops with rather than lose.
         after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
         skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
+        copied=_copied(h),
     )
 
 
@@ -1798,9 +1850,6 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     fills its share is left out and `evidence_truncated` is true; with every hit left
     out there is no section."""
     input = st.input
-    budget = _section_budget(
-        input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
-    )
     whole = [
         _hit_evidence(
             h,
@@ -1811,6 +1860,9 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         )
         for h in taken
     ]
+    budget = _section_budget(
+        input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
+    ) - _fence_reserve("taken_up_memories", whole)
     evidence = cut_to_fit(whole, [_get_call(h, input) for h in taken], char_budget=budget)
     packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, taken, strict=True)}
@@ -1824,6 +1876,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         guidance=[item.use_guidance for item in packed.kept],
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
         extra_meta={
             "namespaces": list(dict.fromkeys(str(h.namespace) for h in printed)),
             "namespaces_skipped": list(out.namespaces_skipped),
@@ -2020,11 +2073,13 @@ def _put_memories(
             changed_in=session_change.changed_in(tags_of[id(h)]),
         )
         section.add(item, h)
+    lines = section.with_other_claims()
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
+    room -= _fence_reserve("memories", lines)
     if hidden:
         room -= len(hidden) + 1  # the lines and their newline lead the section
     packed = pack_evidence(
-        section.with_other_claims(),
+        lines,
         char_budget=room,
         # Keep relevance (rank) order in the packed block; the event
         # date rides each line as a label, not as a sort key.
@@ -2051,6 +2106,7 @@ def _put_memories(
         guidance=[item.use_guidance for item in packed.kept],
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
         extra_meta={
             "evidence_groups": packed.groups,
             "evidence_truncated": packed.truncated,
@@ -2126,6 +2182,7 @@ class _MemoryLines:
                     text=f"{claim.lead} {claim.body}",
                     author=_writer_label([claim.actor]),
                     follows=item.citation,
+                    copied=claim.copied,
                 )
                 lines.append(other)
                 self.row_of[other.citation] = (home, claim.memory_key)
@@ -2191,6 +2248,8 @@ async def _pack_procedures(st: _PackState) -> None:
             rows=[(str(m.namespace or input.namespace), str(m.memory_key)) for m in matches],
             guidance=[getattr(m, "use_guidance", None) for m in matches],
             source_count=len(matches),
+            # A procedure names its row's class in its guidance.
+            copied=any(_copied(getattr(m, "use_guidance", None)) for m in matches),
             extra_meta=explore_meta or None,
         )
 
@@ -2245,6 +2304,7 @@ def _knowledge_item(
         if said is not None
         else "",
         after=(unsure,) if unsure else (),
+        copied=_copied(h),
     )
 
 
@@ -2260,7 +2320,8 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                 input,
                 "knowledge",
                 default_section_tokens.get("knowledge", 300),
-            ),
+            )
+            - _fence_reserve("knowledge", evidence),
         )
         # A passage is no stored row: the section names no served row, and a receipt
         # for the chunk each printed line came from.
@@ -2273,6 +2334,7 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
             guidance=[item.use_guidance for item in packed.kept],
             discussion=[hit_behind[id(item)].discussion for item in packed.kept],
             source_count=packed.source_count,
+            copied=_any_copied(packed.kept),
             extra_meta={
                 "evidence_groups": packed.groups,
                 "evidence_truncated": packed.truncated,
@@ -2754,12 +2816,23 @@ def _give_back_shadowed(
 def _added_budget(
     st: _PackState, ordered: list[tuple[str, str]], section_meta: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, int], int]:
-    """What each section served on top of `token_budget` adds (`added_chars`), noted in
-    its meta, and the pack's character budget with them."""
-    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens, st.extra_chars)
+    """What each section served on top of `token_budget` adds (`added_chars`, fenced when
+    it holds copied text), noted in its meta, and the pack's character budget with them."""
+    added = added_chars(
+        ordered,
+        ADDED_SECTIONS,
+        st.default_section_tokens,
+        st.extra_chars,
+        _copied_sections(section_meta),
+    )
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
     return added, int(st.input.token_budget) * 4 + sum(added.values())
+
+
+def _copied_sections(section_meta: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """The sections `put` marked as holding copied text, which the rendered pack fences."""
+    return frozenset(name for name, meta in section_meta.items() if meta.get("copied"))
 
 
 def _render_checked_pack(
@@ -2789,7 +2862,9 @@ def _render_checked_pack(
     # sections are fitted, so the cut never falls in it.
     left_out = _left_out_line(section_meta)
     reserved = len(left_out) + 2 if left_out else 0
-    present, rendered_parts, rendered, was_truncated = _render_pack(ordered, char_budget - reserved)
+    present, rendered_parts, rendered, was_truncated = _render_pack(
+        ordered, char_budget - reserved, _copied_sections(section_meta)
+    )
     if _give_back_shadowed(st, present, rendered_parts, rendered):
         # The vocabulary section grew by the lines a cut governed definition shadowed, and
         # the budget by what the section now adds, as for a section served so from the
@@ -2798,7 +2873,7 @@ def _render_checked_pack(
         blocks = _context_blocks(ordered, section_meta)
         added, char_budget = _added_budget(st, ordered, section_meta)
         present, rendered_parts, rendered, was_truncated = _render_pack(
-            ordered, char_budget - reserved
+            ordered, char_budget - reserved, _copied_sections(section_meta)
         )
     truncated = st.truncated or was_truncated
     stable_sections, prefix_len, stable_hash = _stable_prefix(
@@ -2870,9 +2945,20 @@ def _render_checked_pack(
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
-    section searched; and the copies that section's reads left out for their state
-    (`st.tally`). `empty` says no section rendered anything."""
-    legs = [_pack_leg(st, name) for name in _PACK_SECTIONS if _listed(st.wanted, st.input, name)]
+    section searched; and the copies that section's reads left out for their state and
+    the chunks they left out for the audience (`st.tally`). `empty` says no section
+    rendered anything. When the request lost a namespace to its audience, every leg reads
+    partly searched for it but the knowledge leg, whose reads counted what the audience
+    cost them: that one reads so when part of it went uncounted."""
+    cut = reach.audience_cut()
+    legs = [
+        audience_marked(
+            _pack_leg(st, name),
+            st.tally.audience_uncounted if name == "knowledge" else cut,
+        )
+        for name in _PACK_SECTIONS
+        if _listed(st.wanted, st.input, name)
+    ]
     served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
     sources = st.sources if served and isinstance(st.sources, list) else []
     return present_coverage(
@@ -2881,6 +2967,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
         withheld=st.tally.counts() if served else None,
         empty=empty,
         view="summary",
+        narrowed=reach.narrowed(),
     )
 
 

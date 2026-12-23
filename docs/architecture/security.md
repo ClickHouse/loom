@@ -342,8 +342,9 @@ either: neither comes from a grant.
   statement per (org, subject) into a per-process cache (`server/core/grant_cache.py`) kept
   for `grant_cache_ttl_seconds` (10 s). A grant write in this process drops at once the
   entries whose read covered the spelling it wrote, and any read in flight; a write to the
-  accounts that tie a person's spellings, or to the links that verify an account's email
-  (`loom.sso_links`), drops the org's.
+  accounts that tie a person's spellings, to the links that verify an account's email
+  (`loom.sso_links`), or to a person's email aliases (`alias_rows.write`, and a user
+  erasure's deletion of them), drops the org's.
 - Every other process, on this server or another, drops the org's entries within
   `acl_watermark_poll_seconds` (1 s). The write adds one change for its org to
   `loom.acl_versions` (a `SummingMergeTree`, counted per org and kind of change), and each
@@ -360,6 +361,34 @@ either: neither comes from a grant.
 - A failed re-read serves the cached entry while it is younger than
   `jwt_revocation_max_stale_seconds`, the bound a token check already lives with, and
   answers a retryable 503 past it.
+
+**A child token reaches a collection as far as its creator does.** A token minted from
+another (a personal token, a service-account token, the assistant's answer token, all
+through `server/auth/delegation.py`) is held on a collection to the role its creator holds
+there through grants alone, read by the rule `sharing.granted_role` defines: the creator's
+own grants, its groups' and `everyone`'s, on the collection or on a collection above it,
+and a `public` grant on the collection itself at `viewer`. The mint reads it
+(`delegation._creator_role`) and the gate reads it again on every request, as the creator
+cap of `sharing.roles`; the token's own principals and claim still decide what it reaches
+inside that cap. Any other namespace keeps the creator's direct grant
+(`authz.grant_role_for`), so a service account's inheritance from its own creator does not
+count there.
+
+- A child never reaches further than its creator reads at that moment. Group and
+  `everyone` grants are part of what the creator reads, so a cap below them would hold a
+  child narrower than the rule the rest of the gate applies, and `grants.invite` checks
+  an invitation's maker by the same rule.
+- The cap is read on each request from the cached grant maps and group memberships the
+  creator's own requests read. Removing the creator from a group, or revoking the group's
+  grant, ends the child's reach once that cache drops the change, as revoking the
+  creator's own grant does.
+- The child's own claim still caps it: a token asked for `viewer` on a collection stays a
+  viewer there, whatever its creator holds.
+- Groups are read per org, so a group of the same name in another org grants nothing.
+- A `public` grant counts for a child as for every caller: on the collection it names, at
+  `viewer`, never on a collection below it.
+- A grant, group or tree that cannot be read refuses: the mint refuses the namespace and
+  notes the failed read, and the gate answers as for any grant it cannot read.
 
 **One exchange per credential.** `/oauth/token` spends a code or refresh token by
 compare-and-set in Keeper, so of two concurrent presenters exactly one wins; see "Each
@@ -515,10 +544,13 @@ there. The gate reads the rule from the org's classification snapshot, read befo
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names
-it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
+it, which the gate's refusal answers (`namespace_membership.kept_from`): a near name or a
 branch spelling resolves past it. A missing name's suggestions leave a closed or
 restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`). A code call that names no namespace,
+`code.repos` (`namespace_resolve.suggestable`). Only a code read of a missing name that is
+near no suggestion is offered such a namespace: the repository of its own connection
+(`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
+(`source.resolve_code_source`). A code call that names no namespace,
 where the deployment sets no default one, is refused naming the code namespaces the
 caller reads in the org the call acts in: the entries `code.repos` lists to it as
 readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
@@ -765,15 +797,26 @@ other namespaces' keys and payloads). `blacklist.add` stays on MCP for a namespa
 pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` naming the
 field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
 rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
-`extraction_policy.get` stay callable: each reads one setting. The cost is that an org
+`extraction_policy.get` stay callable: each reads one setting.
+`delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
+to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
 projection failures and changes none of these settings, and the admin uses the dashboard,
 `loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
 `platform_admin` role, and every op of the `org`, `person` and `instance` groups whatever
 role it declares, is hidden from MCP, or reviewed with why an agent calls it
 (`tests/unit/test_mcp_org_admin_ops_hidden.py`). An op of another group that declares a
-lower role and asks an org admin's reach in its handler is outside that check:
-`erasure.request` for a user or a list of namespaces stays callable.
+lower role and asks an org admin's reach in its handler is outside that check.
+`erasure.request` is one, and it declares a field only a person gives
+(`Operation.person_fields`): over MCP it serves the `session` scope, and a call with
+`scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` answers `OP_NOT_ON_MCP`
+naming the field, after the op's role check and before the handler runs, so no saga
+starts. Such an erasure deletes past the session an agent works in, and a person asks for
+it on the dashboard or with `loom erasure`. The ops that erase the namespace they remove
+(`collection.delete`, `code.repo.remove`, `code.repo.remove_all`) are hidden from MCP, so
+no call there starts an erasure wider than one session: a census walks every op's handler
+to the erasure saga and fails on one MCP serves that is not closed this way
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`).
 
 What this does not stop: MCP is one transport. An agent that runs commands in a shell
 holding an org admin's `loom login` session acts as that admin, and `loom call` sends these
@@ -788,7 +831,15 @@ in its own org with `org.admin.add` and `org.admin.remove`; both run on the org'
 (else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
 needs an account of the org, since a row on a name nobody holds would keep the next sign-up
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
-next sign-in. A removal ends the tokens carrying `org_admin` in the org that were issued to
+next sign-in. `org.admin.add` and `org.admin.remove` answer `changed`: false when the
+account already was an org admin, or an earlier call had removed it, and such a call
+leaves the row as it is. The op's audit row records it, and so does the row each add and
+each removal writes through either op: `org_admin.granted` for an add and
+`org_admin.revoked` for a removal, which is where an `org.update` records it. The
+answer is the write's own: on Postgres the one statement that grants or revokes says
+whether it changed the row, and in ClickHouse the row is read under the org's lease, which
+the write is made under. A removal of an account that never was an org admin answers 404.
+A removal ends the tokens carrying `org_admin` in the org that were issued to
 the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
 process that served it, and on the others at their next revocation refresh
 (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
@@ -796,7 +847,11 @@ their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they 
 every token. It also ends the stored approval of a source that one of those tokens
 registered: each crawl turn and each read of the source's indexed copy reads the cutoff from
 the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
-reads as refused at once on every process. `org.admin.remove` refuses the org's last org
+reads as refused at once on every process. The cutoff is written straight after the
+revocation and before the `org_admin.revoked` row, so an audit store that answers slowly
+does not keep those tokens in force. A removal whose request is cancelled part way runs the
+revocation, the cutoff and the row to their end before the cancellation is raised, so no
+revocation is left without its cutoff. `org.admin.remove` refuses the org's last org
 admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
 rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
 each other cannot leave none; a platform admin's `remove_org_admin` can.
@@ -1061,6 +1116,21 @@ read that names none. A namespace-scoped token reads the namespaces its claim na
 gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace it
 cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
 namespace a claim names, so such a token reads no row filed under it.
+
+`credentials.list` and `delegation.list` list rows that each name several namespaces, and
+`delegation.revoke` names a consent by its id alone. All three declare
+`skip_namespace_authz=True` and `row_scoped=True`. An org admin here is anyone
+`authz.org_wide_admin` admits: an org admin of the org, or a platform admin.
+`delegation.list` reads the consents of the person a sign-in session names, or every
+person's for an org admin, each cut to the caller's org-wide view. `credentials.list` shows
+each credential to an org admin of its org through that view, and to anyone else on the
+namespaces its row names where `authz.row_in_scope` admits them at admin. Only a platform
+admin lists another org's credentials or the `deployment` scope. `delegation.revoke` takes
+the second path above: it reads the consent, admits its person, an org admin whose view
+reaches a namespace the consent names, or an admin of one of those namespaces
+(`authz.row_reach`), and answers anyone else as for an unknown id. None of the three notes
+a row's namespace, so a call of one is filed under no namespace and judged by no
+namespace's history rules.
 
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers
@@ -1361,8 +1431,10 @@ exist:
   `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
   `audit.summary` naming no namespace do not ask for it.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
-  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
-  name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
+  for a code read an answer that is no error), and a code read that names no namespace
+  from a checkout of it is answered as one from a checkout Loom does not index. The near
+  name resolves past it (`namespace_membership.kept_from`), as a `<repository>@<branch>`
   spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
   `code.repos` keeps it: unless its directory row is active and its rule resolves to
   approval or the caller holds a grant or a request there. The screen reads the directory
@@ -1372,11 +1444,14 @@ exist:
   ran, and a branch spelling reads for it only where another repository could take the
   name. So while the gate's check or one of these reads fails, a name or branch spelling
   that another configured repository could take, readable or not, is refused and counted
-  as the server's, instead of answered as it would be without the hidden namespace.
+  as the server's, instead of answered as it would be without the hidden namespace. A code
+  read that names no namespace keeps the answer of a checkout Loom does not index, and is
+  counted as the server's.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
-  namespace the refusal may suggest.
+  namespace the refusal may suggest. A code read's answer, which is no refusal, may also
+  offer the connection's own repository to a caller who is told of it.
 - `memory.provenance` serves the namespace, id and key a copy was made from only to a
   caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
   source) and `knowledge.citations.check` answer a reference into a namespace the caller
@@ -1424,21 +1499,28 @@ these rules, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
-`loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
-each namespace and role it is registered with, a restricted namespace's included. Where
-`admin.users` leaves a restricted namespace's memberships out, a listed registration is
-shown whole, because a registration is the operator's configuration and not membership:
-only those two callers register one, and they replace or disable a bot from what the
-listing shows. A namespace's release removes the namespace from every bot registered on
-it, a disabled one included, and changes neither a bot's state nor the `updated_by` that
-`/v1/admin/bots.list` answers for it, which a registration, a replace or a disable sets to
-the operator who made it. A registration on a restricted
-namespace admits no bot. A bot's token names the namespace with the registered role; an
-agent's token names it with the higher of that role and the agent's own grant, which
-counts as writer at most. The gate still asks for a live direct grant on the token's own
-subject, which an admin of the namespace gives: `sa:<name>` for a bot, and
-`sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's `sa:<name>` does
-not reach. The listing shows no grant and nothing the namespace holds.
+`loom bot list`, for an operator on the host, the bots of every org. These two show a
+bot's registration whole: each namespace and role it is registered with, a restricted
+namespace's included. Where `admin.users` leaves a restricted namespace's memberships
+out, the registration is shown whole because it is the operator's configuration and not
+membership: only those two callers register one, and they replace or disable a bot from
+what the listing shows. For an org admin, `/v1/admin/bots.list` lists its own org's bots
+with each role cut to the org admin's org-wide view, with no mark of what is left out, so
+its page is the page of an org in which the bot holds nothing outside that view. The
+sources that map a bot's identity labels and its use are cut to the reader's view for
+every reader, a platform admin included. The dashboard reads a bot's delegations from
+`delegation.list` (scope `org`), which cuts them the same way. A namespace's release
+removes the namespace from every bot registered on it, a disabled one included, and
+changes neither a bot's state nor the `updated_by` that `/v1/admin/bots.list` answers for
+it, which a registration, a replace or a disable sets to the operator who made it. A
+registration on a restricted namespace admits no bot. A bot's token names the namespace
+with the registered role; an agent's token names it with the higher of that role and the
+agent's own grant, which counts as writer at most. The gate still asks for a live direct
+grant on the token's own subject, which an admin of the namespace gives: `sa:<name>` for a
+bot, and `sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's
+`sa:<name>` does not reach. The listing shows no grant and no content: only the names of
+the sources that map the bot's labels, and its request count and cost, both cut to the
+reader's view.
 
 A bot's row also holds its flags (`server/auth/bot_flags.py`), each "no flag" by default.
 The narrowing flags (`read_only`, `grants_only` with its `grants_only_max_role`,
@@ -1449,7 +1531,7 @@ claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 know a key or value of the `bot_flags` claim refuses the token, so the claim names only what
 every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
-than its flags. This build enforces three flags:
+than its flags. This build enforces all four flags:
 
 - `read_only`: every role the bot's token names is read at viewer, its agent's own
   namespace's too, whichever build minted the token (`jwt.verify_token`), so every call
@@ -1459,14 +1541,14 @@ than its flags. This build enforces three flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.create` and
-  `grants.revoke` are served, and every other op, the person erasure's preview, request
-  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
-  routes stay open to it: `/v1/whoami`, which describes the token alone, and
-  `/v1/health`, which gives it the view a caller without a token gets. The bot grants and
-  revokes for persons only (an account under any spelling, or `user:<id>`), never above
-  `grants_only_max_role`, and never takes or writes over a grant wider than that: the
-  live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
+  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
+  preview, request and export included, and any route outside the op endpoint, 403
+  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
+  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
+  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
+  never above `grants_only_max_role`, and never takes or writes over a grant wider than
+  that: the live row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
@@ -1475,14 +1557,29 @@ than its flags. This build enforces three flags:
   one outside them answers as a missing one; an org-readable one inside them is read with
   no grant, as anyone in the org reads it; mirrors read as nobody, since the call acts
   for another subject. A strict caller's own delegated token cannot act for anyone.
+- `require_audience`: every call that answers content, a write such as `memory.set`
+  included, names who will read the answer, by the `audience` argument, the
+  `X-Loom-Audience` header or a token bound to an audience, and is served only what both
+  the bot and that audience may read. One that names none is refused 400
+  `VALIDATION_FAILED`, reason `audience_required`, before anything is read, over HTTP and
+  MCP alike, `GET /v1/knowledge.download` included. The watch stream serves task content
+  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`. The
+  assistant cannot keep its answer to an audience yet: `assistant.ask` answers the bot 400
+  `audience_required` without one and 403 `assistant_audience_unsupported` with one, and
+  the chat route answers 403 `assistant_audience_unsupported`. Routes that answer no
+  content, such as uploads and `/v1/me/*`, serve it, and MCP's startup instructions,
+  prompts and resources serve it without its profile, which is read for the bot alone.
+  `audience_required` and `audience_unsupported` count in `loom.auth.refusals`. A
+  platform-admin bot takes no such flag, since the admin routes take no audience.
 
-It refuses `require_audience`, and a claim key or value it cannot read, when the token is
-authenticated: 503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on
-every surface, which a replica that enforces the flag serves. A narrowing flag is set only
-once every replica in `loom.instances` runs the bot flag gate migration (`ops.capabilities`
-and `/v1/whoami` report `bot_flags: enforced`): before, `bots.create` and
+It refuses a claim key or value it cannot read when the token is authenticated: 503
+`AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on every surface, which a
+replica that enforces the flag serves. A narrowing flag is set only once every replica in
+`loom.instances` runs the bot flag gate migration (`ops.capabilities` and `/v1/whoami`
+report `bot_flags: enforced`), and `require_audience` only once every replica runs its own
+later gate migration (`bot_flags.REQUIRE_AUDIENCE_MIGRATION`): before, `bots.create` and
 `loom bot create` refuse it, since an earlier replica would serve the bot's token wider
-than its flags. A replace is the one way to change a bot's flags; it ends the bot's
+than its flags or refuse it. A replace is the one way to change a bot's flags; it ends the bot's
 earlier tokens, delegation tokens included, and is refused when it would drop a flag or
 row attribute the bot carries unless it names it again or clears the flags
 (`clear_flags`).
@@ -1720,10 +1817,14 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
-that names no agent, or names its connection's, is filed under the connection's agent,
-whatever the op (`request_work.connection_agent`, noted where the transport binds the
-caller). For a call addressed
+field, `-` for one it did not send, and the user a token is pinned to. The session of a
+call that names none, or sends an empty one, is the conversation its client declared
+(`with_declared_session`); an empty session is kept as it is only when the client declared
+no conversation. A history rule keyed on session counts by the declared session, which the
+client chooses; a limit that must hold against the client is keyed on agent or user. Over
+MCP a call that names no agent, or names its connection's, is filed under the connection's
+agent, whatever the op (`request_work.connection_agent`, noted where the transport binds
+the caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
@@ -1761,7 +1862,8 @@ read. Where the call names no agent, that agent is the op's own default or the o
 transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
 lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
 to the three of the judged call's validated input and to the user a token is pinned to, and
-in a handler's ask to the ones the call's ledger row is filed under. For user and session
+in a handler's ask to the ones the call's ledger row is filed under, but for a declared
+conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
 is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
 files no exposure row, so the leaf's statement also reads whether the trace holds a marked
@@ -1909,10 +2011,17 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `effective_subject` is the subject the call runs as and `impersonated_by` the trusted caller
 acting for it, `""` when the header is ignored, as it is from a bearer outside
 `LOOM_TRUSTED_CALLERS`. An end-user token reports the service that signed it as
-`impersonated_by`, with or without the header. Whoami answers for the bearer and its own
-header only: it checks nothing of the subject the header names, so a revoked or unknown
-subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
-header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
+`impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
+how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
+itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
+`attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
+header only: it refuses no subject the header names for its state, so a revoked or unknown
+subject is reported as sent, and it lists none of that subject's roles, groups or grants. To
+a trusted caller it adds `acted_for_active`, whether a call for that subject passes the
+acted-for check above. A header no trusted caller may send, such as a grant principal, is
+refused 403 as on a call. `loom whoami` sends `--on-behalf-of` and `--audience` as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's answer unchanged after
+the credential and server it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -1989,11 +2098,10 @@ or attested and no token is minted. The alias is verified only when the provider
 verified email is its address and the claim check passes again. A verified alias names the
 person as a verified email does (`aliases.verified_tie`, `reader_identity.resolve_reader`),
 so an access list naming it admits the person, and a grant made to it is written under the
-person's login name, even one that is itself an email (`aliases.canonical_subject`). Every
-read that admits by a grant ties the accounts alone, as the gate's grant map does
-(`aliases.subject_aliases`, `aliases.verified_spellings`), so a grant stored under the
-address before the proof admits the person nowhere, and the spellings an erasure or a
-sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
+person's login name, even one that is itself an email (`aliases.canonical_subject`). The
+gate's grant map holds it too, so a grant stored under the address before the proof admits
+the person at the namespace gate (an alias at the gate, below). The spellings an erasure or
+a sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
 claim check runs under the org's one alias lease and refuses an address
 that two persons claim, that another person holds as an alias not removed, or that is
 another account's login name, in any state, or verified email (`alias_taken`); it fails
@@ -2005,6 +2113,82 @@ at a mailbox the identity provider reassigned, is never read as the person. Writ
 proofs wait for every live process to run the build that reads aliases
 (`rollout_incomplete`), so an older replica never takes an `alias_confirm` callback for a
 sign-in.
+
+**An alias at the gate.** The proof page tells the person that Loom now reads the address
+as theirs wherever a list or a grant names it, so the namespace gate admits them by a grant
+stored under the address, one made before the proof included. The gate's grant read for a
+subject (`server/core/grant_cache.py`) holds the verified aliases of the person of each
+active account of the subject whose email is verified, beside that account's handle and
+email, and folds the rows stored under them into the namespace ranks as it folds the
+account's own: a live one admits, any row caps a claim, an acted-for check reaches the
+address, and the gate's uncached read of one namespace (`authz.grant_role_for`) takes the
+same spellings, so neither read admits by a row the other refuses. A ClickHouse-only
+deployment's per-request read of the namespaces a caller's grants add
+(`context.resolve_my_namespaces`) takes its spellings from the same map, so the caller's
+namespace list names what the gate admits, and `grants.list`, its member count and
+`grants.resolve` let such a row set the person's role exactly where the gate reads it
+(`server/identity/store/grants.py`, `stranded`).
+
+- Only an alias that `alias_rows.admitted` would admit counts: `verified`, never `pending`
+  or `removed`; of a person whose account is active with a verified email; at an address no
+  other account holds as its login name, in any state, or as its verified email. The
+  statement applies that rule itself, so an alias the claim check or a later account change
+  ended admits by nothing.
+- The aliases are read in the statement that reads the person's accounts and grants, from
+  the store the accounts come from (`loom.person_aliases` beside `loom.namespaces` in
+  ClickHouse, the aliases' head beside the registry's under the Postgres memory authority),
+  so no decision joins rows of two stores. The read is one statement per (org, subject),
+  kept with the grant map, so a request reads no alias: the alias rows are read on their
+  primary key, at most 50 per person (the alias setting's upper bound) and 8 persons, and
+  the org's registry rows, in one pass for the accounts that hold one of the addresses,
+  only when the person has one. That pass reads every row of the org, as the claim check's
+  holder read does: the Kelvin fold below has no index.
+- An address with a letter beyond ASCII ties nobody at the gate. Neither store folds such
+  text as the claim check's `str.lower()` does, so the read could not show that no other
+  account holds the address. An ASCII address is held by a name or email equal to it in
+  any case, the Kelvin sign (U+212A) read as the `k` it lowers to: it is the one character
+  beyond ASCII that `str.lower()` lowers into ASCII.
+- Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
+  proof, a removal, in the write's own transaction under Postgres), and so does a user
+  erasure's deletion of a person's aliases. A deactivation or registration of an account
+  and a link or unlink of an email, which can end an alias's admission, move it too. So
+  no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
+  none outlives a revoked grant. A registry row whose write moves no grants watermark (a
+  first write's registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) still ends the alias's admission when its owner is the
+  address, as another account's login name does: a cached map outlives that row by up to
+  `grant_cache_ttl_seconds`, the bound of a change whose watermark row was never written.
+- A grant read that fails, the aliases' part included, refuses as any failed grant read
+  does: a cached map stands in only while it is younger than
+  `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
+  uncached read answers no grant. A missing alias row admits less, never more.
+
+**What the grant reads tell.** `grants.resolve`, which needs the admin role on the
+namespace, answers for up to 500 spellings a call which listed member each email or
+verified alias folds onto, so a namespace admin learns that an address is a member's
+verified email or verified alias, and a `null` for a member's own verified email tells them
+that a second active account in the org verifies it or that the member's account is
+deactivated. Each answer writes an audit row with the number of spellings asked and an
+HMAC-SHA-256 of each distinct spelling, lower-cased, bound to the org and the namespace and
+keyed by the root secret (`server.observability.audit.keyed`, which the SCIM audit rows use
+too), never a spelling and nothing of the answer
+(`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
+of spellings answered tells them whether one is a member's. Without the secret a reader
+of the row confirms a guessed address only by making the server hash it under the same
+scope, which takes a `grants.resolve` call there and so the admin role on the namespace.
+Such an admin, calling it with guesses and matching the values in their own row against
+the namespace's other rows, tells which of the addresses they guess were asked about
+there, by whom and when; each call that tests guesses writes a row of its own, which
+names that admin as its actor and counts the guesses in `asked`. An admin of another
+namespace gets other values from their own calls, so the same address asked on two
+namespaces gives two values. A rotated root secret parts rows written before it from rows
+written after. The ledger row of the same call (`loom.agent_events`), which
+`erasure.export` returns with its `args` to an admin of the namespace and to an org admin,
+keeps nothing of the spellings: `subjects` is marked `LEDGER_HIDDEN`, so the row's `args`
+and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)), and no
+ledger row holds a value a guessed address can be tested against offline. `grants.list`,
+open to a viewer, shows a member's alias address in `also` when a grant row is stored
+under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -2514,14 +2698,16 @@ Under the Postgres memory authority, with org hosts on, an org's admin issues th
 SCIM token with `org.scim.issue` (rows of `loom.org_scim_tokens`,
 `server/auth/org_scim_tokens.py`) and revokes one, or every one, with `org.scim.revoke`. The
 token, `lsco_` and 64 hex characters, is answered once, with the SCIM URL on the org's host.
-Loom stores only its SHA-256, which is its `token_id`, and the audit row records the id
-alone. The SCIM routes take the token on the org's host alone: on any other host, the
-deployment's own included, it is refused 401 as any unknown bearer is. An org with no host
-on the server, such as one whose name is reserved or is not a DNS label (`org_host.serves`),
-is refused 409 by `org.scim.issue`, and no reader looks for the revocations of an org whose
-name is not a DNS label. Each request reads its row, so a revoked token stops at once on
-every process. With ClickHouse alone there is no table, both ops answer 503
-`ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
+Loom stores only its SHA-256, which is its `token_id`. An issue's audit row records that id and
+never the token, and a revoke's `revoked`, how many live tokens it revoked, and the id the call
+named, `null` where the org holds no token under it, live or revoked: a token's 64 hex
+characters read as an id. The SCIM routes take the token on the org's host alone: on any other
+host, the deployment's own included, it is refused 401 as any unknown bearer is. An org with no
+host on the server, such as one whose name is reserved or is not a DNS label
+(`org_host.serves`), is refused 409 by `org.scim.issue`, and no reader looks for the
+revocations of an org whose name is not a DNS label. Each request reads its row, so a revoked
+token stops at once on every process. With ClickHouse alone there is no table, both ops answer
+503 `ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
 
 A request with an org's token reads and writes only that org's SCIM users: rows of
 `loom.scim_users` under the org, each id a UUIDv5 of the email under a namespace of the
@@ -2823,29 +3009,29 @@ The reasons, and what bounds the read:
   read a refusal.
 - **When sign-in is turned on.** The entry and its index stay, and its namespace is
   `approval` or stricter until an admin opens it: no member joins without an admin,
-  whatever the add asked for. Its path is no longer read: the ingest pass, a host's mirror round, a history read's clone, the
-  compiler tiers and `loom code init`, `reconcile` and `backfill` skip or refuse it with
-  a fixed sentence that holds no path (`local_paths.path_entry_skip`), and
-  `code.repo.add_branch` on it answers `REMOTE_REFUSED` to an admin of the namespace,
-  who is not the one who named the path. That op asks who calls before it asks the
-  entry's rule: for a caller that is not the one user the settings alone answer, so
-  nothing of the disk is read, the sandbox is not asked, and the answer does not tell
-  what a job mounts. The same holds once the server is bound, published or proxied
-  beyond this machine, once the directory leaves the list, and on a host without the
-  sandbox. A registry entry with a local remote and another name, such as a branch added
-  to an operator entry over a path, is not under this rule: the operator configured its
-  path. The name form is kept for entries added by path. No network remote takes it:
-  `code.repo.add` refuses a remote that reads as one, such as
-  `https://local/<10 hex>/<name>`. An operator entry over a path that is named in that
-  form takes no added branch, whose row would read as an entry added by path:
-  `code.repo.add_branch` answers `REMOTE_REFUSED` and says to rename it. An entry's
-  name is one path. The mirror, the branches listed as indexed, the trunk a branch
-  takes its readers from and the maintainers are per name, and the name holds ten hex
-  digits of the path's hash, so two paths can get one. An add by path, its branch
-  listing and a branch added to its entry answer `BAD_REPO`, in a sentence that holds
-  no path, where another entry of the org, an operator's included, holds the name over
-  another path or remote. The add claims the name with no branch from that check to
-  its row, so of two such adds at once, on whatever branches, one lands.
+  whatever the add asked for. Its path is no longer read: the ingest pass, a host's
+  mirror round, a history read's clone, the compiler tiers and `loom code init`,
+  `reconcile` and `backfill` skip or refuse it with a fixed sentence that holds no path
+  (`local_paths.path_entry_skip`), and `code.repo.add_branch` on it answers
+  `REMOTE_REFUSED` to an admin of the namespace, who is not the one who named the path.
+  That op asks who calls before it asks the entry's rule: for a caller that is not the
+  one user the settings alone answer, so nothing of the disk is read, the sandbox is not
+  asked, and the answer does not tell what a job mounts. The same holds once the server
+  is bound, published or proxied beyond this machine, once the directory leaves the
+  list, and on a host without the sandbox. A registry entry with a local remote and
+  another name, such as a branch added to an operator entry over a path, is not under
+  this rule: the operator configured its path. The name form is kept for entries added
+  by path. No network remote takes it: `code.repo.add` refuses a remote that reads as
+  one, such as `https://local/<10 hex>/<name>`. An operator entry over a path that is
+  named in that form takes no added branch, whose row would read as an entry added by
+  path: `code.repo.add_branch` answers `REMOTE_REFUSED` and says to rename it. An
+  entry's name is one path. The mirror, the branches listed as indexed, the trunk a
+  branch takes its readers from and the maintainers are per name, and the name holds ten
+  hex digits of the path's hash, so two paths can get one. An add by path, its branch
+  listing and a branch added to its entry answer `BAD_REPO`, in a sentence that holds no
+  path, where another entry of the org, an operator's included, holds the name over
+  another path or remote. The add claims the name with no branch from that check to its
+  row, so of two such adds at once, on whatever branches, one lands.
 
 ### What a new name may claim
 
@@ -2973,6 +3159,49 @@ whatever the browser sends. The server's own origin is `LOOM_PUBLIC_BASE_URL` (s
 host and port) when it is set; otherwise an `Origin` whose host and port match the
 request's `Host` counts, whatever its scheme, so a TLS proxy whose `X-Forwarded-Proto`
 is not trusted still works. `loom doctor` and `/v1/health` report each of these.
+
+### Chat app identity
+
+A chat app in front of Loom answers people in a shared conversation with a bot token
+listed in `LOOM_TRUSTED_CALLERS`, and answers each person one of two ways.
+
+- **A person with a Loom account.** The app acts for them with `X-Loom-On-Behalf-Of`
+  (impersonation, above). A bot registered `--acting-for strict` then reads only what that
+  person may read, within its own roles
+  ([acting for a person](../guides/tokens-and-grants.md#acting-for-a-person-attribution-or-strict)).
+  Before it answers, the app can ask `/v1/whoami` with the header: `acted_for_active` false
+  means a call for that person would be refused (revoked outright, deprovisioned, or an
+  ended bot), and `holds_own_grant` says whether the person holds a grant of their own.
+- **A person with no Loom account.** The app calls as itself and names the person with
+  `X-Loom-Unmapped-Person: <upstream id>`. Loom honours the header only from a trusted
+  caller acting as itself. It grants nothing: the call reaches what the bot's own token
+  reaches. An op call's read receipts record `person` `unmapped:<id>`
+  ([read receipts](read-receipts.md#an-unmapped-person)), and both an op call naming no
+  user and the assistant's chat route file their ledger row under `user_id`
+  `unmapped:<id>`, a marked answer's row included. A user erasure of `unmapped:<id>`
+  reaches the receipts and every one of those rows.
+
+`/v1/whoami?ceiling_access=true` tells a trusted caller, for each namespace of its own
+`ns_roles`, whether the namespace is `open` (granted to `everyone` there or on a collection
+above, or to the public principal there) and whether a person or a group holds a live grant
+there or above (`granted`). An app answering someone under its own access uses it to tell
+what anyone could read anyway from what only its own roles reach. The answer covers only
+namespaces the caller's token already names, names no grantee or group, and says nothing of
+the subject the caller acts for. A restricted namespace admits a reader only on a live
+direct grant to its own subject, so the answer leaves one out unless the caller holds such a
+grant there, and never calls one `open`. Its `granted` counts persons' direct grants alone,
+since a group holds grants only on collections. Any other bearer gets no `ceiling_access`.
+
+Users → Bots labels a bot **Answers unmapped people** when the ledger row of one of its
+`assistant.ask` answers (the op or the chat route) over the last 30 days, ordinary or
+marked, is filed under an unmapped person: it answered people it could not match to a Loom
+account, with everything its own roles reach. The label keeps to the reader's view: only
+the bot's rows in the namespaces of its own roles that the reader may read across the org
+count, for every reader, a platform admin included, who reads a restricted namespace's rows
+only with a live direct grant there. A row whose person was erased no longer counts.
+`answers_unmapped` is null, and no label shows, for a bot with a role on `*` and for every
+bot while the ledger cannot be read. Keep such a bot's roles to what everyone it answers
+may read.
 
 ## Response headers
 
@@ -3517,14 +3746,25 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   `memory.import_evidence` applies the same rule to each session's text rebuilt from its
   imported chunks: the chunks in `chunk_index` order, each one's overlap with the chunk
   before it dropped (a repeat of at least 50 characters; chunks with no overlap are
-  joined whole), and a gap in `chunk_index` starts a new text. Imported chunks have no
+  joined whole), and a gap in `chunk_index` starts a new text. The hold is read over
+  every chunk of the call that has content and a session id, before the call drops a
+  chunk for a blacklist pattern or leaves one out for a text a previous deletion
+  refuses, and again over the chunks that are left after each of those two steps that
+  drops one. A chunk held in any of these reads is written without a vector: a chunk the
+  first read joins with a dropped one keeps the hold for the key they share, and a
+  dropped chunk that shared its index with another text leaves one text where the
+  session had two.
+  Imported chunks have no
   minimum length, so a key can run through a whole chunk; every chunk a key in the
   rebuilt text touches is held, and a private-key block with no closing line holds every
   chunk its body lines cover. A session written by two calls can hold two texts at one
   index, which leaves no single text to rebuild, so each chunk of such a session is held
   when its own text reads as high, or when it and a chunk at the next index that
   it overlaps (a repeat of at least 50 characters) make a text where a key touches it;
-  two chunks with no overlap are not joined. The check reads one call's chunks only (at
+  two chunks with no overlap are not joined. Each read takes such a session this way, so
+  a key cut between two of its chunks that do not overlap is held only by a read after a
+  drop has left one text at every index and both chunks in the call. The check reads one
+  call's chunks only (at
   most 256), so a key cut at the boundary between the last chunk of one call and the
   first chunk of the next reads as high in neither, and both chunks are
   embedded. `loom import` sends each session's chunks whole in one call, so only a
@@ -3762,7 +4002,10 @@ The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
-writers. An audit insert that fails is logged and fails only the two ops that depend on
+writers. A checkpoint also seals the window's read receipts and carries a note signed with
+the [audit key](#audit-key). An erasure and a revocation purge mark each receipt before
+they delete it and retention's reach is marked ahead of it, so a recount tells a lawful
+removal from tampering. An audit insert that fails is logged and fails only the two ops that depend on
 their record (a `memory.restore` that undoes a retirement, and `namespace.restore`;
 [audit limits](../features/observability/audit.md#limits-and-failure-modes)).
 Settings, the verifier's reports and offline verification are in
@@ -3898,10 +4141,12 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   read's result is among their messages, and each namespace whose stored text a tool's
   result holds, noted inside the tool call where the text goes into its answer or to a
   model (`endpoint_posture.watch_quotes`): the tracker a code search's history records
-  were read from, the code namespace and the trackers a `memory.ask` record answer
-  quotes, the namespaces of a code read's lessons, and what the call's own model calls
-  carried. A result holding records of a kind the call noted no namespace for (a code
-  search's tracker records; a record answer's code items or tracker records, by its
+  were read from, the trackers a `search.query` tracker section read (those the caller
+  may read, up to a cap, whatever namespace it addresses), the code namespace and the
+  trackers a `memory.ask` record answer quotes, the namespaces of a code read's lessons,
+  and what the call's own model calls carried. A result holding records of a kind the
+  call noted no namespace for (a code search's or a search's tracker records, a later
+  search page's among them; a record answer's code items or tracker records, by its
   keys) counts as no single namespace, whatever else the call noted. An answer whose token
   reads mirrored sources (a namespace with them, asked under session protection) counts as
   carrying a mirror's text from its first turn: its tools serve those documents under the
@@ -4385,30 +4630,63 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   (`require_real_signing_secret`). `loom doctor` and `/v1/health` flag it elsewhere
   (`dev_jwt_secret`).
 - **Stored tokens.** Private-repository tokens, tracker-source passwords, document-source
-  credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
-  keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
-  per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
-  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
-  secret without that makes them undecryptable: re-enter each credential where an
-  operation takes one (a repository entry is removed and added again) and re-mint
-  tokens. A removed repository's
-  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
-  tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
-  writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
-  secret opens stays in the row as it is, through an audience change too, and opens again
-  under the secret that sealed it. While it does not open, Loom builds no client for the
-  source: a process that holds none answers its namespaces as unavailable, and
-  `tracker.source.inspect` by name, `tracker.source.check` and
+  credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`), provider keys,
+  the signing keys in `loom.signing_keys` and the audit key are sealed at rest under the
+  sealing root, with a Fernet key derived from the root and a per-purpose salt (`seal` and
+  `unseal` in `server/core/secrets_at_rest.py`), so one purpose's value never opens as
+  another's. The roots are in [the sealing root](#the-sealing-root) below. A value no root
+  opens is entered again where an operation takes one (a repository entry is removed and
+  added again). A removed repository's `loom.code_repos` row keeps no token:
+  `code.repo.remove` writes it empty. A removed tracker source's `loom.qa_sources` row
+  keeps no password: `tracker.source.remove` writes it empty. A mapping or an audience
+  change (`tracker.source.set_mapping`, `tracker.source.set_audience`) writes the sealed
+  password its row held, sealed again under the sealing root when another root opens
+  it. One that no root opens stays in the row as it is, through an audience change too,
+  and opens again under the root that sealed it. While it does not open, Loom builds no
+  client for the source: a process that holds none answers its namespaces as unavailable,
+  and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  `tracker.source.rotate` enters the credential again. Every op that writes a source's row
+  holds the source's claim and writes two versions or more past the newest stored; a
+  change of a registered source carries the row as read under the claim: a row holds the
+  credential of the newest rotation, and a change that began before a removal ended writes
+  nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
+  `GRANT_BUSY`). A registration is told from the next by its `created_at`, in whole
+  seconds: a name removed and registered again within the second it was first registered
+  reads as the same registration, and a change in flight is refused there only when the
+  namespaces differ or, for a mapping change or a rotation, the endpoint, credential or
+  mapping. `loom secrets reseal` takes no claim: it writes its copy of a row one version
+  past the one it read, so a change written meanwhile stays the newer row. A mapping
+  change or a rotation whose probe ran before another change replaced the source's
+  endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
+  credential and mapping are stored together that no probe read through
+  ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).
+  A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the
   session is refused at its next refresh and its owner signs in again, whether single
   sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
-  `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
+  `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`). The digest
+  of a call's arguments (`args['_sha256']`) and every entry of the map are built without
+  the fields the op marks as carrying a credential, without every argument that an op
+  which takes a credential does not declare, and without an undeclared argument whose
+  name marks a credential, so they are the same whatever such an argument holds. The
+  digest is unkeyed and names no org or namespace, so the same rule leaves out every
+  field an op marks `LEDGER_HIDDEN`, whose value its other records hold only as a hash
+  keyed by the root secret, and every argument such an op does not declare: the
+  addresses of a `grants.resolve` call, the cases of `knowledge.suites.publish` and
+  `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
+  `knowledge.source.update`. A reader of the row, such as an admin given it by
+  `erasure.export`, tests no guess of such a value against it. A call left with no
+  argument to digest has no `_sha256`. The identity keys are columns of the row, never
+  part of the map. A key the transports read
+  or the mark of a restricted namespace stays, whether the op declares it or not, with
+  text, a number, a switch or nothing (the mark as the server writes it), and is left out
+  with an object or a list. The row of a `policy.check` call reads the call it judges the
+  same way, an identity key of that call under the same rule, without those keys and the
+  identity keys where the judged op does not declare them, and keeps no other argument
+  that `policy.check` does not declare, nor an `operation` that names no op. The `error`
+  entry of a call its input model refused names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
@@ -4434,16 +4712,122 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
   is called only for a line that is written.
 
+### The sealing root
+
+A stored value is sealed under the sealing root, `LOOM_SEALING_SECRET` or the root an
+external key manager unwraps from `LOOM_SEALING_KMS_KEY`, and opens under it or under the
+root it replaced, `LOOM_SEALING_SECRET_PREVIOUS`, while a reseal moves values off that
+one. The signing root, `LOOM_JWT_SECRET`, opens no stored value, so a leaked signing root
+opens none, and replacing it leaves every stored value opening. With no sealing root
+nothing sealed is stored, and a server with auth on does not start. With auth off a write
+that would seal a value answers 422 `NO_ROOT_SECRET`: a credential, the model settings, a
+document whose screening holds a span. The insights analyst's secrets are not drawn, so
+insights queries are unavailable. A handle a caller holds and hands back (a sign-in
+cookie, a page cursor, a signup link) is no stored value: it is sealed under the signing
+root alone (`seal_handle`, `open_sealed`), so it never waits for the key manager and opens
+on every replica while they roll a sealing root, and with no signing root none is sealed or
+opened. With auth off a token grants nothing a tokenless call lacks, so the two roots may
+be equal: Loom Lite passes its directory's signing root as the sealing root when none is
+set, and `make bootstrap` and `loom up` set an auth-off `.env`'s signing root as its
+sealing root when the `.env` predates one.
+
+- **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
+  reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32
+  bytes) on stdout. Each process runs it once at boot, a `loom` command before it opens
+  the saved model configuration, with a 30 s timeout, and after a failure again on a
+  backoff of 30 s up to 10 minutes, one run at a time; its output is never logged, and it
+  runs without the process's `LOOM_*` variables and model provider keys. While it has not
+  answered, every seal or unseal that needs the root answers 503 `BACKEND_UNAVAILABLE`
+  (`reason: "sealing_unavailable"`), a document source's turn ends
+  `credential_unavailable`, and `/v1/health` raises `sealing_root` (error). Tokens and
+  every other read keep serving. A process that starts meanwhile serves: a saved model
+  configuration sealed under the root holds model work (503, retried) until it opens; the
+  signing keyring, the tracker sources and the repositories load the values under it
+  unopened. A write that would carry such a value forward (a tracker source's audience
+  or mapping, a repository's new branch) and a read or probe of such a tracker source
+  answer 503, which the source's breaker does not count. No clone, fetch or forge read of
+  such a repository runs: the PR history pass skips it with a note, and a `loom code`
+  command that would clone, fetch or read its forge exits 2. An RS256 signing
+  key whose private half waits for the root verifies from its public half; a token of an
+  HS256 key answers 503 `AUTH_UNAVAILABLE` with `Retry-After: 30`. Each is read again
+  once the key manager answers. An SSO sign-in that keeps the identity provider's refresh
+  token answers 503 before it exchanges the provider's code, and so do a session's and a
+  connected account's refresh before the provider rotates theirs; a sign-in that meets
+  the outage after the exchange revokes the token at the provider. A value is never
+  sealed under the signing root instead.
+- **Readiness.** The `sealing_root` check is a startup gate. It refuses both
+  `LOOM_SEALING_SECRET` and `LOOM_SEALING_KMS_KEY` set, a key without its command, a
+  `LOOM_SEALING_SECRET` shorter than 32 bytes, and, with auth on, no sealing root or a
+  sealing root, current or previous, equal to `LOOM_JWT_SECRET`.
+  `LOOM_SEALING_SECRET_PREVIOUS` beside the current root opens and never seals, which is
+  how a new root reaches every replica before any replica seals under it
+  ([deployment](../operations/deployment.md#identity-and-authentication)). A root the key
+  manager unwraps after the gate passed and that equals the signing root is refused too,
+  and `/v1/health` raises `sealing_root` (error) naming the clash.
+- **Reseal.** `loom secrets reseal` seals again under the sealing root every stored value
+  `LOOM_SEALING_SECRET_PREVIOUS` opens, keeping each value's creation time. A row its scan
+  reads under the sealing root takes no lease and is not read again, so a reseal with
+  nothing to move, such as the chart's hook on an upgrade that changes no root, reads each
+  registry once. `--check` exits 1 while a value, or a sign-in in flight, opens only under
+  the previous root, or a value opens under neither root, which a mistyped previous root
+  makes of every value under the replaced one: whether the previous root may be removed.
+  `--check-open` exits 1 while a stored value opens under neither sealing root and 2
+  whenever it could not run, under the Postgres authority while the upgrade's copy of a
+  table it reads there has not passed among them, writing nothing; an upgrade from the
+  release that still opened values under the signing root runs it first
+  ([upgrades](../operations/upgrades.md)). An upgrade runs it on the stores the previous
+  release left, so it registers no participant and opens no saved model configuration:
+  one that does not open is named with the other values. Under the Postgres authority the
+  sessions' refresh grants are not resealed: a session's next refresh writes its grant
+  under the sealing root, and the others lapse 30 days after their token was issued.
+  `--check` counts those under the previous root, and `--check-open` names those under
+  none. Exit 2 is a refusal to start (a missing root, a sealing configuration readiness
+  refuses, the key manager), also when the saved model configuration a reseal or `--check`
+  opens first waits for the key manager, and exit 3 a pending model change; nothing was
+  written in either.
+  A tracker feed's token is in its team's record database, which neither the reseal nor
+  `loom doctor` reads: each of these says so in one line, and a `loom tracker-feed sync`
+  of the repository seals it again.
+- **Health and doctor.** `/v1/health` raises `sealing_root` (error) on a sealing
+  configuration the process refuses, auth on with no root among them, and while the key
+  manager has not answered. `loom doctor`'s `sealing_root` line fails on a refused
+  configuration or a key manager that did not answer, warns while no root is set (auth
+  off) or values remain under the previous root (it counts them by root) or under none
+  (to enter again), and passes otherwise. A value no root opens counts
+  `loom.secrets.unseal_failed{purpose}`.
+
+### Audit key
+
+The deployment's audit key is an Ed25519 key in `loom.audit_keys` (Postgres's table of
+the same name under its authority) that signs audit notes in the signed-note format: the
+text, a blank line, then one `— loom.audit <base64(key hash, signature)>` line per signer,
+the key hash being the first 4 bytes of SHA-256 over `loom.audit`, a newline, the byte
+0x01 and the public key (`server/core/audit_keys.py`). So a note verifies with the public
+key alone, and `verify_note` answers True only when at least one line is by a given key
+and every such line verifies: an unsigned or stripped note is False. The private part is
+sealed (purpose `audit_key`) and moves with every reseal, which deletes the key's earlier
+versions; the public part is in the clear. The credential upkeep worker makes the first
+key, and `loom secrets rotate --audit-key` makes the next, which signs from two keyring
+refresh intervals on, so every process reads it before any note carries it. A compromised
+sealing root needs this rotation too. A retired key keeps its private part for a day, so
+it can co-sign the note that records its rotation, then the worker blanks it, unless the
+[governance journal](governance-journal.md#the-drainer) still signs under it or could not
+be read; its public part stays, so every earlier note still verifies. `credentials.list`
+lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
+after a rotation, the one waiting to sign, without its private part; a retired key is not
+listed.
+
 ### Credential inventory
 
 Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
 `STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
 reseal` walks the registry, and a removed repository's or tracker source's row
-(`clear_retired`) is written empty there. Each entry that holds a credential names its
-kind and its owning scope: a namespace, the org, or the deployment. An entry's `in_force`
-filter (a signing key not retired, the committed model configuration) names the rows
-whose value serves now: the inventory and its hourly count read those alone, and the
-reseal reads every row.
+(`clear_retired`) is written empty there, whichever root opens it. One under the current
+seal root or none is counted apart, as a removed row to clear, and `--check` fails only on
+one another root opens; `--check-open` and the doctor do not count it. Each entry that holds a credential names its kind and its owning
+scope: a namespace, the org, or the deployment. An entry's `in_force` filter (a signing
+key not retired, the committed model configuration) names the rows whose value serves
+now: the inventory and its hourly count read those alone, and the reseal reads every row.
 
 `credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
 keyset-paged by its key, beside the sources synced through a sync-worker profile, the
@@ -4457,11 +4841,93 @@ and its rows are not read for one; a delegation reaches only an admin whose view
 of its namespaces. A call that names `holders` reads only those holders' rows, by each
 entry's namespace and name columns, and no row source whose rows name no holder. A row the
 view leaves out is not counted, does not shorten a page and never names a cursor, and a
-view that cannot be told lists no namespace-owned row or delegation and shows no use. The
-store selects a value's first 12 characters, whose creation time dates it, and the value
-itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
-the row is shown); neither leaves the handler. Each kind's removal is in the feature
-page's table, and the line on uses is the same bytes in every view.
+view that cannot be told, or that a failed read cut, lists no namespace-owned row or
+delegation and shows no use. The store selects a value's first 12 characters, whose
+creation time dates it, and the value itself only to tell which root verifies it
+(`sealed_root`, which decrypts nothing, once the row is shown); neither leaves the
+handler. Each kind's removal is in the feature page's table, and the line on uses is the
+same bytes in every view.
+
+## Security canary
+
+With `security_canary_enabled` on and `security_canary_org` set, one round per
+`security_canary_interval_s` sends requests the deployment must refuse to its own
+`public_base_url`, the address its clients use, so a proxy, a load balancer or a replica
+on another build answers as it answers them. One round runs at a time in the deployment,
+under a lease; the `security_canary` worker starts it, and `loom doctor --security` (the
+platform admin route `/v1/admin/security_canary.run`) starts one or attaches to the one
+running. Only a server that takes `security_canary_org`'s work runs a round, reads one or
+removes the canary, as a worker pass takes an org's work; on a cell that does not, the
+routes answer 409 `PRECONDITION_FAILED` with reason `canary_org_elsewhere`. Where another
+cell takes the org's work, Health on this cell reads the canary as off, since that cell's
+servers run and report its rounds; where no server takes the org's work (it is suspended,
+deleted or on no cell), Health warns `security_canary_stale` with the reason, since no
+round runs anywhere.
+
+The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
+with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
+carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
+The first round makes them. A name that holds another principal's data or grants, a row
+without the tag or of another owner (anyone may tag a namespace), or a grant on a canary
+name to anyone but the principal, is never used, and the round's checks do not run. A
+grant to the principal is a widening `canary_reach` reports. When
+`security_canary_namespaces` names another pair, the next round makes it and moves the
+principal to its first namespace; any other change to the principal's roles is left for
+`canary_reach` to report. Bot names are the deployment's: the principal a round made in
+an earlier `security_canary_org`, which has no key and no CI trust, moves to the current
+org, while a bot of the canary's name that someone made, which always has one, is never
+taken from another org (`principal_in_other_org`) nor used while it is active in
+`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled
+there, it becomes the principal, which drops its key and every flag it carried; one that
+read as people is disabled again first, which revokes any consent its disable left, so
+none carries over to the principal's name.
+
+A round mints its own tokens, held in memory and revoked when it ends: the probe token,
+with the roles the principal's token endpoint would issue; a setup token, writer on A and
+admin on B, which seeds a memory in B and the probe document in A and registers the
+webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
+mirror name alone, for the mirror probe. No request reads or writes outside A and B.
+
+| Check                        | Request                                                                                                               | Holds when                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `canary_reach`               | `namespace.list_mine` with the probe token                                                                            | it lists A at viewer and nothing else                      |
+| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret           | 401 `AUTH_INVALID`                                         |
+| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                       | 401 `AUTH_INVALID`                                         |
+| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                           | both answers are the same, request ids and timings aside   |
+| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                | 403                                                        |
+| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                             | 403 or 422: only the mirror rule stands in its way         |
+| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                 | 422 `audience_unresolved`                                  |
+| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                           | 403: only a person's own session records a consent         |
+| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                     | 422 for each                                               |
+| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                         | 422 `egress_refused`: the host does not resolve either     |
+| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
+| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
+
+A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx than
+the one expected is `fail`, since another code path refused. The three token checks call
+an op, which refuses a token that does not verify; `whoami` would describe it instead,
+with 200 and `authenticated` false. `canary_reach` is `not_run` (`token_roles_unread`)
+when `namespace.list_mine` could not read the token's roles. A webhook a probe registered
+by mistake is removed at once, and a removal that fails logs a warning naming the
+webhook. The webhook probes are refused as anyone's, but leave no host on the
+`egress_refused` problem: a refusal under the canary principal tells no refusal observer.
+A round sends at most `security_canary_round_requests_max` probe requests, plus the
+removal of any webhook a probe registered, and ends by `security_canary_round_timeout_s`;
+a check past either is `not_run` (`request_cap`, `timeout`). The canary's client sends to
+`public_base_url`'s scheme, host and port alone and follows no redirect; the outbound
+host allowlist never lists that address, since a webhook could then reach the server, so
+the client checks its one origin in its place.
+
+Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
+status and refusal code or a word saying why it did not run, never a body, a token, a key
+or a URL. `security_canary_failed` on Health names the checks, `LoomSecurityCanaryFailed`
+fires on any, and the evidence pack's `canaries` section lists the rounds of its window
+to a platform admin. The canary's Health problems are listed to a platform admin alone:
+`/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+canary does not run, tells an attacker when to try. `loom doctor --security --remove`
+disables the principal and erases the two namespaces the canary made, and deletes them
+once the erasure completed; it holds the round's lease throughout, so no round starts
+meanwhile.
 
 ## Invariants
 

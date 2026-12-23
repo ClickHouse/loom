@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_HIDDEN
 
 # A suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters.
 _SuiteName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
@@ -121,8 +123,9 @@ class KnowledgeSuitesAddDraftInput(BaseModel):
     namespace: str
     # The memory key the case is about. The suite that covers it takes the draft.
     memory_key: _MemoryKey
-    # The case, without an id.
-    case: SuiteCaseDraft
+    # The case, without an id. The audit row keeps its text only as a keyed hash, and the
+    # ledger row nothing of it.
+    case: Annotated[SuiteCaseDraft, LEDGER_HIDDEN]
 
 
 class KnowledgeSuitesAddDraftOutput(BaseModel):
@@ -188,8 +191,9 @@ class KnowledgeSuitesPublishInput(BaseModel):
     source_uri_prefixes: list[_SourceUriPrefix] | None = Field(default=None, max_length=50)
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;
-    # no other new case may take an id that starts with `draft-`.
-    cases: list[SuiteCase] = Field(max_length=200)
+    # no other new case may take an id that starts with `draft-`. The audit row keeps
+    # their text only as a keyed hash, and the ledger row nothing of them.
+    cases: Annotated[list[SuiteCase], LEDGER_HIDDEN] = Field(max_length=200)
     # Whether accepting a proposal on a covered key needs satisfied checks for its exact
     # content at this revision; omitted keeps the suite's value, and a new suite is not
     # required. A change writes a revision, so results recorded before it read
@@ -211,7 +215,7 @@ class KnowledgeSuitesPublishOutput(BaseModel):
     required: bool = False
 
 
-class KnowledgeSuitesGetInput(PerItemInput):
+class KnowledgeSuitesGetInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The suite to read, by name.
@@ -220,7 +224,7 @@ class KnowledgeSuitesGetInput(PerItemInput):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
 
 
-class KnowledgeSuitesGetOutput(BaseModel):
+class KnowledgeSuitesGetOutput(AudienceEcho):
     # False when the suite or the revision does not exist.
     found: bool
     # The revision read; 0 when it does not exist.

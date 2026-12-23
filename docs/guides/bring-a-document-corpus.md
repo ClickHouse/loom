@@ -21,7 +21,8 @@ namespace `team-docs`. Each task is shown as its operation, its `loom` command o
 | Markdown files in a repository                                                                               | `code.repo.set_documents`                                                  | The code ingest pass                                                |
 | Named public channels of a chat workspace                                                                    | A [chat source](slack-channels.md)                                         | The source sync worker                                              |
 | A shared folder of files, pages of a page store, a project tracker's documents, a meeting store's recordings | A [document source](../features/knowledge.md#document-sources) of its kind | The source sync worker                                              |
-| Anything else, and history that will not change                                                              | The team's own script over `knowledge.bulk_add` with `replace`             | The script's next run                                               |
+| A crawler or service of your own that keeps a source current                                                 | A source assigned to the service's account, synced by worker turns         | The service's own turns                                             |
+| History that will not change, and a one-time load                                                            | `knowledge.bulk_add` with `replace`                                        | Nothing: it is loaded once                                          |
 
 **A table or a site.** The document worker runs as a service with a service account's
 token ([a document worker as a service](document-worker-as-a-service.md)). Write one
@@ -97,11 +98,225 @@ loom call code.repo.set_documents --org acme --namespace code-widgets enabled:=t
   link_template='https://code.example.com/acme/widgets/blob/{commit}/{path}'
 ```
 
-**Anything else.** A source with no reader, and history that will not change, is loaded
-by a script of the team's own. It sends batches of up to 500 documents to
-`knowledge.bulk_add` with `replace: true`, and runs again when a load was cut off or the
-source changed ([reloading a corpus](../features/knowledge.md#reloading-a-corpus)). The
-next section shows a batch.
+**A crawler or service of your own.** A source that no reader above serves, and that
+keeps changing, is assigned to the account of the service that reads it, and the
+service syncs it in turns:
+[sync a source from a service of your own](#sync-a-source-from-a-service-of-your-own).
+
+**History that will not change.** A corpus loaded once is sent by a script of the team's
+own in batches of up to 500 documents to `knowledge.bulk_add` with `replace: true`. The
+script runs again when a load was cut off
+([reloading a corpus](../features/knowledge.md#reloading-a-corpus)), and
+[keep what callers stored](#keep-what-callers-stored) shows a batch.
+
+## Sync a source from a service of your own
+
+A crawler or service the team runs keeps a source current through worker turns. A
+namespace administrator assigns the source to the service's account; the service claims
+a turn, uploads each document it read, and commits how far it got. Loom runs no reader
+and holds no credential: the service lists and fetches. The assignment and the turn
+operations are experimental ([status](../reference/status.md)).
+
+The source is a record Loom keeps, which a `knowledge.bulk_add` load does not have:
+Loom retires the copy of each document the service reports deleted, unshared or no
+longer listed, keeps each copy's upstream access list when the source is assigned with
+`access: mirrored`, and shows the source's status in `knowledge.source.list`. The copies
+depend on the turns: by default they are withheld from every read 36 hours after the
+last turn that ended without an error, and retired after seven days
+([copies nobody verified](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+so history nobody will sync again is a `bulk_add` load.
+
+**Assign the source.** The service calls Loom as a service account whose token holds
+the `writer` role on the namespace
+([the service account's token](document-worker-as-a-service.md#2-mint-the-service-accounts-token)).
+A namespace administrator, never the service account itself, assigns the source to it:
+
+```bash
+loom knowledge source assign --org acme --namespace team-docs --name wiki \
+  --worker-subject sa:docs-crawler --reader crawler --ref wiki --generation 1 \
+  --profile-digest 7df6c7caceb1be5e5cd5eb1e9d72bc4ea3aff76550859dc59ae3831d1e64b2a1 \
+  --selection listed --item https://wiki.example.com --max-documents 20000
+```
+
+Loom checks the form of `reader`, `ref` and `profile_digest` and hands them back with
+each turn; it reads none of the service's configuration. The service names its reader
+(a lower-case letter, then up to 31 lower-case letters, digits or `_`) and its
+connection to the upstream (`ref`: lower-case letters, digits and `-`), and claims with
+the same reader and digest: a claim is offered only the sources whose reader and digest
+it lists. The digest is any SHA-256, in lower-case hex, that the service pins, such as
+the hash of its crawl configuration. `listed` names one container the service lists
+on each pass, here the site's root, and `selected` names 1 to 1,000 documents; every
+reader of the namespace sees these ids. A source keeps at most 2,000 documents unless
+`--max-documents` says otherwise.
+
+Keep the digest while the service reads the same thing. Assigning a held source another
+digest is a revision, accepted only once a qualification turn of the revision proved it
+([revisions](../architecture/source-contract.md#revisions)), and a service that runs no
+qualification turns can never have a new digest approved. To move to a new digest:
+
+1. The service lists both digests in each claim, the assigned one beside the new one,
+   with `features: ["qualify_revision"]`, and on a mirrored source `qualify_canary` too.
+   A claim that lists only the new digest is answered `none`.
+2. A namespace administrator asks for the qualification with `knowledge.source.sync_now`,
+   `qualify: true` and the new `profile_digest`.
+3. On the claim whose `source.qualify.revision` is true, which names the new digest as
+   `source.profile_digest`, the service lists nothing and puts no document but the
+   access probe `source.qualify.canary` names on a mirrored source: its `document_id`,
+   with an `access` list that names the canary's `member` in `emails` and its `group`
+   in `groups`, and `checked_at` as on any mirrored put
+   ([the leak probe](../architecture/source-contract.md#the-leak-probe)). A put of any
+   other `document_id` is refused with 422 `revision_turn`. Its last commit says `done`
+   and carries a `qualification` report of the new digest at `stage: live`, each
+   capability word once, the revision's contract as `revision_contract` and, once the
+   probe's put answered `stored`, `canary_put: true`. Without the probe a mirrored
+   source's `document_permissions` word counts as failed.
+4. The administrator assigns the source again with the new `--profile-digest`, the
+   other fields unchanged.
+
+**Claim a turn.** The service sends each operation as `POST /v1/<op>` with its own
+token, so for these calls `LOOM_API_KEY` holds the service account's token, not the
+token of the administrator who assigned the source:
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/knowledge.source.worker.claim" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "readers": ["crawler"],
+       "profile_digests": ["7df6c7caceb1be5e5cd5eb1e9d72bc4ea3aff76550859dc59ae3831d1e64b2a1"]}'
+```
+
+With nothing due the answer is `status: none` with `retry_after_s`, as it is for any
+caller that is not the source's service account. With `status: claimed` it carries
+`claim`, the secret every later call of the turn sends, `turn_ends_in_s`, and `source`:
+its `namespace` and `name`, the `items`, `full` (this turn lists everything), the
+`checkpoint` the last turn committed, `excluded` (upstream ids the turn skips) and
+`access`, with `permission_lag_bound_s` on a mirrored source.
+
+**Put each document.** One `knowledge.source.worker.put` uploads one document with its
+upstream id, revision, link and date:
+
+```json
+{
+  "org": "acme",
+  "namespace": "team-docs",
+  "name": "wiki",
+  "claim": "<claim>",
+  "document_id": "pages/rollback",
+  "revision": "41",
+  "title": "Roll back a deploy",
+  "source_link": "https://wiki.example.com/pages/rollback",
+  "modified_at": "2024-03-04T10:15:00Z",
+  "tags": ["section:deploy", "label:runbook"],
+  "mime_type": "text/markdown",
+  "text_sha256": "<SHA-256 of the text as UTF-8, lower-case hex>",
+  "payload": "# Roll back a deploy\n\nA rollback restores the last release that passed its checks. ..."
+}
+```
+
+The answer's `status` is `stored` or `unchanged`, with the copy's `source_uri`, or says
+why nothing was written: `too_large`, `over_cap`, `over_budget` or `access_missing`
+([what a turn uploads](../architecture/document-sources.md#a-worker-subjects-turn)). On
+a source assigned with `--access mirrored`, each put also carries `access`: the
+`emails`, `groups`, `domains` and `anyone` the upstream lists for the document, and
+`checked_at`, when the service read them:
+
+```json
+{
+  "access": {
+    "emails": ["ana@example.com", "li@example.com"],
+    "checked_at": "<when the service read the list, ISO 8601 with an offset>"
+  }
+}
+```
+
+The copy is then read only by the readers its list admits, while `checked_at` is within
+the source's `permission_lag_bound_s`. A group admits nobody: a source synced by worker
+turns reads no group's members (`groups_not_expanded`), so name each reader by email or
+domain. A put without `access` on a mirrored source answers `access_missing` and stores
+nothing, and a put with it on any other source is refused with 422
+([access lists on worker uploads](../architecture/access-lists.md)).
+
+**List what Loom holds.** `knowledge.source.worker.stored` answers a page of the
+source's copies, each one's `document_id`, `revision`, `content_sha256`, whether it
+is `searchable` and, on a mirrored source, `access_checked_at`, when its list was read,
+never its text. With `document_ids`, up to 500 ids from a page of the listing, it
+answers only their copies, so the service fetches and puts only a document whose
+revision Loom does not hold or whose copy is not searchable, and on a mirrored source
+also one whose `access_checked_at` is older than half the claim's
+`permission_lag_bound_s`: a list older than the bound admits nobody, so an unchanged
+document is put again with its list read anew. Without `document_ids` it pages every
+copy (send each answer's `next` back as `after` until it is empty), which a full turn
+does once to find the copies its listing no longer named.
+Skipping what Loom holds saves calls: `put` and `commit` share one bucket per namespace,
+40 calls refilled at one every two seconds by default.
+
+**Renew a share, not the turn.** A turn ends
+`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` after its claim, 600 seconds by default,
+and no call makes it longer. A listing that does not fit commits `listing: partial`
+with a `checkpoint`; the source shows `importing`, and the next claim answers that
+checkpoint at once. `knowledge.source.worker.renew` renews the turn's share of the
+upstream's request budget, for a service that asks for one with `budget_want_rps` and
+paces its upstream calls to it
+([pacing](../architecture/document-sources.md#a-worker-subjects-turn)). A service that
+sends no budget field paces itself.
+
+**Commit.** Each commit carries `seq`, from 1 and rising within the turn, the
+`checkpoint` the next turn resumes from (opaque, at most 4,096 bytes), and the turn's
+counts so far. A commit whose `seq` Loom already holds answers `ok` and writes nothing,
+so a retry is safe. The last commit says `done`, and one whose turn failed names an
+`error`. After `rate_limited`, `upstream_unavailable`, `timeout`, `protocol` or
+`internal`, Loom retries the source with a wait that doubles at each failure, six hours
+at most. After `reconnect_required`, `tool_not_allowed`, `server_off`,
+`mapping_changed` or `upstream_disabled` (the upstream's admin turned its API off; an
+optional `disabled_action` says what that admin does to turn it back on), no turn starts
+until a person acts on the source. A service sends `upstream_disabled` only once a claim
+answer's `server_features` lists it. `access_revoked` retires every copy of the source,
+and no turn starts until the source is assigned again
+([turn errors](../architecture/document-sources.md#a-worker-subjects-turn)).
+
+Removals ride a commit's `observations`. `gone` (the upstream deleted the document) and
+`denied` (the service's account can no longer read it) are accepted in any turn.
+`absent` (the listing did not contain it) is accepted only in a turn whose claim
+answered `full: true`, of a `listed` source, from a commit that says
+`listing: complete` with `counts.listed` above zero and no `error`. It is evidence only
+when this turn read the listing from its start: a turn that resumed a full listing
+from a checkpoint names only part of it, so it sends no `absent` and no
+`absence_checked`. An `absent` from such a turn would name every copy the earlier turns
+listed, and its `absence_checked` would clear a held retirement. At the end of a full
+listing read whole in the turn, the service names each copy the listing did not
+contain, at most 40 a commit (`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS`), and
+its last commit sends `absence_checked`, which says that it compared every copy:
+
+```json
+{
+  "org": "acme",
+  "namespace": "team-docs",
+  "name": "wiki",
+  "claim": "<claim>",
+  "seq": 3,
+  "done": true,
+  "listing": "complete",
+  "counts": { "listed": 1200, "uploaded": 16, "unchanged": 1184, "absent": 2 },
+  "observations": [
+    { "document_id": "pages/old-runbook", "kind": "absent" },
+    { "document_id": "pages/staging-notes", "kind": "absent" }
+  ],
+  "absence_checked": true
+}
+```
+
+Loom retires those copies before it records the commit, and the answer's `retired`
+counts them. A listing that no longer names more than a tenth of a source of 20 copies
+or more retires none of them: the answer's `absent_held` holds the count, and the
+service sends no further `absent` in that turn ([keep it clean](#keep-it-clean)).
+`loom knowledge source list` shows the source's `sync`: its `status`, `verified_at`, the
+end of the last turn without an error, and `removed`
+([turns](../features/knowledge.md#turns)).
+
+The Python SDK has a typed method for each operation
+(`agent.client.knowledge.source_worker_claim`, `source_worker_put`, …), and so does the
+Go SDK (`client.Knowledge.SourceWorkerClaim`, `SourceWorkerPut`, …). To run no turns of
+your own, write the reader as a class of `loom-source-sync`, which runs them
+([a document worker as a service](document-worker-as-a-service.md#1-write-a-profile-and-print-its-digest)).
 
 ## Keep what callers stored
 
@@ -252,16 +467,19 @@ word and an exact text, whole or not.
 **Over MCP.** A toolset decides which fields a tool lists
 ([toolsets](../reference/mcp.md#toolsets)):
 
-| Toolset                        | Tool                    | Lists                                                              |
-| ------------------------------ | ----------------------- | ------------------------------------------------------------------ |
-| `assistant`, `all`, `readonly` | `loom_knowledge_search` | Every field of the table above                                     |
-| `assistant`, `all`, `readonly` | `loom_knowledge_list`   | `since`, `until`, `tags`, `uri_prefix`, `order`, `cursor`          |
-| `core`, `all`, `readonly`      | `loom_search`           | `tags`, `tags_every`, `exclude_tags`, `since`, `until`, `contains` |
-| `tasks`                        | `loom_search`           | `tags`, `since`, `until`, `contains`                               |
-| `coding`                       | `loom_search`           | `tags`, `contains`                                                 |
+| Toolset                        | Tool                    | Lists                                                                                |
+| ------------------------------ | ----------------------- | ------------------------------------------------------------------------------------ |
+| `assistant`, `all`, `readonly` | `loom_knowledge_search` | Every field of the table above                                                       |
+| `assistant`, `all`, `readonly` | `loom_knowledge_list`   | `since`, `until`, `tags`, `uri_prefix`, `order`, `cursor`                            |
+| `assistant`                    | `loom_search`           | `tags`, `tags_every`, `exclude_tags`, `since`, `until`, `order`, `match`, `contains` |
+| `core`, `all`, `readonly`      | `loom_search`           | `tags`, `tags_every`, `exclude_tags`, `since`, `until`, `contains`                   |
+| `tasks`                        | `loom_search`           | `tags`, `since`, `until`, `contains`                                                 |
+| `coding`                       | `loom_search`           | `tags`, `contains`                                                                   |
 
-On every toolset but `assistant`, an agent reaches the other fields through `loom_op`,
-which takes the operation and its arguments:
+On `assistant`, `loom_search` reads only the connection's default namespace
+([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). On every toolset
+but `assistant`, an agent reaches the other fields through `loom_op`, which takes the
+operation and its arguments:
 
 ```json
 {

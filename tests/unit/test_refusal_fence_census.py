@@ -28,7 +28,9 @@ FENCED = {
     ("server/memory/store/refusals.py", "shared_retirement"): "ClickHouse alone: a retirement",
     ("server/memory/store/summary_sources.py", "_send_fenced"): "ClickHouse alone: a digest",
     ("server/memory/store/write_fence.py", "checked_write"): "ClickHouse alone",
-    ("server/memory/app/decision_purge.py", "_purge_group"): "both modes: the forget fence",
+    ("server/memory/app/decision_purge.py", "_fenced"): (
+        "both modes: the forget fence, over a group's deletes and a derived call's mutations"
+    ),
     ("server/wiring.py", "wire"): "ClickHouse alone: the erasure's drain (`ConsentPolicy.fence`)",
 }
 

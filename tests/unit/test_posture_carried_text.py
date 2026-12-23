@@ -25,6 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
+from tests.unit._assistant_script import tool_call
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -277,7 +278,7 @@ async def test_a_tracker_items_text_is_judged_by_its_tracker(embedder, sent) -> 
     (the searches below)."""
     from server.tracker.app import similar
 
-    item = {"kind": "issue", "body": "the trace"}
+    item = {"kind": "issue", "title": "crash", "body": "the trace"}
     known = SimpleNamespace(number=7, title="crash")
     pasted = SimpleNamespace(number=0, title="")
 
@@ -316,8 +317,57 @@ async def test_linked_trackers_are_searched_judged_by_the_first_trackers_item(
     with customer.for_org(ORG, namespace="code-open"):
         linked["code-open"] = ["qa-first", "qa-open"]
         await similar.handle_tracker_similar(asked)
-    # the first tracker's own query, then the other's by the first's item text
-    assert _texts(sent) == ["crash in qa-first\nthe trace", "\ncrash in qa-first\nthe trace"]
+    # the item once, a document under the first tracker's posture, for both trackers
+    assert _texts(sent) == ["crash in qa-first\nthe trace"]
+
+
+async def test_the_shared_item_vector_is_judged_by_its_tracker(embedder, sent, monkeypatch) -> None:
+    """The item's vector the linked trackers share is judged by the first tracker whichever
+    leg embeds it: the first tracker's own, whose table holds no row of the item, or the
+    next one's, when the first leg's own read of the item found none. That leg searches by
+    the caller's text."""
+    from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
+    from server.tracker.app import common, similar
+    from server.tracker.app import source as tsource
+
+    trackers: list[str] = []
+    found: list[bool] = []  # whether the first leg's own read of the item finds it
+
+    def item_of(ns: str) -> dict[str, Any]:
+        return {"kind": "issue", "title": f"crash in {ns}", "body": "the trace"}
+
+    async def linked(org: str, namespace: str) -> list[str]:
+        return trackers
+
+    class _First:
+        async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
+            return item_of(ns)
+
+    # Its vector query alone, outside the leg that leaves a held one out: a hold is raised.
+    async def one(input: Any, item_vector: Any = None) -> TrackerSimilarOutput:
+        number = int(input.issue_number)
+        own = item_of(input.namespace) if number > 0 and found[0] else None
+        q = SimpleNamespace(number=number, title=own["title"] if own else "")
+        await similar._vector_query(_Index(), input, q, own, item_vector=item_vector)
+        return TrackerSimilarOutput()
+
+    monkeypatch.setattr(common, "linked_trackers", linked)
+    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _First())
+    monkeypatch.setattr(similar, "_similar_one", one)
+    asked = TrackerSimilarInput(org=ORG, namespace="code-open", issue_number=7)
+    with customer.for_org(ORG, namespace="code-open"):
+        trackers[:] = ["secret", "qa-open"]
+        for hit in (True, False):
+            found[:] = [hit]
+            with pytest.raises(ModelEndpointInsecure):
+                await similar.handle_tracker_similar(asked)
+            assert sent == []
+        trackers[:], found[:] = ["qa-first", "qa-open"], [True]
+        await similar.handle_tracker_similar(asked)
+        found[:] = [False]  # the first leg searches by the caller's text
+        await similar.handle_tracker_similar(asked.model_copy(update={"text": "my report"}))
+    item = "crash in qa-first\nthe trace"
+    assert _texts(sent) == [item, "\nmy report", item]  # the item once for both trackers
 
 
 async def test_a_bisect_embeds_the_trackers_issue_text_judged_by_the_tracker(
@@ -1289,10 +1339,10 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def call(token: str, query: str = "Which code fixed issue 117585?") -> Any:
         native = tools.Tools(ORG, "n", token, f"answer-{token}")
         arguments = {"query": query, "top_k": 3}
-        receipt = await native.call("loom_code_search", arguments, origin="model_tool")
+        record = await tool_call(native, "loom_code_search", arguments, origin="model_tool")
         for _ in range(5):  # the memo's write runs after the answer
             await asyncio.sleep(0)
-        return receipt
+        return record.receipt
 
     world.call = call
     return world
@@ -1316,7 +1366,9 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         state = agent.State()
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
-            async for _ in agent.run(ORG, "n", token, "viewer", asked, state):
+            async for _ in agent.run(
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+            ):
                 pass
         return state
 
@@ -1438,7 +1490,8 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
         monkeypatch.setattr(tools.Tools, "_request", request)
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
-        await agent._call(native, tool, {"query": "q"}, origin="model_tool", state=state)
+        checked = native.prepare("c1", tool, {"query": "q"}, origin="model_tool", wrapped=False)
+        await agent._send_checked(native, state, [checked])
         return state.carried - {native.code_scope()}
 
     items = [{"number": 117585, "kind": "issue", "tracker": {"verdict": "bisected"}}]
@@ -1448,6 +1501,11 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     noted = {(ORG, "code-x"), (ORG, "qa-x")}
     assert await carried("loom_code_search", search, lessons, ("qa-x", "tracker")) == noted
     assert await carried("loom_code_search", {"results": []}) == set()
+    # a search's tracker section, which a later page serves with no note
+    found = {"memory": {"results": []}, "tracker": {"mode": "search", "results": items}}
+    assert await carried("loom_search", found) == {unnamed}
+    assert await carried("loom_search", found, ("qa-x", "tracker")) == {(ORG, "qa-x")}
+    assert await carried("loom_search", {"memory": {"results": []}}) == set()
 
     keys = ["gh_item:code-x:117585", "tracker_item:qa-x:117585"]
     record = {"answer": "#117585 is an issue", "source": "record", "memory_keys": keys}
@@ -1483,6 +1541,29 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     assert await carried("loom_memory_ask", synthesized) == set()
 
 
+async def test_a_searchs_tracker_section_notes_each_tracker_its_plan_read(monkeypatch) -> None:
+    """The tracker section of `search.query` reads trackers whatever namespace the
+    search addresses: a section with records notes each tracker the plan read for the
+    caller watching, and a search that found none notes nothing."""
+    from server.llm import endpoint_posture
+    from server.memory.app.loom_search import tracker_leg
+
+    record = {"namespace": "qa-x", "kind": "issue", "number": 7, "title": "export crash"}
+    sections: list[dict[str, Any] | None] = [{"mode": "search", "results": [record]}, None]
+
+    async def similar(plan: Any, query: str, top_k: int) -> dict[str, Any] | None:
+        return sections.pop(0)
+
+    monkeypatch.setattr(tracker_leg, "_similar_section", similar)
+    deadline = asyncio.get_running_loop().time() + 30
+    plan = tracker_leg.TrackerSearchPlan(ORG, ("qa-x", "qa-y"), deadline, 8)
+    for scopes in ({(ORG, "qa-x"), (ORG, "qa-y")}, set()):
+        with endpoint_posture.watch_quotes() as quoted:
+            await tracker_leg.tracker_leg("export crash", plan=plan)
+        assert quoted.scopes == scopes
+        assert quoted.records == ({"tracker"} if scopes else set())
+
+
 async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> None:
     """Each tool call watches its own request: two run side by side note each its own."""
     from server.assistant.app import tools
@@ -1500,11 +1581,11 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(
-            native.call("loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
-            native.call("loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
+            tool_call(native, "loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
+            tool_call(native, "loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
         )
-    assert one.quoted == {(ORG, "qa-one"), (ORG, "qa-one-carried")}
-    assert two.quoted == {(ORG, "qa-two"), (ORG, "qa-two-carried")}
+    assert one.receipt and one.receipt.quoted == {(ORG, "qa-one"), (ORG, "qa-one-carried")}
+    assert two.receipt and two.receipt.quoted == {(ORG, "qa-two"), (ORG, "qa-two-carried")}
 
 
 async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_transport(
@@ -1558,12 +1639,16 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
 
     monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
     native = tools.Tools("acme", "n", "alice", "answer-notes")
-    first = await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
-    assert first.quoted == {("acme", "qa-x"), ("acme", "code-x")}
+    first = (
+        await tool_call(native, "loom_memory_get", {"memory_key": "one"}, origin="model_tool")
+    ).receipt
+    assert first and first.quoted == {("acme", "qa-x"), ("acme", "code-x")}
     assert first.quoted_records == {"tracker"}
     noting[0] = False
-    second = await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
-    assert (second.quoted, second.quoted_records) == (frozenset(), frozenset())
+    second = (
+        await tool_call(native, "loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+    ).receipt
+    assert second and (second.quoted, second.quoted_records) == (frozenset(), frozenset())
 
 
 def _similar_over_http(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], Any]:
@@ -1606,7 +1691,7 @@ def test_a_linked_trackers_search_held_answers_without_its_vector_leg_over_http(
     assert titles == {"a crash in secret", "a crash in qa-open"}
     linked["n"] = ["qa-first", "qa-open"]
     assert post(asked).status_code == 200
-    assert _texts(sent) == ["crash in qa-first\nthe trace", "\ncrash in qa-first\nthe trace"]
+    assert _texts(sent) == ["crash in qa-first\nthe trace"]  # the item once for both
 
 
 def test_a_single_trackers_held_vector_leg_is_left_out_over_http(

@@ -93,6 +93,7 @@ from server.core.leases import LeaseLost
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
+from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
 from server.knowledge.app import (
     attribution_optout,
     chunk_writes,
@@ -199,8 +200,8 @@ _RETRY_BASE_S = 5  # not a setting: knowledge_ingest_max_attempts bounds the ret
 _RETRY_MAX_S = 3600  # not a setting: a longer outage is the attempts' to ride out
 
 # A store that cannot answer now (down, past its deadline, out of slots), an
-# embedder past its deadline or down after its client's retries, an extractor that
-# cannot take the source now.
+# embedder past its deadline, down after its client's retries or without its key or
+# package in this process, an extractor that cannot take the source now.
 # A Postgres error at the document's commit that may have committed it
 # (`outcome_unknown`) stops the run as an uncertain insert does, and the next one
 # settles it; one that committed nothing (a lock timeout under an erasure) retries.
@@ -208,6 +209,8 @@ _TRANSIENT = (
     *BACKEND_NOT_NOW,
     EmbedTimeoutError,
     ProviderUnavailableError,
+    EmbedderKeyMissing,
+    EmbedderExtraMissing,
     ExtractorUnavailable,
     PostgresUnavailableError,
     HoldsUnreadableError,
@@ -1214,10 +1217,12 @@ def _chunk_rows(
     now: datetime,
     visible: Sequence[str],
     author_kind: str = "",
+    prior: Any = None,
 ) -> list[Any]:
     """The new version's chunk rows, embedded with the model that counted them, each
     written by `author_kind`; a chunk of a passage a person shows to agents (`visible`,
-    which the row keeps) is not hidden."""
+    which the row keeps) is not hidden. Each carries the label of `prior`, the row the
+    version replaces, which the version keeps."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1248,6 +1253,7 @@ def _chunk_rows(
         now=now,
         author=_author(job),
         author_kinds=[author_kind] * len(parsed.chunks),
+        head=prior,
     )
 
 
@@ -1281,6 +1287,7 @@ async def _publish(
         now=now,
         visible=visible,
         author_kind=kind,
+        prior=prior,
     )
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
@@ -2342,6 +2349,7 @@ async def _recut_rows(
         author_kinds=(
             provenance.chunk_author_kinds(ranges, turn_map, live.author_kind) if refine else None
         ),
+        head=live,
     )
     return rows, chunks[0].content_class
 

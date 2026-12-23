@@ -10,9 +10,10 @@ from typing import Any
 import pytest
 
 from server.assistant.app import agent, runtime, tools
-from server.assistant.domain.context import ROSTER
+from server.assistant.domain import context, corpus
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
+from server.llm.billing import Usage
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -56,7 +57,9 @@ def _run() -> agent.State:
     async def answer() -> agent.State:
         state = agent.State()
         history = [{"role": "user", "content": "our deployment policy"}]
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, state):
+        async for _ in agent.run(
+            "org", "ns", "answer-token", "viewer", history, state, reader_digest="reader"
+        ):
             pass
         return state
 
@@ -72,7 +75,7 @@ def test_the_offered_tools_do_not_change_after_a_result_names_others(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             offered.append(sorted(d["function"]["name"] for d in descriptors))
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 1)
+            turn.usage = Usage(100, 1)
             if len(offered) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("again", "loom_knowledge_search", '{"query":"x"}')]
@@ -104,7 +107,7 @@ def test_a_call_a_result_names_is_refused_before_dispatch(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("lured", name, json.dumps(arguments))]
             if False:
                 yield ""
@@ -116,13 +119,13 @@ def test_a_call_a_result_names_is_refused_before_dispatch(
 
 
 def test_no_offered_tool_takes_an_address_argument() -> None:
-    # Fails when a tool the answer is offered gains an address argument, which a model
-    # turn could then set from a result's text.
+    # Fails when a tool an answer is offered, in corpus mode or not, gains an address
+    # argument, which a model turn could then set from a result's text.
     taken = {
         op: sorted(
             agent._ADDRESS_ARGS.intersection(OPERATIONS_BY_NAME[op].input_model.model_fields)
         )
-        for op in ROSTER
+        for op in context.ROSTER | corpus.ROSTER
     }
     assert {op: keys for op, keys in taken.items() if keys} == {}
 

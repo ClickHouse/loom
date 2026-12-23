@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.insights.domain.objectives import BurnState, ObjectiveName
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -41,7 +42,7 @@ class OpsHealthOutput(BaseModel):
     overall: Literal["ok", "warn", "fail"]
 
 
-class ProjectionFailureListInput(PerItemInput):
+class ProjectionFailureListInput(PerItemInput, AudienceInput):
     org: str
     namespace: str | None = None
     # Only failures of this projection (the derived table, such as `memory_chunks` or
@@ -74,7 +75,7 @@ class ProjectionFailureRow(BaseModel):
     resolved_at: str | None = None
 
 
-class ProjectionFailureListOutput(BaseModel):
+class ProjectionFailureListOutput(AudienceEcho):
     # The recorded failures matching the filters, newest first.
     rows: list[ProjectionFailureRow]
     # Number of rows returned (not the count beyond `limit`).
@@ -222,6 +223,23 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: whether every replica enforces bot flags; `pending` while one does not,
     # and no input sets a flag before then.
     bot_flags: Literal["pending", "enforced"] = "pending"
+    # Additive: `enforced` once every live process narrows a content read to its audience
+    # and reads `public` as the public principal; `pending` before, or when that is unread.
+    # An audience-bound token and a grant to `public` wait for `enforced`.
+    audience: Literal["pending", "enforced"] = "pending"
+    # Whether the assistant answers under an audience; until enforced, assistant.ask and
+    # the chat route answer 403 assistant_audience_unsupported for an audience that
+    # narrows, an audience-bound token and a require_audience bot. The chat route refuses
+    # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
+    # names no audience 400 audience_required first.
+    assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
+    # Additive: `enforced` once every live process labels a write with the namespaces its
+    # caller read and serves labelled rows only to readers of them; `pending` before.
+    write_labels: Literal["pending", "enforced"] = "pending"
+    # Additive: which reads commit their read receipts before the reply and are refused
+    # when they cannot: `off`, `bots` (a read a bot makes or is behind) or `all`. None
+    # (absent: an older build): unknown, which a client must not read as `off`.
+    audit_reads_required: Literal["off", "bots", "all"] | None = None
 
 
 # ============================================================

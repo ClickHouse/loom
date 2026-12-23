@@ -69,7 +69,14 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal, unseal_or_lost
+from server.core.secrets_at_rest import (
+    SealingUnavailable,
+    open_sealed,
+    require_sealable,
+    seal,
+    seal_handle,
+    unseal_or_lost,
+)
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
@@ -641,7 +648,7 @@ _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
 
 
 def seal_pending(record: dict[str, Any]) -> str:
-    return seal(_PENDING_PURPOSE, json.dumps(record))
+    return seal_handle(_PENDING_PURPOSE, json.dumps(record))
 
 
 def _pending_from(request: Request, state: str) -> dict[str, Any] | None:
@@ -1042,6 +1049,12 @@ async def _finish_oidc_login(request: Request) -> Response:
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
+    if refreshes(kind, pending):
+        try:
+            # The IdP's refresh token would have nowhere to be kept: its code stays unspent.
+            require_sealable()
+        except SealingUnavailable:
+            return sign_in_unavailable(restart_url(pending))
     _exchanging.add(state)
     try:
         tokens, id_claims = await _exchange_at_idp(request, code, pending, address, provider)
@@ -1063,6 +1076,22 @@ async def _finish_oidc_login(request: Request) -> Response:
     if not first:
         await oidc.revoke(upstream, provider=provider)
         return expired_sign_in()
+    return await _hand_off_vouched(pending, address, id_claims, upstream, connection)
+
+
+async def _hand_off_vouched(
+    pending: dict[str, Any],
+    address: str,
+    id_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None,
+) -> Response:
+    """The answer to a round trip the IdP vouched for, from the flow its `kind` started: an
+    org claim, an alias confirmation, a sign-in handed to its org's host, a platform
+    sign-in routed elsewhere, else the sign-in to the verified email's account."""
+    from server.auth import oidc, platform_signin
+
+    kind = pending["kind"]
     email = oidc.verified_email(id_claims)
     if kind == "org_claim":
         from server.auth import org_claims
@@ -1380,7 +1409,7 @@ async def _offer_link(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream)
         return sign_in_unavailable(restart_url(pending))
     response = _link_page(ticket, email, orgs)
@@ -1616,7 +1645,7 @@ async def _connect_consent(
                 "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
@@ -1964,7 +1993,8 @@ async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
 
     When the revocation cannot be written, a `revocation_owed` row stands in
     for it: the revocation snapshot every process loads counts the family as
-    revoked. Raises only when neither landed. Returns how the key ended: None
+    revoked. Raises only when neither is confirmed written: a write whose
+    commit answer was lost may be in force. Returns how the key ended: None
     when Keeper could not end it."""
     family = grant["family"]
     assert family, "a grant with no family (a pending device grant) names no session"
@@ -2077,7 +2107,7 @@ async def end_replayed_session(e: CodeReplayed, what: str) -> OAuthError:
         return _ended_session_error()
     try:
         end = await end_session(e.grant, f"{what} replayed")
-    except Exception:  # nothing durable landed: the presenter is told to retry
+    except Exception:  # neither row is confirmed written: the presenter is told to retry
         log.exception("oauth: ending a replayed %s's session failed", what)
         return _unavailable()
     # A logout or a replay ended it before: no new theft.
@@ -2098,13 +2128,13 @@ async def _refuse_ended_session(e: SessionEnded) -> OAuthError:
 async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
     """While the ended session's tokens may verify, write its revocation row if it
     is missing and revoke the IdP token the credential holds; past that the key
-    answers alone. False when the row could not be written: the presenter retries."""
+    answers alone. False when the row is not confirmed written: the presenter retries."""
     if _outlived_its_tokens(e.ended_at):
         return True
     if not await _revocation_stored(e.grant["family"]):
         try:
             await end_session(e.grant, reason)
-        except Exception:  # nothing durable landed
+        except Exception:  # neither row is confirmed written
             log.exception("oauth: writing ended session %s's revocation failed", e.grant["family"])
             return False
     await _revoke_upstream(e.grant)
@@ -2279,12 +2309,16 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     refused unspent, with no IdP call and nothing to put back, and held in
     `_suspended_refresh` when the org is suspended, the one state the held check answers.
     An org the registry lacks is refused after the spend (`_refresh_session`), so its token
-    is retired and its IdP token revoked."""
+    is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
+    while no value can be sealed: the IdP rotates that token, and neither the next grant nor
+    a put-back could keep its successor."""
     from server.auth import tenancy
 
     write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.check_registry(g["org"])
+        if g["upstream_refresh"]:
+            require_sealable()
     except OrgSuspendedError as e:
         if e.extra["state"] == "suspended":
             _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())
@@ -2467,7 +2501,8 @@ async def _still_in_group(
 
 def _refused(e: machines.Refused) -> OAuthError:
     status = {"invalid_client": 401, "temporarily_unavailable": 503}.get(e.error, 400)
-    return OAuthError(e.error, status, description=e.description, extra=e.extra)
+    headers = {"Retry-After": str(e.retry_after_s)} if e.retry_after_s else None
+    return OAuthError(e.error, status, description=e.description, headers=headers, extra=e.extra)
 
 
 def _client_assertion(f: dict[str, str]) -> str:
@@ -2534,12 +2569,20 @@ async def _delegation_admitted() -> None:
         )
 
 
+def _aud_principal(f: dict[str, str]) -> str | None:
+    """The audience a delegation grant asks its token to be bound to (`aud_principal`),
+    None for none. RFC 8693's `audience` names a target service, never a principal, and
+    is not read."""
+    return f.get("aud_principal", "").strip() or None
+
+
 async def _delegation_code_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
     """A consented bot redeems the code a person's approval sent it, proving its key, for
-    an access token that reads as the person (bound to `jkt` when given) and a refresh
-    grant (`consent.redeem_code`)."""
+    an access token that reads as the person and a refresh grant (`consent.redeem_code`):
+    the token is bound to `jkt` when given, and to the consented audience its optional
+    `aud_principal` names."""
     from server.auth import consent
 
     assertion = _client_assertion(f)
@@ -2554,6 +2597,7 @@ async def _delegation_code_grant(
             code_verifier=f.get("code_verifier", ""),
             since=since,
             jkt=jkt,
+            audience=_aud_principal(f),
         )
     except machines.Refused as e:
         raise _refused(e) from None
@@ -2564,25 +2608,37 @@ async def _delegation_code_grant(
 async def _delegation_exchange_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
-    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
-    key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`). The optional `consent_code_challenge`,
-    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
-    carry a consent link."""
+    """A consented bot exchanges, with a proof of its key as `actor_token`, its refresh
+    grant (`subject_token` a refresh_token, `consent.exchange`) or a person assertion
+    naming a member of a group an org admin consented for (`subject_token` a jwt,
+    `consent.exchange_for_member`) for an access token that reads as the person, bound to
+    `jkt` when given and to the consented audience its optional `aud_principal` names (a
+    group consent binds none). The optional `consent_code_challenge`, `consent_return_url`
+    and `consent_client_state` let a `delegation_required` refusal carry a consent link."""
     from server.auth import consent
 
+    subject_type = f.get("subject_token_type")
     if (
         f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
-        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or subject_type not in (machines.REFRESH_TOKEN_TYPE, machines.JWT_TOKEN_TYPE)
         or not f.get("subject_token")
     ):
         raise OAuthError(
             "invalid_request",
-            description="send the bot's client assertion as actor_token (a jwt) and its "
-            "refresh grant as subject_token (a refresh_token)",
+            description="send the bot's client assertion as actor_token (a jwt), and as "
+            "subject_token its refresh grant (a refresh_token) or a person assertion (a jwt)",
         )
+    member = subject_type == machines.JWT_TOKEN_TYPE
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
+    # Before either assertion is spent, so the bot resends both while they are fresh.
+    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="group-consent tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
     try:
         params = consent.link_params(f, m)
@@ -2591,7 +2647,20 @@ async def _delegation_exchange_grant(
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
-        return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
+        audience = _aud_principal(f)
+        if member:
+            return await consent.exchange_for_member(
+                m,
+                f["subject_token"],
+                audiences=audiences,
+                since=since,
+                params=params,
+                jkt=jkt,
+                audience=audience,
+            )
+        return await consent.exchange(
+            m, f["subject_token"], since=since, params=params, jkt=jkt, audience=audience
+        )
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
@@ -2879,7 +2948,7 @@ async def _log_out_spent(grant: Grant | Device, reason: str) -> None:
 async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     try:
         return await end_session(grant, reason)
-    except Exception as e:  # nothing durable landed: the client must not think it did
+    except Exception as e:  # neither row is confirmed written: the client is told to retry
         log.exception("oauth: logout could not end session %s", grant["family"])
         raise _unavailable() from e
 

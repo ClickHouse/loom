@@ -474,6 +474,30 @@ async def test_a_subject_someone_else_has_elsewhere_is_revoked_and_flagged(world
     assert revoked == {"alice": None}  # audited once the revocation landed
 
 
+# A root secret and the hash of `lee@example.com` under it that a SCIM audit row stores.
+_PINNED_SECRET = "pinned-root-secret-for-the-scim-audit-hash"
+_PINNED_LEE = "e096dfd1b062aa8a7f4c8bae01a137e16e40e767e29cea72a0c8e83398795138"
+
+
+async def test_an_audit_row_keeps_a_subject_as_the_hash_stored_rows_hold(monkeypatch) -> None:
+    """Fails when the keyed hash a SCIM audit row keeps a subject as changes: the root
+    secret, the label `scim-audit` and the subject in UTF-8 give this value, which the rows
+    already stored hold, so a change would part them from every new row."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event: str, **kw: Any) -> None:
+        emitted.append(kw)
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET)
+
+    await scim._audit(scim.DEACTIVATED, {"id": "u-1", "subjects": ["lee@example.com"]})
+
+    [row] = emitted
+    assert row["subject"] == {"id": "u-1", "subjects": [_PINNED_LEE]}
+    assert audit.keyed(scim.AUDIT_LABEL, "lee@example.com") == _PINNED_LEE
+
+
 async def test_a_username_other_than_the_email_is_logged_once(world, caplog) -> None:
     uid = await _create("lee@example.com")
     with caplog.at_level("WARNING", logger="server.auth.scim"):
@@ -1284,6 +1308,18 @@ def test_every_route_wants_the_scim_token(client: TestClient, header: str | None
         assert r.status_code == 401, (method, path)
         assert r.headers["content-type"].startswith("application/scim+json")
         assert r.json()["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:Error"]
+
+
+@pytest.mark.parametrize("path", ["/Users", "/Groups"])
+def test_an_audience_header_is_refused_once_the_token_passes(client: TestClient, path: str) -> None:
+    """Fails when a SCIM route serves a request whose `X-Loom-Audience` names an audience,
+    which no SCIM answer is kept to, or refuses one with a bad token 403 before its 401."""
+    audience = {"X-Loom-Audience": "everyone"}
+    refused = client.get(f"/scim/v2{path}", headers=audience)
+    assert refused.status_code == 403
+    assert "keep its answer to an audience" in refused.text
+    bad = client.get(f"/scim/v2{path}", headers={**audience, "Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
 
 
 def test_either_listed_token_is_taken_while_one_is_rotated(client: TestClient, monkeypatch) -> None:

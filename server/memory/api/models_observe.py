@@ -16,11 +16,12 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.operations.arguments import PerItemInput
 
 
-class ObserveRecordInput(PerItemInput):
+class ObserveRecordInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str
@@ -58,7 +59,7 @@ class ObserveRecordInput(PerItemInput):
     observed_at: str = Field(default="", max_length=64)
 
 
-class ObserveRecordOutput(BaseModel):
+class ObserveRecordOutput(AudienceEcho):
     # Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the
     # same call gets the same key.
     memory_key: str
@@ -100,6 +101,8 @@ class ObserveCrystallizeInput(BaseModel):
 
 class ObserveCrystallizeOutput(BaseModel):
     # How many observations were marked `crystallize:ready` for the extraction worker;
-    # 0 when the session had none pending.
+    # 0 when the session had none pending, and under LOOM_LLM_PROVIDER=none, which marks
+    # none and leaves them for a crystallize once an LLM is in force. `degraded` then says
+    # why.
     enqueued: int = 0
     session_id: str = ""

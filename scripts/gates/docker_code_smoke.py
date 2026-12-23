@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 
 from server.code.app.index.repo_registry import refresh_db_repos
-from server.code.app.repo_admin import _register
+from server.code.app.repo_admin import EntryKeywords, _register
 from server.code.domain.index.repos import registry_repos
 from server.code.store.index import CodeRepo
 from server.code.workers import ingest, scip_go_delta, scip_py_delta, scip_ts_delta
@@ -222,14 +222,16 @@ async def seed(repo: CodeRepo) -> list[dict[str, str]]:
             git_remote=str(source),
             provider="local",
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[""],
-            exclude=[],
             remote_head=head,
-            scip_producer=producer,
-            exclude_generated=False,
+            entry=EntryKeywords(
+                classification="standard",
+                join_policy="open",
+                github_token="",
+                path_prefixes=[""],
+                exclude=[],
+                scip_producer=producer,
+                exclude_generated=False,
+            ),
         )
         entry = {"namespace": ns, "head": head, "producer": producer}
         if name == "python":

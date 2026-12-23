@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.diagnostics import codes_only
 
 if TYPE_CHECKING:
+    from server.core.fresh import RecheckOutcome
     from server.core.read_envelope import Applied
 
 _MAX_SKIPPED = 16
@@ -143,7 +144,8 @@ class RequestWork:
     # `refused` (the store did not answer); "" for none.
     idempotent_replay: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
-    # `<reason>:<dropped>:<clipped>`, "" when the reply was not cut (`note_reply`).
+    # `<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left out
+    # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
     reply_chars: int | None = None
     reply_cut: str = ""
     # Milliseconds the gates waited on what the op's budget does not price (the comment
@@ -169,6 +171,11 @@ class RequestWork:
     # The counts made once a request (`count_once`): a search's scoped and wider passes
     # reach the same count, which the first of them makes.
     counted: set[str] = field(default_factory=set)
+    # The permission rechecks' outcomes (`recheck_outcomes`), by (reader, bot, namespace,
+    # source_uri). Authorization state: out of the repr, and no ledger projection reads it.
+    rechecks: dict[tuple[str, str, str, str], RecheckOutcome] = field(
+        default_factory=dict, repr=False
+    )
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
@@ -177,6 +184,11 @@ class RequestWork:
     answer_facts: dict[str, str] = field(default_factory=dict)
     # What the handler adds to its call's audit row beyond its answer (`note_audit`).
     audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)
+    # Unique to this bag, the request or worker pass it was bound for, as the key of state
+    # only its own calls share (`share_key`). It equals only itself, and no other object can
+    # be it while a key holds it. Not an init field: no caller can pass another bag's key,
+    # and a copy (`dataclasses.replace`) gets its own.
+    share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -272,6 +284,13 @@ def bind(bag: RequestWork) -> Iterator[None]:
 
 def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
+
+
+def share_key() -> object | None:
+    """The key unique to the bag bound to this context (`RequestWork.share_key`), read also
+    under private work, where `current` hides the bag; None where none is bound."""
+    bag = _current.get()
+    return bag.share_key if bag is not None else None
 
 
 def age_s() -> float:
@@ -528,6 +547,14 @@ def count_once(name: str) -> bool:
         return False
     bag.counted.add(name)
     return True
+
+
+def recheck_outcomes() -> dict[tuple[str, str, str, str], RecheckOutcome] | None:
+    """The permission recheck outcomes this request holds, None outside a request. It
+    ignores `codes_only`, as `count_once` does: the outcomes are authorization state that
+    a render in private work must reuse, and nothing public reads them."""
+    bag = _current.get()
+    return bag.rechecks if bag is not None else None
 
 
 def note_live_legs(legs: Iterable[Any]) -> None:

@@ -84,11 +84,12 @@ def _field(row: Any, name: str) -> Any:
     return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
 
 
-def row_stage(row: Any) -> MemoryStage:
+def row_stage(row: Any, *, unpinned: bool = False) -> MemoryStage:
     """`stage_of` for a selected row dict (a search head, a bulk row, a committed Postgres
     row), a served row that already carries its `verification` state (memory.for_file's
     hits, which hold no attestation columns) or a `MemoryRow`. The stored `content_sha256`
-    decides the attestation, as the SQL twin reads it."""
+    decides the attestation, as the SQL twin reads it. `unpinned`: the stage the row would
+    hold without its pin."""
     state = _field(row, "verification")
     if state is not None:
         attested = state == "human"
@@ -102,7 +103,7 @@ def row_stage(row: Any) -> MemoryStage:
         str(_field(row, "memory_type") or ""),
         _field(row, "tags") or (),
         person_attested=attested,
-        pinned=bool(_field(row, "pinned")),
+        pinned=not unpinned and bool(_field(row, "pinned")),
     )
 
 

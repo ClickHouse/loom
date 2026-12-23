@@ -240,6 +240,18 @@ STORED: Final[tuple[SealedColumn, ...]] = (
         listed=False,
         why_unlisted="a rebuild's progress, no credential",
     ),
+    # The audit key's private half; a blanked past-grace key holds ''.
+    SealedColumn(
+        "loom.audit_keys",
+        "sealed_private",
+        "audit_key",
+        ("kid",),
+        # A retired key keeps its private half through its grace only to co-sign the note
+        # of its rotation, so a rotation clears an overdue mark at once.
+        in_force="retired_at IS NULL",
+        kind="audit_key",
+        owner_scope="deployment",
+    ),
     SealedColumn(
         "loom.analysis_secrets",
         "sealed",
@@ -312,6 +324,17 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
         serves="token_signing",
     ),
     SealedColumn(
+        "loom.audit_keys",
+        "sealed_private",
+        "audit_key",
+        ("kid",),
+        # A retired key keeps its private half through its grace only to co-sign the note
+        # of its rotation, so a rotation clears an overdue mark at once.
+        in_force="retired_at IS NULL",
+        kind="audit_key",
+        owner_scope="deployment",
+    ),
+    SealedColumn(
         "loom.org_oidc_connections",
         "client_secret_sealed",
         "org_oidc_connections.client_secret",
@@ -354,6 +377,16 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
         listed=False,
         why_unlisted="a rebuild's progress, no credential",
     ),
+    # A journal on the document bucket keeps its month keys there instead, which `loom
+    # secrets` reseals and checks through the journal store.
+    SealedColumn(
+        "loom.governance_journal_keys",
+        "sealed_key",
+        "governance_journal_data_key",
+        ("period",),
+        listed=False,
+        why_unlisted="a month key that seals personal ids in governance journal records",
+    ),
 )
 
 # The one line every view of the inventory carries about uses, the same bytes for every
@@ -371,6 +404,14 @@ FEED_REFERENCE: Final = (
     "`loom tracker-feed documents --source` lists"
 )
 NO_FEED_RUN: Final = "no feed run recorded"
+# What `loom secrets reseal --check`, `--dry-run` and `--check-open` and the doctor's
+# `sealing_root` line each say, whatever their outcome: a feed's token is in its team's own
+# record database, which neither reads.
+FEED_NOT_CHECKED: Final = (
+    "Tracker feed credentials are not checked: before removing the previous root, run "
+    "`loom tracker-feed sync --repo <repo>` once for every repository "
+    "`loom tracker-feed documents --source <source>` lists, for each tracker source a feed writes."
+)
 # A row whose value Loom does not hold.
 REFERENCE_NOTE: Final = "Value, age and rotation are kept in the operator's secret store."
 # A source's row that names its sync-worker profile adds it.

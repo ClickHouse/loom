@@ -8,12 +8,16 @@ into the source map under the operator's JSON."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import re
+import time
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,9 +29,19 @@ import server.tracker.app.sources as sources_app
 import server.tracker.domain.sources as qs
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+from server.auth import grant_claims
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo, Role
-from server.core.errors import AuthInsufficientError, ValidationError, register_exception_handler
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    GrantBusyError,
+    ValidationError,
+    classified,
+    handler_failure_detail,
+    register_exception_handler,
+)
+from server.core.secrets_at_rest import resealed, sealed_root
 from server.identity.app import namespace_classification as nc
 from server.settings import settings
 from server.tracker.api.models import (
@@ -38,6 +52,8 @@ from server.tracker.api.models import (
     TrackerSourceNamespaceSpec,
     TrackerSourceRemoveInput,
     TrackerSourceRotateInput,
+    TrackerSourceSetAudienceInput,
+    TrackerSourceSetMappingInput,
 )
 from server.tracker.api.ops import (
     tracker_source_add,
@@ -51,12 +67,16 @@ from server.tracker.app.sources import (
     handle_tracker_source_list,
     handle_tracker_source_remove,
     handle_tracker_source_rotate,
+    handle_tracker_source_set_audience,
+    handle_tracker_source_set_mapping,
 )
 from server.tracker.domain import contract as rc
+from server.tracker.domain.scope import Audience
 from server.tracker.store.source import contract_reports as reports
 from server.tracker.store.source import source_health
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+from tests.unit.claims_fake import MemoryClaims
 from tests.unit.nesting_transports import wire
 from tests.unit.single_user import serve
 
@@ -106,11 +126,15 @@ class _Ch:
         self.namespace_rows: list[dict[str, Any]] = []
         self.grant_rows: list[dict[str, Any]] = []
         self.active_sources = 0
+        self.now_ns = time.time_ns  # ClickHouse's clock, which `next_version` reads
 
     def _sources(self) -> list[dict[str, Any]]:
         latest: dict[tuple[str, str], dict[str, Any]] = {}
         for r in self.inserted.get("loom.qa_sources", []):
-            latest[(r["org"], r["name"])] = r  # a later row supersedes (RMT)
+            held = latest.get((r["org"], r["name"]))
+            # The highest version is the row (RMT); of two at one version, the later insert.
+            if held is None or r["version"] >= held["version"]:
+                latest[(r["org"], r["name"])] = r
         return [r for r in latest.values() if r["active"]]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
@@ -135,6 +159,13 @@ class _Ch:
             return None  # the name holds no data with no registry row
         if "count() AS n FROM loom.qa_sources" in sql:
             return {"n": self.active_sources + len(self._sources())}
+        if "max(version) + 1" in sql and "FROM loom.qa_sources" in sql:  # `next_version`
+            stored = [
+                r["version"] + 1
+                for r in self.inserted.get("loom.qa_sources", [])
+                if (r["org"], r["name"]) == (p["k0"], p["k1"])
+            ]
+            return {"v": max([self.now_ns(), *stored])}
         if "SELECT role FROM loom.namespace_grants" in sql:  # the gate's grant read
             live = [
                 g
@@ -799,10 +830,10 @@ async def test_a_configured_entry_wins_over_a_registered_one_by_name(_cfg, monke
 
 
 def _root_secret_replaced(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The deployment's root secret is another and the one before it is gone: a password
+    """The deployment's sealing root is another and the one before it is gone: a password
     sealed until now opens no more. Returns the probes made from here on."""
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-sealing-secret-long-enough")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     probed: list[dict[str, Any]] = []
     answer = _probe()
 
@@ -818,7 +849,7 @@ async def test_a_stored_password_that_no_longer_opens_is_named_before_the_source
     _cfg, monkeypatch
 ) -> None:
     """Fails when a call that uses a source's stored password signs in with none after the
-    root secret stopped opening it (the caller would read the source's own authentication
+    sealing root stopped opening it (the caller would read the source's own authentication
     error), or when the refusal names no way on. Rotating the credential is the way on."""
     from server.tracker.api.models import TrackerSourceSetMappingInput
     from server.tracker.app.sources import handle_tracker_source_set_mapping
@@ -896,7 +927,7 @@ async def test_no_client_is_built_for_a_source_whose_stored_password_no_longer_o
     monkeypatch.setattr(qi, "_build_client", REAL_BUILD_CLIENT)
 
     assert qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "")
-    with pytest.raises(qi.QaIntelUnavailable, match="stored password opens with neither"):
+    with pytest.raises(qi.QaIntelUnavailable, match="stored password does not open with"):
         await qi._get_client(KEY)
     assert connected == []
     # An operator's source has no stored password to open.
@@ -990,7 +1021,7 @@ async def test_an_unopened_password_is_warned_of_once_until_it_opens_again(
     )
     await rs.refresh_db_sources(force=True)
     assert not qs.credential_unopened(KEY)
-    monkeypatch.setattr(settings, "jwt_secret", "a-third-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret", "a-third-root-sealing-secret-long-enough")
     with caplog.at_level("WARNING"):
         await rs.refresh_db_sources(force=True)
         await rs.refresh_db_sources(force=True)
@@ -1296,7 +1327,9 @@ async def test_the_retired_version_holds_no_password(_cfg) -> None:
     await handle_tracker_source_add(_add_input())
     before = dict(ch.inserted["loom.qa_sources"][-1])
     assert rs.decrypt_password(before["password_enc"]) == "s3cret"
-    assert await rs.deactivate_source(ORG, "clickstack")
+    registered = rs.find(ORG, "clickstack")
+    assert registered is not None
+    await rs.deactivate_source(registered)
     after = ch.inserted["loom.qa_sources"][-1]
     assert (after["active"], after["password_enc"]) == (False, "")
     assert after["version"] > before["version"]
@@ -2230,3 +2263,642 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
     ]
     for row in rows:
         assert "made-up" not in repr(row) and "git.example" not in repr(row)
+
+
+# ---------------------------------------------------------------- one change at a time
+
+# The longest a case below waits for a step: one that would wait for ever fails instead.
+BOUND_S = 5
+PRIVATE, VAULT = "tracker-stack-private", "tracker-stack-vault"
+_MAPPING = {"tables": {"github_issues": _MAPPED_ISSUES}}
+
+
+class _InFlight:
+    """A step a case holds in flight: `began` returns once it started, and it goes on
+    when the case sets `release`."""
+
+    def __init__(self) -> None:
+        self.entered, self.release = asyncio.Event(), asyncio.Event()
+
+    async def hold(self) -> None:
+        self.entered.set()
+        await asyncio.wait_for(self.release.wait(), BOUND_S)
+
+    async def began(self) -> None:
+        await asyncio.wait_for(self.entered.wait(), BOUND_S)
+
+
+def _first_probe_held(monkeypatch: pytest.MonkeyPatch) -> _InFlight:
+    """The first probe of a source from here on is held in flight; a later one answers at
+    once. Each is made without its mapping: the stand-in source holds loom's own tables."""
+    held = _InFlight()
+    probe = sources_app._probe_or_refuse
+
+    async def _probe(**kw: Any) -> Any:
+        if not held.entered.is_set():
+            await held.hold()
+        return await probe(**{**kw, "mapping": None})
+
+    monkeypatch.setattr(sources_app, "_probe_or_refuse", _probe)
+    return held
+
+
+def _first_check_held(monkeypatch: pytest.MonkeyPatch) -> _InFlight:
+    """The first audience check from here on is held in flight."""
+    held = _InFlight()
+    check = sources_app.audience_check
+
+    async def _check(*a: Any, **kw: Any) -> Any:
+        if not held.entered.is_set():
+            await held.hold()
+        return await check(*a, **kw)
+
+    monkeypatch.setattr(sources_app, "audience_check", _check)
+    return held
+
+
+def _first_write_held(ch: _Ch, monkeypatch: pytest.MonkeyPatch) -> _InFlight:
+    """The first insert into the registry from here on is held in flight: its row was
+    built from the row its change read, and lands when the case releases it."""
+    held = _InFlight()
+    insert = ch.insert
+
+    async def _insert(table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        if table == "loom.qa_sources" and not held.entered.is_set():
+            await held.hold()
+        await insert(table, rows, *a, **kw)
+
+    monkeypatch.setattr(ch, "insert", _insert)
+    return held
+
+
+class _Claims(MemoryClaims):
+    """The claims in process memory, saying when a change waits for one that is held."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited = asyncio.Event()
+
+    async def take(self, name: str, *, wait_s: float = 0.0, **kw: Any) -> Any:
+        if name in self.held:
+            self.waited.set()
+        return await super().take(name, wait_s=wait_s, **kw)
+
+
+def _claims(monkeypatch: pytest.MonkeyPatch) -> _Claims:
+    claims = _Claims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    return claims
+
+
+async def _ended_or_waits(task: asyncio.Task[Any], claims: _Claims) -> None:
+    """Until `task` ended or waits for a claim another change holds."""
+    waits = asyncio.create_task(claims.waited.wait())
+    try:
+        await asyncio.wait({task, waits}, timeout=BOUND_S, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waits.cancel()
+    assert task.done() or claims.waited.is_set()
+
+
+def _namespaces_deleted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A removal's namespace deletes, recorded instead of run."""
+    deleted: list[str] = []
+
+    async def _delete(inp: Any) -> Any:
+        deleted.append(inp.namespace)
+        return SimpleNamespace(deleted=True)
+
+    monkeypatch.setattr("server.identity.app.namespace.handle_namespace_delete", _delete)
+    return deleted
+
+
+def _rotation() -> Any:
+    return handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
+    )
+
+
+def _mapping_change(mapping: Any = None) -> Any:
+    return handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=mapping)
+    )
+
+
+def _audience_change(namespace: str = PRIVATE, container: str = "acme/a") -> Any:
+    return handle_tracker_source_set_audience(
+        TrackerSourceSetAudienceInput(
+            org=ORG, name="clickstack", namespace=namespace, audience={"containers": [container]}
+        )
+    )
+
+
+def _removal() -> Any:
+    return handle_tracker_source_remove(
+        TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
+    )
+
+
+def _second_add() -> Any:
+    """An add of the name `second`, read by a namespace no other source names."""
+    other = TrackerSourceNamespaceSpec(namespace="tracker-second", repos=["ClickHouse/second"])
+    return handle_tracker_source_add(_add_input(name="second", namespaces=[other]))
+
+
+_CHANGES = {
+    "add": _second_add,
+    "set_mapping": _mapping_change,
+    "set_audience": _audience_change,
+    "rotate": _rotation,
+    "remove": _removal,
+}
+
+
+def _written(ch: _Ch) -> dict[str, list[dict[str, Any]]]:
+    return {table: list(rows) for table, rows in ch.inserted.items()}
+
+
+@pytest.mark.parametrize("held", ["set_mapping", "rotate"])
+async def test_a_mapping_change_and_a_rotation_probed_apart_are_not_stored_together(
+    _cfg, monkeypatch, held
+) -> None:
+    """Fails when, of a mapping change and a rotation, the one whose probe ran while the
+    other was written stores its row: the row would hold a credential and a mapping no
+    probe read together. The call answers that the source changed and names no password
+    in either form, and the row is the one the other call wrote."""
+    from server.tracker.domain import mapping as m
+
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    stored = m.parse(_MAPPING).to_json()
+    probing = _first_probe_held(monkeypatch)
+    late, landed = (
+        (_mapping_change(_MAPPING), _rotation())
+        if held == "set_mapping"
+        else (_rotation(), _mapping_change(_MAPPING))
+    )
+    task = asyncio.create_task(late)
+    await probing.began()
+    await landed
+    probing.release.set()
+    with pytest.raises(GrantBusyError, match="changed while this call ran; send it again") as e:
+        await asyncio.wait_for(task, BOUND_S)
+    added, written = ch.inserted["loom.qa_sources"]
+    credential = (written["user"], rs.decrypt_password(written["password_enc"]))
+    if held == "set_mapping":  # the rotation landed: its credential, the mapping as it was
+        assert credential == ("loom_ro2", "n3w") and written["mapping_json"] == ""
+    else:  # the mapping landed: it, and the credential as it was
+        assert credential == ("loom_ro", "s3cret") and written["mapping_json"] == stored
+        assert written["password_enc"] == added["password_enc"]
+    assert qs.credentials_for(KEY) == credential
+    said = json.dumps(e.value.to_detail())
+    for secret in ("s3cret", "n3w", added["password_enc"], written["password_enc"]):
+        assert secret not in said
+
+
+@pytest.mark.parametrize("change", ["rotate", "set_mapping", "set_audience"])
+async def test_a_change_in_flight_while_a_removal_ends_writes_nothing(
+    _cfg, monkeypatch, change
+) -> None:
+    """Fails when a rotation, a mapping change or an audience change that began before a
+    removal ended writes its row: an active version past the retired one, so the source
+    would be registered again. Each answers as for a name that is not registered."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    _namespaces_deleted(monkeypatch)
+    held = (_first_check_held if change == "set_audience" else _first_probe_held)(monkeypatch)
+    task = asyncio.create_task(_CHANGES[change]())
+    await held.began()
+    assert (await _removal()).deactivated
+    rows = list(ch.inserted["loom.qa_sources"])
+    held.release.set()
+    with pytest.raises(ValidationError) as refused:
+        await asyncio.wait_for(task, BOUND_S)
+    assert refused.value.to_detail()["code"] == "NOT_A_SOURCE"
+    assert ch.inserted["loom.qa_sources"] == rows and rows[-1]["active"] is False
+    await rs.refresh_db_sources(force=True)
+    assert rs.find(ORG, "clickstack") is None and KEY not in qs.endpoints()
+
+
+async def test_a_removal_sent_while_an_audience_write_is_in_flight_takes_its_turn(
+    _cfg, monkeypatch
+) -> None:
+    """Fails when a removal's row lands between an audience change's read of the row and
+    its write: the audience change's version, an active one, would be the newer row and
+    the source registered again. The removal waits and retires the row the change wrote."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    await handle_tracker_source_add(_add_input())
+    _namespaces_deleted(monkeypatch)
+    writing = _first_write_held(ch, monkeypatch)
+    change = asyncio.create_task(_audience_change())
+    await writing.began()
+    removal = asyncio.create_task(_removal())
+    await _ended_or_waits(removal, claims)
+    writing.release.set()
+    assert (await asyncio.wait_for(change, BOUND_S)).written
+    assert (await asyncio.wait_for(removal, BOUND_S)).deactivated
+    _, audience, retired = ch.inserted["loom.qa_sources"]
+    assert (audience["active"], retired["active"]) == (True, False)
+    assert retired["version"] > audience["version"]
+    assert json.loads(retired["namespaces_json"])[PRIVATE]["audience"]["containers"] == ["acme/a"]
+    await rs.refresh_db_sources(force=True)
+    assert rs.find(ORG, "clickstack") is None and claims.held == set()
+
+
+async def test_of_two_removals_at_once_one_retires_the_source(_cfg, monkeypatch) -> None:
+    """Fails when a removal sent while another one's row is in flight writes a row too:
+    it waits, finds the source removed and answers as for a name that is not registered,
+    and deletes no namespace."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    await handle_tracker_source_add(_add_input())
+    deleted = _namespaces_deleted(monkeypatch)
+    writing = _first_write_held(ch, monkeypatch)
+    first = asyncio.create_task(_removal())
+    await writing.began()
+    second = asyncio.create_task(_removal())
+    await _ended_or_waits(second, claims)
+    writing.release.set()
+    assert (await asyncio.wait_for(first, BOUND_S)).deactivated
+    with pytest.raises(ValidationError) as refused:
+        await asyncio.wait_for(second, BOUND_S)
+    assert refused.value.to_detail()["code"] == "NOT_A_SOURCE"
+    assert [row["active"] for row in ch.inserted["loom.qa_sources"]] == [True, False]
+    assert deleted == ["tracker-clickstack", PRIVATE]
+
+
+async def test_a_rotation_cut_off_at_its_write_holds_the_source_until_the_row_landed(
+    _cfg, monkeypatch
+) -> None:
+    """Fails when a rotation cancelled while its row is in flight releases the source
+    before the row landed. A change sent meanwhile waits for the row, reads it and writes
+    its own with the credential the rotation stored."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    await handle_tracker_source_add(_add_input())
+    writing = _first_write_held(ch, monkeypatch)
+    rotation = asyncio.create_task(_rotation())
+    await writing.began()
+    rotation.cancel()
+    change = asyncio.create_task(_audience_change())
+    await _ended_or_waits(change, claims)
+    writing.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(rotation, BOUND_S)
+    assert (await asyncio.wait_for(change, BOUND_S)).written
+    _, rotated, audience = ch.inserted["loom.qa_sources"]
+    assert rotated["user"] == audience["user"] == "loom_ro2"
+    assert audience["password_enc"] == rotated["password_enc"]
+    assert json.loads(audience["namespaces_json"])[PRIVATE]["audience"]["containers"] == ["acme/a"]
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro2", "n3w") and claims.held == set()
+
+
+@pytest.mark.parametrize("other", ["set_audience", "rotate"])
+async def test_a_change_sent_while_an_audience_write_is_in_flight_keeps_both(
+    _cfg, monkeypatch, other
+) -> None:
+    """Fails when, of an audience change and another namespace's audience change or a
+    rotation made at once, the later row is built from the row read before the earlier
+    one landed: it would hold one change and not the other."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    private = [
+        TrackerSourceNamespaceSpec(namespace=ns, repos=[f"ClickHouse/{ns}"], restricted=True)
+        for ns in (PRIVATE, VAULT)
+    ]
+    await handle_tracker_source_add(_add_input(namespaces=private))
+    writing = _first_write_held(ch, monkeypatch)
+    first = asyncio.create_task(_audience_change(PRIVATE, "acme/a"))
+    await writing.began()
+    sent = _audience_change(VAULT, "acme/b") if other == "set_audience" else _rotation()
+    second = asyncio.create_task(sent)
+    await _ended_or_waits(second, claims)
+    writing.release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), BOUND_S)
+    await rs.refresh_db_sources(force=True)
+    stored = rs.find(ORG, "clickstack")
+    assert stored is not None
+    assert stored.namespaces[PRIVATE]["audience"]["containers"] == ["acme/a"]
+    if other == "set_audience":
+        assert stored.namespaces[VAULT]["audience"]["containers"] == ["acme/b"]
+        assert (stored.user, stored.password) == ("loom_ro", "s3cret")
+    else:
+        assert (stored.user, stored.password) == ("loom_ro2", "n3w")
+    assert len(ch.inserted["loom.qa_sources"]) == 3
+
+
+async def test_an_add_of_a_name_registered_during_its_probe_is_refused(_cfg, monkeypatch) -> None:
+    """Fails when an add whose probe ran while another add registered the name writes its
+    row: the name would hold the later source, and the namespaces of the first would read
+    it. The later add answers as an add of a registered name and writes nothing."""
+    ch = _cfg
+    probing = _first_probe_held(monkeypatch)
+    other = TrackerSourceNamespaceSpec(namespace="tracker-second", repos=["ClickHouse/second"])
+    late = asyncio.create_task(
+        handle_tracker_source_add(
+            _add_input(host="https://late.clickhouse.cloud/", namespaces=[other])
+        )
+    )
+    await probing.began()
+    await handle_tracker_source_add(_add_input())
+    written = _written(ch)
+    probing.release.set()
+    with pytest.raises(ValidationError) as refused:
+        await asyncio.wait_for(late, BOUND_S)
+    assert refused.value.to_detail()["code"] == "SOURCE_EXISTS"
+    assert ch.inserted == written
+    (row,) = ch.inserted["loom.qa_sources"]
+    assert row["host"] == "cs.clickhouse.cloud"
+    assert qs.namespace_entry(ORG, "tracker-second") is None
+
+
+@pytest.mark.parametrize("op", sorted(_CHANGES))
+async def test_a_change_that_cannot_read_the_registry_writes_nothing(_cfg, monkeypatch, op) -> None:
+    """Fails when a change writes from the snapshot its process holds after the registry
+    could not be read: the snapshot can miss a change another process made. Fails also
+    when the refusal is not the one of a store that did not answer, which a caller may
+    follow with the same call on an op that is not idempotent too: nothing was written."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    deleted = _namespaces_deleted(monkeypatch)
+    written = _written(ch)
+    read = ch.query_all
+
+    async def _unread(sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+        if "FROM loom.qa_sources" in sql:
+            raise RuntimeError("the registry does not answer")
+        return await read(sql, params)
+
+    monkeypatch.setattr(ch, "query_all", _unread)
+    with pytest.raises(BackendUnavailableError, match="registry could not be read") as unread:
+        await _CHANGES[op]()
+    detail = unread.value.to_detail()
+    assert (detail["code"], unread.value.status_code) == ("BACKEND_UNAVAILABLE", 503)
+    assert (detail["reason"], detail["retryable"]) == ("sources_registry_unread", True)
+    assert "nothing was written" in detail["message"]
+    # As the transports answer it on an op that is not idempotent (add, rotate).
+    assert classified(handler_failure_detail(detail, 503, False), 503)["retryable"] is True
+    assert ch.inserted == written and deleted == []
+    monkeypatch.setattr(ch, "query_all", read)
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+    assert rs.find(ORG, "second") is None
+
+
+@pytest.mark.parametrize("op", sorted(_CHANGES))
+async def test_each_change_of_a_source_holds_the_sources_claim(_cfg, monkeypatch, op) -> None:
+    """Fails when an op writes a source's row without the source's claim. Held by another
+    change, the claim refuses the call once its wait is over and nothing is written;
+    free, it is taken for the write and released after it."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    await handle_tracker_source_add(_add_input())
+    deleted = _namespaces_deleted(monkeypatch)
+    claim = "tracker_source:" + json.dumps([ORG, "second" if op == "add" else "clickstack"])
+    written = _written(ch)
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    claims.held.add(claim)  # another change of the source is running
+    with pytest.raises(GrantBusyError, match="another change to the tracker source") as busy:
+        await _CHANGES[op]()
+    assert busy.value.to_detail()["code"] == "GRANT_BUSY" and busy.value.status_code == 503
+    assert ch.inserted == written and deleted == []
+    assert claims.held == {claim}  # the account claims an add took are released
+    claims.held.clear()
+    claims.taken.clear()
+    await _CHANGES[op]()
+    assert claim in claims.taken and claims.held == set()
+    assert len(ch.inserted["loom.qa_sources"]) == len(written["loom.qa_sources"]) + 1
+
+
+async def test_a_change_is_written_past_a_version_ahead_of_the_clock(_cfg, monkeypatch) -> None:
+    """Fails when a row's version is its writer's clock alone: under a stored version
+    ahead of it the row the change read stays the newest, and the change answers for a
+    write no read returns. A rotation, a removal and an add of the removed name each
+    write past the newest version stored for the name. Fails also when the rotation's
+    row is not past the copy of the row it read that `loom secrets reseal` writes at the
+    version after it: the copy can land after the rotation's row."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    rows = ch.inserted["loom.qa_sources"]
+    ahead = rows[-1]
+    ahead["version"] += 3600 * 10**9  # written on a clock an hour ahead
+    copy = {**ahead, "version": ahead["version"] + 1}  # the reseal read the row here
+    await _rotation()
+    rotated = rows[-1]
+    assert rotated["version"] == ahead["version"] + 2
+    rows.append(copy)  # and its copy lands after the rotation's row
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro2", "n3w")
+    _namespaces_deleted(monkeypatch)
+    await _removal()
+    retired = rows[-1]
+    assert retired["version"] > rotated["version"] and rs.find(ORG, "clickstack") is None
+    other = TrackerSourceNamespaceSpec(namespace="tracker-second", repos=["ClickHouse/second"])
+    await handle_tracker_source_add(_add_input(namespaces=[other]))
+    again = rows[-1]
+    assert again["version"] > retired["version"]
+    assert rs.find(ORG, "clickstack") is not None
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_an_audience_change_beside_a_reseals_copy_is_the_newer_row(_cfg, monkeypatch) -> None:
+    """Fails when an audience change, which carries the password as stored, is not the
+    newest row once `loom secrets reseal` wrote its copy of the row the change read: the
+    copy takes no claim and lands, one version past that row, between the change's reads
+    under the claim and its write. Fails also when the change's row holds the password
+    sealed under the previous root, which opens no more once that root is removed."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    rows = ch.inserted["loom.qa_sources"]
+    added = rows[-1]
+    added["version"] += 3600 * 10**9  # written on a clock an hour ahead
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "the-next-root-secret")
+    copy = {
+        **added,
+        "password_enc": resealed(rs._PASSWORD_PURPOSE, added["password_enc"]),
+        "version": added["version"] + 1,
+    }
+    insert = ch.insert
+
+    async def _after_the_copy(
+        table: str, written: list[dict[str, Any]], *a: Any, **kw: Any
+    ) -> None:
+        if table == "loom.qa_sources":
+            rows.append(copy)  # the change has read the row and the newest version
+        await insert(table, written, *a, **kw)
+
+    monkeypatch.setattr(ch, "insert", _after_the_copy)
+    assert (await _audience_change()).written
+    _, resealed_copy, changed = rows
+    assert resealed_copy is copy and changed["version"] > copy["version"]
+    assert sealed_root(rs._PASSWORD_PURPOSE, added["password_enc"]) == "sealing_previous"
+    assert sealed_root(rs._PASSWORD_PURPOSE, changed["password_enc"]) == "sealing"
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    await rs.refresh_db_sources(force=True)
+    stored = rs.find(ORG, "clickstack")
+    assert stored is not None
+    assert stored.namespaces[PRIVATE]["audience"]["containers"] == ["acme/a"]
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+def _slowed(ch: _Ch, step: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each `step` of `ch` on the registry from here on takes twice a change's bound, so
+    the bound of a change that runs it under a claim is reached while it is in flight."""
+    real = getattr(ch, step)
+
+    async def _slow(target: str, *a: Any, **kw: Any) -> Any:
+        if "loom.qa_sources" in target:
+            await asyncio.sleep(2 * grant_claims.CHANGE_S)
+        return await real(target, *a, **kw)
+
+    monkeypatch.setattr(ch, step, _slow)
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["its-row-landed", "nothing-written"])
+async def test_a_removal_cut_off_once_its_row_landed_deletes_its_namespaces(
+    _cfg, monkeypatch, landed
+) -> None:
+    """Fails when a removal whose claim's bound was reached while its retired row landed
+    answers that it did not finish: the same call sent again finds no source, so nothing
+    deletes the source's namespaces. It deletes them and answers as a removal that was
+    not cut off. One cut off at its read of the registry, before any write, answers that
+    it did not finish, deletes no namespace and leaves the source registered."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    await handle_tracker_source_add(_add_input())
+    deleted = _namespaces_deleted(monkeypatch)
+    written = _written(ch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
+    read = ch.query_all
+    _slowed(ch, "insert" if landed else "query_all", monkeypatch)
+    if not landed:
+        with pytest.raises(BackendUnavailableError, match="did not finish in time"):
+            await asyncio.wait_for(_removal(), BOUND_S)
+        assert ch.inserted == written and deleted == [] and claims.held == set()
+        monkeypatch.setattr(ch, "query_all", read)
+        await rs.refresh_db_sources(force=True)
+        assert rs.find(ORG, "clickstack") is not None
+        return
+    out = await asyncio.wait_for(_removal(), BOUND_S)
+    assert out.deactivated and out.namespaces_retired == ["tracker-clickstack", PRIVATE]
+    assert deleted == ["tracker-clickstack", PRIVATE] and claims.held == set()
+    assert [row["active"] for row in ch.inserted["loom.qa_sources"]] == [True, False]
+    assert rs.find(ORG, "clickstack") is None and KEY not in qs.endpoints()
+    with pytest.raises(ValidationError) as again:
+        await _removal()
+    assert again.value.to_detail()["code"] == "NOT_A_SOURCE"
+
+
+def _first_authority_held(monkeypatch: pytest.MonkeyPatch) -> _InFlight:
+    """The first call from here on is held in flight once its caller's authority over
+    the source was decided, before it takes the source's claim."""
+    held = _InFlight()
+    authority = sources_app._authority
+
+    async def _authority(*a: Any, **kw: Any) -> Any:
+        decided = await authority(*a, **kw)
+        if not held.entered.is_set():
+            await held.hold()
+        return decided
+
+    monkeypatch.setattr(sources_app, "_authority", _authority)
+    return held
+
+
+def _namespaces_soft_deleted(ch: _Ch, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A removal's namespace deletes leave the directory rows soft-deleted, and an add
+    from here on may take the names back. Returns the namespaces deleted."""
+    deleted: list[str] = []
+
+    async def _delete(inp: Any) -> Any:
+        deleted.append(inp.namespace)
+        for row in ch.namespace_rows:
+            if row["namespace"] == inp.namespace:
+                row["active"] = False
+        return SimpleNamespace(deleted=True)
+
+    monkeypatch.setattr("server.identity.app.namespace.handle_namespace_delete", _delete)
+    monkeypatch.setattr(sources_app, "_namespace_taken", AsyncMock(return_value=False))
+    return deleted
+
+
+@pytest.mark.parametrize("change", ["remove", "rotate", "set_audience", "set_mapping"])
+async def test_a_change_in_flight_while_its_source_is_registered_again_writes_nothing(
+    _cfg, monkeypatch, change
+) -> None:
+    """Fails when a change whose checks ran on one registration of a name is written to
+    the next one: a removal ended and an add registered the name again, with the same
+    namespaces and its own audience, while the change was in flight. The caller's
+    authority and the change's probe or check were decided on the source that is gone,
+    so the change would replace the audience, the credential or the mapping of the one
+    registered since, or remove it. Each answers that the source was registered again
+    and writes nothing. Neither source stores a password, so their rows differ in
+    nothing a mapping change or a rotation probed, only in when they were registered."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input(password=""))
+    deleted = _namespaces_soft_deleted(ch, monkeypatch)
+    hold = {"remove": _first_authority_held, "set_audience": _first_check_held}
+    held = hold.get(change, _first_probe_held)(monkeypatch)
+    task = asyncio.create_task(_CHANGES[change]())
+    await held.began()
+    assert (await _removal()).deactivated
+    first = ch.inserted["loom.qa_sources"][0]
+    later = first["created_at"] + timedelta(seconds=5)
+    monkeypatch.setattr(rs, "_now", lambda: later)
+    public, private = _add_input().namespaces
+    own = private.model_copy(update={"audience": Audience(containers=["acme/own"])})
+    await handle_tracker_source_add(_add_input(password="", namespaces=[public, own]))
+    written = _written(ch)
+    held.release.set()
+    with pytest.raises(GrantBusyError, match="was registered again while this call ran") as busy:
+        await asyncio.wait_for(task, BOUND_S)
+    assert busy.value.to_detail()["code"] == "GRANT_BUSY" and busy.value.status_code == 503
+    assert ch.inserted == written and deleted == ["tracker-clickstack", PRIVATE]
+    await rs.refresh_db_sources(force=True)
+    registered = rs.find(ORG, "clickstack")
+    assert registered is not None and registered.created_at == later
+    assert registered.namespaces[PRIVATE]["audience"]["containers"] == ["acme/own"]
+    assert (registered.user, registered.password, registered.mapping_json) == ("loom_ro", "", "")
+
+
+@pytest.mark.parametrize("change", ["remove", "rotate", "set_audience", "set_mapping"])
+async def test_a_change_in_flight_while_its_source_takes_other_namespaces_writes_nothing(
+    _cfg, monkeypatch, change
+) -> None:
+    """Fails when a change is written to a source that feeds other namespaces than the
+    ones its caller was checked for. The name was removed and registered again in the
+    second its first registration holds, with the public namespace alone, so the two
+    rows read as one registration (`_stored`) and differ in the namespaces they name. A
+    removal, a rotation and a mapping change answer that the source changed, and an
+    audience change that its namespace is not one of the source's. None writes a row,
+    and the removal deletes no namespace."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input(password=""))
+    deleted = _namespaces_soft_deleted(ch, monkeypatch)
+    hold = {"remove": _first_authority_held, "set_audience": _first_check_held}
+    held = hold.get(change, _first_probe_held)(monkeypatch)
+    task = asyncio.create_task(_CHANGES[change]())
+    await held.began()
+    assert (await _removal()).deactivated
+    first = ch.inserted["loom.qa_sources"][0]
+    monkeypatch.setattr(rs, "_now", lambda: first["created_at"])
+    public, _private = _add_input().namespaces
+    await handle_tracker_source_add(_add_input(password="", namespaces=[public]))
+    written = _written(ch)
+    held.release.set()
+    if change == "set_audience":
+        with pytest.raises(ValidationError) as refused:
+            await asyncio.wait_for(task, BOUND_S)
+        assert refused.value.to_detail()["code"] == "NOT_A_NAMESPACE"
+    else:
+        with pytest.raises(GrantBusyError, match="changed while this call ran") as busy:
+            await asyncio.wait_for(task, BOUND_S)
+        assert busy.value.to_detail()["code"] == "GRANT_BUSY" and busy.value.status_code == 503
+    assert ch.inserted == written and deleted == ["tracker-clickstack", PRIVATE]
+    await rs.refresh_db_sources(force=True)
+    registered = rs.find(ORG, "clickstack")
+    assert registered is not None and registered.created_at == first["created_at"]
+    assert sorted(registered.namespaces) == ["tracker-clickstack"]

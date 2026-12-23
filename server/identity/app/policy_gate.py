@@ -63,6 +63,7 @@ _EXEMPT_PREFIXES = ("policy.", "ops.")
 HANDLER_ASKS: frozenset[str] = frozenset(
     {
         "audit.list",
+        "audit.reads",
         "blacklist.remove",
         "blacklist.sweep",
         "code.catch_up",
@@ -239,7 +240,7 @@ def context_for(
         user_id=_label(identity, "user_id"),
         session_id=_label(identity, "session_id"),
         operation=op.name,
-        args=project_args(raw_args or {}),
+        args=project_args(raw_args or {}, op.input_model),
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
         exposed_as=identity.get("exposed_as"),
     )
@@ -355,6 +356,8 @@ class _HeldCall:
     raw_args: dict[str, Any] | None = field(repr=False)  # what the caller sent
     request_id: str
     asked: set[tuple[str, str]]  # the (org, namespace) pairs asked for this call
+    # `labels` with the session the call sent, which a breadth leaf of a handler's ask counts
+    exposed_as: tuple[str, str, str]
 
 
 def keeps_calls() -> bool:
@@ -369,11 +372,12 @@ def keep_call(
     *,
     request_id: str,
     asked: tuple[str, str],
+    exposed_as: tuple[str, str, str],
 ) -> None:
     """Keep the call the transport's gate is about to judge for `asked` with `labels`, so
     the handler that finds the namespace of the row it acts on asks for that one with the
-    same labels (`gate_row`)."""
-    request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}))
+    same labels (`gate_row`), a `breadth_within` leaf bound to `exposed_as`."""
+    request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}, exposed_as))
 
 
 def kept_labels() -> dict[str, str] | None:
@@ -412,7 +416,12 @@ async def gate_namespace(op_name: str, org: str, namespace: str) -> None:
     if pair in call.asked:
         return
     call.asked.add(pair)
-    identity = {**call.labels, "org": org, "namespace": namespace}
+    identity = {
+        **call.labels,
+        "org": org,
+        "namespace": namespace,
+        "exposed_as": call.exposed_as,
+    }
     with request_work.gate_wait():
         await gate(call.op, identity, call.raw_args, request_id=call.request_id)
 

@@ -8,7 +8,8 @@ in the text, and the rules Loom ships. It then covers the
 [relation registry](#relation-registry): what each relation a link can name means in a
 namespace; the [tables](#tables-and-keys) a link, an alias, a facet value and a
 derivation record are stored in; the [addresses](#addresses) and address keys they name;
-and how [erasure](#erasure) and a privacy purge remove them.
+how `knowledge.get` [reads an item's links](#reading-links); and how
+[erasure](#erasure) and a privacy purge remove them.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -236,7 +237,10 @@ Loom ships. The registry is pure code over those rows: `server/identity/domain/r
 checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
-too, and ignore every relation field.
+too. Their aliases count for declared cardinality, for a closure and for the ontology
+warnings. A closure also accepts a verb's inverse, which walks the verb's facts the other
+way; facts stated under the inverse are not walked. The other relation fields apply to
+links only.
 
 ### Fields
 
@@ -250,8 +254,8 @@ rest.
 `transitive` is a memory verb's field like `cardinality`, outside the seven: setting it
 does not give an entry relation fields (`has_relation_fields`), so an entry of a seed
 name that sets only `transitive` still takes the seed's relation fields and keeps its
-own flag (`inherited`). The ontology cache reads it, and `load_transitive` answers the
-accepted transitive verbs as the triple writer stores them.
+own flag (`inherited`). The ontology cache reads it into its relation map, which a
+closure resolves its relation through ([team vocabulary internals](team-vocabulary.md)).
 
 | Field             | Holds                                                                                                                           |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -694,6 +698,211 @@ retraction failed or was cut (`source_governance._retired_links`).
   removed one's: the removed id's leftovers are not read again, and stay until each item
   is written again or purged.
 
+## Reading links
+
+`knowledge.get` with `links` answers the served item's links at depth 1 in `graph`
+([reading an item's links](../features/knowledge.md#reading-an-items-links)).
+`server/knowledge/app/item_links_read.py` reads them; the pure steps are in
+`server/knowledge/domain/item_links.py` and the statements in
+`server/knowledge/store/item_links.py`. A read runs only once every live replica runs
+the tables' migration (`LINK_STORE_MIGRATION`); before, it answers an empty graph and
+reads nothing. A `knowledge.get` with `links` is priced as the `links` budget shape
+(`OP_SHAPE_BUDGETS_P99_MS`), not by the op's 30 ms budget.
+
+### The reader's scope
+
+A read takes the namespaces a knowledge search addressed to the same namespace reads:
+the namespace itself and the caller's fan-out (an end user's token reads the namespace
+alone), the fan-out cut at `knowledge_search_max_namespaces`, whose remainder the answer
+counts in `namespaces_unread_count`. To these it adds the mirrors of the sources the
+caller is admitted to (`source_access.prepare`) and its label scope
+(`label_scope.scope`). A link row is read only when its owner namespace is one of them.
+
+### One authority rule
+
+Every link read takes its authority term from `authority_terms`, so an edge shows the
+same authority and asserters on every path. With `strong` (the default) a read keeps
+the rows stored strong and not downgraded; with `all` it keeps every row, a downgraded
+row served as `lead`. A row is downgraded when its asserter is an extractor version the
+scope does not let serve strong links: none yet, `EVERY_EXTRACTOR` for every
+`extractor:` asserter, or `StrongOnly` for every one but the pairs it names. The term is
+one of three fixed SQL texts with every value bound, and it filters in the statement,
+before the rows are joined, so a strong link read with `strong` lists no lead asserter.
+
+### The end read
+
+An item is linked by the keys of its address (a mirrored copy's without its suffix), of
+the stored forms of that address (`source_links.document_addresses`) and of the
+addresses its aliases name it by: the aliases it asserts whose canonical address is its
+own stored address, or a mirrored copy's without its suffix (`address_alias_owners`, the
+first 64 in key order, so every read takes the same ones); an alias it asserts for
+another item names that item, not it. `end_rows` reads `item_link_ends` with one
+`UNION ALL` arm per key, 128 arms to a statement and four statements at once, each arm
+in the key's order `(relation, direction, other_key, namespace, owner_uri, asserter)`
+with its own `LIMIT`. A position is spelled out a column at a time, which the primary
+index prunes by, and `direction` is read as the column itself, so it compares by its
+enum value. FINAL keeps the newest version of each assertion, and a removed row is left
+out.
+
+A page is `max(want, knowledge_links_hub_degree) + 1` rows per key, `want` being the
+links the caller needs. Inside one read, a key's next page starts past the furthest
+row of its page before (a `RowPosition` over the six key columns), whatever order the
+statement sent them in, so a link asserted by more owners than a page holds still
+advances. A link is whole once every key that has not
+ended has read past its `(relation, direction, other_key)`; a page carries a link that
+is not whole into the next, and a link's rows are checked only once it is whole, every
+row of it at hand. A read stops when it holds more than `want` whole links, and keeps
+the first `want + 1` of them in key order, or when its keys end. Since each link is
+checked with all its rows and its other end is resolved from them alone, which links a
+read serves does not move with the size of its pages.
+
+### Resolution and visibility
+
+The other end of each row resolves at read, so an item stored after the link that names
+it resolves on the next read, with no job:
+
+- an entity address is a node of state `unresolved`, with the entity's kind;
+- otherwise one alias read by key over the owner namespaces picks the alias of each key:
+  a move before a lookup form before an external key, then the newest, then the first by
+  namespace, address and asserting item. An alias counts only when the reader may read
+  the item that asserts it, as a link's owner; in a mirror, whose source mappings name no
+  item whose access list could be checked, only a copy's own alias counts;
+- the candidates are where the alias names the item, then each stored form of the
+  address in the namespace of each item asserting that link that the reader may read,
+  by namespace and address, then in the seed's; in a mirror each form is read as the
+  copy of each admitted source. An item the reader cannot read never decides where an
+  end is found, so it never makes a readable link appear;
+- one head read per namespace answers the candidates, the aliases' owners and the new
+  link owners together; the first live head the reader may read wins, else a deleted one
+  (`gone`), else the row is dropped, as one that names nothing. A move names the end's
+  own address in `moved_from` only when the item it names is the one found;
+- two links to one address asserted in different namespaces may so find different
+  items, but an edge names its ends by address alone: among the links one read keeps,
+  an address names the first live item a link toward it finds in key order, else the
+  first deleted one, and every other link toward that address names that item too,
+  keeping the proofs its own end rests on. The `revision` a link names marks the node
+  `revised` only when that link's own end found the item the node shows.
+
+Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
+keys and a namespace's head addresses are cut to what one form field carries
+(`ch_params.chunks`). The statements of each kind run four at once. The owner
+namespaces are bound whole.
+
+A head is readable when the caller reaches its namespace and the address is not a copy
+withheld from reads (`link_targets.readable`) and its label scope admits the row
+(`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
+(`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
+copy is never read. A row is kept only when its owner is live and readable and its other
+end resolved, and only then is it joined into a link and counted: `degree`, a cut's
+`remaining` and every cursor count readable links alone. A node shows the namespace a
+reader reads an item in, a mirrored copy's registration rather than its mirror, and
+never a copy's suffix, and the kind of source that wrote it, read once for the seed and
+the nodes an answer serves.
+
+A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
+as the item asserting a served link, keeps the admission its check returned. The answer
+retains their proof (`source_publication`), which checks each copy again before the
+answer is sent, so access that ends between the read and the answer refuses it, as for
+every other read that serves a copy.
+
+### Joining, order and cursors
+
+`collapse` joins the rows of one `(end, relation, direction, other end)` into one link:
+every asserter once, the strongest authority, the best basis among its strongest rows
+(declared, decided, stated, inferred), the attributes of its strongest row first in
+asserter order, the union of their validity and the newest assertion. `merge_forms` then
+joins the links whose two ends resolve to the same nodes under one relation and
+direction, so two address forms of one item name one link. An edge is rendered from the
+seed's side: its relation's inverse name for a link to the seed (`render`).
+
+A seed's links are served strong before lead, newest first, then in key order
+(`hub_order`), over the first 20,001 links it holds (`SEED_ORDER_MAX + 1`); a seed with
+more serves the rest past that block in key order, and a page never crosses from the
+block into that tail. A tail page names no `degree`: it counts from its position. A node
+is an item, keyed by its resolved address, so two address forms of one item are one node
+however many relations name them. A page stops at `limit`, with a node `cut` of reason
+`limit`, or at the link that would add a node past `knowledge_links_traverse_max_nodes`,
+with a graph `cut` of reason `nodes` whatever the `limit`. Past the reply budget the
+graph is cut at the last link that fits beside the rest of the answer and the text's
+smallest page (`Room`), at least one link so a continuation moves on, with a graph `cut`
+that names the budget's reason and a `reply` cursor, which continues as a `nodes` one.
+The cursor of its `next` names the seed's node by its address key, the last link served
+(`LinkPosition`: rank 0 or 1 in the block with its recency, rank 2 in the tail), the hop
+and the first page's time, bound to the caller and to a digest of the seed and every
+field that selects links. A rank 0 or 1 position re-reads the block, sorts it and serves
+what follows; a rank 2 position reads by key range past its link. A position always
+names a whole link, so a page never splits one link's asserters.
+
+### Expanding search hits
+
+`search.query` and `knowledge.search` with `expand.links` add each knowledge hit's links
+under `linked` once the answer is ranked, trimmed and cut
+([expanding hits with links](../features/knowledge.md#expanding-hits-with-links)).
+`server/knowledge/app/links_expand.py` runs it last in each handler and builds the
+coverage leg `links_expand`; `item_links_read.expand` reads the links.
+
+- **Where each hit is stored.** A `knowledge.search` hit of a mirrored copy knows the
+  copy's mirror and suffixed address. Any other hit shows only its namespace and
+  address, and its item is the first of the namespace's own document, its readable
+  shadow's and each admitted source's copy that has a live head the reader may read,
+  the order `knowledge.get` of that address reads them in. A known copy is checked as
+  well, so every seed is an item the reader may read, whatever the search served at
+  its address. A hit stored nowhere carries nothing.
+- **Each hit as its own fetch.** A hit reads as `knowledge.get` on it does, in the
+  namespace it is shown in: that namespace's relation registry resolves `relations` and
+  renders each edge (`following`). A hit whose namespace lacks one of the names carries
+  nothing, as the fetch there refuses it. A name that neither the addressed namespace
+  nor any namespace the search reads registers is refused before the search runs
+  (`prepare`), so the refusal does not turn on which hits ranked. `knowledge.search`
+  hands it every readable namespace of the scope its search resolves (`_search_scope`:
+  the fan-out, a named set, or a collection and what is inside it), those past the
+  namespace limit included, since a source filter reads a selected source there in
+  place of a namespace that holds none (`resolve_scope`). `search.query` hands it the
+  namespaces its plan's knowledge section reads, the repository's among them. Every
+  registry holds the seed relations, so that scope is resolved, and its registries read
+  in one statement of their relation verbs (`load_relations_of`), only for a name the
+  addressed namespace lacks; only the registry reads carry the expansion's query tag,
+  as the scope is the search's own read. `search.query` checks once its plan has
+  refused what it refuses, a past time among them, as `knowledge.search` does, and only
+  when its knowledge section reads. The check runs within the op's latency budget. When
+  a registry read fails, `prepare` refuses nothing and keeps the error, the search runs,
+  and the leg is `unavailable` with no hit expanded; past the budget the leg is
+  `cut_off` (`deadline`). A node's state is read over every link the read gathered to
+  it, as the fetch's page holds them.
+- **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
+  namespace added. `seed_keys` reads the owned aliases of every hit in one statement
+  per form field's worth of hits, and `node_links` reads the ends of every hit in one
+  paged end read, a hit's own rows trusted because its item passed the reader's check.
+  Two items of one address share their keys, and the read gives each row to one seed,
+  so items that share a key, or whose namespaces read other relation pairs, read in
+  separate batches (`_disjoint`).
+  `want` is `max(limit, knowledge_links_hub_degree)`: an item with at most that many
+  links reads all of them and serves the first `limit` in the order `knowledge.get`
+  serves, and a busier item is cut without `remaining`.
+- **Bounded work.** The reads run within what is left of the op's latency budget; past
+  it the leg is `cut_off` with `deadline` and no hit is expanded, so the outcome names
+  no hit. A read that times out on its own before then fails the expansion instead. As
+  in `knowledge.get`, no cap bounds the pages a read makes. Rows the reader may not
+  read fill no seed, so only an item whose rows are mostly out of reach reads past its
+  first page, and a cap on pages would answer differently for just those items,
+  telling the reader that rows it cannot read exist. A deadline cut follows the
+  load as much as the rows read, as the fetch's own time does.
+- **Private work.** The scope's source plan may be the first read to mark the request
+  mirrored, so the reads after it, and the note of a failure, run as private work
+  once the request is marked (logs reduced to codes, no instrumentation).
+- **Nothing else moves.** The expansion sets `linked` and `linked_cut` on the hits the
+  answer already holds and reads nothing else of them. It runs outside the answer's
+  coverage tally, so a copy its reads leave out counts nowhere. It fails alone: the
+  error is caught, the hits stay as ranked, and the leg is `unavailable` with the
+  error's code. Under a reply budget both ops' `ReplyShape.shed` (`shed_linked`) gives
+  the linked items up before the transport drops or clips any hit, a step at a time
+  from the last hit: first `linked`, the hit keeping a `linked_cut` with reason
+  `reply_budget` and the fetch that reads them, then that cut, which leaves the hit as a
+  search without `expand` serves it. The fit does not rewrite the leg, whose `hits`
+  counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
+  `truncated` and `cut` of the same reply without it, and a hit left with neither field
+  is still counted.
+
 ## Erasure
 
 The census lists all eight tables, so the residue check reads each one
@@ -750,9 +959,13 @@ derive writes nothing, and `assert_links` and `assert_aliases` refuse
 only rows that exist, so they run whenever a row may: while the kept answer reads closed
 they read the fleet again (`may_hold_rows`), and a replica whose answer lags the gate's
 opening never leaves live a row another replica wrote. A build that has only migration
-317 reads no row and writes none; the census, the erasure steps and the purge already
-cover the tables, so a row a later build writes is erased by this one
-([rule 602](rolling-upgrades.md#the-rules)).
+317 reads and writes no row. A build that serves `links` reads the tables once every live
+replica runs migration 317, and answers an empty graph before then. It waits for the
+tables, not for the writers' migration 324: no row exists before 324 is on every live
+replica, and after a rollback below 324 the rows already written are still read. The
+census, the erasure steps and the purge already cover the tables, so a row a later build
+writes is erased by this one ([rule 602](rolling-upgrades.md#the-rules)). A build that
+predates `links` names the field in `ignored_args` and answers no graph.
 
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
@@ -785,16 +998,24 @@ the set its writer owns, and a privacy purge of the address removes every row it
 - `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
   `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
   keys; `diff`, `alias_diff`, `cap`, `statements`, a retraction's page sizes
-  (`first_page`, `next_page`), `WriteCounts`, `LinkTally`, `Contributor`.
+  (`first_page`, `next_page`), `WriteCounts`, `LinkTally`, `Contributor`; the read's
+  `EndRow`, `LogicalLink`, `collapse`, `merge_forms`, `render`, `LinkPosition`,
+  `RowPosition`, `position_of`, `hub_order`, `WalkCursor` and `walk_digest`.
 - `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
   `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
   `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending` and the
-  inserts.
+  inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
   `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
+- `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`, `seed_keys`,
+  `resolve`, `visible`, `node_links`, `neighbours`, `read_links`, `expand`.
+- `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
+  `shed_linked`, a search's `expand.links`.
+- `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`
+  models and `LinkedItem`.
 - `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.
 - `schemas/migrations/317_item_links.sql`: the tables and their views.
 - `schemas/migrations/324_item_link_writers.sql`: the link writers' marker.
@@ -816,6 +1037,9 @@ the set its writer owns, and a privacy purge of the address removes every row it
 - A write replaces only the rows its own asserter classes hold; a source's removal never
   tombstones a declarer's link.
 - A link is stored only after the namespace's registry accepts it.
+- A link is read only when the reader reads its owner and both its ends, and nothing
+  counts a link the reader cannot read.
+- Every link read takes its authority from `authority_terms`, in the statement.
 
 ## Related
 

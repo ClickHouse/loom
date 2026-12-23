@@ -162,8 +162,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "not indexed: work locally.",
-            "not indexed: work locally,\n"
+            "Loom code tool: work locally.",
+            "Loom code tool: work locally,\n"
             "or with no checkout (a chat client) say the index does not hold it.",
         ),
         Edit(
@@ -181,6 +181,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "when the\n  session primer says your checkout is behind,",
             "when\n  your checkout is at another commit,",
         ),
+        Edit(" A\n  `Loom:` line after an answer names files you changed."),
         Edit(
             "(Claude Code needs no `run_id`; under Codex pass the run id from the "
             "session's context)",

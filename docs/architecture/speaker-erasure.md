@@ -25,15 +25,15 @@ is in
 `erasure.speaker_preview` needs the writer role on the org; the handler authorizes every
 namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 
-| Request                      | Admitted when                                                                                                                                                    |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One namespace                | The caller is admin there (`authz.row_in_scope`, a grant counts), or an org admin whose org-wide view reaches it.                                                |
-| Several namespaces           | An org admin (`authz.org_wide_admin`) whose org-wide view reaches each of them.                                                                                  |
-| `["*"]`                      | An org admin. Loom searches the first 500 namespaces, by name, that hold a turn map or a discussion document, leaving out what the org-wide view does not reach. |
-| A mirror's or a store's name | Never: `acl-` and `crs-` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                               |
+| Request            | Admitted when                                                                                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One namespace      | The caller is admin there (`authz.row_in_scope`, a grant counts), or an org admin whose org-wide view reaches it.                                                |
+| Several namespaces | An org admin (`authz.org_wide_admin`) whose org-wide view reaches each of them.                                                                                  |
+| `["*"]`            | An org admin. Loom searches the first 500 namespaces, by name, that hold a turn map or a discussion document, leaving out what the org-wide view does not reach. |
+| A reserved name    | Never: `acl-`, `crs-` and `~derived` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                   |
 
-The org-wide view (`server/erasure/app/speaker_authz.py`) is what an org admin reaches
-without a grant, on a token its principal uses itself (`authz.org_wide_admin`): every
+The org-wide view (`server/auth/org_view.py`) is what an org admin reaches without a grant,
+on a token its principal uses itself (`authz.org_wide_admin`): every
 namespace but the restricted ones hidden from them (`restricted_namespaces_hidden_from`),
 the repositories their reach does not cover (`repositories_hidden`) and the collections
 they may not read (`sharing.readable`; a platform admin reads every collection). The
@@ -42,9 +42,16 @@ that view is refused with the words of a missing grant, "Previewing an erasure n
 on '{namespace}'.", the same answer as for a namespace that does not exist, and `["*"]`
 leaves such namespaces out. When the restricted namespaces or the repositories cannot be
 told, the view admits nothing: a named namespace the caller is not admin of is refused,
-and `["*"]` answers "cannot preview '{org}': namespace classification unavailable". The
-erasure's own check (`erasure.request`) reads the view without the repositories left out:
-deleting what the person wrote in a repository reads none of it.
+and `["*"]` answers "cannot preview '{org}': namespace classification unavailable". When
+a read the view needs fails without an outage, the view is cut (a sharing read that fails
+leaves only the caller's own collection): a named namespace the cut view leaves out is
+refused with the same words, `["*"]` answers "cannot preview '{org}': your view of its
+namespaces cannot be read yet", as it does when the org's namespace scope it searches is
+cut the same way, and each refusal counts as the server's failure. A named namespace the
+cut view reaches is still previewed. The erasure's own check (`erasure.request`) reads the
+view without the repositories left out: deleting what the person wrote in a repository
+reads none of it. It refuses a namespace a cut view leaves out in the same way, as the
+server's failure.
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
@@ -179,16 +186,16 @@ record, the audit row and every later record hold hashes alone.
 
 Each namespace's `unchecked` lines name a source and a count, per reason:
 
-| Reason                      | Means                                                                                                                                                                                                       |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                          |
-| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                     |
-| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                       |
-| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                             |
-| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                         |
-| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count. |
-| `no_author_ids`             | A source whose items name their authors by an account its maps do not key (`KindSpec.authors_unkeyed`), or a repository whose change history is read from elsewhere: no email or id finds them; no count.   |
-| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                   |
+| Reason                      | Means                                                                                                                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                               |
+| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                          |
+| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                            |
+| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                                  |
+| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                              |
+| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count.      |
+| `no_author_ids`             | A source whose items name their authors by an account the preview does not match (`KindSpec.authors_unkeyed`), or a repository whose change history is read from elsewhere: no email or id finds them; no count. |
+| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                        |
 
 When nothing matched and something could not be checked (an unchecked line, a namespace
 left unsearched, or a mirror line whose count the caller may not see), `leads_with_unchecked`
@@ -238,6 +245,14 @@ in the copies of each mirror line its request includes, whether or not the reque
 read the mirror; a line it leaves keeps its copies, which removing the source or erasing
 the namespace removes. The line names a switched source in `retiring`: the switch is
 retiring its copies, which need no action.
+
+The erasure's purges in an included mirror leave their `knowledge.document.purged` rows
+under the mirror, as its purges in a namespace leave theirs under the namespace, and the
+receipt counts the mirror's documents only on its line. A mirror's documents live only
+there, so no row under the namespace names them. A platform admin reads those rows with
+`audit.list` naming the namespace with `mirror_purges`, each answered under the
+namespace with `mirror: true`, and keeps the erasure's by their `pass_id`, the erasure
+id ([the mirror](document-sources.md#the-mirror)).
 
 ## Statements
 
@@ -445,10 +460,44 @@ Who may erase is who may preview: admin on the one namespace named, or an org ad
 several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
 to a caller who administers at least one of its namespaces, org admins included, and
 whose view reaches every one of them. A restricted namespace hidden from the caller, or
-a collection the caller may not read, hides the saga from an org admin too. A scope that
-does not parse is shown to org admins only. `erasure.list` with
-`person_email` finds the speaker sagas of one person by the email's hash; the ledger
-holds no email.
+a collection the caller may not read, hides the saga from an org admin too.
+
+While the view cannot be told, or a read it needs failed and cut it (a restricted
+namespace's grant, the service-account registry, a repository's check or the caller's
+shares), it shows no speaker saga: `erasure.status` answers as for an unknown id,
+`erasure.list` lists none, and a cut view's answer counts as the server's failure. An
+org-wide admin's list lists no saga at all while the restricted namespaces or the
+repository registry cannot be read, and its status serves no speaker saga then. A `*`
+claim that is no org admin's gets no saga of any type from `erasure.list` while its
+shares cannot be read, since the collections it reads filter its namespace sagas. A
+flat token's list reads its shares once, for its namespaces and its speaker sagas alike.
+A scoped or delegated token's namespaces are its grants, to which the namespace
+resolver adds no shared collection, so its list reads the shares only for its speaker
+sagas.
+
+The list's SQL reads a stored scope's namespaces through the parser's checks of the
+parts it reads (`scopes.SPEAKER_SCOPE_NAMESPACES`): the scope is a JSON object, its `v`
+is `speaker:v1` when present, its top-level keys and identifier kinds are ones the
+parser knows, and it names 1 to 500 namespaces, each a string neither empty nor `*`. A
+later build that changes what a scope holds below those parts bumps `v`
+([rolling upgrades](rolling-upgrades.md), rule 695); the rest of a scope Loom writes
+through the parser. The list's filter terms share one parse of a scope, and its columns,
+the namespaces and identifier counts, another. A filter with no admin term, as an
+org-wide admin's, makes no parse: its view reads the namespaces a scope holds by path
+(`scopes.SPEAKER_SCOPE_HELD_BY_PATH`), and its `person_email` term the emails
+(`scopes.SPEAKER_SCOPE_EMAILS_BY_PATH`), so the filter copies none of the scope's
+values. `erasure.list` with `person_email` finds the speaker sagas of one person by the
+email's hash; the ledger holds no email.
+
+A scope that fails those checks, as a scope a later build wrote with a key or an
+identifier kind this build does not know fails them, is shown to no namespace admin.
+Both ops show it to an org-wide admin, as `{}`, by the namespaces its `namespaces` key
+holds (`scopes.SPEAKER_SCOPE_HELD_BY_PATH` in the list, `held_speaker_namespaces` in
+status), when its view reaches every one of them. When that key is no non-empty array of
+strings, none empty or `*` (a bare name, or a list holding `*`, `''` or a number), there
+is nothing to check against the view: the scope is shown only through a view that hides
+nothing, no restricted namespace and no collection, as a platform admin's view with
+every restricted namespace's grant is.
 
 ### Steps
 
@@ -531,6 +580,15 @@ out:
 
 A census that finds residue reopens the step that owns its key and drops that step's
 `pg_steps` mark, as for the Postgres-only steps.
+
+The decision purge removes the names only a purged decision's rows held from the entity
+alias map, its blocking keys and `entity_degree`, before those rows go and again after,
+and fails while one is left ([decision lineage](decision-lineage.md#the-decision-purge)).
+`speaker.decisions` then fails, and the `decisions:<table>` keys count the recorded keys'
+rows it left. Two people erased at once whose decisions name each other lose those names
+with the later purge: its prune after the deletes finds neither set of rows holding them.
+Once the rows are gone, no count can tell their names from those of another row, so the
+census counts the names of none.
 
 Reads served for the person after the erasure was recorded keep adding receipts, ledger
 rows and spend rollup rows: a trusted caller that still answers them, or a bot that names
@@ -639,10 +697,24 @@ the speaker request's emails, chat member ids and names alone.
   kinds whose builders set it (`Participant.upstream_id`). An entry matches the key's
   hash, and the participant's turns are removed as for an email match (basis `uid`,
   between `email` and `slack_id`). The kind is stored with the participant in
-  `loom.discussion_turns`.
+  `loom.discussion_turns`. A `github` source's issue maps set `github` with GitHub's
+  numeric user id as `id:<n>` for the issue's author and each commenter
+  (`uid:github:id:<n>`). The change history below keys the same kind by login
+  (`github:<login>`), and no login holds a `:`, so a login made of digits never matches
+  another person's numeric id. A `linear` source of teams sets `linear` with the
+  tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). The
+  preview does not match these keys yet: both kinds are `authors_unkeyed`, so a `github`
+  or `linear` source is answered `no_author_ids`. The person's login given as a name
+  finds their GitHub issues and comments by their turns' labels when it holds at least
+  three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold); a shorter login
+  finds none. Every write of a `github` or `linear` document goes through
+  `native_write.write_native`, which runs the speaker suppression first, so a commenter
+  an entry matches is left out of every later write and an author it matches leaves no
+  `source_author` or `author:` tag.
 - **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
   and its `@` mention, a chat member id's mention, raw mention and display names, a
-  numeric account id's raw mention, or a name of up to five words; each is stored as
+  numeric account id's raw mention (an upstream id holding a `:`, as `github:id:<n>`,
+  gives none), or a name of up to five words; each is stored as
   `person_hash(org, 'form', f)` (a name as its word-run hash), never in clear. A write
   asks which entries erased the document at its address whole: a sync write
   (`write_document`) asks the suppressor its turn applies, a transcript upload and a
@@ -697,7 +769,7 @@ neither stored nor logged. Per page it reads:
 | ------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                    |
 | `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop |
-| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                                                                                                                                            |
+| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester, its scope namespaces, none for a scope the parser refuses (`scopes.SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD`)                                                                                                              |
 
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
@@ -705,7 +777,12 @@ entry, as no other figure counts a mirror. The requester is served only where
 `speaker_authz.saga_visible` admits the caller to that erasure, its rule applied to the
 page's scopes at once (`visible_scopes`: one view read, at most one `row_in_scope` per
 namespace): every namespace admin reads an entry's erasure id and reference, but the
-requester belongs to the saga's record, which `erasure.status` serves by that rule.
+requester belongs to the saga's record, which `erasure.status` serves by that rule. The
+requester of an erasure whose stored scope the parser refuses goes to an org-wide admin
+alone, as status serves the erasure: through a view that reaches every namespace the
+scope holds, or, when those cannot be read, a view that hides nothing. While the view
+cannot be told or a failed read cut it, the page lists every entry with no requester,
+and a cut view's page counts as the server's failure.
 
 `erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
 otherwise) and writes the entry's next version with every column copied, `state`
@@ -746,6 +823,13 @@ hold defers, or that still holds the person stays waiting. When the entry is gon
 namespace erasure removed it with the namespace's documents), the runner rewrites
 nothing and still purges the keys its rows name, which may lie in other namespaces of the
 entry's reach.
+
+The purges of the saga and of the release runner delete an original or extraction
+artifact only where no stored version of a document under an active hold names it
+([older versions and originals](legal-holds.md#older-versions-and-originals)). The
+runner's purge of a released document deletes the originals its versions name, unless
+something still needs them (a live document, an open upload or an open job) or a document
+another active hold keeps names them.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:
@@ -812,10 +896,11 @@ the CLI or SDK before previewing again, since a preview from the same client wou
 the same request. A scope N-1 stored has no `preview_id` and lists every selected
 document, which N's saga reads as is. An N saga resumed by N-1 fails on the
 unknown key and N's `loom erasure-re-verify --resume` finishes it. N-1's `erasure.status`
-and `erasure.list` read the same key as an unreadable scope and show the erasure only to
-an org-wide admin, so a namespace admin sees an erasure N started only on N until the
-rollout ends: it fails closed and names nothing ([rolling upgrades](rolling-upgrades.md),
-rule 539).
+reads the same key as an unreadable scope and shows the erasure only to an org-wide admin,
+so a namespace admin reads the status of an erasure N started only on N until the rollout
+ends: it fails closed and names nothing. N-1's `erasure.list` reads the namespaces without
+the parser and lists the erasure, as N does, to an admin of a namespace it names whose
+view reaches them all ([rolling upgrades](rolling-upgrades.md), rule 539).
 
 The upstream ids, change-history rows and mirror lines need no migration. A build N-1
 refuses `identifiers.upstream_ids` and `identifiers.left_out_slack_user_ids` with 422,

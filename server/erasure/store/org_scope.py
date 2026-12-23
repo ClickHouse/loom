@@ -27,12 +27,14 @@ from server.core import ch_names, key_rewrite, object_store, pg, pg_code_repos, 
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.store import removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
     run_lightweight_delete,
     run_mutation,
 )
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.settings import settings
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
@@ -99,7 +101,14 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
     "loom.entity_hash_key": ("deployment", "the key entity records' match keys are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
-    "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
+    "loom.audit_checkpoints": (
+        "deployment",
+        "hash-chain checkpoints over the audit log and the read receipts.",
+    ),
+    "loom.audit_removal_markers": (
+        "deployment",
+        "the audit chain's removal markers: stream, record time and hash, reason, removal id.",
+    ),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
@@ -127,6 +136,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
         "SCIM users keyed by a uuid of the email, so no row says which org it belongs to.",
     ),
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
+    "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
@@ -185,6 +195,16 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
+    Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
+    Batch(
+        "loom.label_removals",
+        (
+            ("namespace", "text"),
+            ("removed_namespace", "text"),
+            ("incarnation", "bigint"),
+            ("rule", "text"),
+        ),
+    ),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -498,10 +518,13 @@ async def delete_orgs(
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
     for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
     mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
-    reach it."""
+    reach it. A receipt table's erased markers are written first
+    (`removal_markers.mark_erased`)."""
     ch = ch or _default_client()
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
+    if table in RECEIPT_TABLES:
+        await removal_markers.mark_erased(table, where, params, ch=ch)
     with pg_mirrors.publishing():
         if engine == "KeeperMap":
             await run_keeper_delete(table, where=where, params=params, ch=ch)

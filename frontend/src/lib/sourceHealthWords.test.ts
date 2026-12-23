@@ -1,20 +1,36 @@
 import { describe, expect, it } from "vitest";
 import { REASON_WORDS, STATE_WORDS as LEG_WORDS } from "./coverageWords";
+import type { ProbeStatus } from "./knowledgeSources";
 import {
-  boundCell,
   breakerCell,
   breakerReason,
+  failuresCell,
+  freshnessCell,
   LIVE_COLUMNS,
   outcomeSummary,
   outcomeWord,
+  PROBE_WORDS,
+  probeCell,
+  SOURCE_STATES,
   STATE_WORDS,
   stateWords,
   SYNCED_COLUMNS,
+  totalsLine,
 } from "./sourceHealthWords";
 
 describe("columns", () => {
   it("names the synced and the live columns in order, with no in-flight column", () => {
-    expect(SYNCED_COLUMNS).toEqual(["Namespace", "Name", "Kind", "State", "Last synced", "Bound", "Rate"]);
+    expect(SYNCED_COLUMNS).toEqual([
+      "Namespace",
+      "Name",
+      "Kind",
+      "State",
+      "Last synced",
+      "Success age / bound",
+      "Rate",
+      "Failures",
+      "Probe",
+    ]);
     expect(LIVE_COLUMNS).toEqual(["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"]);
   });
 });
@@ -26,14 +42,97 @@ describe("stateWords", () => {
     expect(stateWords("drifting")).toBe("drifting");
     expect(stateWords("constructor")).toBe("constructor");
   });
+
+  it("lists the five source states for the filter, each worded, and not a live card's failed", () => {
+    expect(SOURCE_STATES).toEqual(["current", "behind", "not_syncing", "paused", "unknown"]);
+    for (const state of SOURCE_STATES) expect(stateWords(state)).not.toBe(state);
+  });
 });
 
-describe("boundCell", () => {
-  it("reads the bound as a duration, and a dash with none", () => {
-    expect(boundCell(2_700)).toBe("45m 0s");
-    expect(boundCell(3 * 86_400)).toBe("3d 0h");
-    expect(boundCell(null)).toBe("—");
-    expect(boundCell(0)).toBe("—");
+describe("freshnessCell", () => {
+  it("reads the success age against the bound as durations", () => {
+    expect(freshnessCell(7_200, 10_800)).toBe("2h 0m / 3h 0m");
+    expect(freshnessCell(2_700, 3 * 86_400)).toBe("45m 0s / 3d 0h");
+    expect(freshnessCell(0, 600)).toBe("0s / 10m 0s");
+  });
+
+  it("reads a side with no value as a dash, and one dash with neither", () => {
+    expect(freshnessCell(null, 10_800)).toBe("— / 3h 0m");
+    expect(freshnessCell(7_200, null)).toBe("2h 0m / —");
+    expect(freshnessCell(7_200, 0)).toBe("2h 0m / —");
+    expect(freshnessCell(null, null)).toBe("—");
+    expect(freshnessCell(null, 0)).toBe("—");
+  });
+});
+
+describe("failuresCell", () => {
+  it("words each class above 0, none with all at 0, and a dash with no counts", () => {
+    expect(failuresCell({ item: 3, dependency: 12, queued: 5 })).toBe(
+      "3 failed (item) · 12 failed (dependency) · 5 queued",
+    );
+    expect(failuresCell({ item: 0, dependency: 4, queued: 0 })).toBe("4 failed (dependency)");
+    expect(failuresCell({ item: 0, dependency: 0, queued: 0 })).toBe("none");
+    expect(failuresCell(null)).toBe("—");
+    expect(failuresCell(undefined)).toBe("—");
+  });
+});
+
+describe("probeCell", () => {
+  const probe = (status: string, failures = 0, reason = "") => ({
+    status,
+    at: "2026-03-01T10:00:00Z",
+    failures,
+    reason,
+  });
+
+  it("words each probe status, with when it ended", () => {
+    const words: Record<ProbeStatus, string> = {
+      ok: "Passed",
+      failed: "Failed",
+      timeout: "Timed out",
+      unconfigured: "No probe for this kind",
+      skipped: "Skipped",
+    };
+    expect(PROBE_WORDS).toEqual(words);
+    for (const [status, text] of Object.entries(words))
+      expect(probeCell(probe(status))).toEqual({ words: text, at: "2026-03-01T10:00:00Z" });
+  });
+
+  it("counts the failures in a row above one, and follows them with the reason's words", () => {
+    expect(probeCell(probe("failed", 3)).words).toBe("Failed ×3");
+    expect(probeCell(probe("failed", 1)).words).toBe("Failed");
+    expect(probeCell(probe("failed", 3, "credential_refused")).words).toBe("Failed ×3: credential refused");
+    expect(probeCell(probe("failed", 2, "credential_invalid")).words).toBe(
+      "Failed ×2: stored credential does not open",
+    );
+    expect(probeCell(probe("failed", 1, "unreachable")).words).toBe("Failed: unreachable");
+    expect(probeCell(probe("skipped", 0, "rate_limited")).words).toBe("Skipped: rate limit reached");
+    expect(probeCell(probe("skipped", 0, "budget_unavailable")).words).toBe("Skipped: rate limit could not be checked");
+    expect(probeCell(probe("failed", 3, "unknown_user")).words).toBe(
+      "Failed ×3: a person it reads is unknown to the upstream",
+    );
+    expect(probeCell(probe("timeout", 1, "timeout")).words).toBe("Timed out");
+    expect(probeCell(probe("timeout", 4, "timeout")).words).toBe("Timed out ×4");
+    expect(probeCell(probe("unconfigured", 0, "kind_unsupported")).words).toBe("No probe for this kind");
+  });
+
+  it("adds nothing for a reason with no words, and reads a later status as its code", () => {
+    expect(probeCell(probe("failed", 3, "later_code")).words).toBe("Failed ×3");
+    expect(probeCell(probe("failed", 3, "constructor")).words).toBe("Failed ×3");
+    expect(probeCell(probe("deferred")).words).toBe("deferred");
+  });
+
+  it("reads a dash with no time before a probe", () => {
+    expect(probeCell(null)).toEqual({ words: "—", at: null });
+    expect(probeCell(undefined)).toEqual({ words: "—", at: null });
+  });
+});
+
+describe("totalsLine", () => {
+  it("counts the sources and the failing ones, singular and plural", () => {
+    expect(totalsLine({ sources: 7, failing: 2 })).toBe("7 sources · 2 failing");
+    expect(totalsLine({ sources: 1, failing: 0 })).toBe("1 source · 0 failing");
+    expect(totalsLine({ sources: 0, failing: 0 })).toBe("0 sources · 0 failing");
   });
 });
 

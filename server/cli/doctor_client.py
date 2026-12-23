@@ -71,7 +71,7 @@ from server.cli.install_hooks import (
     written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
-from server.code.domain.index.remote import identity_parts
+from server.code.domain.index.remote import checkout_reference, identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
@@ -230,8 +230,8 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
 def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     """The gaps in past-session search the server's `/v1/health` body shows, one WARN line
     each, the fix the operator's: the extraction worker off (`extraction_queue_enabled`
-    false; a server that does not answer the field shows none) and no embedder
-    (`fake_embedding`)."""
+    false; a server that does not answer the field shows none) and no search by meaning
+    (`fake_embedding`), whose cause and fix the server's own `loom doctor` names."""
     # Read when the doctor runs: the module is heavier than the rest of this one needs.
     from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
 
@@ -841,8 +841,9 @@ def _checkout_slug(cwd: Path) -> str | None:
     fragment is a part of it, and an origin whose path has one part is named by its
     host and name. "" outside a git repo and without an origin; None for an origin with
     no repository identity (a path on the machine, written with `/` or with `\\`,
-    included), or whose reduction is one part (a host alone), which names no
-    repository."""
+    included), for one whose text before its host holds a `/` or a square bracket
+    (`checkout_reference`), or whose reduction is one part (a host alone), which names
+    no repository."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -855,7 +856,7 @@ def _checkout_slug(cwd: Path) -> str | None:
         return ""
     if not url:
         return ""
-    parts = identity_parts(url)
+    parts = identity_parts(checkout_reference(url))
     return "/".join(parts[-2:]) if len(parts) >= 2 else None
 
 

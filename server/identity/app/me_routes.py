@@ -99,15 +99,13 @@ async def _refuse_new_name(request: Request, org: str, namespace: str) -> None:
     use (`refuse_new_name`), and for one the bearer does not reach by its claims and grants
     (`caller_home.reaches`) before anything is read of it, so the answer does not tell such
     a token whether the name is in use."""
-    from server.auth.bearer import verify_bearer_header
+    from server.auth.bearer import verify_request_bearer
     from server.core.ch import get_client
     from server.identity.app.caller_home import reaches
 
     if fits_rule(namespace):
         return
-    auth = await verify_bearer_header(
-        request.headers.get("Authorization"), fallback_org=settings.self_signup_org
-    )
+    auth = await verify_request_bearer(request, fallback_org=settings.self_signup_org)
     if auth is not None and not await reaches(auth, org, namespace):
         raise NewNameRefused()
     await refuse_new_name(org, namespace, ch=get_client())

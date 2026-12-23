@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core.ch import query_tag as query_tag_of
 from server.core.errors import EmbedTimeoutError
 from server.core.evidence import card_ref
@@ -590,17 +591,17 @@ def _knowledge_fanout(
 ) -> None:
     """The fan-out of `knowledge_search_fanout_kinds` under `all_mine` reads the addressed
     namespace and `read`, leaving `skipped`; any other reads the addressed one alone."""
-    from server.knowledge.app import knowledge_search
+    from server.auth import fanout
     from server.settings import settings
 
-    async def fanout(
-        org: str, namespace: str, namespace_scope: str | None, *, cap: Any = None, kinds: Any = None
-    ) -> tuple[list[str], list[str]]:
+    async def fanned(
+        org: str, namespace_scope: str | None, *, cap: Any = None, kinds: Any = None
+    ) -> fanout.Fanout | None:
         if namespace_scope != "all_mine" or kinds != settings.knowledge_search_fanout_kinds:
-            return [namespace], []
-        return [namespace, *read], list(skipped)
+            return None
+        return fanout.Fanout(org=org, namespaces=(*read, *skipped), cap=len(read))
 
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", fanout)
+    monkeypatch.setattr(fanout, "fanout_to_search", fanned)
 
 
 def _lines_held(index: RecordingCH, held: dict[str, int]) -> None:
@@ -977,6 +978,62 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
     assert [(h.type, h.name) for h in hits] == [("operation", f"{NS}/events/recent")]
     hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5, seen={recent.ref})
     assert [(h.type, h.name) for h in hits] == [("registration", "events")]
+
+
+def _cut_to(sent: str) -> reach.Reach:
+    """The reach of a search that names the audience `sent`, the caller alone for ""."""
+    return reach.Reach(org=ORG, audience=reach.parse_audience(sent))
+
+
+@pytest.mark.parametrize("sent", ["group:g", ""])
+def test_a_hits_read_of_its_card_carries_the_audience_the_search_named(sent: str) -> None:
+    """Fails when the read a catalogue hit names drops the audience its search was cut to,
+    so following it reads the card for the caller alone, or names an audience the search
+    did not."""
+    card = CatalogCard(
+        type="source",
+        name="chat",
+        namespace=NS,
+        kind="slack",
+        engine="native",
+        owner="namespace",
+        state="current",
+    )
+    with reach.bound(_cut_to(sent)):
+        hit = catalog_section._hit(_card("chat", sim=0.5), card)
+    assert hit is not None and hit.next is not None
+    assert hit.next.op == "knowledge.get"
+    assert hit.next.arguments == {"source_uri": card_uri(NS, "chat"), "namespace": NS} | (
+        {"audience": sent} if sent else {}
+    )
+
+
+def test_no_operation_is_a_hit_of_a_search_cut_to_an_audience() -> None:
+    """Fails when a search cut to an audience serves an operation's hit: its `next` calls
+    the live source, which refuses an audience that narrows, and the card lists the
+    operations the caller's own role and subject are admitted to."""
+    call = NextCall(op="live.query", arguments={"calls": [{"op": f"{NS}/events/recent"}]})
+    recent = LiveOperationView(
+        id="recent", address=f"{NS}/events/recent", kind="query", title="Recent.", example=call
+    )
+    card = CatalogCard(
+        type="registration",
+        name="events",
+        namespace=NS,
+        kind="live_clickhouse",
+        engine="native",
+        owner="namespace",
+        state="unknown",
+        live=LiveCardView(
+            source_name="events", engine="clickhouse", active_spec="d", operations=[recent]
+        ),
+    )
+    line = RankedCard(**RECENT, namespace=NS, similarity=0.8)
+    with reach.bound(_cut_to("group:g")):
+        assert catalog_section._hit(line, card) is None
+    with reach.bound(_cut_to("")):
+        hit = catalog_section._hit(line, card)
+    assert hit is not None and (hit.type, hit.next) == ("operation", call)
 
 
 async def test_an_item_shown_by_name_alone_carries_no_text_and_a_hidden_one_nothing(

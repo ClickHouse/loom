@@ -11,10 +11,20 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+from server.core import label_scope
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.search_types import RowKey
-from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, VEC, chunk_cand, rows_by_substring
+from tests.analyzer.cases._common import (
+    AGENT,
+    MODEL,
+    NS,
+    ORG,
+    VEC,
+    chunk_cand,
+    label_for,
+    rows_by_substring,
+)
 from tests.analyzer.cases.search import _q
 from tests.analyzer.corpus import Case, RecordingCH
 from tests.unit.memory_rows import memory_head
@@ -119,8 +129,8 @@ async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The entity / temporal anchor pool, with the tag and agent filters."""
     from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 
-    params: dict[str, Any] = {"org": ORG, "ns": NS, "limit": 30, "qv": VEC, "model": MODEL}
-    where = _anchor_pool_where(_leg_input(c), params)
+    params: dict[str, Any] = {"org": ORG, "limit": 30, "qv": VEC, "model": MODEL}
+    where = _anchor_pool_where(_leg_input(c), params, label_for([NS]))
     preds = []
     if c["entities"]:
         params["ents"] = ["nate"]
@@ -144,15 +154,14 @@ async def _digest_descent(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The digest descent's per-session read, with the tag filter."""
     from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 
-    params: dict[str, Any] = {"org": ORG, "ns": NS, "sid": "s1", "k": 5, "qv": VEC, "model": MODEL}
-    where = _digest_descent_where(_leg_input(c), params)
+    params: dict[str, Any] = {"org": ORG, "sid": "s1", "k": 5, "qv": VEC, "model": MODEL}
+    where = _digest_descent_where(_leg_input(c), params, label_for([NS]))
     await ch.query_all(digest_descent_sql(" AND ".join(where)), params)
 
 
+# The key-match arm's terms after the org and the namespace condition.
 _KEY_WHERE = " AND ".join(
     [
-        "e.org = {org:String}",
-        "e.namespace = {ns:String}",
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -162,7 +171,6 @@ _KEY_WHERE = " AND ".join(
 )
 _KEY_PARAMS = {
     "org": ORG,
-    "ns": NS,
     "model": MODEL,
     "agent": AGENT,
     "run_id": "r",
@@ -179,19 +187,22 @@ async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.domain.search_sql import hard_tag_where
 
     params: dict[str, Any] = dict(_KEY_PARAMS)
-    where = _KEY_WHERE + (" AND e.run_id = {run_id:String}" if c["run_id"] else "")
+    label = label_for([NS])
+    names = label_scope.namespaces_sql(label, params, alias="e")
+    where = f"e.org = {{org:String}} AND {names} AND {_KEY_WHERE}"
+    if c["run_id"]:
+        where += " AND e.run_id = {run_id:String}"
     for term in hard_tag_where(_leg_input(c), params):
         where += f" AND {term}"
     fn = key_match_component_sql if c["component"] else key_match_sql
-    await ch.query_all(fn(where), params)
+    await ch.query_all(fn(where, label_scope.key_sql(label, params)), params)
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search.sql import key_match_precheck_sql
 
-    await ch.query_all(
-        key_match_precheck_sql(), {"org": ORG, "ns": NS, "stems": _KEY_PARAMS["stems"]}
-    )
+    params: dict[str, Any] = {"org": ORG, "stems": _KEY_PARAMS["stems"]}
+    await ch.query_all(key_match_precheck_sql(label_scope.key_sql(label_for([NS]), params)), params)
 
 
 async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -436,7 +447,9 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         as_of = past_time_search.as_of_set(
             search, record_ns, scope=scope, since_s=1_700_000_000, margin_s=60
         )
-        sql, params = past_time_search.vector_leg(as_of, ORG, NS, MODEL, VEC, 60)
+        sql, params = past_time_search.vector_leg(
+            as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
+        )
         await past_time_search.candidates(sql, params, "value_distance", ch=ch)
         score_params: dict[str, Any] = {}
         score = _lexical_score_expr(words, score_params)
@@ -713,7 +726,9 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
-    await M.get_canonical_row(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
+    copy_key = (ORG, NS, AGENT, "-", "-", "k1")
+    await M.copy_traces(copy_key, "00000000-0000-0000-0000-000000000001", 8, 9, ch=ch)
+    await M.get_canonical_row(ORG, NS, "00000000-0000-0000-0000-000000000001", ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
     # The user_id axis drives a rollback's two history reads with and without a retention

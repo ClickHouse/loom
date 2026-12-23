@@ -587,34 +587,29 @@ async def test_the_export_finds_a_revoked_subject_with_a_capital_past_ascii(
     assert found == [{"subject": f"élodie-{u}@example.com", "reason": "deactivated"}]
 
 
-async def test_reseal_waits_for_the_sessions_issued_before_the_root_was_recorded(
-    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+async def test_reseal_counts_the_sessions_whose_grant_opens_only_with_the_previous_root(
+    admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import keyring
     from server.cli import secrets as secrets_cli
 
     u = uuid.uuid4().hex[:8]
     store = oauth_store.ClickHouseStore()
     now = int(time.time())
-    # Issued ten days ago, and one a day from now: 30 days each.
+    # Two sessions signed in under the root replaced, past one page of the scan.
+    monkeypatch.setattr(settings, "sealing_secret", "r" * 40)
     await store._save_refresh_grant(f"rid-a-{u}", _grant("acme", f"fam-a-{u}", exp=now + 20 * DAY))
     await store._save_refresh_grant(f"rid-b-{u}", _grant("acme", f"fam-b-{u}", exp=now + 31 * DAY))
     # A session with no identity provider token holds nothing sealed.
     plain = {**_grant("acme", f"fam-c-{u}", exp=now + 25 * DAY), "upstream_refresh": ""}
     await store._save_refresh_grant(f"rid-c-{u}", plain)
-    # The root replaced is still the one recorded: every session is sealed under it.
-    monkeypatch.setattr(settings, "jwt_secret", "r" * 40)
-    await keyring.record_root(ch=ch, force=True)
-    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
-    assert await secrets_cli._lapsing_grants() == now + 31 * DAY
-    # Recording the new root dates it; recording it again does not.
-    await keyring.record_root(ch=ch, force=True)
-    when = "SELECT created_at FROM loom.signing_keys WHERE kid = 'default'"
-    recorded = await admin.fetchval(when)
-    assert abs(recorded.timestamp() - time.time()) < 60
-    await keyring.record_root(ch=ch, force=True)
-    assert await admin.fetchval(when) == recorded
-    assert await secrets_cli._lapsing_grants() == now + 20 * DAY
+    monkeypatch.setattr(settings, "sealing_secret_previous", "r" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "s" * 40)
+    # One refreshed since, under the sealing root: not counted.
+    await store._save_refresh_grant(f"rid-d-{u}", _grant("acme", f"fam-d-{u}", exp=now + 40 * DAY))
+    monkeypatch.setattr(secrets_cli, "_PG_BATCH", 1)
+    assert await secrets_cli._previous_grants() == (2, now + 31 * DAY)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert await secrets_cli._previous_grants() == (0, 0)
 
 
 async def test_the_reads_and_an_org_deletion_use_their_indexes(
@@ -622,8 +617,8 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
 ) -> None:
     """20,000 refresh grants over 100 orgs, none holding an identity provider token, 2,000
     clients and owed revocations: a grant and a client by id, a subject's sessions, the
-    sweep, the reseal's read of the last grant to lapse and an org deletion's batches each
-    read an index."""
+    sweep, the reseal check's read of the grants and an org deletion's batches each read an
+    index."""
     await admin.execute(
         "INSERT INTO loom.oauth_state (org, record_type, id, subject, family, expires_at) "
         "SELECT 'org-' || (i % 100), 'session_refresh', md5(i::text), 'u' || (i % 4000), "
@@ -655,17 +650,14 @@ async def test_the_reads_and_an_org_deletion_use_their_indexes(
     assert "oauth_state_id" in plan or "oauth_state_pkey" in plan, plan
     plan = await _plan(admin, families, *families_args)
     assert "oauth_state_families" in plan, plan
-    # The reseal's read of the last grant to lapse, over a range holding all 20,000 grants,
-    # with no bound (the previous root still recorded) and with one: none holds an identity
-    # provider token, as under a password login, and the index it reads holds only those
-    # that do, so it walks none of them.
+    # The reseal check's first page of the grants holding an identity provider token, over
+    # a range holding all 20,000 grants: none holds one, as under a password login, and the
+    # index it reads holds only those that do, so it walks none of them.
     sent.clear()
-    for before in (None, int(time.time()) + 2 * DAY):
-        assert await pg_oauth_store.last_grant_lapse(before) == 0
-    assert len(sent) == 2
-    for sql, args in sent:
-        plan = await _plan(admin, sql, *args)
-        assert "using oauth_state_sealed_grants" in plan and "Filter" not in plan, plan
+    assert await pg_oauth_store.sealed_grants((0, ""), 500) == []
+    ((sql, args),) = sent
+    plan = await _plan(admin, sql, *args)
+    assert "using oauth_state_sealed_grants" in plan, plan
     # An idle pass of the expiry sweep reads a range of the expiry index: both bounds are
     # its condition, neither a filter.
     sent.clear()

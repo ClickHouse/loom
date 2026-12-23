@@ -602,7 +602,8 @@ export function guardOf(guard: RevisionGuard): RevisionGuard {
 }
 
 /** A live document's revision, when its text was written, and its title and tags: a write
- *  of its text renews `ingested_at`, an edit of its details keeps it. */
+ *  of new text or of a new original and a draft's publish renew `ingested_at`, an edit of
+ *  its details or any other write of the same text keeps it. */
 export interface LiveRevision {
   revision: number;
   ingested_at: string;
@@ -1533,6 +1534,33 @@ export async function searchKnowledgeLive(
 /** A namespace's document vector search method. */
 export type VectorSearchMethod = "brute_force" | "hnsw";
 
+/** The clusters of a namespace whose method row says `ivf`, read through its coded copy. */
+export interface VectorIvfStatus {
+  /** The serving centroid generation; 0 while the copy is read as one cluster. */
+  generation: number;
+  /** The serving generation's clusters; null at generation 0. */
+  clusters: number | null;
+  /** Why there are fewer clusters than the rows ask for: `router` (the router's cap) or
+   *  `sample_memory` (the training sample's memory); "" when nothing capped them. */
+  clusters_capped_by: string;
+  /** Clusters a search probes besides the fresh tier, and the codes it rescores as a
+   *  multiple of its candidates. */
+  probes: number;
+  codes_multiplier: number;
+  /** Rows in the fresh tier, which every search reads, when the generation was served. */
+  fresh_rows: number;
+  /** recall@10 of the clusters against the exact scan of the copy, counting ties and
+   *  strictly by key, from the check of the serving generation or of a build under way
+   *  or failed; null before one, and while a ready build serves no generation. */
+  checked_recall: number | null;
+  checked_recall_strict: number | null;
+  /** `clustering`, `verifying`, `ready`, `failed`, `queued`, or "" before the build begins. */
+  phase: string;
+  /** One sentence on why the copy is read as one cluster, why the build failed or what it
+   *  waits for; "" otherwise. */
+  detail: string;
+}
+
 /** What `knowledge.vector_search_status` answers: the method chosen, the state of the
  *  index, and what an index of the namespace costs. */
 export interface VectorSearchStatus {
@@ -1591,6 +1619,9 @@ export interface VectorSearchStatus {
   /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
   eligible: boolean;
   refusal?: string;
+  /** For a namespace whose method row says `ivf`: its clusters; null otherwise, and absent
+   *  from a server one release behind. */
+  ivf?: VectorIvfStatus | null;
 }
 
 /** A namespace's document vector search method and the status of its index

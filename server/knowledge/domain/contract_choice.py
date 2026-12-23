@@ -45,7 +45,7 @@ from server.knowledge.domain.source_contract import (
 
 DEFAULT_DATA_SET: Final = "documents"  # the one data set of a source whose spec declares none
 CACHE_TTL_MIN_S: Final = 60  # not a setting: the wire's bounds on a cache's time to live
-CACHE_TTL_MAX_S: Final = 86_400
+CACHE_TTL_MAX_S: Final = 86_400  # not a setting: the upper of those bounds, one day
 CLOCKS: Final[tuple[ClockName, ...]] = get_args(ClockName)
 _RUNGS: Final[tuple[RungName, ...]] = get_args(RungName)
 _STORAGES: Final[tuple[Storage, ...]] = get_args(Storage)

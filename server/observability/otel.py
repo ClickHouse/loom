@@ -337,18 +337,20 @@ def _attach_log_handler(resource: Any, log_exporter: Any) -> None:
     try:
         import logging as stdlogging
 
-        from opentelemetry._logs import set_logger_provider
-        from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+        from opentelemetry.instrumentation.logging.handler import LoggingHandler
+        from opentelemetry.logs import set_logger_provider
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
         set_logger_provider(logger_provider)
 
-        # Attach LoggingHandler to the root logger so everything is captured.
         from server.core.diagnostics import public_log
 
-        handler = LoggingHandler(level=stdlogging.INFO, logger_provider=logger_provider)
+        handler = LoggingHandler(
+            level=stdlogging.INFO, logger_provider=logger_provider, log_code_attributes=True
+        )
         handler.addFilter(public_log)
         stdlogging.getLogger().addHandler(handler)
         _logger_provider = logger_provider
@@ -377,9 +379,9 @@ def _instrument_http(app: Any | None, exporter_mode: str, endpoint: str) -> None
     try:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
-        HTTPXClientInstrumentor().instrument(
-            request_hook=_span_url, async_request_hook=_async_span_url
-        )
+        # BaseInstrumentor.__new__ has no type annotations.
+        instrumentor = HTTPXClientInstrumentor()  # type: ignore[no-untyped-call]
+        instrumentor.instrument(request_hook=_span_url, async_request_hook=_async_span_url)
     except Exception as e:  # noqa: BLE001 — httpx spans are optional
         log.warning("HTTPXClientInstrumentor failed: %s", e)
 

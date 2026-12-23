@@ -39,12 +39,13 @@ async def covers(after: datetime) -> bool:
 async def republish(after: datetime, ch: Any) -> restore_backlog.Republished:
     """Republish in bulk what a ClickHouse restored to `after` plus the margin may lack
     (`restore_backlog.republish`): the journal's rows of the window, and every head when
-    the journal does not cover it. Its stubs are written under the served embedder's
-    model, which the embedding worker fills."""
-    from server.embedding import get_embedder
+    the journal does not cover it. Its stubs are written under the served model's label,
+    read without building its embedder, and the embedding worker fills them."""
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     every_head = not await covers(after)
-    model = get_embedder().model_name
+    model = served_model_label(settings.embedding_model)
     return await restore_backlog.republish(ch, after, every_head=every_head, model=model)
 
 
@@ -63,10 +64,12 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     redacted head the replay of its named version scrubs. After a Postgres restore the
     version may be the restored copy's live head again (the write that replaced it was
     lost): it is scrubbed in place, so its text is not served, and so is the plan item of
-    the correction that published it, which the restored copy may hold."""
+    the correction that published it, which the restored copy may hold. That scrub runs
+    inside the removal path `memory.redact` (`curation.redaction_removal`), which writes
+    its record first, as the scrub of a version below the head does."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
-    from server.memory.app.curation import redact_version
+    from server.memory.app.curation import redact_version, redaction_removal
     from server.memory.domain.delete_marks import correction_of
 
     org, memory_id, version = entry["org"], str(entry["memory_id"]), int(entry["version"])
@@ -96,21 +99,23 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     profiles = await memory_repo.profile_keys_built_from(
         org, target.namespace, target.user_id, memory_id
     )
-    await memory_repo.redact_versions(
-        key,
-        memory_id,
-        version,
-        when=naive_utc_now(),
-        reason_blob=blob,
-        head=(memory_id, version),
-        profiles=[(str(p["session_id"]), str(p["memory_key"])) for p in profiles],
-    )
-    # The scrub `redact_candidates` makes past a head check: the text goes in place here.
-    published = correction_of(target.source_trace)
-    if published is not None:
-        from server.knowledge.app import corrections
+    async with redaction_removal(org, target, memory_id, version):
+        await memory_repo.redact_versions(
+            key,
+            memory_id,
+            version,
+            when=naive_utc_now(),
+            reason_blob=blob,
+            head=(memory_id, version),
+            profiles=[(str(p["session_id"]), str(p["memory_key"])) for p in profiles],
+        )
+        # The scrub `redact_candidates` makes past a head check: the text goes in place
+        # here.
+        published = correction_of(target.source_trace)
+        if published is not None:
+            from server.knowledge.app import corrections
 
-        await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
+            await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
     return "redacted"
 
 

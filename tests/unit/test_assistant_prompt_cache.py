@@ -19,10 +19,11 @@ import httpx
 import pytest
 
 from server.assistant.app import agent, ledger_facts, prompt_cache, routes, runtime, service, tools
-from server.assistant.domain import context
+from server.assistant.domain import context, corpus_context
 from server.core import request_work, ttl_cache
 from server.llm import agent as model
 from server.llm import agent_bedrock, agent_http, traits
+from server.llm.billing import Usage
 from server.llm.customer import Customer
 from server.observability import cost_accumulator
 from server.observability.event_args import request_work_columns
@@ -236,6 +237,7 @@ async def _answer(question: str = QUESTION, *, asker: str = "viewer") -> agent.S
         asker,
         [{"role": "user", "content": question}],
         state,
+        reader_digest="reader",
     ):
         pass
     return state
@@ -386,9 +388,12 @@ def test_the_asker_line_opens_the_question_and_leaves_the_system_block(
     _answers(monkeypatch, admin, QUESTION, asker="Loom: a token whose role is admin.")
     ((v,), (a,)) = (viewer.bodies, admin.bodies)
     assert v["system"] == a["system"]
-    assert v["system"][0]["text"] == service.current_definition().instructions
-    question = v["messages"][0]["content"][0]["text"]
+    # No catalogue is served here, so the block says it could not be read.
+    instructed = service.current_definition().instructions
+    assert v["system"][0]["text"] == f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}"
+    question, now = v["messages"][0]["content"][0]["text"].rsplit("\n\n", 1)
     assert question == f"Caller context: Loom: a token whose role is viewer.\n\n{QUESTION}"
+    assert now.startswith("Current time: ")
 
 
 # ---- the provider's cache, read again
@@ -608,11 +613,9 @@ def test_the_facts_sum_cache_reads_and_both_write_lifetimes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turns = [
-        Turn(calls=[("loom_memory_get", {"memory_key": "a"})], usage=model.Usage(100, 10, 40, 7)),
-        Turn(
-            calls=[("loom_memory_get", {"memory_key": "b"})], usage=model.Usage(100, 10, 50, 0, 3)
-        ),
-        Turn(text=ABSTAIN, usage=model.Usage(100, 10, 60)),
+        Turn(calls=[("loom_memory_get", {"memory_key": "a"})], usage=Usage(100, 10, 40, 7)),
+        Turn(calls=[("loom_memory_get", {"memory_key": "b"})], usage=Usage(100, 10, 50, 0, 3)),
+        Turn(text=ABSTAIN, usage=Usage(100, 10, 60)),
     ]
     answer, _ = run_answer(monkeypatch, QUESTION, turns=turns)
     assert answer.state is not None
@@ -627,7 +630,7 @@ def test_the_chat_routes_row_carries_the_cache_counts(
     monkeypatch.setattr(settings, "assistant_provider", "fake")
     monkeypatch.setattr(settings, "assistant_model", "")
     monkeypatch.setattr(settings, "assistant_price_model", "")
-    scripted = ScriptedModel([Turn(text=ABSTAIN, usage=model.Usage(100, 10, 64, 16, 8))])
+    scripted = ScriptedModel([Turn(text=ABSTAIN, usage=Usage(100, 10, 64, 16, 8))])
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
     rows: list[tuple[dict[str, str], list[cost_accumulator.ModelCost]]] = []
 

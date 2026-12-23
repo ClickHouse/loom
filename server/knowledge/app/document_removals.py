@@ -15,12 +15,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import key_rewrite, pg
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
+from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
-from server.knowledge.app import document_state, legal_holds, writes
+from server.knowledge.app import document_state, legal_holds, removal_audit, writes
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import (
     DEFERRED,
@@ -33,9 +35,11 @@ from server.knowledge.domain.assigned_source import AssignedSourceRefused, assig
 from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, worker_config
 from server.knowledge.domain.removals import (
+    MAX_CANDIDATES,
     NIL_DOC_ID,
     OPEN_STATES,
     PRIVACY_CAUSES,
+    PURGE_ACTOR,
     RESTORABLE_CAUSES,
     TRANSITIONS,
     Decided,
@@ -49,12 +53,16 @@ from server.knowledge.domain.removals import (
     retirement_id,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as store
+from server.knowledge.store.document_purge import PurgeResult
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
+from server.observability import metrics
 
 __all__ = [
     "PRIVACY_CAUSES",
+    "Purged",
     "RemoveResult",
     "Removal",
     "cancel_candidates",
@@ -63,7 +71,9 @@ __all__ = [
     "deferred_namespaces",
     "deferred_uris",
     "privacy_remove",
+    "purge_batch",
     "record_candidates",
+    "record_purged",
     "record_retiring",
     "removal_of",
     "removals_where",
@@ -76,7 +86,6 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 MAX_ADDRESSES = 1000  # not a setting: the addresses one removal call takes
-MAX_CANDIDATES = 10_000  # not a setting: the addresses one candidate count takes
 TOMBSTONE_PAGE = 500  # not a setting: the addresses one bulk delete names
 REVIEW_ROUTE = "internal:privacy-removal"  # the document's owner removes it: never refused
 # The states a record settles a removal request in: done, or no longer pending.
@@ -706,3 +715,220 @@ async def tombstone_again(
         actor=actor,
     )
     return list(live)
+
+
+# ============================================================
+# Purge of removed records
+# ============================================================
+
+
+def _doc_ids_by_uri(group: Sequence[Removal]) -> dict[str, set[str]]:
+    """The doc_ids each address's records removed; '' for a record of a row with none."""
+    out: dict[str, set[str]] = {}
+    for r in group:
+        out.setdefault(r.source_uri, set()).add(r.doc_id)
+    return out
+
+
+def _removed_at(group: Sequence[Removal]) -> dict[str, datetime]:
+    """Each address's newest removal time: an ingestion or a draft written since is a new
+    write, which the purge leaves."""
+    out: dict[str, datetime] = {}
+    for r in group:
+        at = r.changed_at
+        if at is not None and (r.source_uri not in out or at > out[r.source_uri]):
+            out[r.source_uri] = at
+    return out
+
+
+def _merged(first: PurgeResult, second: PurgeResult) -> PurgeResult:
+    """A batch's purge with its second call for the addresses tombstoned again."""
+    return PurgeResult(
+        done=first.done + second.done,
+        left=[u for u in first.left if u not in first.unremoved] + second.left,
+        statements=first.statements + second.statements,
+        unremoved=second.unremoved,
+    )
+
+
+def _rows(org: str, namespace: str, group: Sequence[Removal], uris: set[str]) -> list[RemovedRow]:
+    seen: set[str] = set()
+    rows = []
+    for r in group:
+        if r.source_uri in uris and r.source_uri not in seen:
+            seen.add(r.source_uri)
+            rows.append(RemovedRow.of(org, namespace, r))
+    return rows
+
+
+async def _defer_held(
+    org: str, namespace: str, group: list[Removal], pass_id: str
+) -> tuple[list[Removal], int]:
+    """The records of `group` no active hold covers, and the addresses deferred: a record
+    a hold covers (by every source tag of its head, the record's source, or its address)
+    is written `deferred` with the holds' numbers and its `knowledge.document.deferred`
+    audit row. HoldsUnreadable when the holds cannot be read."""
+    held = await legal_holds.held_set(org, namespace)
+    if held.empty() or not group:
+        return group, 0
+    facts = await document_state.head_facts(org, namespace, sorted({r.source_uri for r in group}))
+    by_holds: dict[tuple[int, ...], list[Removal]] = {}
+    for r in group:
+        head = facts.get(r.source_uri)
+        names = set(source_names_of(head.tags if head is not None else ()))
+        if nos := held.covers(names | ({r.source_name} if r.source_name else set()), r.source_uri):
+            by_holds.setdefault(nos, []).append(r)
+    if not by_holds:
+        return group, 0
+    deferred: list[Removal] = []
+    for nos, records in by_holds.items():
+        deferred += await set_state(
+            org, namespace, records, "deferred", hold_ids=nos, pass_id=pass_id
+        )
+    covered = {r.source_uri for records in by_holds.values() for r in records}
+    await removal_audit.audit_removed(
+        _rows(org, namespace, deferred, {r.source_uri for r in deferred}),
+        event_type=removal_audit.DEFERRED,
+        pass_id=pass_id,
+        actor=PURGE_ACTOR,
+    )
+    return [r for r in group if r.source_uri not in covered], len(covered)
+
+
+@dataclass(frozen=True, slots=True)
+class Purged:
+    """A batch after its purge (`purge_batch`), its records not yet written (`record_purged`):
+    `group`, the records no hold deferred before the purge; `deferred`, the addresses a hold
+    deferred, `more` of them between the purge and its repair; `left`, the addresses of a
+    batch that raised before its purge ended; `holds_unread`, the namespace's holds could
+    not be read, so nothing was purged and every address counts deferred."""
+
+    org: str
+    namespace: str
+    group: list[Removal] = field(default_factory=list)
+    result: PurgeResult = field(default_factory=lambda: PurgeResult([], [], 0))
+    deferred: int = 0
+    more: int = 0
+    left: int = 0
+    holds_unread: bool = False
+
+
+async def purge_batch(
+    org: str,
+    namespace: str,
+    group: list[Removal],
+    pass_id: str,
+    *,
+    due_by: datetime | None = None,
+) -> Purged:
+    """One batch of `removed` records of a namespace: defer what a legal hold covers,
+    purge, repair what is still live. The vector copies' window closes by `due_by`, or
+    when None by the oldest record's removal plus `PURGE_DUE_BY`. The caller rewrites the
+    org's content key partition under the Postgres authority before `record_purged`. A
+    namespace whose holds cannot be read purges nothing and counts its addresses
+    deferred."""
+    try:
+        group, deferred = await _defer_held(org, namespace, group, pass_id)
+    except HoldsUnreadable as e:
+        log.warning(
+            "document purge: legal holds of %s/%s unread, nothing purged there: %s",
+            log_value(org),
+            log_value(namespace),
+            e,
+        )
+        return Purged(
+            org, namespace, deferred=len({r.source_uri for r in group}), holds_unread=True
+        )
+    if not group:
+        return Purged(org, namespace, deferred=deferred)
+    uris = sorted({r.source_uri for r in group})
+    removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
+    if due_by is None:
+        stamps = [r.changed_at for r in group if r.changed_at is not None]
+        due_by = min(stamps) + PURGE_DUE_BY if stamps else None
+    result = await purge_store.purge_documents(
+        org,
+        namespace,
+        uris,
+        removed_doc_ids=removed_ids,
+        removed_at=removed_at,
+        vectors="window",
+        due_by=due_by,
+        rewrite_keys=False,
+    )
+    more = 0  # addresses a hold placed since the batch began defers before the repair
+    if result.unremoved:
+        unremoved = set(result.unremoved)
+        again = [r for r in group if r.source_uri in unremoved]
+        try:
+            again, more = await _defer_held(org, namespace, again, pass_id)
+        except HoldsUnreadable:
+            again = []  # left `removed` for the next walk
+        if again and await tombstone_again(
+            org, namespace, again, actor=PURGE_ACTOR, pass_id=pass_id
+        ):
+            second = await purge_store.purge_documents(
+                org,
+                namespace,
+                sorted({r.source_uri for r in again}),
+                removed_doc_ids=removed_ids,
+                removed_at=removed_at,
+                vectors="window",
+                due_by=due_by,
+                rewrite_keys=False,
+            )
+            result = _merged(result, second)
+    return Purged(org, namespace, group, result, deferred=deferred + more, more=more)
+
+
+async def record_purged(batch: Purged, pass_id: str) -> tuple[int, int, int]:
+    """Check a purged batch's residue and write the addresses that read clean `purged`, with
+    their audit rows. Answers (purged, left, deferred)."""
+    org, namespace, group = batch.org, batch.namespace, batch.group
+    removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
+    left = await purge_store.residue_by_uri(
+        org, namespace, batch.result.done, removed_doc_ids=removed_ids, removed_at=removed_at
+    )
+    clean = {u for u in batch.result.done if not any(left.get(u, {}).values())}
+    # a record another writer moved since the walk read it (a hold's deferral) is left
+    written = await set_state(
+        org, namespace, [r for r in group if r.source_uri in clean], "purged", pass_id=pass_id
+    )
+    purged = {r.source_uri for r in written}
+    await removal_audit.audit_removed(
+        _rows(org, namespace, group, purged),
+        event_type=removal_audit.PURGED,
+        pass_id=pass_id,
+        actor=PURGE_ACTOR,
+    )
+    unpurged = len({r.source_uri for r in group}) - len(purged) - batch.more
+    metrics.record_document_purge(purged=len(purged), left=unpurged)
+    return len(purged), unpurged, batch.deferred
+
+
+async def record_org(run: Sequence[Purged], pass_id: str) -> list[tuple[int, int, int] | Exception]:
+    """Write the records of a run of one org's purged batches: each batch's
+    `record_purged` answer, (purged, left, deferred), or the error that left its records
+    `removed` for the next pass; a batch that purged nothing answers its addresses left
+    and deferred. Under the Postgres authority the org's content key partition is
+    rewritten first, once for the run (`key_rewrite.rewrite`), so a source key the purges
+    deleted is out of the partition's file before any address reads `purged`: a rewrite
+    that raises is the error of every batch that purged, and writes none."""
+    failed: Exception | None = None
+    if pg.enabled() and any(b.result.done for b in run):
+        try:
+            await key_rewrite.rewrite(run[0].org)
+        except Exception as e:  # noqa: BLE001 — the run's records wait for the next pass, never another org's
+            failed = e
+    answers: list[tuple[int, int, int] | Exception] = []
+    for b in run:
+        if not b.group:
+            answers.append((0, b.left, b.deferred))
+        elif failed is not None:
+            answers.append(failed)
+        else:
+            try:
+                answers.append(await record_purged(b, pass_id))
+            except Exception as e:  # noqa: BLE001 — one batch must not hold back the next one's records
+                answers.append(e)
+    return answers

@@ -22,7 +22,7 @@ import pytest
 
 from server.core import ch_params, object_store, pg
 from server.erasure.store import census as erasure_census
-from server.erasure.store import steps_memory
+from server.erasure.store import memory_names, steps_memory
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.store import blobs, pg_documents
 from server.knowledge.workers import blob_gc
@@ -1899,7 +1899,11 @@ def test_an_evidence_census_keeps_the_table_counts_when_postgres_or_the_bucket_i
     async def pg_down(*args: Any, **kw: Any) -> dict[str, int]:
         raise pg_error
 
+    async def none_named(*args: Any, **kw: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     pg_error = ConnectionError("the authority is unreachable")
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     monkeypatch.setattr(erasure_census, "table_residue", tables)
     monkeypatch.setattr(erasure_census, "pg_residue", pg_down)
     monkeypatch.setattr(erasure_census, "object_residue", bucket_down)
@@ -2151,3 +2155,143 @@ def test_a_range_listing_reads_the_keys_from_its_first_prefix_to_its_last(
     assert keys == [prefix + write for prefix in (first, last) for write in writes]
     # two pages of two keys, then the page whose first key is past the range
     assert started == [first, first + writes[1], last + writes[1]]
+
+
+class _Restored(EraseCH):
+    """ClickHouse after a restore, for a replay's erasure of originals: every count of
+    loom.document_blobs rows finds one, so each delete of them is sent, and the read
+    again of a batch answers the pairs bound to it as upload records too, as the
+    statement does."""
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        out = await super().query_one(sql, params, **kw)
+        return {"n": 1} if out == {"n": 0} and "FROM loom.document_blobs" in sql else out
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if not sql.startswith("SELECT namespace, sha FROM ("):
+            return await super().query_all(sql, params, **kw)
+        named = {(r["namespace"], r["sha"]) for r in self.own} | set(params.get("uploads", ()))
+        return [{"namespace": ns, "sha": sha} for ns, sha in sorted(named & set(params["pairs"]))]
+
+
+class _Postgres:
+    """Postgres, which no ClickHouse restore puts back, as `pg.fetch` and `pg.execute`
+    reach it: the user's upload records name `uploads`, each with a catalog row naming
+    an object under the root, and another writer's unpublished commit owes the
+    originals `owed`."""
+
+    def __init__(self, uploads: list[tuple[str, str]], owed: tuple[tuple[str, str], ...]) -> None:
+        self.uploads, self.owed = uploads, owed
+        self.read: list[str] = []
+        self.written: list[str] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.read.append(sql)
+        if sql.startswith("SELECT DISTINCT namespace, sha256 FROM loom.document_uploaders"):
+            return [{"namespace": ns, "sha256": sha} for ns, sha in self.uploads]
+        if "FILTER" in sql:  # the scope's catalog rows that name an object
+            return [{"stored": len(self.uploads), "elsewhere": 0}]
+        if "loom.knowledge_deliveries" in sql:  # of the pairs bound, those other writers owe
+            bound = set(zip(args[1], args[2], strict=True))
+            return [{"namespace": ns, "sha": sha} for ns, sha in self.owed if (ns, sha) in bound]
+        return []
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.written.append(sql)
+        return "DELETE 1"
+
+
+def _postgres(
+    monkeypatch: pytest.MonkeyPatch,
+    uploads: list[tuple[str, str]],
+    owed: tuple[tuple[str, str], ...] = (),
+) -> _Postgres:
+    world = _Postgres(uploads, owed)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", world.fetch)
+    monkeypatch.setattr(pg, "execute", world.execute)
+    return world
+
+
+def _bucket_calls(s3: FakeS3, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The listings and deletes the bucket is sent from here on, by operation."""
+    calls: list[str] = []
+
+    def counted(op: str) -> Callable[..., dict]:
+        real = getattr(s3, op)
+
+        def call(**args: Any) -> dict:
+            calls.append(op)
+            return real(**args)  # type: ignore[no-any-return]
+
+        return call
+
+    for op in ("list_objects_v2", "delete_objects"):
+        monkeypatch.setattr(s3, op, counted(op))
+    return calls
+
+
+@pytest.mark.parametrize("rows_only", [True, False])
+def test_a_user_erasure_on_the_restored_rows_alone_keeps_what_the_user_uploaded_since(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch, rows_only: bool
+) -> None:
+    """Fails when `rows_only`, which a replay after a ClickHouse restore sets, lets a
+    user's erasure of originals read the user's upload records in Postgres, list or
+    delete an object, or delete a Postgres row. Neither store was restored: an
+    original the user uploaded since, other bytes or the restored original's own bytes,
+    keeps its object. The restored ClickHouse rows of the original are deleted with no
+    write kept, other writers' owed originals are still read, and the stamp and the
+    upload records ClickHouse holds are still counted. A second restored original,
+    which another writer's unpublished commit owes, keeps its restored rows: no delete
+    binds it. Without the keyword the step reads the records and erases both of the
+    user's originals whole."""
+    restored, since, owed = "a" * 64, "b" * 64, "c" * 64
+    again, new = _key(restored, "again"), _key(since, "new")
+    for key in (again, new):
+        _store(s3, key)
+    world = _postgres(monkeypatch, [("ns", restored), ("ns", since)], owed=(("ns", owed),))
+    _no_wait(monkeypatch)
+    calls = _bucket_calls(s3, monkeypatch)
+    ch = _Restored(0, [{"namespace": "ns", "sha": sha} for sha in (restored, owed)])
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", rows_only=rows_only, ch=ch))
+    records_read = [sql for sql in world.read if "loom.document_uploaders" in sql]
+    assert not any(("ns", owed) in p["pairs"] for _, p in _blob_deletes(ch))
+    if not rows_only:
+        assert s3.keys() == [] and records_read
+        assert any(sql.startswith("DELETE FROM loom.document_catalog") for sql in world.written)
+        return
+    assert s3.keys() == [again, new] and calls == []
+    assert records_read == [] and world.written == []
+    assert len([sql for sql in world.read if "loom.knowledge_deliveries" in sql]) == 1
+    assert [(p["pairs"], p["kept"]) for _, p in _blob_deletes(ch)] == [([("ns", restored)], [])]
+    counted = [sql for sql, _ in ch.counted]
+    for table in ("loom.documents", "loom.blob_uploads"):
+        assert any(f"FROM {table} " in sql for sql in counted), table
+
+
+@pytest.mark.parametrize("rows_only", [True, False])
+def test_a_namespace_erasure_on_the_restored_rows_alone_deletes_no_object(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch, rows_only: bool
+) -> None:
+    """Fails when `rows_only`, which a replay after a ClickHouse restore sets, lets a
+    namespace's erasure of originals read which bucket the scope's rows name, list the
+    namespaces' prefixes or delete an object under them: the bucket was not restored,
+    and holds what was uploaded into the namespaces since. The ClickHouse rows of the
+    scope are deleted either way. Without the keyword every object of the scope goes."""
+    keys = [f"loom/originals/o/{ns}/{'4' * 64}/w" for ns in ("a", "b")]
+    for key in keys:
+        _store(s3, key)
+    world = _postgres(monkeypatch, [("a", "4" * 64), ("b", "4" * 64)])
+    _no_wait(monkeypatch)
+    calls = _bucket_calls(s3, monkeypatch)
+    ch = _Restored(0, [])
+    asyncio.run(
+        steps_memory.delete_document_blobs_by_namespace("o", ["a", "b"], rows_only=rows_only, ch=ch)
+    )
+    assert [p["ns"] for _, p in _blob_deletes(ch)] == [["a", "b"]]
+    assert world.written == []
+    if not rows_only:
+        assert s3.keys() == [] and world.read
+        return
+    assert s3.keys() == keys and calls == []
+    assert world.read == [] and not any("location != ''" in sql for sql, _ in ch.counted)

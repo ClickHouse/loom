@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
 from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
@@ -18,7 +19,7 @@ from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeCoveringInput(ReplyResume, PerItemInput):
+class KnowledgeCoveringInput(ReplyResume, PerItemInput, AudienceInput):
     """The sections that describe one file or one symbol of a repository."""
 
     org: str
@@ -73,7 +74,8 @@ class CoveringRow(BaseModel):
     # Loom or read live, whose title and repository path an MCP reply fences.
     source_class: str = ""
     # How lines name the section: `docs/specs/auth.md › Token validation` for a
-    # repository document, else `[source_uri] Title › Heading`. Over MCP, for a copied
+    # repository document, else `[source_uri] Title › Heading`. Over MCP, and in the file
+    # hook's rows (`HookDocumentRow`, `AnchoredSection`) on every transport, for a copied
     # document, the file is named by its field (the file `text_owner.repo_path` names) and
     # no title is given, and so are the row's lines and note.
     location: Annotated[str, CONTENT]
@@ -99,7 +101,7 @@ class CoveringRow(BaseModel):
     not_in_hook: Literal["", "not_taken_up", "host_loaded", "glob_without_prefix"] = ""
 
 
-class KnowledgeCoveringOutput(BaseModel):
+class KnowledgeCoveringOutput(AudienceEcho):
     # The repository's id (10 hex); the request's `repo` as read when it is unknown.
     repo: str
     # Its trunk code namespace; '' when unknown or unreadable.
@@ -134,7 +136,12 @@ class CheckoutLinesOut(BaseModel):
 
 
 class HookDocumentRow(CoveringRow):
-    """A covering row as the file hook prints it."""
+    """A covering row as the file hook prints it.
+
+    For a document copied from outside Loom (`source_class` `imported` or `external`), on
+    every transport, since the hook prints them as served: its lines name the file by its
+    field, followed on the line by the path, fenced, and the row's own line by a page's
+    title, fenced; its `text` is fenced whole."""
 
     # `  - <location> (<anchor>)`, naming the writer when an agent wrote the section.
     line: Annotated[str, CONTENT]
@@ -180,7 +187,9 @@ class HookMarkRow(BaseModel):
 
 
 class AnchoredSection(BaseModel):
-    """A section that describes a symbol of the file read."""
+    """A section that describes a symbol of the file read.
+
+    Its edit lines name a copied document's file as `HookDocumentRow`'s lines do."""
 
     namespace: str
     source_uri: str

@@ -383,7 +383,7 @@ async def test_every_statement_of_the_leg_carries_its_scope() -> None:
     ch = Chunks([(_key(i), 5.0, i / 100) for i in range(50)])
     await lexical_leg.rank(q, ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"]
-    where, bound = _common_where(q)
+    where, bound = await _common_where(q)
     assert len(where) == 14 and "hidden = 0" in where  # a default search reads no hidden chunk
     for _kind, sql, params in ch.calls:
         for term in where:

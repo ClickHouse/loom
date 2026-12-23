@@ -32,6 +32,7 @@ OWNERS = {"code", "memory", "platform"}
 WRITE_PATHS: dict[str, tuple[str, str]] = {
     "provider_configuration": ("builder", "test_provider_configuration.py"),
     "collections": ("builder", "test_sharing.py"),
+    "compliance_exports": ("builder", "test_repository_column_sets_match_schema.py"),
     "connected_accounts": ("builder", "test_connected_account_contracts.py"),
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
@@ -71,6 +72,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_blobs": ("builder", "test_document_object_store.py"),
     "runtime_overrides": ("builder", "test_runtime_overrides.py"),
     "signing_keys": ("builder", "test_signing_keyring.py"),
+    "audit_keys": ("builder", "test_audit_keys.py"),
     "carry_acks": ("builder", "test_rmt_carry.py"),
     "storage_authority": ("builder", "test_pg_authority.py"),
     "retention_restamps": ("builder", "test_retention_recalc.py"),
@@ -82,6 +84,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "usage_acted_credits": ("builder", "test_shared_state_writers.py"),
     "usage_meter": ("builder", "test_usage_meter.py"),
     "code_repo_groups": ("builder", "test_repo_groups_table.py"),
+    "code_repo_audience": ("builder", "test_code_audience_domain.py"),
     "agent_runs": ("gap", "platform"),
     "agent_turn_usage": ("gap", "platform"),
     "blacklist": ("gap", "platform"),
@@ -219,6 +222,19 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
     "idempotency": ("gap", "platform"),
+    "label_sets": (
+        "insert_once",
+        "no build writes a label yet (namespace_labels.capability answers pending), so no "
+        "writer inserts a set; an erasure only deletes. The verified clear will re-insert a "
+        "set's key to set `removed`: the change that writes labels reclassifies the table",
+    ),
+    "label_removals": (
+        "insert_once",
+        "no build writes a label yet (namespace_labels.capability answers pending), so no "
+        "writer inserts a removal; an erasure only deletes. The verified clear will re-insert "
+        "a removal's key with its count (`est_rows`) and `cleared`: the change that writes "
+        "labels reclassifies the table",
+    ),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),
     "memory": ("builder", "test_rmt_write_is_typed.py"),
@@ -249,7 +265,9 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "namespace_calibration_result": ("gap", "memory"),
     "namespace_finding_counts": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_grants": ("gap", "platform"),
+    "namespace_incarnations": ("builder", "test_namespace_labels.py"),
     "namespace_invites": ("builder", "test_grants_invite.py"),
+    "namespace_label_settings": ("builder", "test_namespace_labels.py"),
     "namespace_ontology": ("builder", "test_repository_column_sets_match_schema.py"),
     "ontology_code_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_policies": ("builder", "test_repository_column_sets_match_schema.py"),

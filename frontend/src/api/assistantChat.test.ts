@@ -87,6 +87,8 @@ describe("the citations event", () => {
         { leg: "memory", state: "searched", reason: "" },
         { leg: "knowledge", state: "skipped", reason: "fanout_limit" },
       ],
+      wrappedUp: false,
+      notChecked: [],
     });
   });
 
@@ -105,7 +107,17 @@ describe("the citations event", () => {
 
   it("gives an event from a server before the scope an empty one", async () => {
     const { scope } = await citationsOf({ citations: [] });
-    expect(scope).toEqual({ searched: [], coverage: [] });
+    expect(scope).toEqual({ searched: [], coverage: [], wrappedUp: false, notChecked: [] });
+  });
+
+  it("reads whether the answer wrapped up and the calls it did not check, each with a label", async () => {
+    const { scope } = await citationsOf({
+      citations: [],
+      wrapped_up: true,
+      not_checked: [{ op: "memory.search", label: "Searching memories" }, { op: "knowledge.search" }, "Searching"],
+    });
+    expect(scope.wrappedUp).toBe(true);
+    expect(scope.notChecked).toEqual([{ op: "memory.search", label: "Searching memories" }]);
   });
 });
 

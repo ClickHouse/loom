@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
 import { Readable } from "node:stream";
-import { claudeEndpoint, EndpointError, parseEndpoint } from "../lib/mcp-endpoint.mjs";
+import { claudeEndpoint, EndpointError, parseEndpoint, parseToolset } from "../lib/mcp-endpoint.mjs";
 import { planeEnabled, pluginMode, postBoundedResult, resolveServerUrl } from "../lib/loom-client.mjs";
 
 /** For this test, node:https answers every request 200 with `answer` and keeps the bodies sent. */
@@ -28,6 +28,25 @@ test("the endpoint keeps a proxy base and the server's union spelling", () => {
     assert.equal(endpoint.toolset, "coding+tracker");
   }
   assert.equal(parseEndpoint("http://[::1]:7777/mcp?toolset=readonly").base, "http://[::1]:7777");
+});
+
+test("the endpoint knows the read surface, alone and joined to the coding tools", () => {
+  for (const query of ["coding%2Bcontext", "coding+context"]) {
+    const endpoint = parseEndpoint(`https://loom.example/mcp?toolset=${query}&schema_profile=plugin&mode=code`);
+    assert.equal(endpoint.toolset, "coding+context", query);
+    assert.equal(endpoint.mode, "code", query);
+  }
+  assert.equal(parseEndpoint("https://loom.example/mcp?toolset=context").toolset, "context");
+  for (const [value, expected] of [
+    ["coding+context", "coding+context"],
+    ["Coding Context", "coding+context"],
+    ["context,core,context", "context+core"],
+    ["context+all", null],
+    ["nope", null],
+    ["", null],
+    [undefined, null],
+  ])
+    assert.equal(parseToolset(value), expected, String(value));
 });
 
 test("the server selects absent, empty and unknown rosters", () => {

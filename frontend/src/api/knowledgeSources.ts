@@ -32,6 +32,7 @@ import type {
   RulePreview,
   SourceForm,
   StoreCheck,
+  SyncProbe,
   UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
@@ -121,6 +122,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
    *  stored list. */
   exclude_authors?: string[];
+  /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
+   *  connected source whose copies are read per item; 0 turns it off. */
+  recheck_after_s?: number;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -141,6 +145,9 @@ export interface KnowledgeSourceUpdateResult {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** A slack source whose mining this call turned on while read channels wait for the
+   *  notice that names it: the step left; "" or absent otherwise. */
+  hint?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
   /** A shared source of a native kind: its options and author-tagged types as stored. */
@@ -212,6 +219,19 @@ export interface OrgSourceRow {
   disabled?: UpstreamDisabled | null;
   /** The dependency holding the source's sync; null when none holds it. */
   dependency_hold?: DependencyHold | null;
+  /** Its last probe, as the source's sync block shows it; null before one and for a source
+   *  not shown to every reader of its namespace; absent from an older server. */
+  probe?: SyncProbe | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known; absent from an older server. */
+  last_success_age_s?: number | null;
+}
+
+/** The sources of every page of the caller's scope together, whatever the filters. */
+export interface OrgSourceTotals {
+  sources: number;
+  /** Of those shown to every reader of their namespace, the ones whose last pass failed. */
+  failing: number;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -232,21 +252,35 @@ export interface OrgLiveRow {
 export interface OrgSourcePage {
   sources: OrgSourceRow[];
   live: OrgLiveRow[];
-  /** The call that reads the next page; null on the last. */
-  next: { op: string; arguments: Record<string, unknown> } | null;
+  /** The call that reads the next page, with the filters and the next cursor; null on the
+   *  last. */
+  next: { op: string; arguments: OrgSourcesRequest } | null;
   /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
   degraded?: string[];
+  /** On the first page of synced rows; null on any other, absent from an older server. */
+  totals?: OrgSourceTotals | null;
+  /** The request's fields the server did not read: an older server names `states`. */
+  ignored_args?: string[];
   /** Sync turns run at once on each pod that runs sync turns; null or absent when the
    *  server does not report it. */
   sync_concurrency?: number | null;
 }
 
+/** A `knowledge.source.list_org` request. `states` and `kinds` filter the synced rows, so
+ *  a page may hold fewer rows than `page_size`, or none, and still carry `next`. */
+export interface OrgSourcesRequest {
+  org: string;
+  rows: "synced" | "live";
+  page_size: number;
+  cursor?: string;
+  states?: string[];
+  kinds?: string[];
+}
+
 /** A page of the org's document sources (`rows: "synced"`) or live registrations
- *  (`rows: "live"`), for an org admin; `cursor` is the last page's `next` cursor. */
-export function listOrgSources(
-  body: { org: string; rows: "synced" | "live"; page_size: number; cursor?: string },
-  opts: RequestOpts = {},
-): Promise<OrgSourcePage> {
+ *  (`rows: "live"`), for an org admin; the next page's request is the last page's
+ *  `next.arguments`. */
+export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
 }
 

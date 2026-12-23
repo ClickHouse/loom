@@ -30,6 +30,7 @@ from server.erasure.store import (
     steps_memory,
 )
 from server.erasure.store.speaker_items import After, Item
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
     document_removals,
     legal_holds,
@@ -719,7 +720,7 @@ class World:
         ) -> int:
             w.calls.append("receipts")
             w.receipt_scopes.append((list(namespaces), list(spellings)))
-            return sum(w.receipt_rows.pop(t, 0) for t in steps_ledgers.RECEIPT_TABLES)
+            return sum(w.receipt_rows.pop(t, 0) for t in RECEIPT_TABLES)
 
         async def scrub_speaker_events(
             org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any

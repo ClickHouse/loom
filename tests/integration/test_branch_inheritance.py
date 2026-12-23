@@ -15,6 +15,8 @@ opens an equal one and keeps a maintainer's value, and `code.repos` lists the op
 inheriting once the fleet gate opens. An org member reads a branch added under an
 org-readable entry until the branch is restricted, and not an operator's branch entry set
 not to take the trunk's readers. The admin of a trunk added after a branch reads none of
+it. Under an audience the gate decides a branch on its trunk too, and an org-readable
+entry whose directory row restricts it reaches no audience but a person with a grant on
 it. An unreadable classification refuses the branch, marked unverified. Runs under each
 memory authority."""
 
@@ -31,6 +33,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from server.auth import reach
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import resolve_my_namespaces, set_current_auth
 from server.auth.directory import ClassificationUnavailable
@@ -211,6 +214,13 @@ async def _reads(auth: AuthInfo, org: str, namespace: str) -> bool:
     except PermissionError:
         return False
     return True
+
+
+async def _reads_for(auth: AuthInfo, audience: str, namespace: str) -> bool:
+    """`_reads` under `audience`, bound as the transports bind a content read's reach."""
+    bound = reach.Reach(org=auth.org, person=auth.subject, audience=reach.parse_audience(audience))
+    with reach.bound(bound):
+        return await _reads(auth, auth.org, namespace)
 
 
 async def _refusal(auth: AuthInfo, org: str, namespace: str) -> PermissionError:
@@ -405,6 +415,63 @@ async def test_an_org_member_reads_a_branch_of_an_org_readable_entry_until_it_is
     )
     await _snapshot()
     await _refused_as_unknown(member, org, branch)
+
+
+async def test_an_audience_reads_a_branch_on_its_trunk(stores: Any) -> None:
+    """kim, who reads a restricted trunk, serves its added branch to pat, who reads the
+    trunk by a direct grant, and to no audience that does not read the trunk."""
+    repo = await _restricted_repo(stores)
+    org, trunk, added = repo.org, repo.trunk, repo.branches["26.3"]
+    await grant_rows(stores, [_grant(org, trunk, "pat"), _grant(org, trunk, "kim")])
+    kim = _person(org, trunk, subject="kim")
+    assert await _reads_for(kim, "user:pat", added)
+    assert not await _reads_for(kim, "user:lee", added)
+    assert not await _reads_for(kim, "everyone", added)
+
+
+async def test_an_org_readable_entry_reaches_an_audience_until_its_directory_row_restricts_it(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everyone reads an org-readable entry and the branch added under it. Once the entry's
+    directory row is restricted, as `namespace.register` leaves it, its readers serve it
+    to no audience but a person with a grant on it."""
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("inherit-aud")
+    repo = _Repo(org, f"acme/guide-{tag}", f"code-guide-{tag}", {})
+    entry = {
+        "org": org,
+        "namespace": repo.trunk,
+        "repo": repo.name,
+        "git_remote": repo.remote,
+        "git_branch": "main",
+        "classification": "standard",
+        "org_readable": True,
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    await register_rows(stores, [_directory_row(org, repo.trunk, "standard", "approval")])
+    branch = f"code-guide-{tag}-26-8"
+    await _register(
+        stores,
+        repo,
+        branch,
+        "26.8",
+        classification="standard",
+        join="approval",
+        inherits=inheritance.YES,
+    )
+    await _snapshot()
+    member = _person(org, f"home-{tag}", subject="mia")
+    assert await _reads_for(member, "everyone", repo.trunk)
+    assert await _reads_for(member, "everyone", branch)
+
+    await register_rows(stores, [_directory_row(org, repo.trunk, "restricted", "approval")])
+    await grant_rows(stores, [_grant(org, repo.trunk, "pat"), _grant(org, repo.trunk, "kim")])
+    await _snapshot()
+    pat = _person(org, repo.trunk)
+    assert await _reads(pat, org, repo.trunk)
+    for audience in ("everyone", f"group:g{tag}", "user:mia"):
+        assert not await _reads_for(pat, audience, repo.trunk), audience
+    assert await _reads_for(pat, "user:kim", repo.trunk)
 
 
 async def test_the_admin_of_a_trunk_added_after_a_branch_reads_none_of_it(stores: Any) -> None:

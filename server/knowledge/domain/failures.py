@@ -47,6 +47,8 @@ DEPENDENCY_BY_NAME: Mapping[str, Dependency] = {
     "ProviderUnavailableError": "embedder",
     "EmbedTimeoutError": "embedder",
     "RetryBudgetExhaustedError": "embedder",
+    "EmbedderKeyMissing": "embedder",
+    "EmbedderExtraMissing": "embedder",
     "BackendUnavailableError": "store",
     "BackendTimeoutError": "store",
     "PostgresUnavailableError": "store",

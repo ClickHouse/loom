@@ -473,6 +473,37 @@ async def test_an_irrelevant_verified_delivery_reads_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(app.domain.ISSUE_TYPES))
+async def test_an_issue_delivery_requests_a_sync_of_a_source_that_reads_teams(
+    env: SimpleNamespace, kind: str
+) -> None:
+    # The deny-listed issue and comment types are what a source of team items writes.
+    env.src = dataclasses.replace(env.src, items=[{"type": "team", "id": "team-id"}])
+    await _active(env, "linear")
+    writes = len(env.writes)
+    await app.receive("org", "docs", "source-id", env.reg.generation, *_proven("linear", kind))
+    assert len(env.reads) == 1 and len(env.requests) == 1 and len(env.writes) == writes
+
+
+@pytest.mark.asyncio
+async def test_another_deny_listed_delivery_requests_no_sync_of_a_source_that_reads_teams(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A source of team items reads issues and comments alone of the deny-listed types.
+    denied = app.domain.IRRELEVANT_TYPES["linear"] | {"Reaction"}
+    monkeypatch.setitem(app.domain.IRRELEVANT_TYPES, "linear", denied)
+    env.src = dataclasses.replace(env.src, items=[{"type": "team", "id": "team-id"}])
+    await _active(env, "linear")
+    writes = len(env.writes)
+    await app.receive(
+        "org", "docs", "source-id", env.reg.generation, *_proven("linear", "Reaction")
+    )
+    assert env.requests == [] and len(env.writes) == writes
+    await app.receive("org", "docs", "source-id", env.reg.generation, *_proven("linear", "Issue"))
+    assert len(env.requests) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "kind"), _IRRELEVANT)
 async def test_an_irrelevant_verified_delivery_to_a_worker_source_is_refused(
     env: SimpleNamespace, provider: str, kind: str
@@ -649,6 +680,7 @@ async def test_reseal_rechecks_row_after_scanning_before_erasure(
     scanned = env.reg
     pages = AsyncMock(side_effect=[[scanned], []])
     monkeypatch.setattr(app.store, "sealed_page", pages)
+    monkeypatch.setattr(app, "under_target", lambda purpose, value: False)  # another root's
 
     @asynccontextmanager
     async def erase_before_claim(*args: object, **kwargs: object):
@@ -662,6 +694,29 @@ async def test_reseal_rechecks_row_after_scanning_before_erasure(
 
 
 @pytest.mark.asyncio
+async def test_reseal_takes_no_lease_for_a_setup_under_the_current_seal_root(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reseal runs on every chart upgrade once a sealing root is set: a setup the page
+    holds under the current seal root is neither leased nor read again."""
+    await setup_notion(env)
+    await capture(env)
+    assert env.reg.secret_enc
+    monkeypatch.setattr(app.store, "sealed_page", AsyncMock(side_effect=[[env.reg], []]))
+    leased: list[tuple[object, ...]] = []
+
+    @asynccontextmanager
+    async def lease(*args: object, **kwargs: object):
+        leased.append(args)
+        yield
+
+    monkeypatch.setattr(app.sources, "sources_lease", lease)
+    before = len(env.writes)
+    assert await app.reseal_registry(dry_run=False) == (0, [])
+    assert leased == [] and len(env.writes) == before
+
+
+@pytest.mark.asyncio
 async def test_reseal_uses_current_generation_and_fleet_gate(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -670,6 +725,7 @@ async def test_reseal_uses_current_generation_and_fleet_gate(
     await setup_notion(env)
     generation = env.reg.generation
     monkeypatch.setattr(app.store, "sealed_page", AsyncMock(side_effect=[[scanned], []]))
+    monkeypatch.setattr(app, "under_target", lambda purpose, value: False)
     monkeypatch.setattr(app, "resealed", lambda purpose, value: value)
     assert await app.reseal_registry(dry_run=False) == (1, [])
     assert env.reg.generation == generation

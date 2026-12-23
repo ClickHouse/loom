@@ -18,7 +18,7 @@ the code its section describes:
 | Field                | What it holds                                                                                                                                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code_state`         | The worst state of the section's code: `fresh`, `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check its repository or read its marks; empty when the section tracks no code |
-| `code_changed_since` | The commit that put `code_state` at `changed`, `unresolved` or `missing`                                                                                                                                    |
+| `code_changed_since` | The newest commit that changed or removed the code, when `code_state` is `changed`, `unresolved` or `missing`; for code that changes again while marked, the newest commit that changed its file            |
 | `code_rev`           | The commit the worst anchor was anchored at                                                                                                                                                                 |
 | `code_moved`         | The anchors whose code is now at another path or name                                                                                                                                                       |
 | `stale_anchors`      | Every anchor of the section that left fresh: `declared`, `channel`, `state`, `change_kind` (`signature` or `body`), commits, author, and where the code is now (`place`)                                    |
@@ -973,7 +973,8 @@ only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefi
 
 `memory.for_file` with `include_documents: true` also answers the sections that cover the
 file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
-the first `repo:` tag), and `rendered` ends with them after a blank line:
+the first `repo:` tag, else the `namespace` itself when it is a code namespace), and
+`rendered` ends with them after a blank line:
 
 ```text
 Docs covering src/auth/token.ts (Loom):
@@ -996,6 +997,16 @@ A mark your branch already fixes clears at the merge: don't confirm it.
   its text); the nearest row then prints where to read it, and the text shown in its
   place says so. A section written by an agent names it on its line
   (`, by ci-bot (agent)`).
+- A document copied from outside Loom, as every repository document Loom mirrors is,
+  prints on every transport as an MCP reply prints it, since the hook prints the lines as
+  served ([copied text](provenance.md#copied-text-reaching-a-model)). Each line of a
+  covering section and each edit line names a repository document's file by its field,
+  ``the file `text_owner.repo_path` names``, followed by the path, fenced; the marks of
+  the file read name it as the request sent it. The row line of another copied document
+  leaves its title out and is followed by it, fenced. The text shown is fenced whole.
+  When a row kept fences, the sentence that says what the markers mean leads the
+  sections' header, after the marks of the file read when they print. Over MCP,
+  `rendered` leaves that sentence out when the memory rows before it print one.
 - `document_token_budget` (0-2,000, default 300) caps the part; the line that names the
   sections left out, the pointer and the branch sentence print outside it. The marks and
   the sections each print, with their line naming the ones left out, only when the budget

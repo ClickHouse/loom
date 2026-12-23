@@ -41,8 +41,9 @@ from server.memory.api.models_loom_search import DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
+from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.transport.assistant_call import assistant_call
+from server.observability.invocation import SDK_CALLER
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.
@@ -236,13 +237,13 @@ def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
 # breakpoints acts on, and that harness calls /v1/context.pack (the plugin
 # hooks do). Untrimmed, a pack of tokens_estimate ~1,000 costs ~3,600
 # response tokens over MCP.
-PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance")
+PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance", "audience")
 
 
 def lean_pack(payload: Any) -> Any:
-    """The MCP shape of a context.pack: the rendered bundle once, the
-    citations of its blocks (deduplicated, in pack order), guidance for
-    rendered items, `truncated` when set, and the memory search's abstain / retrieval_risk
+    """The MCP shape of a context.pack: the rendered bundle once, the citations of its
+    blocks (deduplicated, in pack order), guidance for rendered items, `truncated` and
+    the `audience` echo when set, and the memory search's abstain / retrieval_risk
     verdict, which the decisions entry carries alone when every hit is a decision.
     """
     if not isinstance(payload, dict) or "rendered" not in payload:
@@ -417,6 +418,8 @@ def mcp_op_result(
             # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+        elif op_name == "code.search":
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
         out = lean_code(op_name, out, arguments, followups=followups)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
@@ -426,6 +429,33 @@ def mcp_op_result(
             # A key, never a prose prefix: content[0].text stays parseable JSON.
             out = {**out, "hint": hint[1], "hint_code": hint[0]}
     return out
+
+
+# What a worklist kind's entry says of the kind and not of what waits: the same text in
+# every answer, which a call that names no kind answers for every kind.
+WORKLIST_KIND_TEXT: frozenset[str] = frozenset(
+    {"reason", "settle_op", "settle_role", "listing_role"}
+)
+
+
+def other_kinds_as_counts(answer: dict[str, Any]) -> dict[str, Any]:
+    """A worklist answer that lists rows, with each kind it lists no row of as its counts:
+    that kind's entry leaves out its text (`WORKLIST_KIND_TEXT`) and each count that is null,
+    and keeps `kind`, `total`, `truncated`, `capped` and each of `groups_total`,
+    `open_conflicts` and `paused_reason` that is set. A kind's text is about 500 characters,
+    and for every kind together it takes the room the listed rows need under the tool
+    result bound. The entry of a kind the answer lists rows of is whole, and so is an
+    answer that lists no rows."""
+    listed = {row.get("kind") for key in ("items", "entries") for row in answer.get(key) or []}
+    if not listed:
+        return answer
+    kinds = [
+        kind
+        if kind.get("kind") in listed
+        else {k: v for k, v in kind.items() if k not in WORKLIST_KIND_TEXT and v is not None}
+        for kind in answer.get("kinds") or []
+    ]
+    return {**answer, "kinds": kinds}
 
 
 def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
@@ -449,13 +479,15 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
 
 def fit_for_assistant(op_name: str, answer: Any) -> Any:
     """`answer` as the connection returns it: on an assistant connection a
-    `namespace.worklist` answer cut to `assistant_max_tool_result_chars` (`fit_worklist`),
-    any other as given. A served answer and its idempotent replay both pass through it."""
+    `namespace.worklist` answer with the kinds it lists no row of as counts
+    (`other_kinds_as_counts`), then cut to `assistant_max_tool_result_chars`
+    (`fit_worklist`); any other as given. A served answer and its idempotent replay both
+    pass through it."""
     if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
         return answer
     from server.settings import settings
 
-    return fit_worklist(answer, settings.assistant_max_tool_result_chars)
+    return fit_worklist(other_kinds_as_counts(answer), settings.assistant_max_tool_result_chars)
 
 
 # What a duplicate check tells the model. About half of an untrimmed
@@ -858,12 +890,14 @@ def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     return {**resp, "result": {**result, "structuredContent": fenced}} if count else resp
 
 
-def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
+def single_channel(resp: dict[str, Any], agent: str, *, caller_type: str = "") -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
     that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
     that leads a text block which fenced an item (`tool_text`), whichever block that is:
-    a mirror-marked `loom_search` answer's flag block comes first."""
-    if agent not in SINGLE_CHANNEL_AGENTS:
+    a mirror-marked `loom_search` answer's flag block comes first. A call that declares
+    the `sdk` caller type (`SDK_CALLER`) keeps its text whatever agent its connection
+    names: an SDK's toolset helper hands its model the text alone."""
+    if agent not in SINGLE_CHANNEL_AGENTS or caller_type == SDK_CALLER:
         return resp
     result = resp.get("result")
     if not isinstance(result, dict) or result.get("isError"):

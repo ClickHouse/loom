@@ -589,6 +589,7 @@ class Provisioner:
         image = self._build_images(context)
         ch_secret = secrets.token_hex(24)
         jwt = secrets.token_hex(32)
+        sealing = secrets.token_hex(32)
         ch_env = {
             "CLICKHOUSE_DB": "loom",
             "CLICKHOUSE_USER": "loom",
@@ -601,6 +602,7 @@ class Provisioner:
             "LOOM_CH_USER": "loom",
             "LOOM_CH_PASSWORD": ch_secret,
             "LOOM_JWT_SECRET": jwt,
+            "LOOM_SEALING_SECRET": sealing,
             "ANTHROPIC_API_KEY": gateway["token"],
             "LOOM_ANTHROPIC_BASE_URL": gateway["url"],
             "LOOM_SETTINGS_FILE": "/runtime-config/settings.json",

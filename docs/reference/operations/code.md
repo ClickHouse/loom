@@ -44,6 +44,7 @@ How coding agents used the code index, per repository, client and week.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -58,6 +59,7 @@ How coding agents used the code index, per repository, client and week.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `summary` | `str` | One sentence on the report, or why it is empty. |
 | `scope` | `Literal['repository', 'repo_group', 'readable']` | The form of the request's scope: one repository, a group, or all. |
 | `since` | `date` | The first day the report covers, UTC. |
@@ -78,6 +80,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -93,13 +96,14 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `answer` | `str` | The grounded answer text; empty on abstention or on an uncached retrieval-only or over-cap call. |
 | `partial` | `bool` | True when retrieval or provider limits prevent a complete response. |
 | `partial_reason` | `str` | Sanitized reason for an incomplete response; empty when complete. |
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |
 | `coverage` | `Literal['', 'full', 'partial', 'none']` | Synthesis self-assessment, not verified correctness; empty on cached answers. |
 | `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized. |
-| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false or the namespace is over its cost cap \| abstained = no grounded answer (`abstain_reason` says why). |
+| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false, the namespace is over its cost cap or LOOM_LLM_PROVIDER=none (`degraded` names it) \| abstained = no grounded answer… |
 | `cache_similarity` | `float` | Cosine between this question and the served cached question; 0.0 unless source=cached. |
 | `cache` | `str` | What the answer cache did. hit (a cached answer whose key, identifiers and files all matched) \| miss \| stale (the nearest entry's files, prompt version or age invalidated it) \| guarded (the nearest cached question names different… |
 | `cache_saved_ms` | `int` | On a served entry: the synthesis wall (ms) and upstream cost (USD) the entry recorded when it was written, i.e. what this call did not pay. |
@@ -120,6 +124,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -139,6 +144,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
 | `verdict` | `str` | gap \| pending \| covered \| not_affected \| unknown — the worst branch's word |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| fix_not_found \| no_fix \| no_branches \| per-branch unknown reasons (deadline, no_index, no_branch_version, …) |
@@ -164,6 +170,7 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -181,6 +188,7 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
 | `branch` | `str` | the branch asked for ('' = every configured release branch) |
 | `branch_namespace` | `str` | The namespace of the branch asked for; "" when every branch was read. |
@@ -203,6 +211,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -227,13 +236,15 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph` still say what the record holds |
 | `limit` | `int` | `10` | At most this many candidates (1–25). |
 | `marks` | `bool` | `True` | Marks on the candidates (backport, revert, reverted, re-land, whitespace / rename-only, touches_symbol, named); false returns the ranked candidate dicts unmarked |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the candidates a reply budget left out of it, each read again by its PR number under the caller's access now, with no scan, rerank or model call. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | candidates \| no_candidates \| already_bisected \| graph_named \| unknown |
 | `candidates_from` | `str` | Where the candidates came from — `tracker` (its PR diff scan), `code_history` (loom's own PR ledger of the repository, when no tracker is linked or it holds no changed files), or `none` |
-| `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge. |
+| `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge; on a page, page_expired (the page is gone: run the bisect again) \|… |
 | `epistemic` | `str` | always lower_bound: the upstream file list and the diff text are what was searched; an empty answer excludes nothing |
 | `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?}; with `marks`… |
 | `marks` | `dict[str, Any]` | what the marks stage did: {status ok\|skipped\|ledger_failed, git_calls, demoted, promoted, relands} |
@@ -275,6 +286,7 @@ Which merged PRs last touched these lines, between release A and B?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -299,6 +311,7 @@ Which merged PRs last touched these lines, between release A and B?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | candidates \| no_candidates \| unknown \| introduced_unknown (stage introduced: blame saw no in-window line; the list is the file-touching fallback) |
 | `causes` | `list[str]` | window_unresolved \| path_not_indexed \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| tracker_unavailable |
 | `epistemic` | `str` | exact when the blame leg ran (line attribution), lower_bound when only the ledger answered (file-level) or the introduced stage is blameless |
@@ -328,6 +341,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -345,6 +359,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `compares` | `str` | What the answer compares, in words: the two indexed heads, tip to tip. |
 | `head` | `BranchDiffSide \| None` | `namespace`'s side, then `against`'s: each head is the commit pinned for every row below. |
 | `base` | `BranchDiffSide \| None` |  |
@@ -399,6 +414,7 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -428,6 +444,7 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
@@ -460,6 +477,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -489,6 +507,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
@@ -521,6 +540,7 @@ What merged in an area since you last caught up there: the merged pull requests,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -542,6 +562,7 @@ What merged in an area since you last caught up there: the merged pull requests,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the days receipts are kept, `retention_read_receipts_days`… |
 | `since_at` | `str` | The start of the window, ISO 8601 UTC; a pull request merged in that second after the position's pull request is listed. |
 | `until_at` | `str` | The end of the window, ISO 8601 UTC; now when it is the indexed head. |
@@ -564,6 +585,7 @@ Paths that differ between a commit the checkout holds and the indexed commit.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -579,6 +601,7 @@ Paths that differ between a commit the checkout holds and the indexed commit.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `known` | `bool` | True exactly when `paths` is the complete list; false means nothing is known. |
 | `reason` | `Literal['', 'base_unknown', 'no_mirror', 'capped', 'as_of_unknown']` | Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror (no mirror here, or git failed on it), capped (more than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror lacks it). |
 | `base_commit` | `str` | The request's `base_commit`. |
@@ -595,7 +618,11 @@ Briefing at the START of a task, instead of exploring file by file.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
@@ -607,13 +634,15 @@ Briefing at the START of a task, instead of exploring file by file.
 | `task` | `str` | `''` | The change about to be made ("add a new tracker op"), or a pasted issue: a briefing instead of the map. |
 | `token_budget` | `int` | `0` | Estimated-token cap on context; 0 (default) is unlimited. |
 | `sections` | `list[Literal['symbols', 'co_change', 'tests', 'reviews', 'prs', 'qa', 'files']]` | *(computed)* | Precomputed packs only. |
+| `page` | `str` | `''` | Sent by a `cut.next`, never set by a caller: the page of the search hits a reply budget's cut of a task briefing parked, from which the briefing is built again with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
-| `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet. |
+| `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet; '' on a `page` that expired. |
 | `tokens_used` | `int` | Estimated tokens of `context`. |
 | `source` | `Literal['precomputed', 'task', 'orientation', 'unavailable']` | precomputed (the PR's stored pack) \| task (a briefing for `task`) \| orientation (the repository map) \| unavailable (no pack for the PR). |
 | `truncated` | `bool` | True when a precomputed pack was cut to `token_budget`; false for the other sources. |
@@ -628,6 +657,7 @@ List the stored per-PR context packs of a repository, optionally for one PR.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -644,6 +674,7 @@ List the stored per-PR context packs of a repository, optionally for one PR.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[CodeContextPackRow]` | Live packs, newest built first; title, author and merged_at are '' when the PR history lacks the PR. |
 | `total` | `int` | Every live pack matching the filter, not only this page. |
 
@@ -655,6 +686,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -673,6 +705,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `pr_number` | `int` | The PR asked about; 0 when none was named. |
 | `source` | `str` | ledger \| head_sha \| supplied |
 | `title` | `str` | The ledger PR's title; '' when the PR is not in the ledger or none was named. |
@@ -757,6 +790,7 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -768,6 +802,7 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `commit` | `str` | the full SHA |
@@ -786,6 +821,7 @@ Is this already tested?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -803,6 +839,7 @@ Is this already tested?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `subject` | `str` | The subject as given (the one of symbol, path, setting that was set). |
 | `subject_kind` | `str` | symbol \| path \| setting |
 | `verdict` | `str` | covered_by \| weak_evidence \| uncovered \| unknown |
@@ -825,6 +862,7 @@ One Mermaid flowchart drawn from index rows.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -846,6 +884,7 @@ One Mermaid flowchart drawn from index rows.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `summary` | `str` | One line: what was drawn, what was cut and, when something was, how to narrow. |
 | `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
 | `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
@@ -870,6 +909,7 @@ Draft a cited document of a directory, a file or a tree of modules.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
 | `namespace` | `str` | `''` | The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. |
 | `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:&lt;id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
@@ -883,6 +923,7 @@ Draft a cited document of a directory, a file or a tree of modules.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespace` | `str` | The namespace written to. |
 | `repo` | `str` | The repository, owner/name. |
 | `documents` | `list[DraftDocRow]` | One row per document considered, in path order; the index page last. |
@@ -902,6 +943,7 @@ The scopes Explore offers to draft for the file a person views.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -913,6 +955,7 @@ The scopes Explore offers to draft for the file a person views.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repo` | `str` | The repository, owner/name. |
 | `namespace` | `str` | Its trunk code namespace, where the dashboard drafts. |
 | `may_draft` | `bool` | Whether the caller may draft into the trunk: a maintainer of the repository. |
@@ -927,6 +970,7 @@ Before editing, read source, tests and notes.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -949,6 +993,7 @@ Before editing, read source, tests and notes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
@@ -983,6 +1028,7 @@ Batched `path:line` -> enclosing function.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1003,6 +1049,7 @@ Batched `path:line` -> enclosing function.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `results` | `list[dict[str, Any]]` | one entry per input location, input order preserved: {path, line, symbol, symbol_id, qualified_name, signature, tier, kind, start_line, end_line} kind is "function" / "method" / "fixture" for a line inside a function body; "class"… |
@@ -1027,6 +1074,7 @@ Real call sites of a symbol, ranked test-covered-first — a current, tested usa
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1043,6 +1091,7 @@ Real call sites of a symbol, ranked test-covered-first — a current, tested usa
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `examples` | `list[dict[str, Any]]` | Call sites, test-covered callers first: {caller, path, line, tier, test_covered, body}, body = the smallest chunk around the line (up to 4,000 chars, '' when none). |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -1054,6 +1103,7 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1071,6 +1121,7 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `files` | `list[dict[str, Any]]` | {path, lang, size_bytes, loc, indexed_commit}; exact stem matches first, then path order. |
 | `total` | `int` | matching files before `limit` |
 | `truncated` | `bool` | True when `total` is larger than the files returned. |
@@ -1087,6 +1138,7 @@ Which CI build first carried this commit?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1102,6 +1154,7 @@ Which CI build first carried this commit?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | built \| not_yet_built \| unknown |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| sha_unknown \| candidates_exhausted \| pr_not_merged |
 | `epistemic` | `str` | exact: a run names the sha (or the PR's own head builds); lower_bound: the earliest of ≤ 10 checked bases descends from it |
@@ -1134,6 +1187,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1174,6 +1228,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: the block code.symbol leads with, for the first page's first function, method, class or type definition outside test files and documents whose name the pattern holds, else the first such one. |
@@ -1217,6 +1272,7 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1237,6 +1293,7 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `prs` | `list[dict[str, Any]]` | Merged PRs, newest first: {pr_number, title, author, merged_at, labels, body_excerpt} plus `reviews` / `review_count` when asked; number lookups return the history rows. |
 | `paths` | `list[str]` | The files the PRs were read for; for number lookups, the files the returned PRs touched. |
 | `items` | `list[dict[str, Any]]` | number lookups only: what each number is (issue / pr, state, title) |
@@ -1274,6 +1331,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1306,6 +1364,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `impacted_symbols` | `list[dict[str, Any]]` | Each row {qualified_name, path, hop, tier}; a row whose function is a registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`) carries `via: "registration"` — the seed is reached through a registry; the key is absent otherwise. |
@@ -1342,6 +1401,7 @@ List the files the code index failed to parse or ingest, with the error and the 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1356,6 +1416,7 @@ List the files the code index failed to parse or ingest, with the error and the 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[CodeIndexErrorRow]` | Files whose last ingest recorded an error, newest first. |
 | `total` | `int` | Every errored live file in the namespace, not only the rows returned. |
 
@@ -1367,6 +1428,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1383,6 +1445,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repo` | `str` | The repository identity. |
 | `branch` | `str` | The branch this entry indexes. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
@@ -1437,6 +1500,7 @@ PageRank-ordered orientation map of the indexed repository with per-file summary
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1452,6 +1516,7 @@ PageRank-ordered orientation map of the indexed repository with per-file summary
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `map` | `str` | The repository map as Markdown: module cards and call-graph hubs, then the most-called symbols when the fan-in stats exist. |
 | `tokens_used` | `int` | Estimated tokens of `map`. |
 | `commit_sha` | `str` | The fast-tier watermark (`git_head`) the map reflects; '' before the first pass. |
@@ -1490,6 +1555,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1508,6 +1574,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `path` | `str` | The repo-relative path read, normalised from the request. |
@@ -1533,6 +1600,7 @@ The conditions that stand on the call path from `from_symbol` to `to_symbol`: th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1550,6 +1618,7 @@ The conditions that stand on the call path from `from_symbol` to `to_symbol`: th
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['guarded_by', 'no_guard_named', 'path_found', 'path_not_found', 'unknown']` | guarded_by a guard on some hop names `mentions` no_guard_named the path was found, no guard on it names `mentions` path_found the path was found and `mentions` was empty (listing) path_not_found the bounded walk emptied its frontier… |
 | `causes` | `list[str]` | Machine-readable causes behind `unknown`, and the standing floors of a syntactic read otherwise (empty on guarded_by/no_guard_named/path_found only when nothing further limited the answer). |
 | `epistemic` | `Literal['lower_bound']` | Always `lower_bound`: guards are read syntactically inside each caller only. |
@@ -1632,6 +1701,7 @@ A PR draft asks whether a PR like it already exists.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1652,6 +1722,7 @@ A PR draft asks whether a PR like it already exists.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | duplicate_of \| related \| none — `none` carries no items (open it) |
 | `items` | `list[dict[str, Any]]` | [{pr_number, state: open\|merged\|closed, title, author, opened_at, merged_at, closed_at, relation: duplicate\|related, score, evidence: [str], shared_paths, files_total, linked_issues, labels, found_by: [leg], features}] |
 | `undecided` | `bool` | the top candidate sits in the upper related band: a human should look |
@@ -1669,6 +1740,7 @@ Read indexed lines.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
@@ -1688,6 +1760,7 @@ Read indexed lines.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
@@ -1704,6 +1777,7 @@ List the most recently indexed commits of a repository, decorated with subject a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -1718,6 +1792,7 @@ List the most recently indexed commits of a repository, decorated with subject a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[CodeRecentCommitRow]` | Commits the fast tier wrote files at, newest ingest first. |
 
 ## `code.refresh`
@@ -1772,6 +1847,7 @@ Rename a symbol: a git-apply diff of every reference the index binds, plus what 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -1789,6 +1865,7 @@ Rename a symbol: a git-apply diff of every reference the index binds, plus what 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['complete', 'review_unresolved', 'capped', 'invalid_identifier', 'shadowing', 'ambiguous', 'unavailable']` |  |
 | `epistemic` | `Literal['exact', 'lower_bound']` |  |
 | `causes` | `list[str]` |  |
@@ -1847,7 +1924,7 @@ Add a repository's branch as a new read-only index.
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1876,7 +1953,7 @@ Index another branch of a repository the caller maintains.
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1921,7 +1998,7 @@ What a Git remote shows before anything is written — every branch with its hea
 
 Retire a repository index.
 
-`POST /v1/code.repo.remove` · MCP `loom_code_repo_remove` · role `admin` · idempotent · audited · stable
+`POST /v1/code.repo.remove` · not served over MCP · role `admin` · idempotent · audited · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1977,7 +2054,8 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `join_policy` | `str \| None` | `None` | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
 | `confirm` | `str` | `''` | Must equal `namespace` when the call widens `restricted` to `standard`, which also needs an admin grant of the caller's own there (a copy that does not come from one of the repository's operator entries does not count); else unused. |
 | `inherits_trunk_access` | `bool \| None` | `None` | A branch only, in a call of its own: false stops it taking its trunk's readers; true starts it again where it is classified as its trunk is, with a join policy no stricter. |
-| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository: answer `preview` and change nothing. |
+| `audience_grants` | `list[str] \| None` | `None` | The groups (`group:<id>`), or `public`, that read the repository under an audience, in a call of its own: null keeps the stored list, [] clears it. |
+| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository, or with `audience_grants`: answer the preview and change nothing. |
 | `preview_sha256` | `str` | `''` | The `preview_sha256` of the dry run this call confirms. |
 
 | Output field | Type | Meaning |
@@ -1987,15 +2065,20 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `repo` | `str` | The repository's GitHub owner/name. |
 | `classification` | `str` | The classification as written (lower-cased). |
 | `join_policy` | `str` | The join policy as written (lower-cased). |
-| `previous_classification` | `str` | The entry's classification before this call: `restricted` when either the entry, as this process last read it, or its directory row said so. |
-| `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
+| `previous_classification` | `str` | The entry's classification before this call: `restricted` when its directory row or its registry row said so (an operator entry with no registry row: as configured). |
+| `previous_join_policy` | `str` | The join policy before this call: the directory row's, and with no directory row the registry row's, which can be `closed` (where none is stored: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
 | `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
 | `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
-| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller: those that take its readers, with the same access, and those a restriction restricted under their own stricter join policy. |
 | `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
 | `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
+| `audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list after it, as it stays after a dry run. [] on any other call, which changes the list only when a restriction drops `public`; `code.repos` lists it. |
+| `previous_audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list before it; [] on any other call. |
+| `audience_grants_source` | `Literal['', 'op', 'config']` | A call that sends `audience_grants`: who set the list after it (`code.repos`'s `audience_grants_source`); '' on any other call. |
+| `audience_preview` | `RepoAudiencePreview \| None` | An audience grants dry run's answer; nothing was stored. |
+| `audience_applied` | `RepoAudienceCounts \| None` | A confirmed `public` addition's counts, read again as it applied. |
 
 ## `code.repo.set_documents`
 
@@ -2005,6 +2088,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
@@ -2025,6 +2109,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `enabled` | `bool` | The option as written. |
@@ -2125,6 +2210,7 @@ The repository groups the caller can see: those with a member the caller reads.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2135,6 +2221,7 @@ The repository groups the caller can see: those with a member the caller reads.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `groups` | `list[RepoGroup]` | Sorted by name. |
 
 ## `code.repo_group.set`
@@ -2145,6 +2232,7 @@ A maintainer (admin) of every member, old and new, creates or replaces a reposit
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `repo_group` | `str` | required | The group's name: lowercase letters, digits and `-`, starting with a letter or a digit, at most 63 characters. |
 | `members` | `list[str]` | required | Code namespaces of the org, in the order replies list them; duplicates are dropped. |
@@ -2154,6 +2242,7 @@ A maintainer (admin) of every member, old and new, creates or replaces a reposit
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `group` | `RepoGroup` | The group as written: the caller reads and maintains every member. |
 | `created` | `bool` | True when no live group had the name (a deleted group's name counts as free). |
 | `added` | `list[str]` | Members this call added, in the order they were sent. |
@@ -2167,6 +2256,7 @@ List readable repositories and permitted request-only or adoption metadata.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2183,6 +2273,7 @@ List readable repositories and permitted request-only or adoption metadata.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repos` | `list[CodeRepoSummary]` | Readable entries and permitted request-only or adoption metadata, narrowed to the `repo` / `repos` match when either was given; [] when none. |
 | `self_service` | `bool` | Whether this deployment adds and retires repositories from the page (LOOM_CODE_SELF_SERVICE_ENABLED). |
 
@@ -2194,6 +2285,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2220,6 +2312,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (each source line it changes is in no function and one the brief exempts: a blank line or a C++ `//`, prose… |
 | `verdict_causes` | `list[str]` | Under gaps, the gap names (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`, `rationale_check`), then what the brief did not read in full, then the tests, history and settings causes; under unsettled, what was not read… |
 | `pr_number` | `int` | The PR the brief is of (from the stored brief when the request named only `merge_sha`). |
@@ -2311,6 +2404,7 @@ Find implementations by question, behavior or identifier using `query`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
@@ -2354,6 +2448,7 @@ Find implementations by question, behavior or identifier using `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `results` | `list[CodeUnit]` | The ranked units served on this page, cut to top_k and the token budget; empty on an abstain with no pool or a not-covered path. |
@@ -2380,6 +2475,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
 | `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
+| `coverage` | `Coverage \| None` | Set when an audience cut namespaces the request named: the code leg read partly (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at most 200 each, left out when the count is zero or did not finish in time. |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |
@@ -2394,6 +2490,7 @@ One coding-agent session's code calls and code hook decisions in order, across e
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2410,6 +2507,7 @@ One coding-agent session's code calls and code hook decisions in order, across e
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `session_id` | `str` | The session shown; '' when a run names none you see. |
 | `client` | `str` | The client of the session's last step. |
 | `actor` | `str` | Who ran the session: the principal of its last step. |
@@ -2432,6 +2530,7 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2447,6 +2546,7 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` | The setting asked about, trimmed. |
 | `verdict` | `str` | known \| not_a_setting \| unknown |
 | `causes` | `list[str]` | control_failed \| no_declaration \| invalid_name \| control_unread and declaration_unread (verdict unknown) \| history_unread \| randomizer_unread: a read that raised, whose part of the answer is unread |
@@ -2466,6 +2566,7 @@ Find an exact definition by name or path:line.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2503,6 +2604,7 @@ Find an exact definition by name or path:line.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
@@ -2537,6 +2639,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2554,6 +2657,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | history \| no_history \| unknown |
 | `causes` | `list[str]` | symbol_unresolved \| symbol_ambiguous \| tracker_unavailable \| issue_times_unread (with `before`: the traced issues' opening times were not read, so none is counted) |
 | `epistemic` | `str` | Always `lower_bound`: the PRs are those the ledger holds over the definition's file. |
@@ -2578,6 +2682,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2596,6 +2701,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tests` | `list[dict[str, Any]]` | {test_path, why, evidence, run, run_unknown, must_run} per test file, strongest evidence first. |
 | `untested` | `list[dict[str, Any]]` | Touched source definitions a coverage run measured unexecuted, at a commit the index verified: {qualified_name, path, start_line, commit}. |
 | `unlinked` | `list[dict[str, Any]]` | Touched source definitions no coverage run measured and no call chain links a test to: {qualified_name, path, start_line}. |
@@ -2625,6 +2731,7 @@ Where does a new test case belong?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2643,6 +2750,7 @@ Where does a new test case belong?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | add_case_to \| new_file_justified \| unknown |
 | `home` | `str` | The top candidate's path when the verdict is add_case_to; '' otherwise. |
 | `candidates` | `list[dict[str, Any]]` | {path, matched: ["setting:x", "engine:MergeTree", …], map_confidence, score, reference: the candidate's indexed expectation file or null} |
@@ -2660,6 +2768,7 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2677,6 +2786,7 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tests` | `list[dict[str, Any]]` | {path, ordinals, lines, confidence, same_statement}, keyword-bound matches (confidence 1.0) before call-shaped ones (0.8), then by path; with `closest`: {path, similarity, shared, missing, extra_facets} by similarity descending. |
 | `total` | `int` | Matching tests before `limit` (with `closest`, the candidates read). |
 | `truncated` | `bool` | True when `total` exceeds the rows returned, or with `closest` at an older commit when more candidates share a facet than were read. |
@@ -2698,6 +2808,7 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2714,6 +2825,7 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `frames` | `list[dict[str, Any]]` | One entry per recognized frame, trace order: {frame, qualified_name, path, line, symbol_id, resolved}; `frame` is the frame as read (a Python frame as `dir/file.py:N in name`), the other fields its definition's. |
 | `definitions` | `list[CodeUnit]` | The resolved definitions, whole units within `token_budget`. |
 | `tokens_returned` | `int` | Estimated tokens of `definitions`. |
@@ -2727,6 +2839,7 @@ Verify one closed-form claim against the index and return a three-valued verdict
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2744,6 +2857,7 @@ Verify one closed-form claim against the index and return a three-valued verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['confirmed', 'refuted', 'not_established']` | A subject or object that resolves no symbol is a RESOURCE_NOT_FOUND refusal, not a verdict; its detail carries `role` (subject \| object) and `did_you_mean`, up to 5 of code.symbol's near misses {qualified_name, path, kind, tier, start_line… |
 | `reason` | `str` | Machine-readable cause, stable for bots to branch on. |
 | `explanation` | `str` | A human-readable account of how the verdict was reached. |
@@ -2760,6 +2874,7 @@ Every citation a draft carries, resolved against the index before the draft is p
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2782,6 +2897,7 @@ Every citation a draft carries, resolved against the index before the draft is p
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | all_resolved \| has_unresolved \| has_stale \| no_citations. |
 | `counts` | `dict[str, int]` | total, resolved, unresolved, stale, ambiguous, kind_&lt;kind> counts |
 | `citations` | `list[dict[str, Any]]` | one per distinct citation, first-appearance order: {kind, text, verdict, reason, epistemic, occurrences, path?, start_line?, end_line?, number?, name?, rev?, form?, in_pr_diff?, in_code_block?, target?, candidates?}. form: basename \|… |
@@ -2804,6 +2920,7 @@ Why these lines exist: the merged pull requests that last changed them, the runs
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -2823,6 +2940,7 @@ Why these lines exist: the merged pull requests that last changed them, the runs
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['found', 'no_readable_run', 'unknown']` | `found` (a run the caller reads or sees as presence is linked), `no_readable_run` (no such run is linked: none exists, or none is one the caller sees; the answer does not say which) or `unknown` (`causes` says why). |
 | `causes` | `list[str]` | repo_not_indexed \| pr_history_off \| no_ledger \| path_not_at_head \| line_changed_since_at \| window_unresolved \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| path_not_indexed \| before_pr_history \| links_unread \|… |
 | `repo` | `str` | The repository's owner/name; '' with `repo_not_indexed`. |

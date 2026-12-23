@@ -3,22 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import time
+from collections.abc import Coroutine, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import KW_ONLY, dataclass
-from typing import Any
+from dataclasses import KW_ONLY, dataclass, field
+from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
 from server.assistant.domain import context
-from server.assistant.domain.searched import page_handle, search_filters
+from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
+from server.assistant.domain.recoverable import PAGE_EXPIRED_CODE, Recoverable, classify
+from server.assistant.domain.repeat import (
+    WIDEN_FIELD,
+    hit_ids,
+    repeat_key,
+    sent_key,
+    unseen,
+    widen_key,
+)
+from server.assistant.domain.searched import page_handle
 from server.clients._http import new_client
 from server.core import request_work, shielded
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import (
+    AssistantUpstreamError,
+    AuthInsufficientError,
+    LoomServerError,
+    RateLimitedError,
+    error_class,
+)
 from server.core.read_envelope import RESUME_ARGS
 from server.llm import endpoint_posture
+from server.llm.customer import ModelCallsDisabled
+from server.observability import metrics
 from server.observability.cost_accumulator import CostWatch, watch_costs
+from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -26,6 +47,7 @@ from server.operations.toolsets import (
     assistant_ops,
     cap_assistant_lists,
     capped_list_properties,
+    namespace_from_connection,
 )
 from server.settings import settings
 
@@ -60,16 +82,17 @@ _INPUTS = frozenset(
 )
 # What a cut result's `cut.next` names so the model can read on: accepted as it is sent on
 # an op whose input declares it, and never offered to the model. `reply_chars` is always
-# the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out,
+# the host's bound (`Tools.prepare`); `page` reads the hits a cut search reply left out,
 # `cursor` the rows after those a cut `knowledge.list` reply kept, and the `reply_*`
 # position the rest of any other cut reply.
 _CONTINUED = frozenset({"reply_chars", *RESUME_ARGS, "page", "cursor"})
-# The inputs of a search that read on past the hits a call already served.
-_PAGES = ("cursor", "reply_offset", "reply_item_offset")
 # What a code read's call carries that the host or the connection set, so the `cut.next`
 # of its cut reply repeats it: the code plane's namespace and the memory home its lessons
-# read, which the connection fills, and the token budget the host sets (`Tools.call`).
+# read, which the connection fills, and the token budget the host sets (`Tools.prepare`).
 _CODE_SET = frozenset({"namespace", "lesson_namespaces", "token_budget"})
+# The reply budget a call is sent with is the result bound less this many characters: the
+# most the MCP transport adds after fitting: ignored_args, request_id, a degraded note.
+RESULT_HEADROOM_CHARS: Final = 512
 
 
 def set_app(app: Any) -> None:
@@ -92,31 +115,112 @@ class Receipt:
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
 
-    @property
-    def refused(self) -> bool:
-        """Whether the result is a refusal the model acts on (`_answered_refusal`): the
-        call read nothing."""
-        return "tool_error" in self.result
+
+# What became of a call: it answered (`ok`), was refused in a way the model can correct
+# (`recoverable`), repeated an earlier call (`repeat`) or came after the answer began
+# wrapping up (`wrapped_up`). Only an answered call has a receipt.
+CallOutcome = Literal["ok", "recoverable", "repeat", "wrapped_up"]
+
+
+@dataclass
+class CallRecord:
+    """One tool call of an answer: its id, its op and arguments (as sent, or as asked for
+    a call that was not sent), who asked for it, its outcome, the result the model is
+    shown, a recoverable refusal's code, how long it ran, what it cost, and the receipt of
+    a call that answered."""
+
+    call_id: str
+    op: str
+    arguments: dict[str, Any]
+    origin: str
+    outcome: CallOutcome
+    result: dict[str, Any] = field(default_factory=dict)
+    code: str = ""
+    duration_ms: int = 0
+    cost_usd: float = 0.0
+    receipt: Receipt | None = None
+
+
+class Sent(NamedTuple):
+    """The call that sent a request first, and the key of the search it runs or
+    continues (its own request's key for any other call)."""
+
+    call_id: str
+    search: str
+
+
+class Widest(NamedTuple):
+    """The widest width a widenable search answered at, the call that asked for it, and
+    every hit the search's calls returned."""
+
+    width: int
+    call_id: str
+    hits: frozenset[str]
+
+
+@dataclass
+class Prepared:
+    """A call that passed every check and is ready to send: its record (outcome and
+    result filled when it ran), the tool name, its repeat key, the key of the search it
+    runs or continues, and whether its send ended, answered or refused as the model can
+    correct (`Tools.dispatch`)."""
+
+    record: CallRecord
+    tool: str
+    key: str
+    search: str
+    ended: bool = False
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A tool's `isError` answer: its structured body (None when it is no object) and its
+    text."""
+
+    body: dict[str, Any] | None
+    text: str
+
+
+# What a tool answers a request with: its structured result, or its refusal.
+Reply = dict[str, Any] | Refusal
 
 
 class Tools:
-    def __init__(self, org: str, namespace: str, token: str, run_id: str) -> None:
+    def __init__(
+        self, org: str, namespace: str, token: str, run_id: str, *, repeat_results: bool = False
+    ) -> None:
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
+        # Whether a repeat carries the result it repeats: where the provider may clear old
+        # tool results from its context, the model may no longer see it.
+        self.repeat_results = repeat_results
         # Without a ClickHouse user per statement there is no analyst user to run SQL
         # as, so the model is not handed a tool that always refuses.
         sql = settings.ch_users_per_statement()
-        self.operations = {
-            op.mcp_tool_name: op for op in assistant_ops() if sql or op.name != "insights.query"
-        }
+        ops = assistant_ops()
+        self.operations = {op.mcp_tool_name: op for op in ops if sql or op.name != "insights.query"}
+        self._tool_names = {op.name: op.mcp_tool_name for op in ops}
+        # Every call in call order, and the receipts of those that answered.
+        self.calls: list[CallRecord] = []
         self.receipts: list[Receipt] = []
-        # Each completed request's signature, mapped to the signature of the search it
-        # reads a page of (its own for any other request).
-        self.seen: dict[str, str] = {}
-        # Each page handle a reply's `cut.next` named, mapped to the signature of the
-        # search it continues: a page call carries no filters to sign that search by.
+        # The calls the tool budget counts: those sent.
+        self.calls_used = 0
+        # Each request's repeat key, mapped to the call that sent it first. A key is held
+        # from the moment its call passes its checks; a call the op refused as the model
+        # can correct holds its `repeat.sent_key` instead.
+        self.seen: dict[str, Sent] = {}
+        # Each page handle a reply's `cut.next` named, mapped to the key of the search it
+        # continues: a page call carries no filters to key that search by.
         self.pages: dict[str, str] = {}
         # The signature of each call a reply's `cut.next` named.
         self.handed: set[str] = set()
+        # Each widenable search without its width, mapped to the widest call of it.
+        self.widths: dict[str, Widest] = {}
+        # The ids of the answer's JSON-RPC requests.
+        self._ids = itertools.count(1)
+
+    def name_of(self, op: str) -> str:
+        """The tool name an assistant op is called by, as the MCP listing names it."""
+        return self._tool_names[op]
 
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
@@ -126,29 +230,7 @@ class Tools:
             if op.name not in names:
                 continue
             schema = op.input_model.model_json_schema()
-            listed = ASSISTANT_OP_INPUTS.get(op.name)
-            inputs = _INPUTS if listed is None else listed
-            hidden = {
-                "org",
-                "namespace",
-                "consumer",
-                *ASSISTANT_DROPPED_ARGS,
-                *ASSISTANT_FORCED_ARGS.get(op.name, {}),
-            }
-            # Present the task's useful inputs, without provider overrides, secondary
-            # synthesis knobs or a shared input the MCP listing hides (`MCP_HIDDEN`), which
-            # a call may still name; an op's own row is offered whole. Validation still
-            # uses the registry model.
-            schema["properties"] = capped_list_properties(
-                op.name,
-                {
-                    k: v
-                    for k, v in schema.get("properties", {}).items()
-                    if k not in hidden
-                    and k in inputs
-                    and (listed is not None or not v.get("x-mcp-hidden"))
-                },
-            )
+            schema["properties"] = _offered(op, schema)
             schema["required"] = [
                 k for k in schema.get("required", []) if k in schema["properties"]
             ]
@@ -166,7 +248,7 @@ class Tools:
 
     def code_scope(self) -> tuple[str, str]:
         """The (org, namespace) a code read finds its text in: the default code namespace
-        a call naming none reads, in the answer's org (`call` sends no namespace);
+        a call naming none reads, in the answer's org (`prepare` sends no namespace);
         `endpoint_posture.UNNAMED` where that default is refused or not read yet."""
         from server.code.domain.index.repos import RegistryUnread, default_code_namespace
         from server.core.errors import ValidationError
@@ -177,7 +259,16 @@ class Tools:
         except (RegistryUnread, ValidationError):
             return self.org, UNNAMED
 
-    async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
+    def prepare(
+        self, call_id: str, name: str, raw: dict[str, Any], *, origin: str, wrapped: bool
+    ) -> Prepared | CallRecord:
+        """The call checked, in this order, without awaiting. A call outside the answer's
+        plan ends it: an unknown tool, a change of the answer's scope, an input outside the
+        tool's schema and a list over its cap. Once the answer is `wrapped` up any other
+        call is refused, uncounted; a repeat of a call already sent is answered with that
+        call's id (`_repeat_of`), uncounted; past the tool budget the answer ends. A call
+        that passes holds its repeat key and is counted. Returns the call to send, or the
+        record of one that is not sent."""
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError(
@@ -193,21 +284,6 @@ class Tools:
         handed = _signature(name, raw) in self.handed
         reset = _CODE_SET if code and handed else frozenset()
         dropped = ASSISTANT_DROPPED_ARGS | reset
-        hidden = {"org", "namespace", "consumer", *dropped, *ASSISTANT_FORCED_ARGS.get(op.name, {})}
-        # An input the schema does not offer is outside the plan: copied text can name one
-        # as readily as a tool.
-        inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
-        if (
-            not handed
-            and set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden
-        ):
-            raise AssistantUpstreamError(
-                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
-            )
-        if len(self.receipts) >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError(
-                "the answer exceeded its tool budget", reason="tool_budget"
-            )
         if any(
             k in raw and k not in reset and raw[k] != v
             for k, v in (("org", self.org), ("namespace", self.namespace))
@@ -215,116 +291,194 @@ class Tools:
             raise AssistantUpstreamError(
                 "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
+        inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
+        continued = _CONTINUED & op.input_model.model_fields.keys()
+        # An input the schema does not offer is outside the plan: copied text can name one
+        # as readily as a tool.
+        if not handed and set(raw) - inputs - continued - _hidden(op):
+            raise AssistantUpstreamError(
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
+            )
         args = {k: v for k, v in raw.items() if k not in dropped}
-        # Code reads use MCP's configured plane target and existing caller grants.
-        # A memory namespace would point them at a different, empty index.
-        if code:
+        if _connection_namespace(op.name):
             args.pop("namespace", None)
+        if code:
             # Code estimates four characters per token. Leave half the result for metadata.
             args["token_budget"] = settings.assistant_max_tool_result_chars // 8
-        # A list the call left out is sent as an empty one, so the receipt records it.
+        # A list the call left out is sent as an empty one, so the receipt records it. More
+        # values than the schema offers are outside the plan too.
         if cap_assistant_lists(op.name, args) is not None:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
-        # A long answer comes back cut to the result bound, with the call that reads on.
-        # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,
-        # so the model never raises it.
+        record = CallRecord(call_id, op.name, raw, origin, "ok")
+        if wrapped:
+            return _refused(record, "wrapped_up", Recoverable(WRAPPED_UP_CODE, WRAPPED_UP_TEXT))
+        # A long answer comes back cut within the result bound, with the call that reads
+        # on. The bound replaces any `reply_chars` the call names, a `cut.next`'s
+        # included, so the model never raises it.
         args.pop("reply_chars", None)
         if op.read_only and "reply_chars" in op.input_model.model_fields:
-            args["reply_chars"] = settings.assistant_max_tool_result_chars
+            args["reply_chars"] = settings.assistant_max_tool_result_chars - RESULT_HEADROOM_CHARS
         args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         args.update(
             {
                 k: v
                 for k, v in (("org", self.org), ("namespace", self.namespace))
-                if k in op.input_model.model_fields and (k != "namespace" or not code)
+                if k in op.input_model.model_fields
+                and (k != "namespace" or not _connection_namespace(op.name))
             }
         )
-        search, signature = self._keys(op.name, args)
-        if signature in self.seen:
+        record.arguments = args
+        width_key = widen_key(op.name, args, _default_width(op))
+        # A search sends one request whether it names its op's default width or none.
+        key = repeat_key(op.name, {**args, WIDEN_FIELD: width_key[1]} if width_key else args)
+        if (first := self.seen.get(key) or self.seen.get(sent_key(op.name, args))) is not None:
+            record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
+            return record
+        # A repeat costs nothing, so the budget is checked only for a call that is sent.
+        if self.calls_used >= settings.assistant_max_tool_calls:
             raise AssistantUpstreamError(
-                "the answer repeated a completed tool request", reason="model_failed"
+                "the answer exceeded its tool budget", reason="tool_budget"
             )
-        self.seen[signature] = search
-        started = time.monotonic()
+        handle = page_handle(args)
+        search = self.pages.get(handle, key) if handle else key
+        self.seen[key] = Sent(call_id, search)
+        self.calls_used += 1
+        return Prepared(record, name, key, search)
 
-        # ASGI requests bind fresh auth, work and cost context. A child task prevents
-        # their ContextVars replacing those of the answer after the request returns. The
-        # tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[dict[str, Any], CostWatch, endpoint_posture.Quotes]:
+    def _repeat_of(self, call_id: str) -> dict[str, Any]:
+        """What a repeat of call `call_id` answers: its id, and with `repeat_results` the
+        result that call gave once it is kept (a call of the same turn is not yet, and its
+        result is sent in the same turn as the repeat)."""
+        if self.repeat_results:
+            for earlier in self.calls:
+                if earlier.call_id == call_id:
+                    return {"repeat_of": call_id, "result": earlier.result}
+        return {"repeat_of": call_id}
+
+    async def dispatch(self, p: Prepared) -> CallRecord:
+        """Send a prepared call and fill its record: a receipt of what it answered, or a
+        recoverable refusal, either of which ends its send (`Prepared.ended`). Any other
+        refusal ends the answer (`_ending`)."""
+        record, started = p.record, time.monotonic()
+
+        # The tool's cost and its waits on model providers are the answer's too.
+        async def requested() -> tuple[Reply, CostWatch, endpoint_posture.Quotes]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
             ):
-                result = await self._request(name, args)
-            return result, watch, quoted
+                reply = await self._request(p.tool, record.arguments)
+            return reply, watch, quoted
 
-        task = asyncio.create_task(requested())
-        try:
-            result, watch, quoted = await task
-        finally:
-
-            async def joined() -> None:
-                if not task.done():
-                    task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-            await shielded.to_its_end(joined(), name="assistant.tool.close")
+        reply, watch, quoted = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
             )
-        receipt = Receipt(
-            op.name,
-            args,
-            result,
-            origin,
-            int((time.monotonic() - started) * 1000),
-            watch.cost_usd,
-            quoted=frozenset(quoted.scopes),
-            quoted_records=frozenset(quoted.records),
-        )
-        self.receipts.append(receipt)
-        self._settle(search, result)
-        return receipt
-
-    def _keys(self, op: str, args: dict[str, Any]) -> tuple[str, str]:
-        """The signature of the search a call runs or continues, which an expired page
-        frees, and the call's own, which a repeat matches. A search is signed by its
-        normalized query and the filters it sets (`search_filters`), whatever its other
-        arguments, and a cursor or reply position past its first hits adds it. A page of
-        its hits runs no search and serves the one whose reply named it, whatever else the
-        call carries, so it is signed by its handle alone, under that search. Any other
-        call is signed by all its arguments."""
-        if handle := page_handle(args):
-            own = _signature(op, {"page": handle})
-            return self.pages.get(handle, own), own
-        if not op.endswith(".search") or not isinstance(args.get("query"), str):
-            own = _signature(op, args)
-            return own, own
-        key = {"query": " ".join(args["query"].casefold().split()), **search_filters(op, args)}
-        search = _signature(op, key)
-        if read_on := {k: args[k] for k in _PAGES if args.get(k)}:
-            return search, _signature(op, {**key, **read_on})
-        return search, search
-
-    def _settle(self, search: str, result: dict[str, Any]) -> None:
-        """Keep the call `result`'s `cut.next` names, and the page handle it names under
-        `search`, the search it continues. An expired page names that search to run again,
-        whose pages may carry the same handles while its hits have not changed
-        (`search_pages.store_page`): neither the search nor any of its pages is a completed
-        request any more."""
+        record.duration_ms = int((time.monotonic() - started) * 1000)
+        record.cost_usd = watch.cost_usd
+        if isinstance(reply, Refusal):
+            refusal = classify(reply.body, reply.text)
+            if refusal is None:
+                raise _ending(reply.body or {})
+            metrics.record_assistant_recoverable(refusal.code)
+            if refusal.code == PAGE_EXPIRED_CODE:
+                # An expired page names its search to run again, whose pages may carry the
+                # same handles while its hits have not changed (`search_pages.store_page`):
+                # neither the search nor any of its pages is a completed request any more.
+                self.seen = {k: v for k, v in self.seen.items() if v.search != p.search}
+            else:
+                # The repeat key folds a value the op refuses, a blank `since` say, into
+                # the key of the call without it: held by what it sent, the refused call
+                # is repeated only by an identical resend, and its correction is sent.
+                self.seen.pop(p.key, None)
+                self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
+            p.ended = True
+            return _refused(record, "recoverable", refusal)
+        result = reply
         if handed := _next_call(result):
             self.handed.add(handed)
         if parked := _next_page(result):
-            self.pages[parked] = search
-        if result.get("reason") == "page_expired":
-            self.seen = {s: of for s, of in self.seen.items() if of != search}
+            self.pages[parked] = p.search
+        record.outcome, record.result = "ok", result
+        record.receipt = Receipt(
+            record.op,
+            record.arguments,
+            result,
+            record.origin,
+            record.duration_ms,
+            record.cost_usd,
+            quoted=frozenset(quoted.scopes),
+            quoted_records=frozenset(quoted.records),
+        )
+        p.ended = True
+        return record
 
-    async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        async with new_client(
+    def commit(self, records: Sequence[CallRecord]) -> None:
+        """Keep `records` and the receipts of those that answered, in call order, a wider
+        search's result first cut to the hits no earlier call of its search returned, in
+        an earlier turn or the same one (`_widened`)."""
+        for record in records:
+            self.calls.append(record)
+            if record.receipt is not None:
+                self._widened(record, record.receipt)
+                self.receipts.append(record.receipt)
+
+    def _widened(self, record: CallRecord, receipt: Receipt) -> None:
+        """Leave out of a search's result the hits the earlier calls of its search returned
+        when it is wider than all of them, with `widens`, the widest earlier call, and
+        `already_returned`, how many it left out, then add its hits to its search's.
+        Commits run in call order, so calls sent together widen as calls sent one by one."""
+        op = self.operations[self.name_of(record.op)]
+        if (width_key := widen_key(op.name, record.arguments, _default_width(op))) is None:
+            return
+        base, width = width_key
+        if (earlier := self.widths.get(base)) is not None and earlier.width < width:
+            shown, removed = unseen(record.result, earlier.hits)
+            record.result = {**shown, "widens": earlier.call_id, "already_returned": removed}
+            receipt.result = record.result
+        widest = earlier or Widest(0, "", frozenset())
+        if width > widest.width:
+            widest = widest._replace(width=width, call_id=record.call_id)
+        self.widths[base] = widest._replace(hits=widest.hits | hit_ids(record.result))
+
+    async def read_op(
+        self, op: str, body: dict[str, Any], *, max_bytes: int
+    ) -> tuple[dict[str, Any], int]:
+        """`op`'s answer to `body` and its size in bytes, posted to `/v1/<op>` under the
+        answer's token and run: a read the host makes for itself, which the model is never
+        offered and which leaves no receipt. A refusal, an answer over `max_bytes` or one
+        that is no object raises."""
+
+        async def requested() -> httpx.Response:
+            async with self._client() as client:
+                return await client.post(f"/v1/{op}", json=body)
+
+        response = await _isolated(requested())
+        if response.status_code != 200:
+            raise AssistantUpstreamError("an assistant read was refused", reason="tool_failed")
+        if len(response.content) > max_bytes:
+            raise AssistantUpstreamError(
+                "an assistant read exceeded its response bound", reason="result_bound"
+            )
+        try:
+            answer = response.json()
+        except ValueError as e:
+            raise AssistantUpstreamError(
+                "an assistant read returned a malformed answer", reason="tool_failed"
+            ) from e
+        if not isinstance(answer, dict):
+            raise AssistantUpstreamError(
+                "an assistant read returned a malformed answer", reason="tool_failed"
+            )
+        return answer, len(response.content)
+
+    def _client(self) -> httpx.AsyncClient:
+        """A client of the server's own app, under the answer's token and run."""
+        return new_client(
             transport=httpx.ASGITransport(app=_app, raise_app_exceptions=False),
             # A host the auth-off DNS-rebinding check accepts (`server.main.web_refusal`), and
             # loopback, which the egress check never refuses.
@@ -334,12 +488,18 @@ class Tools:
                 "X-Loom-Run-Id": self.run_id,
                 "Accept": "application/json, text/event-stream",
             },
-        ) as client:
+        )
+
+    async def _request(self, name: str, arguments: dict[str, Any]) -> Reply:
+        """The tool's structured answer, or its refusal (`isError`). A failed request, a
+        JSON-RPC error, a malformed envelope and an answer over either size bound end the
+        answer: an oversized result never enters its context."""
+        async with self._client() as client:
             response = await client.post(
                 "/mcp?toolset=assistant",
                 json={
                     "jsonrpc": "2.0",
-                    "id": len(self.receipts) + 1,
+                    "id": next(self._ids),
                     "method": "tools/call",
                     "params": {"name": name, "arguments": arguments},
                 },
@@ -353,12 +513,13 @@ class Tools:
         try:
             envelope = response.json()
             result = envelope["result"]
-            if result.get("isError") and (answered := _answered_refusal(result)) is not None:
-                return answered
-            if result.get("isError") or envelope.get("error"):
+            if envelope.get("error"):
                 raise AssistantUpstreamError(
                     "an assistant tool failed or was refused", reason="tool_failed"
                 )
+            if result.get("isError"):
+                body = result.get("structuredContent")
+                return Refusal(body if isinstance(body, dict) else None, _text_of(result))
             structured = result["structuredContent"]
             if not isinstance(structured, dict):
                 raise ValueError("not an object")
@@ -370,14 +531,40 @@ class Tools:
                     "a tool exceeded its response bound", reason="result_bound"
                 )
             return structured
-        except (ValueError, TypeError, KeyError) as e:
+        except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
             ) from e
 
 
+async def _isolated[T](request: Coroutine[Any, Any, T]) -> T:
+    """`request`'s result, awaited in a child task. An ASGI request binds fresh auth, work
+    and cost context, and the task keeps its ContextVars from replacing the answer's after
+    the request returns. However the wait ends, the task is joined, cancelled first if it
+    is still running."""
+    task = asyncio.create_task(request)
+    try:
+        return await task
+    finally:
+
+        async def joined() -> None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        await shielded.to_its_end(joined(), name="assistant.tool.close")
+
+
+def _connection_namespace(op: str) -> bool:
+    """Whether the connection, not the call, names `op`'s namespace. A code read reads
+    MCP's configured plane target under the caller's grants: a memory namespace would
+    point it at another, empty index. `loom_search` reads the answer token's one
+    namespace (`namespace_from_connection`)."""
+    return op.startswith("code.") or namespace_from_connection(op)
+
+
 def _signature(op: str, arguments: dict[str, Any]) -> str:
-    """The key a request is compared by to the answer's completed ones."""
+    """The key a call is compared by to those a reply's `cut.next` named."""
     return json.dumps([op, arguments], sort_keys=True, separators=(",", ":"))
 
 
@@ -397,6 +584,13 @@ def _next_call(result: dict[str, Any]) -> str:
     return _signature(tool, arguments)
 
 
+def _default_width(op: Operation) -> Any:
+    """The width (`repeat.WIDEN_FIELD`) a call of `op` naming none searches at, None for
+    an op without one."""
+    width = op.input_model.model_fields.get(WIDEN_FIELD)
+    return None if width is None else width.default
+
+
 def _next_page(result: dict[str, Any]) -> str:
     """The page handle `result`'s `cut.next` names, '' for none."""
     arguments = _cut_next(result).get("arguments")
@@ -404,20 +598,66 @@ def _next_page(result: dict[str, Any]) -> str:
     return handle if isinstance(handle, str) else ""
 
 
-def _answered_refusal(result: dict[str, Any]) -> dict[str, Any] | None:
-    """An `isError` result the model acts on as the tool's answer, as its text and reason:
-    a reply past its budget, which names how to narrow the call, and an expired page,
-    which names the fresh search to run. None for any other, which ends the answer."""
-    structured = result.get("structuredContent")
-    if not isinstance(structured, dict):
-        return None
-    if structured.get("reason") == "reply_budget_too_small":
-        reason = "reply_budget_too_small"
-    elif structured.get("abstain_code") == "page_expired":
-        reason = "page_expired"
-    else:
-        return None
-    text = " ".join(
+def _hidden(op: Operation) -> set[str]:
+    """What a call of `op` may name that the model is not offered: the scope, the
+    consumer, and the arguments the connection drops or forces."""
+    return {
+        "org",
+        "namespace",
+        "consumer",
+        *ASSISTANT_DROPPED_ARGS,
+        *ASSISTANT_FORCED_ARGS.get(op.name, {}),
+    }
+
+
+def _offered(op: Operation, schema: dict[str, Any]) -> dict[str, Any]:
+    """The properties of `op`'s input `schema` the model is offered: the task's useful
+    inputs, without provider overrides, secondary synthesis knobs or a shared input the
+    MCP listing hides (`MCP_HIDDEN`), which a call may still name; an op's own
+    `ASSISTANT_OP_INPUTS` row is offered whole, without the listing's mark. Validation
+    still uses the registry model."""
+    listed = ASSISTANT_OP_INPUTS.get(op.name)
+    inputs = _INPUTS if listed is None else listed
+    hidden = _hidden(op)
+    return capped_list_properties(
+        op.name,
+        {
+            k: {f: x for f, x in v.items() if f != "x-mcp-hidden"}
+            for k, v in schema.get("properties", {}).items()
+            if k not in hidden and k in inputs and (listed is not None or not v.get("x-mcp-hidden"))
+        },
+    )
+
+
+def _text_of(result: Mapping[str, Any]) -> str:
+    """The text blocks of a tool result, joined."""
+    return " ".join(
         str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)
     )
-    return {"tool_error": text, "reason": reason}
+
+
+def _refused(record: CallRecord, outcome: CallOutcome, refusal: Recoverable) -> CallRecord:
+    record.outcome, record.result, record.code = outcome, refusal.result(), refusal.code
+    return record
+
+
+def _ending(body: Mapping[str, Any]) -> LoomServerError:
+    """The error a refusal the model cannot correct ends the answer with. Fixed text only:
+    a body's message never reaches the caller."""
+    code, status = body.get("code"), body.get("status")
+    if code == "RATE_LIMITED" or status == 429:
+        wait = body.get("retry_after_s")
+        return RateLimitedError(
+            "a tool call was rate limited",
+            retry_after_s=wait if type(wait) is int and wait > 0 else 1,
+        )
+    if code == "MODEL_CALLS_DISABLED":
+        return ModelCallsDisabled("model calls are switched off for this answer's org")
+    category = body.get("category")
+    if category is None and isinstance(code, str):
+        category, _ = error_class(code, status if isinstance(status, int) else 0)
+    if category == "auth":
+        return AuthInsufficientError(
+            "a tool call was refused for this answer's access", reason="subject_refused"
+        )
+    return AssistantUpstreamError("an assistant tool failed or was refused", reason="tool_failed")

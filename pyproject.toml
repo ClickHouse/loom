@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom). Loom Lite, for one user with no Docker, is published only once its pinned engine is on PyPI."
+description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom). Loom Lite, for one user with no Docker, requires the pinned chdb-core and Pillow releases on PyPI."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -26,6 +26,9 @@ dependencies = [
   "uvicorn[standard]>=0.50",               # ssl_context_factory, and a worker exiting 3 stops all (server/core/tls.py)
   "pydantic>=2.14",                        # an object (dict) takes fail_fast
   "pydantic-settings>=2.5",
+  # A .env file read as `load_dotenv` reads it, PYTHON_DOTENV_DISABLED included
+  # (server/core/env_file.py); pydantic-settings and uvicorn[standard] pull it in too.
+  "python-dotenv>=1.2.0",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
   "clickhouse-connect>=1.7", # older ones drop milliseconds (<1.2) or bind a naive datetime as local time
@@ -41,16 +44,13 @@ dependencies = [
   # OpenTelemetry: ship spans + logs to HyperDX / ClickStack's OTLP
   # collector. ClickStack is the OTel consumer in the Loom stack
   # (docs/features/integrations/clickstack.md); this wires the producer side.
-  "opentelemetry-api>=1.45.2",
-  "opentelemetry-sdk>=1.45.2",
+  "opentelemetry-api>=1.46.1",
+  "opentelemetry-sdk>=1.46.1",
   "opentelemetry-exporter-otlp-proto-http>=1.27",
   "opentelemetry-instrumentation-fastapi>=0.48b0",
   "opentelemetry-instrumentation-httpx>=0.48b0",
-  # Logs API + the SDK's logging.Handler bridge that auto-attaches
-  # trace_id/span_id from the active span. Logs land alongside traces
-  # in HyperDX, correlated by trace_id so a single click jumps from
-  # one to the other.
-  "opentelemetry-instrumentation-logging>=0.48b0",
+  # LoggingHandler attaches the active span's trace and span IDs to each log.
+  "opentelemetry-instrumentation-logging>=0.67b1",
   # Password hashing for email+password sign-in. argon2id is the
   # modern OWASP-preferred KDF; argon2-cffi is the canonical Python
   # binding. Used by server.auth.passwords (hash / verify / rehash).
@@ -82,7 +82,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.35.3"]
+contract = ["schemathesis==4.36.1"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -138,7 +138,7 @@ ingest = [
 extractor = [
   "cryptography>=50,<51",            # pypdf's AES: a PDF encrypted with an owner password alone opens
   "pyarrow>=26,<27",                 # Parquet: a major may change what its decoder accepts, reviewed before a bump
-  "pypdf>=6.21,<7",
+  "pypdf>=7.2,<8",
   "sqlglot>=30.27,<31",              # imports sqlglot.tokenizer_core, which a major may move
   "tzdata; sys_platform == 'win32'", # Named time zones in Parquet timestamps
 ]
@@ -150,7 +150,7 @@ transcriber = [
   "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
-  "onnxruntime==1.30.0",
+  "onnxruntime==1.32.0",
   "sherpa-onnx>=2.0.4,<3", # the offline speaker diarizer
 ]
 # `loom export-analytics` uploads to S3 under an assumed role, and
@@ -197,6 +197,8 @@ scip = [
 # message when missing.
 local-embedder = [
   "fastembed>=0.9.1",   # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "onnxruntime>=1.23",  # the first to run local:qwen3-0.6b's 8-bit weights (MatMulNBits)
+  "pillow>13.0.0",
   "tokenizers>=0.23.2", # counts an input in the model's own tokens before inference
 ]
 
@@ -216,6 +218,10 @@ loom = "server.cli:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# Only the local embedder builds the ImageMath fix. Lite and SDK installs use wheels.
+[tool.uv.sources]
+pillow = { extra = "local-embedder", url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 # The server wheel: the image installs it, and Loom Lite (lite/pyproject.toml) is it.
@@ -254,8 +260,11 @@ markers = [
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
+  "doctor_overrides_read: a unit test that runs loom doctor's read of the runtime setting overrides (off by default in unit)",
+  "doctor_models_read: a unit test that runs loom doctor's read of the saved model configurations (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
   "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",
+  "label_state: a unit test that runs the reads of an org's namespace label state and removal entries (off by default in unit)",
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",
@@ -265,6 +274,7 @@ markers = [
   "budget_store: a unit test that runs the upstream budget's choice of store (an in-memory store by default in unit)",
   "upstream_edges: a unit test that runs the read of the watched edges out of served rows' keys (off by default in unit)",
   "review_rules: a unit test that runs the review gate's reads of rules and protected documents (off by default in unit)",
+  "pinned_holders: a unit test that runs or answers the read of the pinned row that holds a write's key (off by default in unit)",
   "document_drafts: a unit test that runs the reads of loom.document_drafts (off by default in unit)",
   "legal_holds: a unit test that runs the read of a namespace's active legal holds (off by default in unit)",
   "retirement_records: a unit test that runs the writes of the removal records a source's retirement makes (off by default in unit)",

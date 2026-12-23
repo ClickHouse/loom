@@ -11,11 +11,12 @@ from pydantic import BaseModel, Field
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_catalog import (
+    OntologyKind,
     RelationAttributeIn,
     _Authority,
     _Endpoint,
-    _OntologyKind,
     _OntologyStatus,
     _Spelling,
 )
@@ -36,7 +37,7 @@ class TryEntry(ClosedModel):
     # The fields of namespace.register_ontology that make the line, and the relation fields
     # that decide which aliases a relation serves, with its limits. A field not sent takes
     # the stored entry's value, as a register would keep it.
-    kind: _OntologyKind
+    kind: OntologyKind
     name: str = Field(min_length=1, max_length=200)
     status: _OntologyStatus | None = None
     description: str | None = None
@@ -61,7 +62,7 @@ class TryEntry(ClosedModel):
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
 
 
-class NamespaceTryOntologyInput(ReplyResume, PerItemInput):
+class NamespaceTryOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     """Show which team vocabulary terms a prompt, or a read of a file, would give an
     agent, with the exact text, as the coding-agent plugins and context.pack deliver
     them. Reads no memory, so a governed definition that would replace a term without
@@ -133,7 +134,7 @@ class TryPreview(BaseModel):
     code_refs_declared: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
-class NamespaceTryOntologyOutput(BaseModel):
+class NamespaceTryOntologyOutput(AudienceEcho):
     # The prompt's delivery: the terms the prompt hook gives the agent, within
     # budget_tokens.
     matched: list[_TriedEntry] = Field(default_factory=list)

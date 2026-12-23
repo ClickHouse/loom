@@ -15,19 +15,20 @@ from server.core import leases
 
 class _CH:
     def __init__(self) -> None:
+        from server.core.secrets_at_rest import seal
+
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        self.sealed_key = seal("signing_key", "s" * 40)
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if "sealed_key" in sql:  # the keyring read: k1 signs
             from datetime import datetime
 
-            from server.core.secrets_at_rest import seal
-
             return [
                 {
                     "kid": "k1",
                     "algorithm": "HS256",
-                    "sealed_key": seal("signing_key", "s" * 40),
+                    "sealed_key": self.sealed_key,
                     "public_pem": "",
                     "activate_at": datetime(2026, 1, 1),
                     "retired": False,
@@ -77,6 +78,22 @@ def test_rotate_refuses_the_dev_secret_and_a_short_activation(
     monkeypatch.setattr(settings, "jwt_secret", DEV_JWT_SECRET)
     assert main(["signing-key", "rotate"]) == 1
     assert ch.inserts == []
+
+
+def test_rotate_with_no_sealing_root_ends_in_one_line(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A new key is sealed under the sealing root alone: a shell with none set is refused
+    with the setting to set, exit 2 and no traceback, and stores no key."""
+    from server.auth import sealing
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    assert main(["signing-key", "rotate"]) == 2
+    assert capsys.readouterr().err == f"  ✗ {sealing.NO_ROOT}\n"
+    assert [rows[0]["kid"] for _, rows in ch.inserts] == ["default"]  # the root's record only
 
 
 def test_signing_key_rotate_list_and_retire(ch: _CH, capsys: pytest.CaptureFixture[str]) -> None:

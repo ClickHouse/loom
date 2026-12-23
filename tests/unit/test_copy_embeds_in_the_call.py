@@ -7,12 +7,12 @@ Every search leg but loom_search's profile leg reads `loom.memory_embeddings` ro
 dim-0 stub is found by no search, even for its exact text, until the worker fills it.
 
 These tests fail when a copy is written without its search document, when the document's
-identity, version, hash or texts are not the copy's and the embedder's, when its dates,
-concepts and age are not the copy row's, when a 'high', episodic or profile copy is given
-one, when loom_search's profile leg does not return a profile copy, when a copy is written
-although its embedding failed, when a copy whose publication is pending under the Postgres
-authority answers as written, and when a copy on ClickHouse does not fold its document into
-the BM25 statistics as a late write."""
+identity, version, hash, texts or label are not the copy's and the embedder's, when its
+dates, concepts and age are not the copy row's, when a 'high', episodic or profile copy is
+given one, when loom_search's profile leg does not return a profile copy, when a copy is
+written although its embedding failed, when a copy whose publication is pending under the
+Postgres authority answers as written, and when a copy on ClickHouse does not fold its
+document into the BM25 statistics as a late write."""
 
 from __future__ import annotations
 
@@ -204,6 +204,19 @@ async def test_a_copy_is_written_with_its_search_document(writes: _Writes, copy:
     assert list(document["embedding"]) == (await embedder.embed_many([embed_text]))[0]
     assert key_text and document["memory_key_embedding_dim"] == embedder.dim
     assert list(document["memory_key_embedding"]) == (await embedder.embed_many([key_text]))[0]
+
+
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_a_copy_s_search_document_carries_its_row_s_label(writes: _Writes, copy: Any) -> None:
+    """Fails when the document leaves out the label set or the removals its version row
+    carries: a search leg tests them on the document, so a list would hide the copy that a
+    search serves."""
+    writes.source = _row("A", label_set_id=7, reach_removed=["finance#0:default_label"])
+    await copy()
+    ((row, document),) = writes.documented
+    for column in ("label_set_id", "reach_removed"):
+        assert document[column] == row[column] == getattr(writes.source, column), column
 
 
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])

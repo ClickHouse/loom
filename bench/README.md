@@ -138,8 +138,8 @@ built from it is right.
   codes, paraphrases, old and current policy versions, multi-document
   questions), and the top-hit similarity on answerable and unanswerable
   queries; `--param KEY=VALUE` sets one ranking knob of the search
-  (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
-  date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
+  (`SEARCH_FIELDS` in the harness); depth, scope, filters, order and reply
+  shape are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
   baseline, with the bootstrap interval over the fixture's clusters. `--op search.query`
   scores the knowledge section of `search.query` instead, under its similarity floor and
   its defaults (`QUERY_FIELDS` in the harness names its knobs), and records the
@@ -355,6 +355,18 @@ External harnesses with loom plugged in live in their own folders:
   the ledger that a question after a greeting reads the prefix the greeting cached.
   Spends model money and changes two live settings while it runs, caching and its
   lifetime (pinned to `5m`), putting both back at its end.
+- **`assistant_corpus.py`** — whether an answer in a namespace with documents cites the
+  document an identifier names and none whose identifier only contains it: `build`
+  writes a target, a case variant and two decoys for each of 30 identifiers
+  (`fixtures/assistant_corpus/`), `run --set identifiers` asks each question through
+  `assistant.ask` and judges its citations, and `clean` deletes the documents.
+  `run --set time_scoped --source <name>` asks 20 questions about a relative time, some
+  about the named source, and passes a line when one of the answer's `searched` entries
+  names its sources and the window relative to the moment it was asked, each bound
+  within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
+  document source, else it stops with `withheld`, and reads each answer's ledger row
+  through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
+  mode. Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -775,6 +787,10 @@ should do with it:
   everywhere. A case's `line` (`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the
   checkout its sessions ran on, which the plugin tags each capture with, and sessions
   that share a `session_label` are windows of one session, posted under one session id;
+- the `wording-*` cases come in pairs that differ in one turn: "For this PR, use X" beside
+  "Use X", and "What if we" beside "We will", each said once by the user and once by the
+  assistant. The assistant's "We will" that nobody answers is `undecided`, as its "What
+  if we" is;
 - an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
   `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
   then turns it down). Each case seeds a decided decision and a second undecided idea
@@ -848,7 +864,7 @@ under their line; 2 a setup or provider error, before the first case write; 3 wi
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
+**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
 and the preflight. Each reply's tokens are priced from the server's price table under
 the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
 counting the captures in flight at the mean cost so far. Captures are posted past the

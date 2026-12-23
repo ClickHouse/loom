@@ -280,6 +280,42 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     assert answer["probe"]["documents"] == 0
 
 
+async def test_a_pause_stored_while_a_connected_update_probes_is_kept(world) -> None:
+    """An administrator pauses the source, and sets its recheck age and budget, while its
+    owner's item update probes. Fails when the update writes over the row it read before
+    the probe: that resumes the source, a widening `sync_paused` change, and drops the
+    age and the budget."""
+    state, bag = world
+    assert state.source is not None
+    state.pause_native = True
+    with request_work.bind(bag), acting_as(_auth()):
+        work = asyncio.create_task(
+            sources.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(**_SCOPE, add_items=[{"type": "file", "id": _ADDED}])
+            )
+        )
+        try:
+            await state.await_stage(state.native_entered, work)
+            paused = replace(
+                state.source, paused=True, recheck_after_s=900, rate_budget={"per_minute": 30}
+            )
+            state.source = paused
+        finally:
+            state.native_release.set()
+        result = await work
+    [saved] = state.source_writes
+    assert saved == replace(
+        paused,
+        items=[{"type": "file", "id": _FILE}, {"type": "file", "id": _ADDED}],
+        config=saved.config,
+    )
+    assert saved.config["include"] == ["pdf"]
+    assert result.added == [{"type": "file", "id": _ADDED}]
+    # The update's own request waits in the sync state, as one to a paused source does.
+    [written] = state.state_writes
+    assert written["detail"]["requested_at"] and written["detail"]["full"] is True
+
+
 async def test_a_connected_update_naming_only_the_mining_switch_is_not_told_to_name_it(
     world,
 ) -> None:
@@ -646,6 +682,7 @@ _CHECKED = {
     "limits": ["groups_not_expanded", "link_shares_not_read"],
     "permission_lag_bound_s": None,
     "capped": False,
+    "recheck_after_s": 0,
 }
 
 

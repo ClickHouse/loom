@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.list_order import PathBound
 from server.knowledge.store.documents import excluded_sql, path_after_sql, prefixes_sql
@@ -48,6 +49,15 @@ def _scope_sql(
     return where + excluded_sql(params, exclude)
 
 
+def _through_sql(params: dict[str, Any], through: GrepKey) -> str:
+    """' AND …' keeping the keys up to and including `through` in path order, its values
+    set in `params`: a range of the primary key."""
+    params["zn"], params["zu"] = through.namespace, through.source_uri
+    return (
+        " AND (namespace < {zn:String} OR (namespace = {zn:String} AND source_uri <= {zu:String}))"
+    )
+
+
 def _ceilings(bytes_max: int | None, seconds_max: float | None) -> dict[str, Any]:
     """The settings that make a read past `bytes_max` or `seconds_max` fail with its code
     (None: the statement's defaults)."""
@@ -72,13 +82,14 @@ async def grep_keys(
 ) -> list[GrepKey]:
     """The next `limit` live documents in path order after `after` (Q-G1): key columns only,
     each term a range of the primary key but the withheld one."""
-    params: dict[str, Any] = {"org": org, "ns": list(namespaces), "n": int(limit)}
+    params: dict[str, Any] = {"org": org, "n": int(limit)}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     where = _scope_sql(params, after=after, prefixes=prefixes, exclude=exclude)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri
         FROM loom.documents FINAL
-        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}{where}
+        WHERE org = {{org:String}} AND {names}{where}
         ORDER BY namespace, source_uri
         LIMIT {{n:UInt32}}
         """,
@@ -108,14 +119,10 @@ async def grep_rows(
     range makes the primary key select the batch's granules alone. `bytes_max` sets
     max_bytes_to_read and `seconds_max` max_execution_time, each with overflow mode
     `throw`."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": list(namespaces),
-        "zn": through.namespace,
-        "zu": through.source_uri,
-        **condition_params,
-    }
-    where = _scope_sql(params, after=after, prefixes=prefixes, exclude=exclude)
+    params: dict[str, Any] = {"org": org, **condition_params}
+    names = await label_scope.where(params, org=org, targets=namespaces)
+    where = _through_sql(params, through)
+    where += _scope_sql(params, after=after, prefixes=prefixes, exclude=exclude)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, revision, length(content) AS text_bytes,
@@ -123,9 +130,7 @@ async def grep_rows(
                if(hit, hidden_visible, []) AS hidden_visible,
                toString(source_class) AS source_class
         FROM loom.documents FINAL
-        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
-          AND (namespace < {{zn:String}}
-               OR (namespace = {{zn:String}} AND source_uri <= {{zu:String}})){where}
+        WHERE org = {{org:String}} AND {names}{where}
         ORDER BY namespace, source_uri
         """,
         params=params,
@@ -158,15 +163,21 @@ async def grep_texts(
     text within its fetch cap and the keys within one bound parameter (`ch_params`). No
     LIMIT: the keys bound the answer, and a LIMIT would make ClickHouse read `content` in a
     second pass over the same granules."""
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": sorted({(k.namespace, k.source_uri) for k in keys}),
+    }
+    names = await label_scope.where(params, org=org, targets={k.namespace for k in keys})
     rows = await (ch or _default_client()).query_all(
-        """
+        f"""
         SELECT namespace, source_uri, revision, content
         FROM loom.documents FINAL
-        WHERE org = {org:String}
-          AND (namespace, source_uri) IN {keys:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+          AND {names}
           AND superseded_at IS NULL
         """,
-        params={"org": org, "keys": sorted({(k.namespace, k.source_uri) for k in keys})},
+        params=params,
         settings=_ceilings(bytes_max, None),
     )
     return {

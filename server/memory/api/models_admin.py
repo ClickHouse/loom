@@ -10,12 +10,13 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName, _Identity
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 
-class MemoryConsolidateInput(_Identity, PerItemInput):
+class MemoryConsolidateInput(_Identity, PerItemInput, AudienceInput):
     """Periodic consolidation pass — merges fragmented memories about the same
     subject that slip past hash-dedup and extraction-time dedup.
 
@@ -81,7 +82,7 @@ class MemoryConsolidateResult(BaseModel):
     members: list[ConsolidateMember] = Field(default_factory=list)
 
 
-class MemoryConsolidateOutput(BaseModel):
+class MemoryConsolidateOutput(AudienceEcho):
     # One entry per cluster merged (or that would be, under `dry_run`).
     consolidated: list[MemoryConsolidateResult] = Field(default_factory=list)
     # Eligible rows read: live, unpinned, unlocked, embedded, older than
@@ -195,10 +196,14 @@ class MemoryConsolidateApplyOutput(BaseModel):
 
 
 class ConsolidationsListInput(_Identity, ReplyResume):
-    """Namespace-scoped consolidation-run history. agent + user_id are
-    optional — runs aggregate across them when omitted."""
+    """A namespace's consolidation runs, newest first.
 
-    agent: str = "-"
+    Of every agent and every user, unless `agent` or `user_id` keeps the list to the runs
+    a call made under them (`memory.consolidate` or `memory.consolidate_apply`)."""
+
+    # Only the runs of this agent; `*` (the default) or `-` lists every agent's.
+    agent: str = "*"
+    # Only the runs for this user; `-` (the default) or `*` lists every user's.
     user_id: IdentityName = "-"
     # At most this many runs returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
@@ -224,7 +229,7 @@ class ConsolidationRunRow(BaseModel):
 
 
 class ConsolidationsListOutput(BaseModel):
-    # The namespace's consolidation runs, newest first, one per cluster examined.
+    # The runs asked for, newest first, one per cluster examined.
     rows: list[ConsolidationRunRow]
 
 
@@ -247,7 +252,7 @@ class MemoryAgentsListOutput(BaseModel):
     agents: list[str]
 
 
-class MemoryHealthInput(_Identity, ReplyResume, PerItemInput):
+class MemoryHealthInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Knowledge-base health for (org, namespace): how much of what is stored
     is ever recalled, what is silent, what earns its keep. agent + user_id are
     sentinels — the report aggregates across them."""
@@ -413,7 +418,7 @@ class MemoryHealthIdentity(BaseModel):
     swept_at: str | None = None
 
 
-class MemoryHealthOutput(BaseModel):
+class MemoryHealthOutput(AudienceEcho):
     # Active, untombstoned rows in the namespace, across every agent and user.
     live: int
     # Live rows with their own recall credit, or whose key an agent read recalled in the

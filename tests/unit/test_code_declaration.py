@@ -938,6 +938,17 @@ def test_the_head_print_is_the_signature_print_beside_go(path: str) -> None:
     assert d.head_hash == d.sig_hash != ""
 
 
+@pytest.mark.parametrize("path", sorted(_CONTAINERS))
+def test_the_refs_own_print_is_the_own_print_with_no_python_string_statement(path: str) -> None:
+    """The own print a vocabulary ref compares leaves out only a Python class's string
+    statements, so for containers with none, as in these files and their edits, it is the
+    own print links and anchors store."""
+    from server.code.app.memory_links import file_definitions
+
+    defs = [d for text in _edited(path) for d in file_definitions(path, text.encode())]
+    assert [d.docless_own_hash for d in defs] == [d.own_hash for d in defs]
+
+
 # The members print of every definition of each file above and of each of its edits
 _MEMBERS_SIGS = {
     "A.java": "000248b6a847b4a5",
@@ -971,7 +982,7 @@ def test_members_sig_changes_only_with_the_rules(path: str) -> None:
     sigs = [d.members_sig for text in _edited(path) for d in file_definitions(path, text.encode())]
     assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(sigs)[:16]) == (
         "9",
-        3,
+        4,
         _MEMBERS_SIGS.get(path),
     ), "members_sig changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"
 
@@ -1009,6 +1020,6 @@ def test_head_hash_changes_only_with_prints_version(path: str) -> None:
     heads = [d.head_hash for text in _edited(path) for d in file_definitions(path, text.encode())]
     assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(heads)[:16]) == (
         "9",
-        3,
+        4,
         _HEAD_HASHES.get(path),
     ), "head_hash changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"

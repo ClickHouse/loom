@@ -377,4 +377,18 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
         "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
     },
+    # ---- an access reconciler keeping a namespace's grants in step with a directory
+    {
+        "grants.resolve": (
+            f"{CLIENT_CALL}: a reconciler asks which people a live grant already covers "
+            "before it writes grants; a person reads the namespace's grants on its Sharing "
+            "page with grants.list"
+        ),
+    },
+    # ---- a bot answering a conversation under a group's audience
+    {
+        "identity.members_in": (
+            f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+    },
 )

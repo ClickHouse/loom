@@ -57,7 +57,8 @@ def _fixed_filters(entry: SealedColumn) -> list[str]:
 def _ch_statement(
     entry: SealedColumn, *, org: bool, after: str, values: bool, named: bool = False
 ) -> str:
-    """`after` is the tuple the page starts past (`_ch_bound`); "" reads from the first."""
+    """`after` is the tuple the page starts past (`ch_params.text_tuple`); "" reads from
+    the first."""
     keys = [f"toString({k})" for k in entry.key]
     cols = [f"{k} AS k{i}" for i, k in enumerate(keys)]
     org_col = "''" if entry.owner_scope == "deployment" else "org"
@@ -134,21 +135,6 @@ def _pg_statement(
     )
 
 
-def _ch_bound(after: Sequence[str] | None) -> tuple[str, dict[str, str]]:
-    """The tuple of the key a page starts past, and its parameters; "" for none. Each
-    element is bound by `ch_params.text`, which splits one longer than a form field over
-    several parameters, so any key a row holds bounds the next page."""
-    if after is None:
-        return "", {}
-    terms: list[str] = []
-    params: dict[str, str] = {}
-    for i, value in enumerate(after):
-        term, bound = ch_params.text(value, f"a{i}")
-        terms.append(term)
-        params |= bound
-    return f"tuple({', '.join(terms)})", params
-
-
 async def entry_page(
     source: Source,
     *,
@@ -176,9 +162,9 @@ async def entry_page(
         args = [*([org] if by_org else []), *held, *(after or ()), limit]
         rows = [dict(r) for r in await pg.fetch(sql, *args)]
     else:
-        bound, past = _ch_bound(after)
-        sql = _ch_statement(entry, org=by_org, after=bound, values=values, named=bool(pairs))
-        params: dict[str, Any] = {"n": limit, **past}
+        after_sql, after_params = ("", {}) if after is None else ch_params.text_tuple(after, "a")
+        sql = _ch_statement(entry, org=by_org, after=after_sql, values=values, named=bool(pairs))
+        params: dict[str, Any] = {"n": limit, **after_params}
         if by_org:
             params["org"] = org
         if pairs:

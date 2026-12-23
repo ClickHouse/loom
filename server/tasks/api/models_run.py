@@ -31,7 +31,7 @@ from server.code.domain.index.remote import READ_REFERENCE, OptionalRepoReferenc
 from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL, named, names_session
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
@@ -686,7 +686,7 @@ class RunProgressOutput(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
-class RunIntentInput(PerItemInput):
+class RunIntentInput(PerItemInput, AudienceInput):
     """Record what a run is changing (files, symbols, a diff) and hear of the other active
     runs on the same code: the same file, the same symbol, or a caller of a changed
     symbol."""
@@ -808,7 +808,7 @@ class TrunkChange(BaseModel):
     merged_at: str = ""
 
 
-class RunIntentOutput(BaseModel):
+class RunIntentOutput(AudienceEcho):
     # The intent rows written: one per file, symbol and caller.
     recorded: int = 0
     # The run the intents were recorded under.
@@ -995,7 +995,7 @@ class RunGradeOutput(BaseModel):
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
-class RunGetInput(ReplyResume, PerItemInput):
+class RunGetInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     run_id: str = Field(min_length=1, max_length=128)
@@ -1052,7 +1052,7 @@ class RunStateView(BaseModel):
     actor: str = ""
 
 
-class RunGetOutput(BaseModel):
+class RunGetOutput(AudienceEcho):
     # False when no run with this id exists in the namespace; every other field is then empty.
     found: bool
     # The run row, its `memories_written` read live; `None` when not found.
@@ -1124,7 +1124,7 @@ class RunGetOutput(BaseModel):
     cwd: Annotated[str | None, CONTENT] = None
 
 
-class RunActiveInput(ReplyResume, PerItemInput):
+class RunActiveInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
@@ -1294,7 +1294,7 @@ class RepoRead(BaseModel):
     cause: PresenceCause = ""
 
 
-class RunActiveOutput(BaseModel):
+class RunActiveOutput(AudienceEcho):
     # The runs: the caller's own first, then waiting on a person, stuck, working,
     # unknown and closed, each by last activity, newest first; at most `limit`.
     runs: list[ActiveRun] = Field(default_factory=list)
@@ -1313,7 +1313,7 @@ class RunActiveOutput(BaseModel):
     generated_at: str = ""
 
 
-class RunRelianceInput(ReplyResume, PerItemInput):
+class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
     """What run `run_id`, or the one request `request_id`, was served, at which revisions, and
     what the run's client reported relying on.
 
@@ -1456,7 +1456,7 @@ class RunRelianceItem(BaseModel):
     now: RunRelianceNow | None = None
 
 
-class RunRelianceOutput(BaseModel):
+class RunRelianceOutput(AudienceEcho):
     # False when the namespace holds no run with this id, or no receipt of the request
     # id; `items` is then empty.
     found: bool
@@ -1481,7 +1481,7 @@ class RunRelianceOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class RunListInput(ReplyResume, PerItemInput):
+class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Only this agent's runs; "", "*" or "-" = every agent.
@@ -1528,7 +1528,7 @@ class RunListInput(ReplyResume, PerItemInput):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class RunListOutput(BaseModel):
+class RunListOutput(AudienceEcho):
     # Matching runs in `order_by` order (newest `started_at` first by default),
     # projected to `fields` when given.
     runs: list[RunRow]

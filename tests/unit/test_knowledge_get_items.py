@@ -5,8 +5,11 @@ row and is judged by its history rules before any read; the count bound is a liv
 its refusal names; items past the reply budget are deferred and read by the answer's one
 `cut.next`, and a deferred item keeps no publication proof of its read; the fields of a
 read of one document are refused beside `items`, and a catalogue card's item beside the
-fields a card refuses, before any read; `fields` projects each item; and the receipts
-name only the items the answer served."""
+fields a card refuses, before any read, while `links` is named in `ignored_args` and no
+item's links are read; `fields` projects each item; the receipts name
+only the items the answer served; and under an audience an item in a namespace it does
+not read answers as a missing one, every continuation reads for the same audience and
+the answer echoes it."""
 
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import authz
+from server.auth import reach as auth_reach
 from server.auth.context import set_current_auth
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
@@ -55,6 +59,7 @@ from server.knowledge.app import (
     document_reads,
     document_rules,
     fetch_items,
+    item_links_read,
     links_read,
     source_access,
     source_publication,
@@ -79,6 +84,7 @@ from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings, settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from server.transport import gates
 
 ORG = "acme"
 NS = "team"
@@ -310,7 +316,9 @@ async def test_an_item_namespace_s_rules_refuse_the_call_before_any_read(
     labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
     with request_work.bind(request_work.begin()):
         op = OPERATIONS_BY_NAME["knowledge.get"]
-        policy_gate.keep_call(op, labels, {}, request_id="r", asked=(ORG, NS))
+        policy_gate.keep_call(
+            op, labels, {}, request_id="r", asked=(ORG, NS), exposed_as=("bot", "u1", "-")
+        )
         with pytest.raises(policy_gate.PolicyForbiddenError) as raised:
             await _get(_items("docs/1.md", ("vault", "docs/2.md"), (OTHER, "docs/3.md")))
         await policy_gate.drain()
@@ -369,6 +377,92 @@ async def test_an_item_in_a_restricted_namespace_leaves_one_audit_row(
     )
     assert [item.found for item in out.items or []] == [True, True, True, False]
     assert rows == [("namespace.restricted_access", OTHER, "knowledge.get", "op")]
+
+
+def _reach(sent: str) -> auth_reach.Reach:
+    """The reach of a call that names the audience `sent` for a caller it narrows."""
+    return auth_reach.Reach(org=ORG, audience=auth_reach.parse_audience(sent))
+
+
+@pytest.fixture
+def audience_reads(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The namespaces every audience reads, NS alone unless a test adds one."""
+    reads = {NS}
+
+    async def namespaces(org: str, audience: auth_reach.Audience) -> frozenset[str]:
+        return frozenset(reads)
+
+    monkeypatch.setattr(auth_reach, "_namespaces", namespaces)
+    return reads
+
+
+@pytest.mark.parametrize("sent", ["group:g", "everyone", "public", "user:pat"])
+async def test_an_item_the_audience_does_not_read_answers_as_a_missing_one(
+    world: dict[str, Any], audience_reads: set[str], sent: str
+) -> None:
+    """Fails when an item in a namespace the caller reads and the call's audience does not
+    is served: it answers byte for byte as a missing address, is neither read nor has its
+    replacer looked up, and is noted as withheld, while the same item is served once the
+    audience reads its namespace."""
+    asked = _items("docs/1.md", (OTHER, "docs/2.md"), "docs/404.md")
+    with auth_reach.bound(_reach(sent)):
+        out = await _get(asked)
+        withheld = auth_reach.withheld_namespaces()
+    first, cut, missing = (_dumped(item) for item in out.items or [])
+    assert first["found"] is True and first["content"] == TEXTS["docs/1.md"]
+    assert (cut.pop("namespace"), missing.pop("namespace")) == (OTHER, NS)
+    cut.pop("source_uri"), missing.pop("source_uri")
+    assert cut == missing and cut["found"] is False
+    assert (OTHER, "docs/2.md") not in world["reads"] and OTHER not in world["replacers"]
+    assert withheld == {OTHER}
+    audience_reads.add(OTHER)
+    with auth_reach.bound(_reach(sent)):
+        out = await _get(asked)
+        assert not auth_reach.withheld_namespaces()
+    assert [item.found for item in out.items or []] == [True, True, False]
+    assert (out.items or [])[1].content == TEXTS["docs/2.md"]
+
+
+async def test_the_continuations_of_items_read_for_the_same_audience(
+    world: dict[str, Any], audience_reads: set[str]
+) -> None:
+    """Fails when the call that reads the deferred items, or the page of a long first item,
+    drops the audience the request named, here by its header or token claim rather than
+    its argument: the next call would read for the caller alone. The answer still fits
+    its budget with the audience in its `cut.next`."""
+    names = [f"docs/{n}.md" for n in range(12)]
+    with auth_reach.bound(_reach("group:g")):
+        out = await _get(_items(*names, reply_chars=BUDGET), BUDGET)
+        assert out.cut is not None and out.cut.next is not None
+        arguments = out.cut.next.arguments
+        assert arguments["audience"] == "group:g"
+        assert units.reply_chars(out.model_dump(mode="json")) <= BUDGET
+        rest = await _get(KnowledgeGetInput(org=ORG, **arguments), BUDGET)
+        assert rest.cut is not None and rest.cut.next is not None
+        assert rest.cut.next.arguments["audience"] == "group:g"
+        paged = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
+    first = (paged.items or [])[0]
+    assert first.cut is not None and first.cut.next is not None
+    assert first.cut.next.arguments["audience"] == "group:g"
+
+
+@pytest.mark.parametrize("fields", [None, ["title"]])
+async def test_an_answer_echoes_the_audience_it_was_served_for(
+    world: dict[str, Any], audience_reads: set[str], fields: list[str] | None
+) -> None:
+    """Fails when the answer of a read of several, or a read projected by `fields`, drops
+    the audience echo the transport sets: a client that named an audience reads an answer
+    without it as one kept to no audience."""
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    with auth_reach.bound(_reach("group:g")):
+        several = gates.echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
+        one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=fields)
+        single = gates.echoed(op, await _get(one))
+    sent = _dumped(several)
+    assert sent["audience"] == "group:g"
+    assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}
+    assert all("audience" not in item for item in sent["items"])
+    assert _dumped(single)["audience"] == "group:g"
 
 
 async def test_twenty_one_items_name_the_setting(world: dict[str, Any]) -> None:
@@ -645,6 +739,24 @@ async def test_items_with_single_document_options_are_refused(
     assert not world["reads"]
 
 
+async def test_links_with_items_is_named_ignored(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `links` beside `items` is refused, or read: the call serves both items,
+    no graph, and names `links` in `ignored_args`, so a caller that reads the links of
+    several items is told they were not read."""
+    read_links = AsyncMock()
+    monkeypatch.setattr(item_links_read, "read_links", read_links)
+    out = _dumped(await _get(_items("docs/1.md", "docs/2.md", links={"depth": 2})))
+    assert [(item["source_uri"], item["found"]) for item in out["items"]] == [
+        ("docs/1.md", True),
+        ("docs/2.md", True),
+    ]
+    assert out["ignored_args"] == ["links"] and "graph" not in out
+    assert not any("graph" in item for item in out["items"])
+    read_links.assert_not_awaited()
+
+
 def _shown_cards(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
     """The reader is shown the source cards `names` in every namespace, and no other."""
 
@@ -839,7 +951,7 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
 
 
 def test_the_ledger_counts_the_items_and_the_deferred() -> None:
-    assert event_args.project_args({"items": [{"source_uri": "a"}] * 3})["items"] == "3"
+    assert event_args.project_args({"items": [{"source_uri": "a"}] * 3}, None)["items"] == "3"
     answer = {"items": [{"deferred": False}, {"deferred": True}, {"deferred": True}]}
     assert event_args.project_result(answer, op_name="knowledge.get")["out_deferred"] == "2"
     assert "out_deferred" not in event_args.project_result({"found": True}, op_name="knowledge.get")

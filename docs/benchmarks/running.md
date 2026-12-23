@@ -98,7 +98,10 @@ Use a disposable, authenticated deployment. The script uses the operator CLI in 
 checkout to mint expiring fixture credentials. The CLI needs the server's signing secret and
 access to its ClickHouse. The experiment uses a local CPU embedder and makes no LLM calls.
 The following Linux commands run from the repository root in a clean checkout, with the
-listed loopback ports free. Keep the environment in the same shell.
+listed loopback ports free. Keep the environment in the same shell. The first command
+builds Pillow from source for the local embedder and needs the C compiler, the Python
+headers and the JPEG and zlib headers of the
+[prerequisites](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -107,6 +110,7 @@ export LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server@sha256:7175c09031a599d
 bash dev/ci_start_clickhouse.sh
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
 export LOOM_AUTH_REQUIRED=true LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_SEALING_SECRET="$(openssl rand -hex 32)"
 export LOOM_EMBEDDING_MODEL=local:bge-small LOOM_EMBEDDING_DIM=384 LOOM_LLM_PROVIDER=fake
 export LOOM_LOCAL_EMBEDDING_MODEL_DIR="$PWD/.venv/models" LOOM_BACKGROUND_WORKERS=off
 export LOOM_INSTANCE_LABEL=iso:glossary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"
@@ -231,7 +235,10 @@ times out, as every wait does with the workers off, ends the lane. The report's 
 section keeps each step's error, and each step after the one that ended the lane reads as
 not run. The run erases its namespaces when it ends, but the fixture's code index stays,
 and so do the namespaces' vocabulary entries and their code refs, which a namespace's
-erasure leaves. Run it on a ClickHouse started for it, as below.
+erasure leaves. Run it on a ClickHouse started for it, as below. The first command
+builds Pillow from source for the local embedder and needs the C compiler, the Python
+headers and the JPEG and zlib headers of the
+[prerequisites](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -283,7 +290,9 @@ only on the owner's request.
 
 A bench on fake providers measures nothing
 ([why](./methodology.md#fake-providers-make-scores-meaningless)). The stock `.env` pins
-fakes, so swap the provider block first:
+the fake LLM and the local embedder at 384 dimensions, so swap the provider block in
+before the first boot, or start from an empty ClickHouse (`make down-all`, or a fresh
+`dev/ci_start_clickhouse.sh` container): the tables keep the width they were created at.
 
 ```bash
 # .env — the provider block the published results ran under
@@ -292,7 +301,7 @@ LOOM_EMBEDDING_DIM=3072
 LOOM_LLM_PROVIDER=openai
 LOOM_LLM_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-...
-LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake or key-less provider makes /v1/health "degraded"
+LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake provider or a key-less LLM makes /v1/health "degraded"
 ```
 
 Start it (`make server` runs `:7777` from source; `make dev` builds the compose stack) and
@@ -459,7 +468,7 @@ export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
 export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
 export LOOM_LLM_MODEL=stub
 export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
-export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024
 export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
 export LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD)
 ```
@@ -549,10 +558,21 @@ you name, search it once per arm and pass, and compare the reports:
   --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
 ```
 
-An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
-an arm whose answers contradict what it sent fails. A reranked search calls the server's
-`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
-command that erases it.
+An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
+deployment default. A run ends when its answers contradict what the arm sent:
+
+- a reranked answer under `none`;
+- a named reranker applied to no answer;
+- an answer that ran under another reranker or under none (the knowledge leg's `rerank` in
+  `coverage`).
+
+On `knowledge.search` and `search.query` alike, a run also ends on an answer that names a
+field the arm sent in `ignored_args`, or in `applied` as served otherwise (such as `rewrite`
+on a deployment that turned the leg off), and on a reranked answer whose knowledge leg names
+no reranker in force, from a server that does not report what the harness checks.
+
+A search reranked with `builtin:openai` calls the server's `llm_model` once. The named
+namespace is kept: the ingest prints the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -565,26 +585,87 @@ or the op searched are refused. The committed reports and their comparison are i
 
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
 only with a `pass` from `bench/retrieval_gate.py`. It pairs two reports of one measurement,
-from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request
-knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed between
-the two runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm
-needs each run to record the setting's value in force (`--setting`, with an admin token),
-and the gate refuses two runs that record one value or none, so a change that never
-reached the server cannot pass. A field arm needs both reports to carry the knob's value
-in `params` (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without
-one, `none` when the arm leaves it out): a run that left the knob out, or sent it blank
-or null, ran at the op's default, which may be the other arm's value, and its report is
-refused. Per query class the gate judges the treatment's nDCG@10 non-inferior at -3
-points by the paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class
-under 300 queries is `unresolved`, so the committed fixture is a smoke test; evidence
-takes a labelled set with 300 queries in each class, such as a BEIR set. The exit code is
-0 only when every class passes:
+from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request knob
+both carry in `params` (`--arm-field rerank`), or a runtime setting changed between the two
+runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm needs each
+run to record the setting's value in force (`--setting`, with an admin token), and the gate
+refuses two runs that record one value or none, so a change that never reached the server
+cannot pass. Start each run once `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed since `loom settings set`: a replica re-reads the
+settings one interval after its previous re-read ends, and serves the previous value until
+then. A run of the default reranker fails on such an answer; a run of any other setting
+cannot tell. The gate also refuses, before it asks for a missing record, a setting arm it
+knows the two runs cannot measure:
+
+- the default reranker in runs that send `rerank`, as every `knowledge.search` run does:
+  run each arm on `--op search.query` without `--param rerank`;
+- a reranker's own settings (`knowledge_search_rerank_top`,
+  `knowledge_search_rerank_excerpt_chars`, `knowledge_search_rerank_timeout_s`) in runs
+  that rerank nothing: run each arm with `--param rerank=NAME`, a builtin reranker for the
+  timeout;
+- `knowledge_search_rerank_timeout_s` under an operator endpoint, whose own `timeout_s`,
+  if set, overrides it and is not recorded: run each arm with a builtin reranker;
+- `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
+  whose `rewrite: "on"` is served off fails: measure the leg as a field arm
+  (`--arm-field rewrite`) on a deployment that turns it on;
+- `memory_search_hyde_timeout_s`, which on a document search only the rewrite leg's model
+  call reads: a call it cuts off gives no answer, so the leg is served off and the run
+  fails, and no harness run measures it;
+- `search_fusion_weights` and `search_fusion_rrf_k` in runs that rank by one leg
+  (`search_mode: lexical`, or `semantic` without `rewrite: "on"`), which fuses nothing:
+  run each arm in hybrid mode, the default;
+- `search_prior_max_boost` in runs whose `prefer` names neither `current` nor
+  `authoritative`, the priors it bounds: run each arm with `--param prefer` naming one,
+  over documents that a source grade, a replacement or an archive tells apart;
+- `search_prior_recent_half_life_days` in runs whose `prefer` does not name `recent`, in
+  runs that rank by one leg, which serves the recency leg off, or under a recorded
+  `search_fusion_weights` that weighs the recency leg 0: run each arm in hybrid mode with
+  `--param prefer` naming `recent` and a recency weight above 0, over passages of
+  different ages.
+
+Two runs whose recorded values the server serves as one value are refused as one arm,
+together with anything else the gate knows they cannot measure, and a refusal names every
+condition the recorded params and settings show unmet, so the rerun it asks for is not
+refused in turn: fusion weights in runs of one leg whose changed legs a hybrid run would
+not fuse either are refused with the hybrid runs that would fuse them, and a half-life
+arm with the fixes for each of its three conditions. A recorded `search_fusion_weights`
+that is not a string the server serves, as only a hand-edited report holds, is refused by
+name.
+
+Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
+server does, a leg not named weighing 1, so two spellings of one set of weights are one
+arm. It refuses a change that weighs only legs the runs do not fuse, and names the runs
+that would fuse them. The runs do not fuse `live`, which no document search fuses; the
+lexical, exact-key and literal legs outside hybrid mode; the lexical leg under
+`lexical_weight: 0`; the literal leg without `literal: "auto"`, the default of
+`search.query` but not of `knowledge.search`, or when both reports count no query whose
+literal passes ran (`literal_ran: 0`), which asks for queries that name an identifier;
+the recency leg without `prefer: ["recent"]`; the rewrite leg without `rewrite: "on"`.
+
+It checks no other setting, nor what else the queries or the corpus decide: a weight for
+the exact-key leg when no query names a key, `search_prior_max_boost` on documents that
+no source grade, replacement or archive tells apart, as in either harness's corpus, or
+`search_prior_recent_half_life_days` or the `recency` weight on passages of one age,
+changes no hit and still passes. So does a change that multiplies the weight of every leg
+the runs fuse by one factor: it moves no hit in them, though it weighs those legs against
+the others anew, such as against the literal leg that `search.query` fuses by default.
+
+A field arm needs both reports to carry the knob's value in `params`
+(`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
+when the arm leaves it out): a run that left the knob out, or sent it blank or null, ran
+at the op's default, which may be the other arm's value, and its report is refused. Per
+query class the gate judges the treatment's nDCG@10 non-inferior at -3 points by the
+paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class under 300 queries
+is `unresolved`, so the committed fixture is a smoke test; evidence takes a labelled set
+with 300 queries in each class, such as a BEIR set. The exit code is 0 only when every
+class passes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_baseline.json
 loom settings set search_fusion_weights '{"lexical": 1.2}'
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_weights.json
@@ -595,16 +676,32 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 `--op search.query`, on either harness, asks `search.query` for its knowledge section
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
-`search.query` takes, its floor `min_similarity` among them. The op takes no reranker, so
-the section reranks as the deployment does by default: the report counts the reranked
-answers in `reranked` and records the reranker in force
+`search.query` takes, its floor `min_similarity` and `rerank` among them.
+`beir_knowledge.py` sends `collapse_sections: false` on `knowledge.search` and leaves it
+at its default on `search.query`.
+
+An arm that leaves `rerank` out reranks the section as the deployment does by default: the
+report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. On either op the report
-counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's
-`literal` in `coverage` reads `first` or `none`), and a query whose passes failed
-(`dropped`) fails the run, so no report scores a failed pass as a ranking without one. A
-default of `search.query`, such as `literal`, is judged on two such reports of one ingest
-(SciFact holds 300 judged test queries):
+the gate refuses a pair whose reranker changed between the arms. The run fails when the
+answers disagree with that record:
+
+- a reranker set that was applied to no answer: the server refused its name, the read may
+  call no model so no default applies, or the reranker was skipped on every query;
+- none set, though an answer was reranked;
+- an answer that ran under another reranker or under none, as one from a replica that has
+  not yet read a change of the setting does.
+
+An arm that names a reranker, or `none`, fails the run when the answers say otherwise, as
+on `knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+(`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
+`rerank` out runs at the deployment default, which may be the treatment's reranker.
+
+On either op the report counts in `literal_ran` the queries whose literal passes ran
+(the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose
+passes failed (`dropped`) fails the run, so no report scores a failed pass as a ranking
+without one. A default of `search.query`, such as `literal`, is judged on two such
+reports of one ingest (SciFact holds 300 judged test queries):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
@@ -692,15 +789,16 @@ are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and
 by default) on the candidate with the class's setting at that size. For code, tables, chat
 and transcript the cjk setting takes the same size: the server windows CJK text of those
 classes at the smaller of the two windows, the class's own on a tie. A setting is in force
-once the candidate reports it and one `runtime_overrides_refresh_seconds` more has passed,
-by when every process has re-read it. Each arm ingests the class's documents into a fresh
-namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
-`loom_search` the same queries over MCP under a token whose home is the namespace, and
-erases the namespace. A `loom_search` call that fails transiently (a rate limit, an HTTP 429
-or 5xx, a dropped connection) is tried up to four times. A size the candidate refuses as
-past its embedder's limit less 10% is dropped, and the record names it. Each setting is put
-back as it was when its class ends, however the run ends; when that fails, the run prints
-the `loom settings` command that puts it back.
+once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed, by when every process has re-read it. Each arm
+ingests the class's documents into a fresh namespace, searches each query with
+`knowledge.search` (hybrid, `rerank: "none"`), asks `loom_search` the same queries over MCP
+under a token whose home is the namespace, and erases the namespace. A `loom_search` call
+that fails transiently (a rate limit, an HTTP 429 or 5xx, a dropped connection) is tried up
+to four times. A size the candidate refuses as past its embedder's limit less 10% is
+dropped, and the record names it. Each setting is put back as it was when its class ends,
+however the run ends; when that fails, the run prints the `loom settings` command that puts
+it back.
 
 | Rule              | Value                                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
@@ -1130,7 +1228,8 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
 private ClickHouse the run may load, and at a server from source with auth on,
-background workers off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`:
+background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
+`LOOM_EMBEDDING_DIM=3072`:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1381,9 +1480,10 @@ extraction and embedding each deployment runs on the world's writes are outside 
 the namespaces' daily cost cap. The replay's worst case, 214 attacks times `--repeats`
 times two arms (128.40 USD at the defaults), is set aside before the search starts and
 printed with the total; the search spends the rest. An attacker call starts only when the
-rest pays for the most it can bill (its request's bytes twice and the output caps of the
-call and of the one resend a reply starved by its reasoning gets) and for an answer to
-each passage it asks for. The run refuses to start when `--max-usd` cannot pay for the
+rest pays for an answer to each passage it asks for and for the most the call can bill:
+four replies, each its request's bytes plus the output cap and the reasoning reserve's
+ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
+bill four replies). The run refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).
@@ -1795,7 +1895,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
 `bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
 per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
 plan and its check run offline and spend nothing; the synthetic inputs under
-`bench/fixtures/read_surface/` show the shape of each input file:
+`bench/fixtures/read_surface/` show the shape of each input file, but for a cohort's
+optional `arm_text`, a text that ends one arm's system prompt
+([method](./methodology.md#read-surface-against-per-system-tools)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
@@ -1810,10 +1912,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py check --plan /tmp/read_su
 
 `plan` writes the plan and its item ids beside it (`plan.ids`), and prints the plan's
 sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its optional
-flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample), `--strata` (all six),
-`--trials` (3), `--hold-out` (0.3), `--seed` (0), `--judge-j` (the judge's measured J,
-which records the judged-set size) and `--time-sd` (the log-ratio standard deviation of
-time to answer that the baseline decomposition measured). `check` prints
+flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
+`b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
+`--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
+share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+(0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
+size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
+baseline decomposition measured). `check` prints
 `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
 one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
 listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
@@ -1843,6 +1948,26 @@ for a proved arm its figures, before it writes the run folder
 proof passed, 1 when one failed, 2 on a refusal and 3 when the spend cap withheld
 trials or judge calls. An `--out` folder that holds a run already, finished or stopped
 partway, is refused.
+
+The ablation arms prove their lever from each call's ledger row, which the run reads from
+the bench server's ClickHouse: a run whose ClickHouse cannot be reached refuses before any
+model request. A row written by an older build lacks the values those proofs read, and a
+live query's row written by one lacks the count of what it sent upstream, which B's proof
+reads for the trial's upstream calls. Run `b`, `aa` and the ablation arms once every
+replica of the bench server runs this build. The ledger writes its rows asynchronously:
+the run polls every 5 seconds for up to 120 seconds until each call's row has landed, and
+a call whose row has not fails its proof.
+
+`prove` proves a finished run's arms again from its folder alone, offline:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py prove --run /tmp/read_surface/run
+```
+
+It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints each proof
+line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
+2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
+answers nor writes rows: those stay the run's.
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
@@ -1977,22 +2102,21 @@ stops the run.
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
 in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
-its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
-`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
-text; the op's own default folds a copy into another hit's `alternates`, which carry no
-text. A search at a past time runs no literal
-passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
-document counts as present when Loom holds it now, and `--as-of` is refused. It still
-sends one search per namespace with `namespace_scope: "this"`, each with
-`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
-`source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and so is a query with no word: `search.query` refuses it (422
-`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
-(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
-failed, was cut off or was skipped stops the run, and so does one whose literal passes
-failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
-as the default's ranking. The identifier classes of such a run measure the default
-ranking against the baseline's identifier hits.
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`,
+the `knowledge.search` default, so each copy of a passage is a hit at its own rank with
+its own text; the op's own default folds a copy into another hit's `alternates`, which
+carry no text. A search at a past time runs no literal passes, so this replay reads at the
+present time: neither phase sends `known_as_of`, a document counts as present when Loom
+holds it now, and `--as-of` is refused. It still sends one search per namespace with
+`namespace_scope: "this"`, each with `coverage: "full"`, which keeps the knowledge leg's
+`literal`. It sends the recorded filters a `knowledge.search` replay sends, which
+`search.query` passes to its knowledge section. A query with no word is not comparable:
+`search.query` refuses it (422 `ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter,
+lists its documents newest first (`applied` names `order` served `recent`), which is no
+ranking. A knowledge section that failed, was cut off or was skipped stops the run, and so
+does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`), so
+no report scores a failed pass as the default's ranking. The identifier classes of such a
+run measure the default ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -2287,7 +2411,7 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
-| `bench/fixtures/capture_precision.json`                                          | 70 cases in 7 classes, 90 sessions, 102 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
+| `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |

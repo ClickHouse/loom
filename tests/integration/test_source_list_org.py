@@ -5,9 +5,10 @@ this process on a server that requires a token: an org admin's pages over two na
 (a claim naming it and a grant on it), with a rate to its admin alone, and a mirror's
 sources never; a cursor read back for another org or the other table refused; a namespace
 admin refused and a platform admin listed; a standing registration's live leg out of the
-caller's scope left out; and a registration whose breaker three failing `live.query` calls
-opened in this process, listed open with its outcomes by another server process on the
-same stores."""
+caller's scope left out; the first page's totals and the state and kind filters within the
+same scope; a kind filter matching each row by the kind it shows; and a registration whose
+breaker three failing `live.query` calls opened in this process, listed open with its
+outcomes by another server process on the same stores."""
 
 from __future__ import annotations
 
@@ -97,8 +98,8 @@ def _source(ch_client: Any, org: str, ns: str, name: str) -> str:
 
 async def _world(ch_client: Any) -> dict[str, str]:
     """An org with two open namespaces, a restricted one `GRANTED` administers and `VIEWED`
-    views, and a mirror, each holding sources; before any request names the org, so no
-    cache holds it."""
+    views, and a mirror, each holding sources, each source's id under its name; before any
+    request names the org, so no cache holds it."""
     from server.core.ch import get_client
 
     tag = uuid.uuid4().hex[:6]
@@ -135,8 +136,8 @@ async def _world(ch_client: Any) -> dict[str, str]:
         ],
     )
     for ns, name in (("a", "beta"), ("a", "alpha"), ("b", "gamma"), ("restricted", "secret")):
-        _source(ch_client, w["org"], w[ns], name)
-    _source(ch_client, w["org"], MIRROR, "mirrored")
+        w[name] = _source(ch_client, w["org"], w[ns], name)
+    w["mirrored"] = _source(ch_client, w["org"], MIRROR, "mirrored")
     return w
 
 
@@ -226,6 +227,103 @@ async def test_a_cursor_reads_back_only_for_its_org_and_table(
     foreign = await _list(served, theirs, {"org": other, "cursor": cursor})
     assert foreign.status_code == 422, foreign.text[:400]
     assert w["a"] not in foreign.text
+
+
+async def test_the_totals_and_the_filters_stay_within_the_caller_s_scope(
+    served: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The first page's totals count every page of the caller's scope, whatever the filters,
+    with the failing sources among them: the restricted namespace's only for an org admin
+    its gate admits, and a mirror's never. A state filter lists only the rows judged in that
+    state, a kind filter only the rows of that kind, and a cursor reads back only under the
+    filters it was read with, in any order."""
+    from server.knowledge.store import sources as store
+
+    w = await _world(ch_client)
+    org = w["org"]
+    failed = {"status": "failed", "last_synced_at": "2026-01-01T00:00:00+00:00"}
+    for ns, name in (("a", "alpha"), ("restricted", "secret"), (MIRROR, "mirrored")):
+        namespace = w.get(ns, ns)
+        await store.write_state(
+            org, namespace, name, source_id=w[name], state_value="", detail=failed
+        )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+
+    first = await _list(served, admin, {"org": org})
+    assert first.status_code == 200, first.text[:400]
+    assert first.json()["totals"] == {"sources": 3, "failing": 1}
+    failing = await _list(served, admin, {"org": org, "states": ["not_syncing"]})
+    assert failing.status_code == 200, failing.text[:400]
+    assert _names(failing.json()) == [(w["a"], "alpha")]
+    assert failing.json()["totals"] == {"sources": 3, "failing": 1}
+    unread = await _list(served, admin, {"org": org, "states": ["unknown"]})
+    assert _names(unread.json()) == [(w["a"], "beta"), (w["b"], "gamma")]
+    none = await _list(served, admin, {"org": org, "kinds": ["slack"]})
+    assert none.status_code == 200, none.text[:400]
+    assert none.json()["sources"] == [] and none.json()["next"] is None
+    assert none.json()["totals"] == {"sources": 3, "failing": 1}
+
+    states = ["unknown", "not_syncing"]
+    paged = await _list(served, admin, {"org": org, "states": states, "page_size": 1})
+    assert paged.status_code == 200, paged.text[:400]
+    assert _names(paged.json()) == [(w["a"], "alpha")]
+    after = paged.json()["next"]["arguments"]
+    assert after["states"] == states
+    assert paged.json()["totals"] == {"sources": 3, "failing": 1}
+    unfiltered = await _list(served, admin, {"org": org, "cursor": after["cursor"]})
+    assert unfiltered.status_code == 422, unfiltered.text[:400]
+    reordered = {**after, "states": list(reversed(states))}
+    second = await _list(served, admin, reordered)
+    assert second.status_code == 200, second.text[:400]
+    assert _names(second.json()) == [(w["a"], "beta")] and second.json()["totals"] is None
+    for answer in (first, failing, unread, none, paged, second):
+        assert w["restricted"] not in answer.text and MIRROR not in answer.text
+
+    granted = mint_test_token(
+        org=org, namespaces=[w["restricted"]], roles=["org_admin"], subject=GRANTED
+    )
+    whole = await _list(served, granted, {"org": org, "states": ["not_syncing"]})
+    assert whole.status_code == 200, whole.text[:400]
+    assert _names(whole.json()) == [(w["a"], "alpha"), (w["restricted"], "secret")]
+    assert whole.json()["totals"] == {"sources": 4, "failing": 2}
+
+
+async def test_the_kind_filter_lists_the_rows_by_the_kind_they_show(
+    served: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A kind filter lists the rows that show one of its kinds: a native source by the kind
+    its row holds, and a source a worker syncs as `mcp` alone, though its kind column says
+    `gdrive`."""
+    w = await _world(ch_client)
+    org = w["org"]
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": w["b"],
+            "name": "worker",
+            "source_id": str(uuid.uuid4()),
+            "kind": "gdrive",
+            "credential_mode": "worker",
+            "created_by": "ana@example.com",
+            "active": True,
+        },
+    )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+
+    async def kinds(*wanted: str) -> list[tuple[str, str, str]]:
+        r = await _list(served, admin, {"org": org, "kinds": list(wanted)})
+        assert r.status_code == 200, r.text[:400]
+        return [(row["namespace"], row["name"], row["kind"]) for row in r.json()["sources"]]
+
+    native = [(w["a"], "alpha", "gdrive"), (w["a"], "beta", "gdrive"), (w["b"], "gamma", "gdrive")]
+    assert await kinds("gdrive") == native
+    assert await kinds("mcp") == [(w["b"], "worker", "mcp")]
+    assert await kinds("mcp", "gdrive") == [*native, (w["b"], "worker", "mcp")]
 
 
 async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(

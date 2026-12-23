@@ -410,6 +410,25 @@ def covered_sql(where: str = ACTIVE) -> str:
 
 HELD_TARGETS_SQL = held_targets_sql()
 HELD_DOCUMENTS_SQL = held_documents_sql()
+
+
+def originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> str:
+    """The (namespace, sha) of the originals and artifacts of the held namespaces'
+    documents a hold keeps (`held`), else of those it does not keep: those their heads
+    name, or with `stored` those every stored version of them names, as a user's scope
+    reads the kept ones. A hold keeps a document's stored versions, so for a held
+    document whose held head ClickHouse stores, the original of an older version stays
+    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
+    final = "" if stored else " FINAL"
+    return (
+        "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
+        f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
+        "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+        f"AND (namespace, source_uri) {'' if held else 'NOT '}IN ({HELD_DOCUMENTS_SQL})"
+        ") WHERE sha != ''" + (" AND sha IN {shas:Array(String)}" if among else "")
+    )
+
+
 # A release or target removal: {h:UInt32} the hold, {gone:Array(String)} the target_key of
 # each target let go (500 x 64 characters fit one parameter).
 LET_GO = (

@@ -61,12 +61,12 @@ def _text(metadata: Mapping[str, Any], key: str) -> str:
 
 def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
     """`owner` as a note on its document words it. In a reply that fences copied text
-    (`fenced`: MCP, `ReplyBudget.fences_copied_text`), for a document copied from outside
-    Loom (`UNTRUSTED_CLASSES`) whose text a repository owns, as every mirrored repository
-    document is, its path is `FIELD_NAMED_PATH`, so the note repeats no text the document's
-    upstream chose outside a fence. Elsewhere (HTTP, the SDKs, the dashboard, the CLI) the
-    note names the path, which the answer serves as it is beside it. The answer serves
-    `owner`."""
+    (`fenced`: MCP, `ReplyBudget.fences_copied_text`, and the file hook's lines, `noted`),
+    for a document copied from outside Loom (`UNTRUSTED_CLASSES`) whose text a repository
+    owns, as every mirrored repository document is, its path is `FIELD_NAMED_PATH`, so the
+    note repeats no text the document's upstream chose outside a fence. Elsewhere (the
+    other reads over HTTP, the SDKs, the dashboard, the CLI) the note names the path,
+    which the answer serves as it is beside it. The answer serves `owner`."""
     if not fenced or owner.kind != "repository" or source_class not in UNTRUSTED_CLASSES:
         return owner
     return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
@@ -117,7 +117,8 @@ class Noted:
 
 def noted(owner: TextOwner, source_class: str, title: str, *, fenced: bool) -> Noted:
     """The document of `owner`, `source_class` and `title` as lines name it in a reply that
-    fences copied text (`fenced`: MCP, `ReplyBudget.fences_copied_text`) or does not."""
+    fences copied text (`fenced`: MCP, `ReplyBudget.fences_copied_text`, and the file
+    hook's read on every transport, which prints the lines as served) or does not."""
     fences = fenced and source_class in UNTRUSTED_CLASSES
     return Noted(
         owner=as_noted(owner, source_class, fenced=fenced),

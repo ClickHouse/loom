@@ -23,7 +23,11 @@ def test_a_pass_takes_no_session_past_half_its_deadline(monkeypatch) -> None:
         return ready
 
     async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:
-        return [SimpleNamespace(memory_key="obs:1", actor="", version=1, sensitivity="", value="v")]
+        return [
+            SimpleNamespace(
+                memory_key="obs:1", actor="", version=1, sensitivity="", value="v", run_id="-"
+            )
+        ]
 
     async def distill(session: Any, observations: Any) -> Any:
         distilled.append(session["session_id"])

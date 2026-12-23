@@ -6,13 +6,14 @@ reads the hold rows, so what it answers is about the version the app read."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import boot_copies, ch_params, governance_journal, pg, pg_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.hashing import sha256_text
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
@@ -28,6 +29,7 @@ from server.knowledge.domain.legal_holds import (
     held_documents_sql,
     held_params,
     held_targets_sql,
+    originals_sql,
     released_sql,
     source_names_of,
 )
@@ -128,6 +130,25 @@ async def active_namespaces(
     if namespaces is None:
         return held | set(await mirrors.mirrors_of(org, sorted(held), ch=ch))
     return {ns for ns in namespaces if owners.get(ns, ns) in held}
+
+
+async def held_originals(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `shas`, the originals and extraction artifacts a stored version of a document
+    under an active hold of `namespace` names: its head, an older version, the head of
+    a deleted document. A mirror reads the holds of its namespace. One keyed read of
+    the holds, and no read of documents, where none is active. Decision statements:
+    the answer decides which originals a purge deletes."""
+    with sequential_reads(), decision_reads():
+        owners = await mirror_owners(org, [namespace], ch=ch)
+        if not await active_count(org, owners.get(namespace, namespace), ch=ch):
+            return set()
+        rows = await _ch(ch).query_all(
+            originals_sql(held=True, stored=True, among=True),
+            params={**held_params(org, [namespace], owners=owners), "shas": sorted(set(shas))},
+        )
+    return {str(r["sha"]) for r in rows}
 
 
 async def rows_page(
@@ -772,6 +793,29 @@ async def deferred_on_document_targets(
         (str(r["namespace"]), str(r["source_uri"]), str(r["source_name"]), str(r["cause"]))
         for r in rows
     ]
+
+
+async def deferred_at(
+    org: str, addresses: Collection[tuple[str, str]], *, cause: str, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, address, source) of each record of `cause` deferred at one of
+    `addresses` (namespace, address), whether or not an active hold names the address yet,
+    as a draft's target does not: on the records' key by the address hash, a slice of
+    addresses at a time."""
+    keyed = sorted({(ns, sha256_text(uri)) for ns, uri in addresses})
+    if not keyed:
+        return []
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT namespace, source_uri, source_name FROM loom.document_removals FINAL "
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND (namespace, address_sha256) IN {at:Array(Tuple(String, FixedString(64)))} "
+            "AND state = 'deferred' AND cause = {cause:String}",
+            {"org": org, "nss": sorted({ns for ns, _ in keyed}), "at": keyed, "cause": cause},
+            "at",
+        )
+    return [(str(r["namespace"]), str(r["source_uri"]), str(r["source_name"])) for r in rows]
 
 
 async def deferred_causes(

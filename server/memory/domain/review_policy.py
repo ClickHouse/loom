@@ -438,10 +438,12 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         READS,
         (
             "admin.users",
+            "credentials.list",
             "curator.status",
             "erasure.speaker_preview",
             "erasure.suppressions_list",
             "grants.list_invites",
+            "grants.resolve",
             "inbox.principals",
             "instance.transfer.get",
             "instance.transfer.list",

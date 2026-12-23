@@ -39,6 +39,9 @@ async def search_repo_decisions(
     # The base search already reads its own namespace.
     if repo_namespace == mem_input.namespace or not mem_input.query.strip():
         return None
+    # Off where the base search is sent `auto_touch: false` (the assistant toolset);
+    # elsewhere the repository namespace's own retrieval defaults decide.
+    usage: dict[str, Any] = {} if mem_input.auto_touch else {"auto_touch": False}
     decision_input = MemorySearchInput(
         org=mem_input.org,
         namespace=repo_namespace,
@@ -61,6 +64,7 @@ async def search_repo_decisions(
         since=mem_input.since,
         until=mem_input.until,
         exclude_keys=list(mem_input.exclude_keys),
+        **usage,
         # Pinned to the stored clip, so a `unit` request spends no body budget on this
         # leg; an excerpt would serve a decision as stored too. bodies="none" still serves
         # keys only.

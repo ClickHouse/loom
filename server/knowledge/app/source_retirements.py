@@ -101,13 +101,14 @@ _SCAN_START = ("", "", "")
 class Expired:
     """What one pass of the copy age scan counted: sources whose copies it queued for
     retirement, `silent` when their last turn ended ok, importing or failed (the worker
-    stopped asking) and `waiting` when they wait for a person (needs_reconnect, blocked,
-    revoked) or are paused; and `silent_over_day`, the sources `schedule.silent` holds
-    for: inside the bound and not paused, their last turn ended ok or importing, and
-    nobody has verified them for more than a day; and `stale_lists`, the mirrored sources,
-    not paused, holding a copy whose access list is past the source's bound, which no
-    reader is shown. Each is one page of the scan, so on a deployment with more assigned
-    sources than a page it is not a total."""
+    stopped asking) and `waiting` when they wait for a person (`schedule.NEEDS_PERSON`:
+    needs_reconnect, blocked, revoked, upstream_disabled) or are paused; and
+    `silent_over_day`, the sources `schedule.silent` holds for: inside the bound and not
+    paused, their last turn ended ok or importing, and nobody has verified them for more
+    than a day; and `stale_lists`, the mirrored sources, not paused, holding a copy
+    whose access list is past the source's bound, which no reader is shown. Each is one
+    page of the scan, so on a deployment with more assigned sources than a page it is
+    not a total."""
 
     silent: int = 0
     waiting: int = 0
@@ -594,7 +595,7 @@ async def _deleted_page(
     Those `tag` marks, or for '' those of the source's key range."""
     prefix = "" if tag else assigned_prefix(src.source_id)
     with sequential_reads():  # and the records just written of the live copies
-        page = await store.deleted_copies(
+        page = await store.sync_copies(
             src.org, namespace, tag=tag, prefix=prefix, since=since, after=after, limit=n
         )
         records = await document_removals.removed_records_of(

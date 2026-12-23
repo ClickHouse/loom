@@ -42,12 +42,15 @@ The memory row lands first; the graph rows are projections of it. A failed proje
 never fails the write. A `high`-sensitivity bulk entry projects nothing; a `high` `memory.set` projects only the
 edges of the entities its writer declared, never its text.
 
-1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
-   `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to
-   `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS`
-   values (20) of one namespace, user and session; all three are live settings. No new group of values is sent in the
-   second half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
+1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. A
+   decision mined from a document, a meeting or a chat comes with the names the read that mined it found in its
+   quotes ([extracting decisions](tasks-and-decisions.md#extract-decisions-from-a-document)). The `entity_extractor`
+   worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags the semantic, procedural, preference and decision rows
+   written without them, off the write path, except a superseded or rejected one; it needs a real LLM provider.
+   A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY`
+   model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS` values (20) of one
+   namespace, user and session; all three are live settings. No new group of values is sent in the second
+   half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
    quarters of it are cut, so a slow pass writes what its finished calls extracted and the other rows wait. It sends a
    value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
    what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
@@ -79,15 +82,29 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected. A
+   verb is compared in the form triples store it with the stored form of each accepted name and alias.
    A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
-   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)); triples ignore them.
+   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). Triples are stored as
+   stated; a verb's declared cardinality covers its aliases, a closure over it walks its aliases' facts too, and a
+   closure over its inverse walks its facts the other way ([below](#following-one-transitive-relation)).
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
 4. **Supersession closes triples.** When a row supersedes another, the old row's open triples that the new one does
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
+   A verb declared `one` or `many` applies to the triples stored under its name and under each alias, in the form
+   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Each of those forms
+   holds one value on its own: a value stated under the alias does not close one stated under the name. Its inverse is
+   not covered, since one value holds per stored subject. An entry of a seed relation's name that sets no relation
+   field takes the seed's aliases and inverse, so `references` declared `one` covers `related_to` as well. A form two
+   verbs claim, or one verb claims both as stated and from the other end (`owns` with the inverse `owned_by` and the
+   alias `own_by`), declares nothing until the claim is removed: a retire, the removal of an alias or another inverse
+   ([closure refusals](#following-one-transitive-relation)). The server logs a `relation_lemma_collision` warning
+   naming the form once per snapshot build of the namespace's ontology (about once per
+   `namespace_ontology_cardinality_ttl_s` per process). An entry this server cannot read (a later build's format)
+   declares nothing.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
      that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
      Within one write, the later-stated value is newer.
@@ -482,7 +499,9 @@ restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A 
 retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
 validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends. A walk
 from a seed too long to be an entity name (more than 256 characters as written or once normalised) is not remembered:
-no node is stored under such a name.
+no node is stored under such a name. A closure is remembered per the stored forms and the direction its relation
+resolves to as well: once a process's ontology cache holds a change of the relation's aliases or inverse, its next
+closure walks again.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -496,10 +515,27 @@ it depends on, for `depends_on`), and `in` what reaches the seed (everything tha
 recorded in memories, not code imports: for code dependencies use `code.impact` or `code.callers`.
 
 `relations` must name exactly one relation, with `labeled` false, or the call is refused 422 with reason
-`closure_needs_one_relation`. The relation must be an accepted relation of the namespace marked transitive
-([team vocabulary](team-vocabulary.md#terms-and-fields)); otherwise the call is refused 422 with reason
-`relation_not_transitive` and `detail.relation`, and the message says why (not marked, pending, retired, or no such
-relation) and gives the `loom ontology` command that changes it, with `--namespace`.
+`closure_needs_one_relation`. The relation must name an accepted relation of the namespace marked transitive
+([team vocabulary](team-vocabulary.md#terms-and-fields)), by its name, an alias or its inverse; a seed relation
+counts once the namespace stores an entry of its name, which takes the seed's aliases and inverse when it sets no
+relation field: `references` marked transitive walks the `related_to` facts too. An alias walks as the name does.
+The inverse walks the other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed.
+Every hop reads the facts stored under the relation's name and each alias, not those stated under its inverse: a fact
+written `payment needed_by checkout` is not walked. Otherwise the call is refused 422 with reason
+`relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
+relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
+(an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no
+fact is stored). A relation whose name or an alias is stored as one of those two collisions is refused however it is
+asked, by its other aliases and its inverse too, since a walk over its other forms would miss that form's facts; a
+relation whose inverse alone is stored as another relation's spelling still walks by its name and aliases. It gives the
+`loom ontology` command that changes it, with `--namespace`: the mark, accept or restore, and for spellings stored as
+one verb, what takes the verb off all but one of them: the retire of a relation whose name is stored so, or the
+removal of an alias. An inverse stored so, or a name stored as its own inverse, takes another inverse through
+`namespace.register_ontology`, which `loom ontology set` does not send, and a name stored as no verb has no command.
+An alias or the inverse of a relation is refused in that relation's name, a seed relation's with no entry too: `causes`
+is refused as `caused_by`, with the command that marks it. A relation whose own name is the spelling comes first: a
+pending `fixed_by` of the namespace is refused as `fixed_by`, with the command that accepts it, not as the seed `fixes`
+whose inverse it spells.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity
@@ -680,7 +716,10 @@ Graph links an older build wrote can hold the name a join gave them rather than 
 The `entity_redecide` worker runs once over every namespace, after every replica runs the build that keys names
 (`loom.entity_name_keys`), in three steps across the deployment:
 
-1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate.
+1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate. A map row can hold a
+   name longer than writes allow; one longer than 258 characters (the 256 a new name can have and the two more its
+   window keys read) gets no keys: no new name or spelling variant joins it or reaches its head through it, and neither
+   an `entity.history` prefix nor a `did_you_mean` lists it.
 2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text names.
    The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text does not
    name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,

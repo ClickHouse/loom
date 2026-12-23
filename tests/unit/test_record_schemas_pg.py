@@ -103,6 +103,10 @@ def fake_pg(monkeypatch: pytest.MonkeyPatch) -> FakePG:
     monkeypatch.setattr(pg, "fetchrow", make("fetchrow", None))
     monkeypatch.setattr(pg, "fetchval", make("fetchval", None))
     monkeypatch.setattr(pg, "execute", make("execute", "INSERT 0 1"))
+    # A register, a proposal and an approval each commit in a transaction of their own:
+    # recorded as the one statement they send.
+    monkeypatch.setattr(pg, "execute_in_transaction", make("execute", "INSERT 0 1"))
+    monkeypatch.setattr(pg, "fetchval_in_transaction", make("fetchval", None))
 
     class _Conn:
         async def fetchval(self, sql: str, *args: Any) -> Any:

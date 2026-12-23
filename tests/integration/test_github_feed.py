@@ -440,6 +440,176 @@ async def test_a_sync_run_is_reported_on_the_sources_list_row(feed_record, monke
         await qa_intel.close()
 
 
+async def test_a_root_replacement_waits_for_one_sync_of_each_feed_repository(
+    feed_record, monkeypatch
+):
+    """A feed token lies in the team's record, which the reseal does not read: each
+    repository's own sync seals it again under the sealing root. One repository's
+    sync makes the source's `credentials.list` row show a successful run after the root
+    was replaced while another repository's token still opens only under the previous
+    root, so that row is no evidence that the previous root may go: every repository the
+    feed configures needs its own sync first. A failed run shows on the row. A repository
+    synced with an application key holds no token to seal again; a repository the feed
+    does not configure, and a source in mapping mode, are refused."""
+    import dataclasses
+    import secrets
+
+    from server.auth import sealing
+    from server.cli import tracker_feed as cli
+    from server.core import secrets_at_rest
+    from server.identity.api.models_credentials import CredentialHolder, CredentialsListInput
+    from server.identity.app.credentials import handle_credentials_list
+    from server.settings import settings
+    from server.tracker.app import github_feed as feed
+    from server.tracker.app import sources
+    from server.tracker.domain import github_feed as domain
+    from server.tracker.store import github_feed as store
+    from server.tracker.store.source import qa_intel
+
+    f = feed_record
+    suffix = f.database.removeprefix("feed_")[:12]
+    name, mapped = f"feed-{suffix}", f"mapped-{suffix}"
+    a, b, c, d = (f"widgets/{x}-{suffix}" for x in "abcd")
+    await feed.initialize(f.record, f.org, f.owner)
+    endpoint = {
+        "host": settings.ch_host,
+        "port": settings.ch_port,
+        "secure": bool(settings.ch_secure),
+        "database": f.database,
+    }
+    mapping = {"tables": {"github_issues": {"source": "acme.issues", "columns": {}}}}
+    monkeypatch.setattr(settings, "tracker_live_serve", True)
+    monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        json.dumps(
+            {
+                "sources": {name: endpoint, mapped: endpoint | {"mapping": mapping}},
+                "namespaces": {
+                    f"tracker-{suffix}": {"org": f.org, "source": name, "repos": [a, b, c, d]},
+                    f"mapped-{suffix}": {"org": f.org, "source": mapped, "repos": [a]},
+                },
+            }
+        ),
+    )
+    reader = {"user": f.params["reader"], "password": os.environ[f.password_env]}
+    monkeypatch.setattr(
+        settings, "tracker_credentials_json", json.dumps({name: reader, mapped: reader})
+    )
+    ids = {repo: n for n, repo in enumerate((a, b, c, d), start=7)}
+    stamp = datetime.now(UTC).replace(microsecond=0).isoformat()
+    issue = dict(number=1, title="Issue", body="source issue", created_at=stamp, updated_at=stamp)
+
+    async def metadata(repo, token):
+        return dict(id=ids[repo], full_name=repo, private=False)
+
+    async def pages(repo, token, stream, since, **kwargs):
+        return feed.provider.Batch([issue] if stream == "items" else [], True)
+
+    async def mint(application, repo):
+        return "minted-read-only"
+
+    monkeypatch.setattr(feed.provider, "metadata", metadata)
+    monkeypatch.setattr(feed.provider, "pages", pages)
+    monkeypatch.setattr(feed.provider, "pull_request", AsyncMock(return_value={}))
+    github = dataclasses.replace(feed._PROVIDERS["github"], mint=mint)
+    monkeypatch.setitem(feed._PROVIDERS, "github", github)
+    application = feed.provider.Application("1", 2, "application-key")
+
+    def args(repo, source=name):
+        return SimpleNamespace(org=f.org, source=source, repo=repo, writer_user=f.params["writer"])
+
+    async def root(repo):
+        row = await store.repository(f.record, f.org, repo)
+        return secrets_at_rest.sealed_root(domain.SECRET_PURPOSE, row["token_enc"])
+
+    async def synced(repo, **kw):
+        counts = await feed.sync(
+            f.record, org=f.org, owner_uuid=f.owner, repo=repo, allowed_repos=allowed, **kw
+        )
+        await cli._report(args(repo), f.record, f.owner, None)
+        return counts
+
+    async def last_run():
+        out = await handle_credentials_list(
+            CredentialsListInput(
+                org=f.org,
+                kinds=["tracker_source"],
+                holders=[CredentialHolder(kind="tracker_source", name=name)],
+            )
+        )
+        (row,) = [e for e in out.credentials if e.holder and e.holder.name == name]
+        return row.feed
+
+    old, new = secrets.token_hex(32), secrets.token_hex(32)
+    monkeypatch.setattr(settings, "sealing_secret", old)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    try:
+        _endpoint, allowed, open_repos, _reader = cli._registered(args(a))
+        assert allowed == {a, b, c, d}
+        configured = dict(
+            org=f.org,
+            owner_uuid=f.owner,
+            allowed_repos=allowed,
+            provider_name="github",
+            open_repos=open_repos,
+        )
+        for repo in (a, b):
+            await feed.configure(f.record, **configured, repo=repo, token=f"read-only-{repo}")
+        await feed.configure(f.record, **configured, repo=c, token="", application=application)
+        assert [await root(repo) for repo in (a, b)] == ["sealing", "sealing"]
+
+        # The root is replaced; no reseal reaches a token in the record, so both tokens
+        # stay under the previous root.
+        monkeypatch.setattr(settings, "sealing_secret", new)
+        monkeypatch.setattr(settings, "sealing_secret_previous", old)
+        replaced = datetime.now(UTC).replace(microsecond=0)
+        assert [await root(repo) for repo in (a, b)] == ["sealing_previous"] * 2
+
+        assert await synced(a) == dict(items=1, comments=0, review_comments=0)
+        ran = await last_run()
+        assert ran.ok is True and ran.last_run_at >= replaced
+        # The source's row says it ran, and one repository's token is still under the
+        # previous root.
+        assert [await root(repo) for repo in (a, b)] == ["sealing", "sealing_previous"]
+
+        # A sync of B whose writer password is unset fails before it reaches the record.
+        with pytest.raises(domain.FeedInputError) as unset:
+            cli._environment(f"LOOM_FEED_TEST_UNSET_{suffix}")
+        await cli._report(args(b), None, f.owner, unset.value)
+        ran = await last_run()
+        assert (ran.ok, ran.error) == (False, "refused")
+        assert await root(b) == "sealing_previous"
+
+        await synced(b)
+        assert [await root(repo) for repo in (a, b)] == ["sealing", "sealing"]
+        assert (await last_run()).ok is True
+
+        # The previous root is removed: every configured repository's next run opens.
+        monkeypatch.setattr(settings, "sealing_secret_previous", "")
+        for repo in (a, b):
+            assert await synced(repo) == dict(items=1, comments=0, review_comments=0)
+        assert await synced(c, application=application) == dict(
+            items=1, comments=0, review_comments=0
+        )
+        assert (await store.repository(f.record, f.org, c))["token_enc"] == ""
+
+        with pytest.raises(domain.FeedInputError, match="repository feed is not configured"):
+            await feed.sync(f.record, org=f.org, owner_uuid=f.owner, repo=d, allowed_repos=allowed)
+        with pytest.raises(
+            domain.FeedInputError,
+            match="feed requires a registered source exposing the contract views",
+        ):
+            cli._registered(args(a, source=mapped))
+    finally:
+        secrets_at_rest._reset_for_tests()
+        sealing._reset_for_tests()
+        await sources._forget_feed(f.org, name)
+        await qa_intel.close()
+
+
 async def test_cli_initializes_the_owned_record_using_explicit_writer(feed_record):
     from server.settings import settings
     from server.tracker.store import github_feed as store

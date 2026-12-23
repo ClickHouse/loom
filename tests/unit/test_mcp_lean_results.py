@@ -560,24 +560,13 @@ def test_a_task_brief_is_served_as_its_poster_wrote_it(monkeypatch: pytest.Monke
     assert response_body(op, arguments, op.output_model(**pulled))["tasks"][0]["brief"] == brief
 
 
-# The keys whose MCP shape the full profile's `outputSchema` declares in place of the
-# model's (`mcp_schemas._leaf_served_shape`): a continuation and a hit's lifecycle.
-_SERVED_SHAPE_KEYS = frozenset({"next", "next_live", "lifecycle"})
-
-
-def _served_shape_errors(tool: str, reply: dict[str, Any]) -> list[str]:
+def _schema_errors(tool: str, reply: dict[str, Any]) -> list[str]:
     """Where `reply` breaks the `outputSchema` that `tool` declares on `?toolset=all` and
-    `?schema_profile=full`, at a continuation or a lifecycle. A required value the lean
-    pass drops elsewhere (`embedding_model`, an empty list) breaks it too, and is not
-    counted here."""
+    `?schema_profile=full`."""
     listing = asyncio.run(mcp_tools._tools_descriptor(schema_profile="full", toolset="all"))
     schema = next(d["outputSchema"] for d in listing if d["name"] == tool)
     errors = jsonschema.Draft202012Validator(schema).iter_errors(reply)
-    return [
-        f"{list(e.absolute_path)}: {e.message}"
-        for e in errors
-        if _SERVED_SHAPE_KEYS & {str(part) for part in e.absolute_path}
-    ]
+    return [f"{list(e.absolute_path)}: {e.message}" for e in errors]
 
 
 @pytest.mark.parametrize("tool", ["loom_knowledge_search", "loom_search"])
@@ -606,7 +595,7 @@ def test_the_full_profile_declares_the_continuations_and_lifecycle_it_serves(
     served = structured["knowledge" if tool == "loom_search" else "results"]
     served = served["results"] if tool == "loom_search" else served
     assert "tool" in served[1]["next"] and "status" not in served[0]["use_guidance"]["lifecycle"]
-    assert _served_shape_errors(tool, structured) == []
+    assert _schema_errors(tool, structured) == []
 
 
 def test_a_definition_never_carries_the_compiler_tiers_placeholder_signature() -> None:
@@ -1100,16 +1089,49 @@ def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
     assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]
 
 
+@pytest.mark.parametrize("state", ["fresh", "moved", "changed", "unresolved", "missing"])
+def test_lean_keeps_a_list_entrys_code_state(state: str) -> None:
+    """The state says whether to check the code before acting on the memory, `fresh` too:
+    a memory with no linked code carries none."""
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+
+    code = {"code_state": state, "changed_since": "c0ffee" if state == "changed" else ""}
+    linked, plain = (
+        _MemoryListEntry(
+            memory_key=key,
+            memory_type="semantic",
+            confidence=1.0,
+            version=1,
+            created_at=datetime(2026, 9, 1),
+            value="`fetch_rows` returns three",
+            **fields,
+        )
+        for key, fields in (("linked", code), ("plain", {}))
+    )
+    payload = MemoryListOutput(entries=[linked, plain], truncated=False).model_dump(mode="json")
+    first, second = lean(payload)["entries"]
+    assert {k: first[k] for k in code if k in first} == {k: v for k, v in code.items() if v}
+    assert not code.keys() & second.keys()
+
+
+def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
+    """The kinds of a worklist answer whose row carries any of the kind's text: why it
+    waits, the op and role that settle it, the role that lists it."""
+    text = ("reason", "settle_op", "settle_role", "listing_role")
+    return [k["kind"] for k in answer["kinds"] if any(name in k for name in text)]
+
+
 def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an assistant connection's `namespace.worklist` result is over the bound
     `Tools._request` refuses a result over, when its text and structured copies differ,
-    when its kind is not marked truncated, or when another connection's result is cut."""
+    when its kind is not marked truncated, when a kind it lists no row of carries its text,
+    or when another connection's result is cut or loses a kind's text."""
     import contextvars
 
+    from server.observability.assistant_call import set_assistant_call
     from server.settings import settings
-    from server.transport.assistant_call import set_assistant_call
     from tests.unit.test_native_assistant import _widest_worklist_answer
 
     bound = settings.assistant_max_tool_result_chars
@@ -1132,24 +1154,28 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     assert 0 < len(structured["entries"]) < 5
     (row,) = (k for k in structured["kinds"] if k["kind"] == "upstream_changed")
     assert row["truncated"] is True
+    assert _kinds_with_text(structured) == ["upstream_changed"]
     whole = contextvars.copy_context().run(served, False)["structuredContent"]
     assert len(whole["entries"]) == 5
     (row,) = (k for k in whole["kinds"] if k["kind"] == "upstream_changed")
     assert row["truncated"] is False
+    assert _kinds_with_text(whole) == [k["kind"] for k in whole["kinds"]]
 
 
 def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an idempotent replay of an assistant connection's `namespace.worklist`
-    call returns the stored answer whole, over the bound its first answer was cut to."""
+    call returns the stored answer whole, over the bound its first answer was cut to, or
+    with the text of a kind it lists no row of, which its first answer left out; or when
+    another connection's replay loses a row or a kind's text."""
     import contextvars
     from types import SimpleNamespace
 
+    from server.observability.assistant_call import set_assistant_call
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.settings import settings
     from server.transport import gates
-    from server.transport.assistant_call import set_assistant_call
     from tests.unit.test_native_assistant import _widest_worklist_answer
 
     stored = _widest_worklist_answer("upstream_changed", 5)
@@ -1176,7 +1202,10 @@ def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     cut = contextvars.copy_context().run(replayed, True)
     assert len(json.dumps(cut, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
     assert 0 < len(cut["entries"]) < 5
-    assert len(contextvars.copy_context().run(replayed, False)["entries"]) == 5
+    assert _kinds_with_text(cut) == ["upstream_changed"]
+    whole = contextvars.copy_context().run(replayed, False)
+    assert len(whole["entries"]) == 5
+    assert _kinds_with_text(whole) == [k["kind"] for k in stored["kinds"]]
 
 
 @pytest.mark.parametrize("op_name", ["memory.search", "knowledge.search"])

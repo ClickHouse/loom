@@ -23,6 +23,7 @@ from server.auth.jwt import new_jti
 from server.auth.oauth_store import CodeReplayed, Device, token_id
 from server.auth.org_connections import DEPLOYMENT_IDP, Via
 from server.core import pg
+from server.core.secrets_at_rest import SealingUnavailable
 from server.core.ttl_cache import TtlCache
 from server.observability import audit
 from server.settings import settings
@@ -314,6 +315,11 @@ async def signed_in(
     except claims.Busy:
         await _revoke_all([(upstream_refresh, via)])
         return _busy_page()
+    except SealingUnavailable:  # the IdP's token has nowhere to be kept
+        await _revoke_all([(upstream_refresh, via)])
+        return oauth.sign_in_unavailable(
+            oauth.restart_url({"kind": "device", "user_code": user_code})
+        )
     await _revoke_all(dropped)
     if device is None:
         return _expired_page()

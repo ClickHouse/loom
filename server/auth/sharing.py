@@ -2,13 +2,14 @@
 a tree (docs/architecture/sharing.md).
 
 A request's principals are its subject, the groups that list it, the agent an
-end-user token signs in, and everyone in the org. On a collection, the best
-role any of them holds on the collection or on one of its ancestors decides;
-nothing else does. A token's
+end-user token signs in, everyone in the org and the public principal. On a
+collection, the best role any of them holds on the collection or on one of its
+ancestors decides, but the public principal's: its grant opens only the collection
+it names, at most to read; nothing else does. A token's
 namespace claim or an org admin role reaches no collection, and a scoped or
 delegated token reaches one no further than its own claim (and its creator's
-role) there. A child only adds to what its parents grant: to narrow, it is
-detached.
+role, read as the creator's own requests read it) there. A child only adds to
+what its parents grant: to narrow, it is detached.
 
 A personal collection belongs to the one end user its name is derived from;
 it takes no grant and sits in no tree. A `col-` name that is in no tree (deleted,
@@ -27,17 +28,23 @@ from typing import TYPE_CHECKING, Any
 from server.core import grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import log_value
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
+    GROUP,
     PERSONAL_PREFIX,
+    PUBLIC,
     USER,
+    is_public,
     personal_name,
     principal_id,
 )
-from server.operations.base import Role, rank_role
+from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
     from server.auth.jwt import AuthorizationClaims
 
 log = logging.getLogger(__name__)
@@ -161,6 +168,36 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
+async def listed_in(org: str, group: str, spellings: Collection[str]) -> frozenset[str]:
+    """Those of `spellings` (principals) the live group `group` (`group:<id>`) lists. Under
+    Postgres one read of the group's member rows for them all; else from the org's
+    memberships, read once for every principal and cached as `groups_of` reads them."""
+    if pg.enabled():
+        listed = await pg_groups.listed(org, principal_id(group, GROUP), list(spellings))
+        return frozenset(listed)
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    return frozenset(p for p in spellings if group in members.get(p, ()))
+
+
+async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> bool:
+    """Whether `subject`, under any of its verified spellings, holds a live grant of its own
+    of at least viewer on a namespace of `ceiling` (`*` for any of the org's), or on a
+    collection above one. A grant through a group, everyone or the public principal is not
+    the subject's own and counts for nothing. A failed read raises."""
+    viewer = grant_rank("viewer")
+    held = {
+        ns
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items()
+        if ns and rank >= viewer
+    }
+    if not held or "*" in ceiling:
+        return bool(held)
+    if held.intersection(ceiling):
+        return True
+    collections = await tree(org)
+    return any(held.intersection(collections.lineage(ns)) for ns in ceiling if is_collection(ns))
+
+
 async def groups_with_members(org: str) -> frozenset[str]:
     """The `group:<id>` principals of the org that are live and have a member: a deleted
     or empty group is not one. Under ClickHouse-only from the value `groups_of` reads."""
@@ -168,6 +205,27 @@ async def groups_with_members(org: str) -> frozenset[str]:
         return await grant_cache.org_value(grant_cache.GROUPS, org, _live_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return frozenset(group for groups in members.values() for group in groups)
+
+
+async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
+    """The display name of each live group of `group_ids` in `org`, '' for one with none;
+    a deleted or unknown group is left out. A read that fails raises."""
+    if pg.enabled():
+        rows = await pg_groups.display_names(org, group_ids)
+    else:
+        from server.core.ch import get_client, own_write_reads
+
+        with own_write_reads():
+            rows = await get_client().query_all(
+                """
+                SELECT group_id, display_name
+                FROM loom.principal_groups FINAL
+                WHERE org = {org:String} AND group_id IN {ids:Array(String)} AND NOT deleted
+                LIMIT {n:UInt32}
+                """,
+                params={"org": org, "ids": list(group_ids), "n": len(group_ids)},
+            )
+    return {str(r["group_id"]): str(r["display_name"] or "") for r in rows}
 
 
 async def _member_groups(org: str, principal: str) -> list[str]:
@@ -197,10 +255,16 @@ async def _load_groups(org: str) -> dict[str, list[str]]:
     return out
 
 
+async def _held_by(org: str, subject: str) -> list[str]:
+    """Every grant subject `subject` holds with no token: its own, its groups', `everyone`
+    and `public`."""
+    return [subject, *await groups_of(org, subject), EVERYONE, PUBLIC]
+
+
 async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
-    """Every grant subject this request holds: its own, its groups', its
-    agent's, and `everyone` (the caller checked it may act in `org`)."""
-    out = [auth.subject, *await groups_of(org, auth.subject), EVERYONE]
+    """Every grant subject this request holds: those its subject holds (`_held_by`) and
+    its agent (the caller checked it may act in `org`)."""
+    out = await _held_by(org, auth.subject)
     if auth.agent_principal:
         out.append(auth.agent_principal)
     return out
@@ -211,9 +275,42 @@ def owns_personal(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     return bool(principal_id(auth.subject, USER)) and namespace == personal_name(org, auth.subject)
 
 
-def _best(maps: list[grant_cache.GrantMap], lineage: list[str]) -> Role | None:
-    """The highest role any of `maps` grants on a collection or an ancestor."""
-    return rank_role(max((m.rank(ns) or 0 for m in maps for ns in lineage), default=0))
+def _best(
+    maps: list[grant_cache.GrantMap],
+    lineage: list[str],
+    public: Sequence[grant_cache.GrantMap] = (),
+) -> Role | None:
+    """The highest role `maps` grant on a collection or an ancestor, and the public
+    principal's maps (`public`) on the collection itself, at most viewer: a public grant
+    opens only the collection it names."""
+    inherited = max((m.rank(ns) or 0 for m in maps for ns in lineage), default=0)
+    direct = max((m.rank(lineage[0]) or 0 for m in public), default=0) if lineage else 0
+    return rank_role(max(inherited, min(direct, grant_rank("viewer"))))
+
+
+async def _subject_maps(
+    org: str, subjects: Sequence[str]
+) -> tuple[list[grant_cache.GrantMap], list[grant_cache.GrantMap]]:
+    """`_grant_maps(org, subjects)` with the public principal's map apart: (the others,
+    [the public principal's]). A subject is told by its name, wherever it sits."""
+    maps = await _grant_maps(org, list(subjects))
+    others = [m for s, m in zip(subjects, maps, strict=True) if not is_public(s)]
+    public = [m for s, m in zip(subjects, maps, strict=True) if is_public(s)]
+    return others, public
+
+
+def _shared(
+    collections: Tree, maps: list[grant_cache.GrantMap], public: list[grant_cache.GrantMap]
+) -> set[str]:
+    """The shared collections `maps` grant, with every collection below them, and those
+    the public principal's maps (`public`) grant themselves, without their children."""
+    granted = {
+        ns for m in maps for ns, rank in m.ranks.items() if rank and ns in collections.parent
+    }
+    opened = {
+        ns for m in public for ns, rank in m.ranks.items() if rank and ns in collections.parent
+    }
+    return collections.with_descendants(granted) | opened
 
 
 def _claim_limits(
@@ -274,8 +371,8 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     collections = await tree(org)
     if namespace not in collections.parent:
         return None
-    maps = await _grant_maps(org, [subject, *await groups_of(org, subject), EVERYONE])
-    return _best(maps, collections.lineage(namespace))
+    maps, public = await _subject_maps(org, await _held_by(org, subject))
+    return _best(maps, collections.lineage(namespace), public)
 
 
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:
@@ -301,14 +398,19 @@ async def roles(
     if not shared:
         return out
     collections = await tree(org)
-    maps = await _grant_maps(org, await principals(auth, org))
-    creator = await _grant_maps(org, [auth.creator]) if auth.creator else []
+    maps, public = await _subject_maps(org, await principals(auth, org))
+    # A child reaches no further than its creator does through grants (`granted_role`).
+    creator, creator_public = (
+        await _subject_maps(org, await _held_by(org, auth.creator)) if auth.creator else ([], [])
+    )
     for ns in shared:
         if ns not in collections.parent:
             out[ns] = None  # a `col-` name not in the tree admits only a platform admin
             continue
         lineage = collections.lineage(ns)
-        out[ns] = _capped(auth, org, ns, _best(maps, lineage), _best(creator, lineage))
+        out[ns] = _capped(
+            auth, org, ns, _best(maps, lineage, public), _best(creator, lineage, creator_public)
+        )
     return out
 
 
@@ -328,9 +430,21 @@ async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMa
     return maps
 
 
+async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
+    """The shared collections `principals` read together, as `readable` reads them for a
+    caller holding exactly them, with no token to cap them; never a personal one. A
+    failed read raises."""
+    collections = await tree(org)
+    maps, public = await _subject_maps(org, principals)
+    return _shared(collections, maps, public)
+
+
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     """Every collection of `org` the request may read, sorted; none (but the
-    user's own) when the tree or a grant cannot be read."""
+    user's own) when the tree or a grant cannot be read. Under a request's narrowed
+    audience (`reach`) only those the audience reads too, and never a personal one: the
+    rest are noted as withheld."""
+    from server.auth import reach
     from server.auth.authz import may_act_in_org
     from server.auth.fail_closed import note_unreadable
 
@@ -342,23 +456,40 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     try:
         collections = await tree(org)
         if auth.has_role(Role.PLATFORM_ADMIN):
-            return sorted(found | set(collections.parent))
-        granted: set[str] = set()
-        for grants in await _grant_maps(org, await principals(auth, org)):
-            granted.update(
-                ns for ns, rank in grants.ranks.items() if rank and ns in collections.parent
-            )
-        shared = collections.with_descendants(granted)
-        if auth.has_ns_roles() or auth.creator:
-            capped = await roles(auth, org, sorted(shared))
-            shared = {ns for ns, r in capped.items() if r is not None}
+            shared = set(collections.parent)
+        else:
+            maps, public = await _subject_maps(org, await principals(auth, org))
+            shared = _shared(collections, maps, public)
+            if auth.has_ns_roles() or auth.creator:
+                capped = await roles(auth, org, sorted(shared))
+                shared = {ns for ns, r in capped.items() if r is not None}
     except BACKEND_NOT_NOW:
         raise  # an outage answers 503, as for any namespace: never "every share is gone"
     except Exception as e:  # noqa: BLE001 — what cannot be read is not readable
-        log.warning("readable collections of %s in %s not resolved: %s", auth.subject, org, e)
+        log.warning(
+            "readable collections of %s in %s not resolved: %s",
+            log_value(auth.subject),
+            log_value(org),
+            log_value(e),
+        )
         note_unreadable()
-        return sorted(found)
-    return sorted(found | shared)
+        return [] if reach.narrowed() else sorted(found)
+    return sorted(await _for_audience(org, found | shared))
+
+
+async def _for_audience(org: str, names: set[str]) -> set[str]:
+    """`names` cut to what the bound request's narrowed audience reads, each one cut noted
+    as withheld; `names` as they are under no audience."""
+    from server.auth import reach
+
+    bound = reach.current()
+    if bound is None or not bound.narrowed:
+        return names
+    shared = {n for n in names if not is_personal(n)}
+    kept = await reach.audience_allows(org, shared, bound.audience)
+    for ns in sorted(names - kept):
+        reach.note_withheld(ns)
+    return set(kept)
 
 
 def claim_cap(
@@ -386,19 +517,9 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return
-
-    def words() -> str:
-        # The same words whether or not the collection exists, so they confirm nothing.
-        # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
-        # Built where a refusal is raised: an admitted call measures no name.
-        where = quoted_scope(org, namespace)
-        return f"principal {quoted_name(auth.subject)} cannot access the collection {where}"
-
-    noted = authz.wielding_admits(auth)  # it passes any collection wielded
-    # Another org's caller, and someone else's personal collection (which takes no grant),
-    # get the short refusal: the advice below could not work for them.
+    # Another org's caller gets the short refusal: the advice could not work for it.
     if not authz.may_act_in_org(auth, org):
-        raise PermissionError(authz.unwielded_note(words(), noted, auth))
+        raise missing(auth, required_role, org, namespace)
     try:
         have = await role(auth, org, namespace)
     except BACKEND_NOT_NOW:
@@ -407,11 +528,35 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         note_unreadable()
         # Unverified, not refused for a missing grant: the short words, so a caller that holds
         # one retries rather than asking for it.
-        raise PermissionError(authz.unwielded_note(words(), noted, auth)) from e
+        noted = authz.wielding_admits(auth)
+        raise PermissionError(
+            authz.unwielded_note(_words(auth, org, namespace), noted, auth)
+        ) from e
     if have is not None and have.value >= required_role.value:
         return
-    if is_personal(namespace):
-        raise PermissionError(authz.unwielded_note(words(), noted, auth))
+    raise missing(auth, required_role, org, namespace)
+
+
+def _words(auth: AuthorizationClaims, org: str, namespace: str) -> str:
+    # The same words whether or not the collection exists, so they confirm nothing.
+    # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
+    # Built where a refusal is raised: an admitted call measures no name.
+    where = quoted_scope(org, namespace)
+    return f"principal {quoted_name(auth.subject)} cannot access the collection {where}"
+
+
+def missing(
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
+) -> PermissionError:
+    """The refusal of a collection the request holds no `required_role` on, in the same
+    words whether or not it exists, so it confirms nothing. Another org's caller, and
+    someone else's personal collection (which takes no grant), get the short words: the
+    advice could not work for them."""
+    from server.auth import authz
+
+    noted = authz.wielding_admits(auth)  # it passes any collection wielded
+    if not authz.may_act_in_org(auth, org) or is_personal(namespace):
+        return PermissionError(authz.unwielded_note(_words(auth, org, namespace), noted, auth))
     role_name = required_role.name.lower()
     # Read from the token alone, never from the grants: what the caller's grants reach on a
     # collection it cannot see would confirm the collection exists. A token its claim caps is
@@ -427,12 +572,12 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     )
     if auth.creator:
         notes.append(f"its creator must hold at least {role_name} there too")
-    raise PermissionError(
+    return PermissionError(
         authz.unwielded_note(
             # The gate knows no transport: the MCP screen says how its connection reaches
             # the op.
-            f"{words()}: {', and '.join(notes)}; collection.list (or the dashboard's "
-            "Documents page) lists the ones you can read",
+            f"{_words(auth, org, namespace)}: {', and '.join(notes)}; collection.list (or the "
+            "dashboard's Documents page) lists the ones you can read",
             noted,
             auth,
         )

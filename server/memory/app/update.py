@@ -19,7 +19,7 @@ from fastapi import HTTPException
 
 from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
-from server.core import idempotency, pg, pg_lease, request_work
+from server.core import idempotency, label_scope, pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -45,7 +45,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, graph_write_marks, restates, webhooks
+from server.memory.app import after_write, graph_write_marks, pin_guard, restates, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -57,6 +57,7 @@ from server.memory.app.edge_links import (
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import ProjectionScope
+from server.memory.app.set_commit import pinned_peer_refusal
 from server.memory.app.set_entities import (
     declared_entities,
     revision_entities,
@@ -107,25 +108,6 @@ async def _embed_value_and_key(
     texts = [embed_text, key_text] if key_text else [embed_text]
     vectors, retired = await restates.embed_with_retired(embedder, texts, retired_text)
     return vectors[0], vectors[1] if key_text else [], retired
-
-
-def _pinned_conflict(op: str, existing: Any, conflict_result: Any) -> HTTPException:
-    """The 409 a revision gets when its new value contradicts a pinned peer."""
-    return HTTPException(
-        status_code=409,
-        detail={
-            "code": "PINNED_CONFLICT",
-            "message": (
-                f"{op}: the new value for {existing.memory_key!r} conflicts "
-                f"with a pinned memory ({conflict_result.pinned_blocker_id!r}); "
-                "update the pinned row explicitly or unpin it first"
-            ),
-            "pinned_blocker_id": conflict_result.pinned_blocker_id,
-            "peer_ids": [p.memory_id for p in conflict_result.peers],
-            "memory_key": existing.memory_key,
-            "memory_id": str(existing.memory_id),
-        },
-    )
 
 
 def _cf_start_write_config(org: str, existing: Any, checked: bool) -> Any:
@@ -437,7 +419,10 @@ async def live_rows_for_key(
     """Live (not tombstoned, not superseded) rows carrying `memory_key`
     under the namespace, newest version first, narrowed by whichever
     identity fields the caller supplied. Expired rows are included: the
-    update path answers 409 EXPIRED with a revive hint for them."""
+    update path answers 409 EXPIRED with a revive hint for them. A row the
+    caller's label scope leaves out is not a candidate: the read by id that
+    follows answers it as missing, so it neither makes the key ambiguous nor
+    is named in the 409."""
     # "-" means unset, and "*" too for agent, as in memory.ask.
     narrowing = {
         "agent": named(input.agent, wildcard=True),
@@ -455,18 +440,14 @@ async def live_rows_for_key(
             user_id=narrowing["user_id"],
             session_id=narrowing["session_id"],
         )
+    params: dict[str, Any] = {"org": input.org, "key": input.memory_key}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=input.org, targets=[input.namespace]),
         "memory_key = {key:String}",
         "tombstoned_at IS NULL",
         "status IN ('active', 'duplicate', 'conflicted')",
     ]
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "key": input.memory_key,
-    }
     for col, val in narrowing.items():
         if val is not None:
             where.append(f"{col} = {{{col}:String}}")
@@ -558,6 +539,7 @@ def _update_embedding_row(
         ),
         # The conflict resolver's owed mark when the check asks it to look.
         conflict_checked_at=conflict_checked_at,
+        **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
 
@@ -781,7 +763,9 @@ async def _update_conflict_check(
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
-        raise _pinned_conflict(op, existing, conflict_result)
+        raise pinned_peer_refusal(
+            conflict_result, memory_key=existing.memory_key, memory_id=str(existing.memory_id)
+        )
     return conflict_result
 
 
@@ -1407,14 +1391,13 @@ async def _write_revision(
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
+    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, ch=ch)
 
-    # The new value meets the namespace the way a memory.set value does — same semantic
-    # conflict check, same verdicts — and it runs BEFORE the version is written so a pinned
-    # contradiction never lands. check_on_commit excludes the row's own key, so the row's
-    # earlier versions are never their own peer. Skipped for non-searchable types (no
-    # embedding to compare) and when the flag is off.
-    # The new value is labelled as memory.set labels one, never below the row's own
-    # label: a value that now holds a high shape is 'high' and is not embedded.
+    # The new value meets the conflict check a memory.set value does BEFORE the version is
+    # written, so a pinned contradiction never lands. check_on_commit excludes the row's own key,
+    # so its earlier versions are never its peers. Skipped for non-searchable types (no embedding
+    # to compare) and when the flag is off. The value is labelled as memory.set labels one, never
+    # below the row's own label: one that now holds a high shape is 'high' and is not embedded.
     sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
@@ -1426,8 +1409,7 @@ async def _write_revision(
     if embedder is not None:
         # Before the version row lands beside an embedding the coded table refuses.
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
-    # The namespace's write config in one round trip beside the embedding call, as memory.set
-    # does — not six reads in a row.
+    # The namespace's write config in one round trip beside the embedding call, as memory.set's.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
     # The version carries the row's attestation, which still binds a value it keeps.
     attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
@@ -1480,6 +1462,8 @@ async def _write_revision(
         ),
         **status_cols,
     )
+    if not pin_asked:
+        await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,

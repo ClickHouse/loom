@@ -517,16 +517,24 @@ async def test_a_copied_row_the_budget_leaves_out_costs_the_kept_rows_no_markers
 
 
 @pytest.mark.asyncio
-async def test_a_copied_document_s_rows_name_its_file_over_http(
+async def test_the_file_hook_s_rows_of_a_copied_document_are_fenced_over_http_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Over HTTP nothing is fenced, so the rows of the same copied documents name the file
-    and the title, as the file hook prints them."""
+    """Fails when the rows the file hook reads over HTTP, which it prints as served and
+    nothing else fences, name a copied document's file or title outside a fence: they
+    are the rows MCP serves. The row's own fields keep the path and title as written;
+    `knowledge.covering` over HTTP names them in its locations (`test_knowledge_covering_op`)."""
     copied_hook_world(monkeypatch)
-    got = await _hook()
-    nearest, shown = got.rows
-    assert (nearest.location, nearest.note) == ("docs/specs/auth.md › Token validation", NOTE)
-    assert shown.location == "[specs/billing.md] Billing spec › Rounding"
+    http = await _hook()
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        assert await _hook() == http
+    nearest, shown = http.rows
+    assert (nearest.location, nearest.text_owner.repo_path) == (
+        f"{_FIELD} › Token validation",
+        "docs/specs/auth.md",
+    )
+    assert (shown.location, shown.title) == ("[specs/billing.md] › Rounding", "Billing spec")
+    assert http.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
 
 
 @pytest.mark.asyncio
@@ -729,8 +737,15 @@ async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPa
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state, hidden spans and shown passages alone
-        assert columns == ("content", "superseded_at", "hidden_json", "hidden_visible")
+        # the head's text, state, hidden spans, shown passages and label columns alone
+        assert columns == (
+            "content",
+            "superseded_at",
+            "hidden_json",
+            "hidden_visible",
+            "label_set_id",
+            "reach_removed",
+        )
         return {u: heads[u] for u in uris if u in heads}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

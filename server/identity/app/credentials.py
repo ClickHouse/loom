@@ -22,7 +22,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Final
 
-from server.auth import authz, consent, machines, org_view
+from server.auth import authz, consent, fail_closed, machines, org_view
 from server.auth.context import caller_org, current_auth
 from server.core import admission, pg
 from server.core.datetimes import as_aware_utc, utc_now
@@ -34,7 +34,7 @@ from server.core.sealed_columns import (
     CredentialKind,
     SealedColumn,
 )
-from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root
+from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root, sealing_state
 from server.identity.api.models_credentials import (
     CredentialEntry,
     CredentialHolder,
@@ -152,9 +152,15 @@ class _Views:
         return self._auth is not None and authz.org_wide_admin(self._auth, org)
 
     async def seen(self, org: str) -> org_view.OrgWideView | None:
-        """The caller's org-wide view of `org`; None when it cannot be told."""
+        """The caller's org-wide view of `org`; None when it cannot be told, or a read it
+        needs failed and cut it. Either marks the answer the server's: a view of None where
+        the read that made it None failed (`context.restricted_hidden`,
+        `context.repositories_hidden`), a cut one here."""
         if org not in self._seen:
-            self._seen[org] = await org_view.org_wide_view(self._auth, org)
+            view, cut = await org_view.org_wide_view_read(self._auth, org)
+            if cut:
+                fail_closed.note_answered_unverified()
+            self._seen[org] = None if cut else view
         return self._seen[org]
 
     async def of(self, org: str, namespaces: Iterable[str]) -> View:
@@ -198,12 +204,16 @@ class _Roots:
         self._keys: dict[str, RootKeys] = {}
 
     def of(self, sealed: _Sealed | None) -> Root | None:
+        """The root `sealed` opens under; None for no value, and for one no held root opens
+        while the key manager has not unwrapped the sealing root, which may hold it: an
+        outage must not read as a credential to enter again."""
         if sealed is None:
             return None
         keys = self._keys.get(sealed.purpose)
         if keys is None:
             keys = self._keys[sealed.purpose] = root_keys(sealed.purpose)
-        return sealed_root(sealed.purpose, sealed.value, keys)
+        root = sealed_root(sealed.purpose, sealed.value, keys)
+        return None if root == "none" and sealing_state() == "unavailable" else root
 
 
 # A row as read, with the value its root is told from; the value is None for a row Loom
@@ -604,6 +614,22 @@ def _cursor(
     return at, cursor
 
 
+def _refuse_unstorable(org: str, holders: Sequence[CredentialHolder]) -> None:
+    """With a source read on Postgres, 422 naming `org` or the first holder field it reads
+    that Postgres cannot store: never its 500, nor a name dropped, which widens the read."""
+    on_pg = [s for s in store.sources() if s.on_pg]
+    if not on_pg:
+        return
+    held = {_HOLDER_OF_KIND[s.entry.kind] for s in on_pg if s.entry.kind in _HOLDER_OF_KIND}
+    names = {
+        f"holders[{i}].{field}": getattr(holder, field)
+        for i, holder in enumerate(holders)
+        if holder.kind in held
+        for field in ("namespace", "name")
+    }
+    pg.refuse_unstorable({"org": org, **names})
+
+
 def _wanted(
     source: _RowSource,
     input: CredentialsListInput,
@@ -635,6 +661,7 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
         raise AuthInsufficientError(_DEPLOYMENT_REFUSED)
     if auth is not None and not platform and org != auth.org:
         raise AuthInsufficientError(_OTHER_ORG)
+    _refuse_unstorable(org, input.holders)
     sources = _row_sources()
     first, cursor = _cursor(input, org, sources) or (0, None)
     max_age = int(settings.credential_max_age_days)

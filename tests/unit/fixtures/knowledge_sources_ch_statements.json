@@ -144,6 +144,25 @@
    }
   ]
  ],
+ "source_kinds": [
+  [
+   "query_all",
+   "SELECT namespace, name, toString(source_id) AS source_id, kind FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} OR toString(source_id) IN {ids:Array(String)})",
+   "",
+   {
+    "ids": [
+     "00000000-0000-4000-8000-000000000001"
+    ],
+    "names": [
+     [
+      "team",
+      "docs"
+     ]
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
  "active_sources_in": [
   [
    "query_all",
@@ -160,7 +179,7 @@
  "coverage_sources_in": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json, if(JSONExtractRaw(options_json, 'paused') = 'true', '{\"paused\":true}', '') AS options_json FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,
@@ -187,7 +206,7 @@
  "selectable_sources_in_named": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND name IN {named:Array(String)} AND if(source_kind = '', kind, source_kind) IN {kinds:Array(String)} AND active ORDER BY namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND name IN {named:Array(String)} AND (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) IN {kinds:Array(String)} AND active ORDER BY namespace, name",
    "",
    {
     "kinds": [
@@ -525,7 +544,7 @@
  "failing_sources": [
   [
    "query_all",
-   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String}) AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active AND access = 'namespace' AND credential_mode = 'shared' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
    "",
    {
     "limit": 3,
@@ -545,7 +564,7 @@
  "org_sources_page": [
   [
    "query_all",
-   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$') AND namespace IN {ns_list:Array(String)}\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
+   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
    "",
    {
     "after_name": "",
@@ -558,10 +577,51 @@
    }
   ]
  ],
+ "org_sources_page_kinds": [
+  [
+   "query_all",
+   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\n  AND CASE WHEN (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') THEN 'mcp' ELSE (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) END IN {kinds:Array(String)}\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
+   "",
+   {
+    "after_name": "",
+    "after_ns": "",
+    "kinds": [
+     "slack",
+     "mcp"
+    ],
+    "limit": 5,
+    "ns_list": [
+     "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "org_sources_totals": [
+  [
+   "query_all",
+   "\nSELECT\n    count() AS sources,\n    countIf(\n        access = 'namespace' AND credential_mode = 'shared' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n        AND (namespace, concat({prefix:String}, name)) IN (\n            SELECT namespace, state_key\n            FROM loom.code_index_state FINAL\n            WHERE org = {org:String} AND startsWith(state_key, {prefix:String}) AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n        )\n    ) AS failing\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n",
+   "",
+   {
+    "ns_list": [
+     "team"
+    ],
+    "org": "acme",
+    "passed": [
+     "",
+     "ok",
+     "provider_removed",
+     "upstream_budget_unavailable",
+     "dependency_hold"
+    ],
+    "prefix": "knowledge_source:"
+   }
+  ]
+ ],
  "notice_waiting_sources": [
   [
    "query_all",
-   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'id') AS channel_id,\n    JSONExtractString(detail, 'follow_pending_oldest', 'name') AS channel_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting_since,\n    count() OVER () AS waiting\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {cutoff:String}\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND (access = 'namespace' OR (access = 'mirrored' AND source_kind = 'slack')) AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY waiting_since, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'id') AS channel_id,\n    JSONExtractString(detail, 'follow_pending_oldest', 'name') AS channel_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting_since,\n    count() OVER () AS waiting\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {cutoff:String}\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active AND (access = 'namespace' OR (access = 'mirrored' AND source_kind = 'slack')) AND credential_mode = 'shared' AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY waiting_since, namespace, source_name\nLIMIT {limit:UInt64}\n",
    "",
    {
     "cutoff": "2026-01-02T03:04:05+00:00",
@@ -575,7 +635,7 @@
  "read_follow_states": [
   [
    "query_all",
-   "SELECT state_key, JSONExtractRaw(detail, 'slack_channels') AS slack_channels, JSONExtractRaw(detail, 'follow_confirmed') AS follow_confirmed, JSONExtractRaw(detail, 'slack_config') AS slack_config FROM loom.code_index_state FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state_key IN {keys:Array(String)}",
+   "SELECT state_key, JSONExtractRaw(detail, 'slack_channels') AS slack_channels, JSONExtractRaw(detail, 'follow_confirmed') AS follow_confirmed, JSONExtractRaw(detail, 'slack_config') AS slack_config, JSONExtractRaw(detail, 'mining_confirmed') AS mining_confirmed, JSONExtractString(detail, 'mining_on_at') AS mining_on_at FROM loom.code_index_state FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state_key IN {keys:Array(String)}",
    "",
    {
     "keys": [
@@ -867,7 +927,7 @@
  "active_sources": [
   [
    "query_all",
-   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
+   "SELECT namespace, name, kind, source_kind, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide, if(JSONType(options_json, 'recheck_after_s') = 'Int64', JSONExtractInt(options_json, 'recheck_after_s'), 0) AS recheck_after_s FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
    "",
    {
     "names": [
@@ -880,7 +940,7 @@
  "active_sources_workers": [
   [
    "query_all",
-   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
+   "SELECT namespace, name, kind, source_kind, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide, if(JSONType(options_json, 'recheck_after_s') = 'Int64', JSONExtractInt(options_json, 'recheck_after_s'), 0) AS recheck_after_s FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
    "",
    {
     "names": [
@@ -945,7 +1005,7 @@
  "namespace_in_use": [
   [
    "query_one",
-   "SELECT 1 AS in_use FROM ((SELECT 1 FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL AND status = 'active' LIMIT 1) UNION ALL (SELECT 1 FROM loom.memory_webhooks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND is_deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.task_inboxes FINAL WHERE org = {org:String} AND owner_namespace = {ns:String} AND is_deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active LIMIT 1) UNION ALL (SELECT 1 FROM loom.query_history_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL LIMIT 1) UNION ALL (SELECT 1 FROM loom.live_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_mirrors FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT deleted LIMIT 1) UNION ALL (SELECT 1 FROM loom.code_repos FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active LIMIT 1) UNION ALL (SELECT 1 FROM loom.qa_sources FINAL WHERE org = {org:String} AND active AND JSONHas(namespaces_json, {ns:String}) LIMIT 1) UNION ALL (SELECT 1 FROM loom.collections FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT deleted LIMIT 1) UNION ALL (SELECT 1 FROM loom.sso_links FINAL WHERE email IN (SELECT email FROM loom.sso_links WHERE org = {org:String} AND namespace = {ns:String}) AND org = {org:String} AND namespace = {ns:String} AND linked = 1 LIMIT 1) UNION ALL (SELECT 1 FROM loom.sql_access FINAL WHERE user_name IN (SELECT user_name FROM loom.sql_access WHERE org = {org:String} AND namespace = {ns:String}) AND org = {org:String} AND namespace = {ns:String} AND granted LIMIT 1) UNION ALL (SELECT 1 FROM loom.erasure_requests FINAL WHERE id IN (SELECT id FROM loom.erasure_requests WHERE org = {org:String} AND ((scope_type = 'namespace' AND scope_value = {ns:String}) OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array', JSONExtract(scope_value, 'Array(String)'), JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})) OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))) AND org = {org:String} AND status != 'completed' AND ((scope_type = 'namespace' AND scope_value = {ns:String}) OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array', JSONExtract(scope_value, 'Array(String)'), JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})) OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) AND (scope_type != 'session' OR requested_at > now() - INTERVAL 6 DAY) LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_source_push WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1)) LIMIT 1",
+   "SELECT 1 AS in_use FROM ((SELECT 1 FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL AND status = 'active' LIMIT 1) UNION ALL (SELECT 1 FROM loom.memory_webhooks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND is_deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.task_inboxes FINAL WHERE org = {org:String} AND owner_namespace = {ns:String} AND is_deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active LIMIT 1) UNION ALL (SELECT 1 FROM loom.query_history_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL LIMIT 1) UNION ALL (SELECT 1 FROM loom.live_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND deleted = 0 LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_mirrors FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT deleted LIMIT 1) UNION ALL (SELECT 1 FROM loom.code_repos FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active LIMIT 1) UNION ALL (SELECT 1 FROM loom.code_repo_audience FINAL WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(audience_grants) LIMIT 1) UNION ALL (SELECT 1 FROM loom.qa_sources FINAL WHERE org = {org:String} AND active AND JSONHas(namespaces_json, {ns:String}) LIMIT 1) UNION ALL (SELECT 1 FROM loom.collections FINAL WHERE org = {org:String} AND namespace = {ns:String} AND NOT deleted LIMIT 1) UNION ALL (SELECT 1 FROM loom.sso_links FINAL WHERE email IN (SELECT email FROM loom.sso_links WHERE org = {org:String} AND namespace = {ns:String}) AND org = {org:String} AND namespace = {ns:String} AND linked = 1 LIMIT 1) UNION ALL (SELECT 1 FROM loom.sql_access FINAL WHERE user_name IN (SELECT user_name FROM loom.sql_access WHERE org = {org:String} AND namespace = {ns:String}) AND org = {org:String} AND namespace = {ns:String} AND granted LIMIT 1) UNION ALL (SELECT 1 FROM loom.erasure_requests FINAL WHERE id IN (SELECT id FROM loom.erasure_requests WHERE org = {org:String} AND ((scope_type = 'namespace' AND scope_value = {ns:String}) OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array', JSONExtract(scope_value, 'Array(String)'), JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})) OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))) AND org = {org:String} AND status != 'completed' AND ((scope_type = 'namespace' AND scope_value = {ns:String}) OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array', JSONExtract(scope_value, 'Array(String)'), JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})) OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) AND (scope_type != 'session' OR requested_at > now() - INTERVAL 6 DAY) LIMIT 1) UNION ALL (SELECT 1 FROM loom.knowledge_source_push WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1)) LIMIT 1",
    "",
    {
     "ns": "team",
@@ -1041,7 +1101,7 @@
  "reseal_credentials": [
   [
    "query_all",
-   "SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE credential_enc != '' ORDER BY org, namespace, name",
+   "SELECT org, namespace, name, credential_enc FROM loom.knowledge_sources FINAL WHERE credential_enc != '' ORDER BY org, namespace, name",
    "",
    {}
   ]

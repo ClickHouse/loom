@@ -22,8 +22,7 @@ import type { WhoAmI } from "../../api";
 type Scope = "org" | "deployment";
 const ALL = "all";
 const PAGE = 100;
-// The kinds a row can be: no stored entry holds an audit key.
-const KINDS = (Object.keys(KIND_LABEL) as CredentialKind[]).filter((k) => k !== "audit_key");
+const KINDS = Object.keys(KIND_LABEL) as CredentialKind[];
 
 export const NOT_SERVED = "This server does not list stored credentials yet.";
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import shlex
 from datetime import datetime, timedelta
@@ -25,10 +26,11 @@ from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
+    OntologyKind,
 )
 from server.identity.app import code_refs, ontology_refs
 from server.identity.app import namespace_ontology as onto
-from server.identity.domain import relations
+from server.identity.domain import relation_map, relations
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
@@ -65,8 +67,10 @@ class Ontology:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
+        self.verb_reads: list[bool] = []
         self.ch.on("AND name = {name:String}", self._entry)
         self.ch.on("leftUTF8(description", self._snapshot)
+        self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
 
@@ -100,6 +104,20 @@ class Ontology:
             }
             for r in self._scoped(params)
             if r["status"] == "accepted" or r["kind"] == "relation_verb"
+        ]
+
+    def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The relation verbs of the namespaces a list parameter (`namespaces`,
+        `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
+        each read was sequential."""
+        self.verb_reads.append(sequential_reads_active())
+        names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
+        return [
+            r
+            for r in self.final()
+            if r["org"] == params["org"]
+            and r["namespace"] in names
+            and r["kind"] == "relation_verb"
         ]
 
     def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -424,6 +442,26 @@ async def test_a_register_reaches_load_relations_at_once(
     await _register(name="closes", aliases=["shuts"])
     after = await onto.load_relations("acme", "eng")
     assert after.spellings["shuts"] == ("closes", False)
+
+
+async def test_the_registries_of_many_namespaces_read_in_one_statement_as_each_alone(
+    table: Ontology, fleet: list[int]
+) -> None:
+    """`load_relations_of` reads the relation verbs of every namespace in one sequential
+    statement, and builds each registry as `load_relations` does, a retired relation
+    kept: one that registers none holds the seed."""
+    await _register(name="closes", aliases=["shuts"])
+    await _register(name="tracks", status="tombstoned")
+
+    many = await onto.load_relations_of("acme", ["eng", "ops", "eng"])
+    none = await onto.load_relations_of("acme", [])
+
+    assert table.verb_reads == [True]
+    assert set(many) == {"eng", "ops"} and none == {}
+    assert many["eng"] == await onto.load_relations("acme", "eng")
+    assert many["eng"].spellings["shuts"] == ("closes", False)
+    assert (rel := many["eng"].get("tracks")) is not None and rel.status == "tombstoned"
+    assert many["ops"] == relations.index(())
 
 
 async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
@@ -870,6 +908,48 @@ async def test_ever_accepted_decides_what_a_retired_entry_restores_as(
     # A new entry written retired was never accepted.
     out = await _entity(name="draft", status="tombstoned")
     assert out.entry is not None and out.entry.rejected
+
+
+async def test_the_audit_subject_carries_the_entrys_verdict(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the audit row of a retire from pending leaves the verdict to the two
+    statuses: a term accepted once, moved back to pending and retired is no rejection, as
+    the list says (`rejected` from `ever_accepted`)."""
+    input = NamespaceRegisterOntologyInput(
+        org="acme", namespace="eng", kind="entity_type", name="invoice"
+    )
+
+    async def verdict(status: str) -> tuple[str, bool]:
+        clock[0] += timedelta(seconds=5)
+        out = await _entity(name="invoice", status=status)
+        after = onto.register_audit_subject(input, out.model_dump())["after"]
+        return after["status"], after["rejected"]
+
+    assert [await verdict(s) for s in ("pending", "tombstoned")] == [
+        ("pending", False),
+        ("tombstoned", True),
+    ]
+    assert [await verdict(s) for s in ("accepted", "pending", "tombstoned")] == [
+        ("accepted", False),
+        ("pending", False),
+        ("tombstoned", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"), [("entity_type", "incident"), ("relation_verb", "escalates")]
+)
+async def test_a_name_stored_retired_is_audited_as_rejected(
+    table: Ontology, fleet: list[int], kind: OntologyKind, name: str
+) -> None:
+    """Fails when a name stored retired with no entry before it, as Tune's Reject stores a
+    draft, is audited without the verdict both histories word as "Rejected"."""
+    out = await _register(kind=kind, name=name, status="tombstoned")
+    input = NamespaceRegisterOntologyInput(org="acme", namespace="eng", kind=kind, name=name)
+    subject = onto.register_audit_subject(input, out.model_dump())
+    assert subject["before"] is None
+    assert (subject["after"]["status"], subject["after"]["rejected"]) == ("tombstoned", True)
 
 
 async def test_a_row_written_before_the_column_restores_as_accepted(
@@ -1458,7 +1538,7 @@ BOTH_HELD: list[dict[str, Any]] = [
 # accepted terms that hold that word: `RelatedTo` and `Related-To` both as their name
 # (`Related-To` is accepted while `RelatedTo` is retired, and the restore of a term accepted
 # before checks no name), `Citation` as two of its aliases, and `RelatedTo` as its name and
-# its alias, which a retire frees together.
+# its alias. A term holding the word twice counts once: its retire frees both.
 STORED_PENDING: dict[str, Any] = {"name": "references", **ONLY_ALIAS, "status": "pending"}
 HELD_TWICE: list[dict[str, Any]] = [
     STORED_PENDING,
@@ -1479,17 +1559,21 @@ RELATED_TO_ALIASED: dict[str, Any] = {
 }
 ALIASED_TWICE: list[dict[str, Any]] = [STORED_PENDING, CITATION_ALIASED_TWICE]
 NAMED_AND_ALIASED: list[dict[str, Any]] = [STORED_PENDING, RELATED_TO_ALIASED]
-# The same write without the alias registers; the message names the holder that sorts first.
+SET_CITATION_COMMAND = "loom ontology set Citation --kind entity_type --namespace eng"
+RETIRE_CITATION_COMMAND = "loom ontology retire Citation --kind entity_type --namespace eng"
+# The same write without the alias registers. STORED_HELD_TWICE names the holder that sorts
+# first; STORED_ALIASED_TWICE also names the retire of `Citation`, which alone holds the word.
 STORED_REMOVED = (
-    "remove the alias from references in the same write: in Structure, or by sending `aliases: []`."
+    "remove the alias from references in the same write: in Structure, or by sending `aliases: []`"
 )
 STORED_HELD_TWICE = (
     "Not registered: references would serve its stored alias related_to, which is already "
-    f"the name of entity type Related-To; {STORED_REMOVED}"
+    f"the name of entity type Related-To; {STORED_REMOVED}."
 )
 STORED_ALIASED_TWICE = (
     "Not registered: references would serve its stored alias related_to, which is already "
-    f"an alias of entity type Citation; {STORED_REMOVED}"
+    f"an alias of entity type Citation; {STORED_REMOVED}; or retire Citation: in Structure, "
+    f"or with `{RETIRE_CITATION_COMMAND}`."
 )
 # `Unpaid Bills` folds as the alias `unpaid bill` of the entity type `invoice`, so the
 # command that retires it names `invoice` too.
@@ -1624,11 +1708,18 @@ RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]",
         (
             ALIASED_TWICE,
             {"name": "references", "inverse": "cited_by"},
-            "loom ontology set Citation --kind entity_type --namespace eng --remove-alias "
-            "'related to'",
+            f"{SET_CITATION_COMMAND} --remove-alias 'related to'",
             "",
             STORED_ALIASED_TWICE,
             "related_to",
+        ),
+        (
+            ALIASED_TWICE,
+            {"name": "references", "inverse": "cited_by"},
+            RETIRE_CITATION_COMMAND,
+            "",
+            STORED_ALIASED_TWICE,
+            None,
         ),
         (
             NAMED_AND_ALIASED,
@@ -1766,8 +1857,6 @@ RELATED_DASH_TO_NAME_TAKEN = (
     f"RelatedTo instead, or retire it first: in Structure, or with `{SET_RELATED_TO_COMMAND}` "
     f"or `{RETIRE_RELATED_TO_COMMAND}`."
 )
-SET_CITATION_COMMAND = "loom ontology set Citation --kind entity_type --namespace eng"
-RETIRE_CITATION_COMMAND = "loom ontology retire Citation --kind entity_type --namespace eng"
 RELATED_TO_CITATION_RETIRED = (
     "Not registered: RelatedTo is already an alias of entity type Citation; edit Citation "
     f"instead, or retire it first: in Structure, or with `{SET_CITATION_COMMAND}` or "
@@ -1983,6 +2072,89 @@ def test_a_removal_its_own_checks_refuse_is_not_named(
     assert asyncio.run(_register(**write)).registered
 
 
+# `rates`, stored by a later build in a form this build cannot parse, holds the alias `cites`.
+# A register of `rates` that sends fewer than all seven relation fields is refused
+# `relation_unreadable`, so neither `loom ontology set rates` nor `loom ontology retire rates`
+# frees a word it holds, and no refusal names one: the refusal of the alias `cites` that
+# `Citation` stores names only the fix on `Citation`, and those of the names `Cites` and
+# `Rate` name no command.
+UNREADABLE_RATES = _stored("rates", authority_class="absolute", aliases=["cites"])
+CITATION_HELD_BY_UNREADABLE = (
+    "Not registered: Citation would serve its stored alias cites, which is already an alias "
+    "of relation rates; remove the alias from Citation in the same write: in Structure, or by "
+    "sending `aliases: []`, or, if `loom ontology set` sent this write, by adding "
+    "`--remove-alias cites` to that command."
+)
+UNREADABLE_RATES_REFUSALS = (
+    (
+        ACCEPT_CITATION,
+        CITATION_HELD_BY_UNREADABLE,
+        {"reason": "alias_taken", "field": "aliases[0]", "alias": "cites"},
+    ),
+    (
+        CITES_TERM,
+        "Not registered: Cites matches the same words as an alias of relation rates, whose "
+        "stored relation fields this server cannot read; register another name, or change "
+        "rates once every server runs a build that reads them.",
+        {"reason": "alias_taken", "field": "name"},
+    ),
+    (
+        {"kind": "entity_type", "name": "Rate"},
+        "Not registered: Rate matches the same words as the name of relation rates, whose "
+        "stored relation fields this server cannot read; register another name, or change "
+        "rates once every server runs a build that reads them.",
+        {"reason": "name_taken", "field": "name"},
+    ),
+)
+
+
+async def test_no_refusal_names_a_command_on_a_relation_this_build_cannot_read(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _register(**CITES_PENDING)
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    for write, message, detail in UNREADABLE_RATES_REFUSALS:
+        with pytest.raises(ValidationError) as refused:
+            await _register(**write)
+        assert refused.value.message == message
+        assert refused.value.extra == {**detail, "other": "rates", "other_kind": "relation_verb"}
+    for fields in ({"aliases": []}, {"status": "tombstoned"}):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="rates", **fields)
+        assert refused.value.extra["reason"] == "relation_unreadable"
+
+
+async def test_a_name_refusal_names_a_relation_this_build_cannot_read_before_a_readable_holder(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """`Paper` sorts before `rates` and holds `cites` too, but retiring it would not free the
+    name on this server, so the refusal names `rates`."""
+    await _register(kind="entity_type", name="Paper", aliases=["cites"])
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    _, message, detail = UNREADABLE_RATES_REFUSALS[1]
+    with pytest.raises(ValidationError) as refused:
+        await _register(**CITES_TERM)
+    assert refused.value.message == message
+    assert refused.value.extra == {**detail, "other": "rates", "other_kind": "relation_verb"}
+
+
+async def test_a_name_a_readable_term_holds_as_its_name_names_the_unreadable_relation(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """`rates` holds `cites` as an alias, so the refusal is `alias_taken` on it, not
+    `name_taken` on the entity type `Cites`, whose retire would leave the name held."""
+    await _register(kind="entity_type", name="Cites")
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    with pytest.raises(ValidationError) as refused:
+        await _register(kind="entity_type", name="CITES")
+    assert refused.value.extra == {
+        "reason": "alias_taken",
+        "field": "name",
+        "other": "rates",
+        "other_kind": "relation_verb",
+    }
+
+
 async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -2139,13 +2311,21 @@ async def test_the_audit_digests_the_refs_without_naming_them(
     assert "a.py" not in text and "secret" not in text and "Notes." not in text
 
 
-async def test_load_transitive_names_the_accepted_transitive_relations(
+async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="depends_on", transitive=True, inverse="needed_by")
     await _register(name="part_of", transitive=True, status="pending")
     await _register(name="blocks")
-    assert await onto.load_transitive("acme", "eng") == frozenset({"depend_on"})
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert dict(rmap.by_stored) == {
+        "depend_on": ("depends_on", False),
+        "need_by": ("depends_on", True),
+        # a namespace entry of a seed name takes the seed's spellings
+        "block": ("blocks", False),
+        "block_by": ("blocks", True),
+    }
+    assert rmap.defs["depends_on"].transitive and not rmap.defs["blocks"].transitive
     # The other readers of the snapshot answer as before.
     assert await onto.load_ontology("acme", "eng") == (
         onto.OntologyEntry("relation_verb", "blocks", "", ""),
@@ -2157,6 +2337,73 @@ async def test_load_transitive_names_the_accepted_transitive_relations(
     clock[0] += timedelta(minutes=1)
     await _register(name="depends_on", inverse="required_by")
     assert table.final()[1]["transitive"] == 1
+
+
+async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_entry(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    snapshot = await onto.load_snapshot("acme", "eng")
+    assert "caused_by" in snapshot.relations.relations  # links read the seed
+    assert not snapshot.relation_map.by_stored
+    await _register(name="caused_by", cardinality="one")
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert rmap.resolve("caus") == relation_map.Resolved(  # `causes` as stored
+        "caused_by", "causes", is_inverse=True, via="inverse"
+    )
+
+
+async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_form(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # `founded_by` is stored `found_by`, which a stem of it again would turn to `find_by`.
+    await _register(name="founded_by", cardinality="one", aliases=["started_by"])
+    await _register(name="manages", cardinality="many", inverse="managed_by")
+    assert await onto.load_relation_cardinality("acme", "eng") == {
+        "found_by": "one",
+        "start_by": "one",
+        "manag": "many",
+    }
+
+
+async def test_an_entry_of_a_seed_name_declares_its_cardinality_for_the_seeds_aliases(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # An entry with no relation field takes the seed's aliases, so `references` covers
+    # the `related_to` facts tracker rows store; its inverse `referenced_by` declares none.
+    await _register(name="references", cardinality="one")
+    assert await onto.load_relation_cardinality("acme", "eng") == {
+        "refer": "one",
+        "relat_to": "one",
+    }
+
+
+async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
+    table: Ontology, fleet: list[int], clock: list[datetime], caplog: pytest.LogCaptureFixture
+) -> None:
+    # Fails when the declarations a collision voids go unreported: the writer falls back
+    # to its seed list for the form, and nothing else says so. Two verb drafts, each a
+    # stored form, where `found_by` stems again to `find_by`.
+    await _register(name="find_by", cardinality="one")
+    await _register(name="found_by", cardinality="one")
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        assert await onto.load_relation_cardinality("acme", "eng") == {}
+        await onto.load_snapshot("acme", "eng")  # from the cache: no second line
+    (line,) = [r.getMessage() for r in caplog.records if "relation_lemma_collision" in r.msg]
+    assert line == (
+        "relation_lemma_collision in acme/eng: the stored form find_by is claimed more than "
+        "once, by find_by and found_by; it declares no cardinality and a closure over it is "
+        "refused (forms left out: 1)"
+    )
+
+
+async def test_a_relation_this_build_cannot_read_declares_no_cardinality(
+    table: Ontology,
+) -> None:
+    # What a later build's entry says is unknown here, as links read it, so the writer
+    # takes its seed list for the verb, as when the ontology read fails.
+    row = _stored("founded_by", authority_class="absolute", cardinality="one")
+    await table.ch.insert("loom.namespace_ontology", [row])
+    assert await onto.load_relation_cardinality("acme", "eng") == {}
 
 
 async def test_transitive_alone_leaves_a_seed_name_on_the_seeds_relation_fields(

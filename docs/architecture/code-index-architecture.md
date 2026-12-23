@@ -127,8 +127,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   restricted one for the tracker bound to it;
 - `namespace.list_mine`, which reads the configured kinds and asks each grant a token
   inherits from its creator whether its entry is restricted;
-- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag for
-  their trunk, each link for the trunk its memory names, and the gate for each of them;
+- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag, or
+  with neither its own namespace, for their trunk, each link for the trunk its memory
+  names, and the gate for each of them;
 - the link recheck that `code.refresh` asks for (`code_link_recheck.recheck_repository`),
   which asks for the repository's entry at each git read and file read, and each link it
   moves for the trunk its memory names;
@@ -810,7 +811,7 @@ delta gives the same live set.
 | `scip-clang`      | C++                     | `scip_commit`     | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (explicit tsconfig file references, or a root that reaches its sources through `include`: the members are the configs whose file lists, as the TypeScript compiler gives them, cover it), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none, except that a project whose compiler file list holds such a file is selected for it. The merge keeps a document from the project whose file list holds it, wherever the file lies. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. A window's delta is bounded to the window's TypeScript files; a config change that reindexes every member converts as a full pass and retires the documents the new index no longer emits. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`) over the window's changed files and the files they import, directly or through other files; a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `scip-jvm`        | Java, Kotlin, Scala     | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven, Gradle or sbt root the window touches once: a Maven root with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents), a Gradle root with scip-java over its wrapper (Java and Kotlin), an sbt root with sbt `Test/compile` and SemanticDB on (Scala 2 and 3); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
@@ -2279,15 +2280,16 @@ A link or anchor that follows a definition compares prints of it taken at two co
 tree-sitter parse where its language has a grammar (`declaration.has_grammar`: Python,
 TypeScript, JavaScript, Go, Java, Rust, C and C++):
 
-| Print            | What it covers                                             | What leaves it                                       |
-| ---------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
-| `body_hash`      | every token, overloads and `#if` branches joined           | a comment, a reformat                                |
-| `sig_hash`       | the head: the tokens before the body, the name written `_` | a body edit, a rename                                |
-| `doc_blind_hash` | every token, docstrings left empty                         | a docstring edit                                     |
-| `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
-| `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
-| `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
-| `head_hash`      | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods |
+| Print              | What it covers                                             | What leaves it                                                                             |
+| ------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `body_hash`        | every token, overloads and `#if` branches joined           | a comment, a reformat                                                                      |
+| `sig_hash`         | the head: the tokens before the body, the name written `_` | a body edit, a rename                                                                      |
+| `doc_blind_hash`   | every token, docstrings left empty                         | a docstring edit                                                                           |
+| `own_hash`         | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member                                       |
+| `member_prints`    | each member's name and fingerprint                         | an edit to another member                                                                  |
+| `members_sig`      | each direct member's name and head, in source order        | a member's body edit                                                                       |
+| `head_hash`        | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods                                       |
+| `docless_own_hash` | `own_hash`, a Python class's string statements left out    | a docstring added, removed or edited, a member's body edit, a rename or retype of a member |
 
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
@@ -2302,13 +2304,21 @@ TypeScript enum member, a Go embedded field or type set) has every token as its 
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig`, `member_lines` or `head_hash`, so those change no
-stored link or anchor. A Go struct or interface has no body, so its `sig_hash` covers the
-fields, methods and type sets its type lists; `head_hash` stops before them, so a follower
-that compares it with `members_sig` reads a field renamed as a change of the members, not
-of the head. `members_sig` tells a container whose member was renamed, retyped or given
-other parameters from one whose member bodies changed, which the own print cannot: it
-writes every member as the same placeholder.
+names. They do not read `members_sig`, `member_lines`, `head_hash` or `docless_own_hash`,
+so those change no stored link or anchor. A Go struct or interface has no body, so its
+`sig_hash` covers the fields, methods and type sets its type lists; `head_hash` stops
+before them, so a follower that compares it with `members_sig` reads a field renamed as a
+change of the members, not of the head. An edit of a class docstring's text moves
+`own_hash` and leaves `doc_blind_hash`, and a member's body edit does the reverse, so a
+follower that reads a container as changed when both moved compares `docless_own_hash`,
+which neither moves. It leaves out each string statement of a Python class, quotes and
+all, such as its docstring, an attribute docstring after a field or a string after a
+method. Such a statement does nothing, so one added or removed, which moves both of the
+others, leaves it too, as does an edit of a string after the first statement, whose text
+`doc_blind_hash` keeps. An f-string that interpolates runs code and stays in it.
+`members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
 
 A language without a grammar has no parse to print from. Memory links and document anchors
 print a definition there by its whole text, so any edit to it, a comment included, changes
@@ -2332,19 +2342,19 @@ HCL's `<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so
 of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a
 multi-line string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML
 and markup keep them, as a space there can separate arguments or tokens
-(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the definition's first line
-through the attribute and annotation lines before the line naming it (`[HttpGet]`,
-`@Throws(...)`), on through the lines a parameter list stays open over, and stops at the
-body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). Where it names,
-nests and ends is read outside strings, so `@GetMapping("/orders")` is an annotation over
-`fun orders(...)`, not the line naming it. A SQL function's or procedure's head runs
-through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse
-function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the
-`->`. Any other SQL head and a Markdown head is its first line, as a SQL table's `(` opens
-its columns. A proto or Prisma field, a C# auto-property and a GraphQL field other than a
-root operation type's are not definitions in the index, so they stay in the container's
-own text. A language with no comment syntax there (Markdown, plain text) only has its
-whitespace folded.
+(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the
+definition's first line through the attribute and annotation lines before the line naming
+it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list stays open over,
+and stops at the body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`).
+Where it names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 
@@ -2703,6 +2713,20 @@ missing mirror. A cached server answer is kept only while its remote ref still n
 same commit, so a fetch that moves it recomputes the base. The server's lists are cached
 the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
 every call, so an edit is seen at once and no cached answer lags it.
+
+`loom-code-note` reads the same state after a Loom code answer, to name the files whose
+lines are not the checkout's (`lib/code-note.mjs`). It makes no request: with `offline`,
+a base that only the server can compare counts when an earlier call left its list in the
+cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
+read still asks. The state's `mine` lists the files that changed on the checkout's side
+since the two histories parted (`git diff asOf...HEAD`, or the local diff from the shared
+base), so the hook calls those newer and the rest another version. `mine` is null where git
+cannot tell the two apart, as in a shallow clone without the commit where they parted; the
+hook then says that it cannot compare the checkout. It takes `asOf` from
+the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
+`code.impact` name no commit, so for them it is the repository entry's, and for up to ten
+minutes after the index moved on a line can name a file that no longer differs, or miss
+one that does.
 
 There is no overlay of local content on the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the

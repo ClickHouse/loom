@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom._not_applied import DOWNLOAD_ROUTE
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
@@ -54,8 +55,9 @@ class SearchHit:
     # `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check
     # its repository or read its marks; '' when the section tracks no code.
     code_state: str = ""
-    # The commit that put `code_state` at `changed`, `unresolved` or `missing`, and the
-    # commit its worst anchor was anchored at; '' otherwise.
+    # The newest commit that changed or removed the code when `code_state` is `changed`,
+    # `unresolved` or `missing` (for code that changes again while marked, the newest that
+    # changed its file), and the commit its worst anchor was anchored at; '' otherwise.
     code_changed_since: str = ""
     code_rev: str = ""
     # The section's anchors whose code is now at another path or name.
@@ -604,6 +606,7 @@ class KnowledgeClient:
         machine_authored: MachineAuthored = "demote",
         fields: list[str] | None = None,
         fresh: bool = False,
+        links: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -666,9 +669,10 @@ class KnowledgeClient:
         `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
         told from a miss, and the fields that say which span the answer holds and how it
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-        `set_changed`). An unknown name is refused (`ValidationError`, reason
-        `unknown_field`); without `content` the answer covers the whole span. A server a
-        release behind names `fields` in `ignored_args` and answers every field.
+        `set_changed`), and with `links` its `graph`. An unknown name is refused
+        (`ValidationError`, reason `unknown_field`); without `content` the answer covers
+        the whole span. A server a release behind names `fields` in `ignored_args` and
+        answers every field.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,
@@ -678,7 +682,15 @@ class KnowledgeClient:
         nothing the source returns is stored. A page's `cut.next` does not read the
         source again. A mirrored copy you can no longer open at its source answers as a
         missing document. The server refuses `fresh` with `known_as_of` or `revision`.
-        Raises `NotAppliedError` when the server that answered does not know `fresh`."""
+        Raises `NotAppliedError` when the server that answered does not know `fresh`.
+
+        `links` also returns the document's links in the answer's `graph`: the linked
+        items as `nodes` and each link once as an `edge`, strong links unless
+        `{"authority": "all"}`. It takes `relations` (1 to 16 names), `direction`
+        (`out`, `in` or `both`), `limit` (links at most; unset serves every link up to
+        the node cap) and the `cursor` of a cut's `next`. A read with `known_as_of` or
+        `revision`, a catalogue card's, or a server that does not know `links` raises
+        `NotAppliedError`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -687,6 +699,8 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if fresh:
             payload["fresh"] = True
+        if links is not None:
+            payload["links"] = dict(links)
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -1071,9 +1085,11 @@ class KnowledgeClient:
 
     async def download(self, source_uri: str) -> bytes:
         """The document as uploaded, or its stored text as Markdown when no
-        original file was kept."""
+        original file was kept. With the Agent's `audience`, a server that does not
+        echo it served the file for the caller alone, and this raises
+        NotAppliedError."""
         resp = await self._agent.transport.request(
-            "GET", "/v1/knowledge.download", params={**self._file_scope(), "source_uri": source_uri}
+            "GET", DOWNLOAD_ROUTE, params={**self._file_scope(), "source_uri": source_uri}
         )
         return resp.content
 
@@ -1336,6 +1352,7 @@ class KnowledgeClient:
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
         machine_authored: MachineAuthored = "demote",
+        recheck_permissions: int = 0,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -1344,7 +1361,7 @@ class KnowledgeClient:
         any one of them, exact case; `tags_every=True` needs every one.
         `exclude_tags` leaves out the chunks carrying any one of them, exact case,
         and raises `NotAppliedError` when the server that answered does not know it.
-        `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
+        `since_seconds` reads the time a chunk's text was written; `since` and `until`
         keep the documents dated inside them, both inclusive (a datetime with a
         zone, or ISO 8601 text with an offset): a document's date is its
         `source_modified_at`, or its write time when it has none.
@@ -1375,6 +1392,12 @@ class KnowledgeClient:
         raise ValueError, and nothing is sent: they shape the hits into a form
         `SearchHit` cannot hold, which `agent.call("knowledge.search", ...)` returns.
 
+        `recheck_permissions=N` asks the source, now, whether the caller may still read
+        each of the top N hits whose access is checked per item: a hit the caller can no
+        longer read is left out, and one whose recheck got no answer is served as last
+        synced; `search_page(...).coverage["recheck_unavailable"]` names those by `ref`.
+        It raises `NotAppliedError` when the server that answered does not know it.
+
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it
         (`coverage="full"` asks for the full view)."""
@@ -1397,6 +1420,7 @@ class KnowledgeClient:
             include_turns=include_turns,
             coverage=coverage,
             machine_authored=machine_authored,
+            recheck_permissions=recheck_permissions,
             **extra,
         )
         return page.hits
@@ -1422,6 +1446,7 @@ class KnowledgeClient:
         include_turns: bool = False,
         coverage: Literal["summary", "full"] | None = None,
         machine_authored: MachineAuthored = "demote",
+        recheck_permissions: int = 0,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -1436,8 +1461,10 @@ class KnowledgeClient:
         `match` or `contains`: its answer is not filtered by them. Raise
         `NotAppliedError` when it does not know `contains_whole`. `coverage` is the
         view of the answer's coverage block (`SearchPage.coverage`), the server's
-        `summary` when unset. Raise ValueError, before anything is sent, for `fields` or
-        a `format` other than `objects` in `**extra`, as `search` does."""
+        `summary` when unset. `recheck_permissions` above 0 is sent, as `search` says;
+        the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
+        ValueError, before anything is sent, for `fields` or a `format` other than
+        `objects` in `**extra`, as `search` does."""
         _typed_hits_only(extra)
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
@@ -1468,6 +1495,8 @@ class KnowledgeClient:
             payload["coverage"] = coverage
         if machine_authored != "demote":
             payload["machine_authored"] = machine_authored
+        if recheck_permissions > 0:
+            payload["recheck_permissions"] = recheck_permissions
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

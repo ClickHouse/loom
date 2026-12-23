@@ -39,7 +39,7 @@ def test_a_merged_answer_names_the_ranking_that_read_least() -> None:
 
 
 def test_a_ranking_that_read_a_sample_leaves_the_leg_partly_searched() -> None:
-    [leg] = _covered(_input(), _sourced(_output("capped"), [])).legs
+    [leg] = _covered(_input(), _sourced(_output("capped"), []), None).legs
     assert (leg.state, leg.reason, leg.hits, leg.lexical) == (
         "partial",
         "lexical_capped",
@@ -64,8 +64,8 @@ def test_the_answer_lists_its_sources_and_the_copies_it_withheld() -> None:
     output = _sourced(_output("exhaustive"), [BEHIND, CURRENT])
     with coverage_tally.collect():
         coverage_tally.add_withheld("unverified_copy", [("team", "a"), ("team", "a")])
-        full = _covered(_input(coverage="full"), output)
-        summary = _covered(_input(), output)
+        full = _covered(_input(coverage="full"), output, None)
+        summary = _covered(_input(), output, None)
     assert full.sources == [BEHIND, CURRENT] and full.withheld == {"unverified_copy": 1}
     assert not full.complete and full.summary.endswith(ABSENCE_SENTENCE)
     assert summary.sources == [BEHIND] and summary.sources_current == 1
@@ -73,14 +73,14 @@ def test_the_answer_lists_its_sources_and_the_copies_it_withheld() -> None:
 
 def test_unread_states_leave_the_documents_leg_partial() -> None:
     output = _sourced(_output(), SourcesUnread(ConnectionError("down")))
-    cov = _covered(_input(), output)
+    cov = _covered(_input(), output, None)
     assert [(leg.state, leg.reason) for leg in cov.legs] == [("partial", "sources_unread")]
     assert cov.sources == [] and not cov.complete
 
 
 def test_a_whole_search_of_current_sources_is_complete() -> None:
     output = _sourced(_output("pruned"), [CURRENT])
-    cov = _covered(_input(coverage="full"), output)
+    cov = _covered(_input(coverage="full"), output, None)
     assert cov.complete and cov.sources == [CURRENT] and cov.withheld == {}
     assert cov.legs[0].lexical == "pruned"
     assert cov.summary.endswith(ABSENCE_SENTENCE)  # the answer is empty
@@ -99,13 +99,27 @@ async def test_every_producer_on_one_render_reaches_the_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the op's coverage drops the notes of one of two producers that added
-    to the same render's slot."""
+    to the same render's slot, or names a failed recheck of a hit it does not serve."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+
     handbook = SourceNote(name="Handbook", namespace="team")
 
     async def render(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         output = _sourced(_output("pruned"), [CURRENT])
+        output.results = [
+            _SearchHit(
+                source_uri="doc://served",
+                content="q",
+                chunk_idx=0,
+                tags=[],
+                distance=0.5,
+                similarity=0.5,
+                namespace="team",
+                ref="r1",
+            )
+        ]
         output._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
-        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1"]))
+        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1", "r2"]))
         return output
 
     monkeypatch.setattr(knowledge_search, "_ordinary_search", render)
@@ -152,6 +166,7 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
             distance=0.5,
             similarity=0.5,
             namespace="team",
+            ref="r1",
         )
 
     handbook = SourceNote(name="Handbook", namespace="team")

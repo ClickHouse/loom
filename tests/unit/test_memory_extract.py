@@ -540,7 +540,7 @@ def test_parse_assistant_recommendation_shape() -> None:
     assert fact.memory_key == "assistant_recommended_waterminder"
     assert fact.entities == ["waterminder"]
     assert fact.source_message_indices == [1]
-    assert fact.relations == [("assistant", "recommend", "waterminder")]
+    assert fact.relations == [("assistant", "recommended", "waterminder")]
 
 
 # ----------------------------------------------------------------------
@@ -677,7 +677,7 @@ def test_parse_derived_money_raised_occurrence() -> None:
     derived = facts[0].derived
     assert len(derived) == 1
     rec = derived[0]
-    assert rec["predicate"] == "rais"
+    assert rec["predicate"] == "raise"  # the derived writer stems it once
     assert rec["numeric_value"] == 450.0
     assert rec["unit"] == "usd"
     assert rec["occurred_at"] == "2024-03-02"

@@ -13,7 +13,7 @@ from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
     DryRunField,
@@ -158,9 +158,10 @@ class NamespaceRegisterInput(BaseModel):
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
     description: str | None = None  # A fresh row takes ''.
-    # None = keep the existing row's kind (a fresh row is classified by name:
-    # `bench` under a bench prefix, else `memory`), so a settings-only
-    # re-register never demotes a code namespace to memory.
+    # None keeps a registered namespace's kind, and a new name takes `bench` for a bench
+    # `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a
+    # registered namespace of another kind refuses it with 422. A call that sends
+    # settings alone never changes what a namespace is.
     kind: NamespaceKindStr | None = None
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
@@ -173,7 +174,8 @@ class NamespaceRegisterInput(BaseModel):
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
-    # with no explicit `kind` registers the namespace as `kind = bench`.
+    # with no explicit `kind` registers a new namespace as `kind = bench` and
+    # leaves a registered namespace's kind.
     traffic_class: TrafficClassStr | None = None
     active: bool | None = None  # fresh: True; True reactivates a soft-deleted row
     # None = preserve the current value (a privacy toggle must not be silently
@@ -376,7 +378,7 @@ class NamespaceRegisterOutput(BaseModel):
     attribution_preview: AttributionPreviewField = None
 
 
-class NamespaceListInput(PerItemInput):
+class NamespaceListInput(PerItemInput, AudienceInput):
     org: str
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
@@ -421,7 +423,7 @@ class _NamespaceEntry(BaseModel):
     updated_at: datetime
 
 
-class NamespaceListOutput(BaseModel):
+class NamespaceListOutput(AudienceEcho):
     # The org's registry rows matching the filters, in namespace-name order, but for the
     # collections and the restricted namespaces the caller cannot read.
     rows: list[_NamespaceEntry]
@@ -431,12 +433,12 @@ class NamespaceListOutput(BaseModel):
     truncated: bool = False
 
 
-class NamespaceGetInput(ReplyResume, PerItemInput):
+class NamespaceGetInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
 
 
-class NamespaceGetOutput(BaseModel):
+class NamespaceGetOutput(AudienceEcho):
     # False when the namespace has no registry row; every other field is then None, or
     # 0 and false for the recording change time and the ownership fields.
     found: bool
@@ -586,7 +588,7 @@ class NamespaceDeleteOutput(BaseModel):
     sources_retired: list[str] = Field(default_factory=list)
 
 
-class NamespaceBrowseInput(ReplyResume, PerItemInput):
+class NamespaceBrowseInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
@@ -627,7 +629,7 @@ class _BrowseEntry(BaseModel):
     guide_summary: Annotated[str, CONTENT] = ""
 
 
-class NamespaceBrowseOutput(BaseModel):
+class NamespaceBrowseOutput(AudienceEcho):
     # Joinable namespaces (public rows and code namespaces), most members first, each with
     # the caller's standing.
     rows: list[_BrowseEntry]
@@ -706,7 +708,7 @@ class NamespaceCancelRequestOutput(BaseModel):
     cancelled_at: datetime | None = None
 
 
-class NamespaceListMineInput(ReplyResume, PerItemInput):
+class NamespaceListMineInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
@@ -771,7 +773,7 @@ class _CompletableEntry(BaseModel):
     description: Annotated[str, CONTENT] = ""
 
 
-class NamespaceListMineOutput(BaseModel):
+class NamespaceListMineOutput(AudienceEcho):
     # The caller's grant rows (newest first), then namespaces named only by the token
     # (role `jwt`), then those a client token reads through its creator.
     rows: list[_MineEntry]
@@ -839,6 +841,7 @@ class _SnapshotMemoryRow(BaseModel):
     confidence: float
     source_trace: str
     pinned: bool
+    pinned_by: str = ""
     expires_at: datetime | None = None
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # Kept so a restore is faithful. `version` and
@@ -852,6 +855,8 @@ class _SnapshotMemoryRow(BaseModel):
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
+    verified_via: str = ""
+    confirmed_at: datetime | None = None
     grounding: str = ""
     evidence: Annotated[str, CONTENT] = ""
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
@@ -943,7 +948,7 @@ class _SnapshotAuditRow(BaseModel):
     subject_json: Annotated[str, CONTENT]
 
 
-class NamespaceSnapshotInput(PerItemInput):
+class NamespaceSnapshotInput(PerItemInput, AudienceInput):
     """Freeze a namespace's curated state as a portable JSON payload.
 
     `include_embeddings=False` lets the target re-embed under its own model;
@@ -959,7 +964,7 @@ class NamespaceSnapshotInput(PerItemInput):
     include_audit_tail_n: int = Field(default=1000, ge=0, le=100000)
 
 
-class NamespaceSnapshotOutput(BaseModel):
+class NamespaceSnapshotOutput(AudienceEcho):
     # A fresh UUID; `namespace.restore` uses it to skip a payload already restored.
     snapshot_id: str
     org: str
@@ -1001,9 +1006,10 @@ class NamespaceRestoreInput(BaseModel):
     """
 
     org: str
-    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's or code
-    # store's name (`acl-` or `crs-` and 24 hex digits); created (with the caller as admin)
-    # when absent, and reactivated when soft-deleted.
+    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's, code
+    # store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending
+    # in `~derived`); created (with the caller as admin) when absent, and reactivated when
+    # soft-deleted.
     target_namespace: str
     # A `namespace.snapshot` output, unchanged.
     payload: NamespaceSnapshotOutput

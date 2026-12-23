@@ -32,10 +32,10 @@ GROUP BY m.org, m.namespace
 """
 
 # A candidate is a registered bench namespace that still holds live memory and whose
-# registry row is older than the idle window, so a name registered or re-registered as
-# bench over old memory waits out the window first. Its newest write mark and newest live
-# memory row must be older than the window too. `bench` is inlined at both references, so
-# a pass reads the registry twice and the write marks once.
+# registry row is older than the idle window, so a name registered as bench over old
+# memory waits out the window first. Its newest write mark and newest live memory row
+# must be older than the window too. `bench` is inlined at both references, so a pass
+# reads the registry twice and the write marks once.
 BENCH_GC_CANDIDATES_SQL = """
 WITH bench AS (
     SELECT org, namespace FROM loom.namespaces FINAL
@@ -107,6 +107,10 @@ STATE_TABLES: dict[str, str] = {
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
     "loom.code_repos": f"FINAL WHERE {_AT} AND active",
+    # A repository's audience grants outlive its retirement until the erasure purges
+    # them: a repository registered again under the name would be served to their groups
+    # and to public.
+    "loom.code_repo_audience": f"FINAL WHERE {_AT} AND notEmpty(audience_grants)",
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",

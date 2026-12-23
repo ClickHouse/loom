@@ -31,6 +31,7 @@ from server.core import request_work
 from server.core.errors import AssistantUpstreamError
 from server.core.logging_config import request_id_var
 from server.llm import agent as model
+from server.llm.billing import Usage
 from server.observability import cost_accumulator, metrics, provider_budget
 from server.observability.event_args import request_work_columns
 from server.settings import settings
@@ -117,7 +118,9 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)
     work = request_work.begin()
-    ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer", work=work)
+    ticket = runtime.Ticket(
+        "acme", "acme-handbook", "answer-token", 1, "viewer", work=work, reader_digest="reader"
+    )
     turns = ["Deploys freeze on Fridays."]
     answer, events = run_answer(monkeypatch, "hi", turns=turns, ticket=ticket)
     assert events[-1]["error"]["reason"] == "model_failed"
@@ -169,7 +172,7 @@ def test_an_all_reported_answer_costs_its_turns_as_priced_plus_its_tools_receipt
 def test_a_cost_is_unknown_when_its_sum_is_not_finite() -> None:
     state = agent.State(model_cost_usd=0.01)
     assert completion.cost(state) == (0.01, "reported")
-    state.receipts.append(SimpleNamespace(cost_usd=math.inf))  # type: ignore[arg-type]
+    state.calls.append(SimpleNamespace(cost_usd=math.inf))  # type: ignore[arg-type]
     assert completion.cost(state) == (None, "unknown")
 
 
@@ -229,7 +232,7 @@ def test_an_unknown_cost_is_never_a_number() -> None:
 def test_usage_sums_every_turn_and_agrees_with_the_ledger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cached = model.Usage(100, 10, cache_read=500, cache_write_5m=20, cache_write_1h=5, reasoning=3)
+    cached = Usage(100, 10, cache_read=500, cache_write_5m=20, cache_write_1h=5, reasoning=3)
     turns = [
         Turn(calls=[(SEARCH, {"query": "a"})], usage=cached),
         Turn(calls=[(SEARCH, {"query": "b"})], usage=cached),
@@ -248,7 +251,7 @@ def test_usage_sums_every_turn_and_agrees_with_the_ledger(
     assert (got.steps, got.tool_calls) == (3, 2)
 
     # One turn without a reasoning count: the sum is not known, so none is sent.
-    turns[1] = Turn(calls=[(SEARCH, {"query": "b"})], usage=model.Usage(100, 10))
+    turns[1] = Turn(calls=[(SEARCH, {"query": "b"})], usage=Usage(100, 10))
     _, events = run_answer(monkeypatch, "hi", turns=turns)
     assert _done(events)["completion"]["usage"]["reasoning"] is None
 
@@ -266,7 +269,13 @@ def test_queue_time_counts_from_arrival_and_duration_from_the_start(
         return {"results": []}
 
     waited = runtime.Ticket(
-        "acme", "acme-handbook", "answer-token", 1, "viewer", received=clock.t - 1.5
+        "acme",
+        "acme-handbook",
+        "answer-token",
+        1,
+        "viewer",
+        received=clock.t - 1.5,
+        reader_digest="reader",
     )
     turns = [Turn(calls=[(SEARCH, {"query": "q"})]), ABSTAIN]
     _, events = run_answer(monkeypatch, "hi", turns=turns, tools_answer=slow, ticket=waited)
@@ -286,10 +295,12 @@ def test_a_length_hint_ends_the_question_and_is_clamped_to_the_output_bound(
         played: ScriptedModel = model.model_for("fake", "fake-echo-1")  # the answer's
         return str(played.requests[0][-1]["content"])
 
-    assert asked(AskOptions(answer_chars=400)).endswith("hi\n\nWrite about 400 characters.")
+    # The hint ends the question, and the current time follows it.
+    hinted = asked(AskOptions(answer_chars=400))
+    assert "hi\n\nWrite about 400 characters.\n\nCurrent time: " in hinted
     assert "Write about" not in asked(AskOptions())
     clamped = asked(AskOptions(answer_chars=10**9), assistant_max_output_chars=2000)
-    assert clamped.endswith("Write about 2000 characters.")
+    assert "\n\nWrite about 2000 characters.\n\nCurrent time: " in clamped
 
 
 @pytest.fixture
@@ -304,7 +315,7 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
         ) -> AsyncGenerator[str]:
             sent.append(messages)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             turn.text, turn.stop = ABSTAIN, "stop"
             yield ABSTAIN
 
@@ -331,7 +342,7 @@ def test_the_chat_route_reads_its_options_and_names_the_rest(
     assert r.status_code == 200
     (request,) = scripted
     last = [m for m in request if m["role"] == "user"][-1]
-    assert last["content"].endswith("Write about 400 characters.")
+    assert "\n\nWrite about 400 characters.\n\nCurrent time: " in last["content"]
     if streamed:
         done = _done(_streamed(r.text))
         got, ignored = done["completion"], done["ignored_args"]
@@ -402,7 +413,7 @@ def test_the_op_answers_with_its_completion_under_its_request_id(
     assert got.run_id and got.model == out.model == "fake-echo-1"
     (request,) = scripted
     last = [m for m in request if m["role"] == "user"][-1]
-    assert last["content"].endswith("Write about 300 characters.")
+    assert "\n\nWrite about 300 characters.\n\nCurrent time: " in last["content"]
     assert (columns["out_cost_status"], columns["out_outcome"]) == ("reported", "no_answer")
     assert runtime._running == {}
 

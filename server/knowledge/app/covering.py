@@ -14,7 +14,11 @@ or mark is read, and the take-up read started beside the repository gate is drop
 `hook_documents` serves the same rows to `memory.for_file`, for the coding plugins' file
 hook: the open marks of a repository document read, then the rows the hook offers with
 their notes and the text of one section, as far as the request's documents budget keeps
-them, and the symbols sections describe in the file.
+them, and the symbols sections describe in the file. The rows' lines and the edit lines
+fence a copied document's path, title and text on every transport (`text_owner.noted`),
+since the hook prints them as served over HTTP; a mark's lines name the file as the
+request sent it, unfenced. `knowledge.covering` fences them in a reply that fences
+copied text.
 """
 
 from __future__ import annotations
@@ -329,10 +333,11 @@ async def _deleted_at_head(org: str, docs: Sequence[Key]) -> set[Key]:
     return {k for k, head in heads.items() if head.deleted}
 
 
-async def _read_page(org: str, repo: Repository, docs: Sequence[Key]) -> _Page:
+async def _read_page(org: str, repo: Repository, docs: Sequence[Key], *, fenced: bool) -> _Page:
     """The live documents of `docs` with their marks and how the caller changes each one's
     text (judged after the rows, which name each one's owner and protection, under the
-    review rules read beside them), and the repository's check state."""
+    review rules read beside them), and the repository's check state. `fenced`: the lines
+    printed of a copied document fence its path, title and text (`_doc`)."""
     rows, deleted, page_marks, checks, rules = await asyncio.gather(
         page_rows(org, docs),
         _deleted_at_head(org, docs),
@@ -348,7 +353,7 @@ async def _read_page(org: str, repo: Repository, docs: Sequence[Key]) -> _Page:
     }
     verdicts = _verdicts(owned, rules)
     live = {
-        key: _doc(r, served[key], owner, verdicts.get(key, "publish"))
+        key: _doc(r, served[key], owner, verdicts.get(key, "publish"), fenced=fenced)
         for key, (r, owner) in owned.items()
     }
     return _Page(live, checks[repo.repo_id])
@@ -370,10 +375,14 @@ def _verdicts(
 
 
 def _doc(
-    row: PageDocument, marks: ServedDocumentMarks, owner: TextOwner, verdict: ReaderVerdict
+    row: PageDocument,
+    marks: ServedDocumentMarks,
+    owner: TextOwner,
+    verdict: ReaderVerdict,
+    *,
+    fenced: bool,
 ) -> _Doc:
     idx = marks.trusted(row["content_sha256"], row["version"])
-    fenced = current_budget().fences_copied_text
     return _Doc(
         row=row,
         marks=marks,
@@ -577,13 +586,17 @@ async def _rows(
     for_hook: bool,
 ) -> tuple[list[CoveringRowView], int, CheckState]:
     """The first `limit` rows of the readable sections of `cands` in row order (with
-    `for_hook`, of those the file hook offers), how many there are, and the
-    repository's check state."""
+    `for_hook`, of those the file hook offers, their lines fencing a copied document on
+    every transport), how many there are, and the repository's check state."""
     grouped: dict[tuple[str, str, str], list[Candidate]] = defaultdict(list)
     for c in cands:
         grouped[(c.namespace, c.source_uri, c.section_key)].append(c)
     best = best_per_section(cands)
-    page = await _read_page(org, repo, sorted({(c.namespace, c.source_uri) for c in best}))
+    # The file hook prints its rows' lines as served over HTTP, where nothing else fences
+    # them; `knowledge.covering` serves its rows' own fields beside its lines.
+    fenced = for_hook or current_budget().fences_copied_text
+    keys = sorted({(c.namespace, c.source_uri) for c in best})
+    page = await _read_page(org, repo, keys, fenced=fenced)
     own_prefix = address_prefix(repo.repo_id)
     placed = sorted(
         (
@@ -803,7 +816,9 @@ async def _document_marks(org: str, repo: Repository, path: str) -> list[HookMar
     if not repo_documents.is_markdown(path):
         return []
     key = (repo.code_namespace, repo_documents.address(repo.repo_id, path))
-    doc = (await _read_page(org, repo, [key])).docs.get(key)
+    # A mark's lines name the file the request read, as it sent it, and never fence
+    # (`_mark_row` reads the document's own owner and title).
+    doc = (await _read_page(org, repo, [key], fenced=False)).docs.get(key)
     if doc is None or not doc.marks.marks:
         return []
     return [_mark_row(doc, m) for m in doc.marks.marks]

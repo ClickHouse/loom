@@ -1,9 +1,10 @@
 """Every option of a typed read tool on a `context` listing is listed or hidden.
 
 Each typed tool lists a fixed set of options (`CONTEXT_FIXED_SETS`); every other option
-of its op is on the tool's hidden list (`CONTEXT_HIDDEN`), documented in
-docs/reference/mcp.md and served when sent. A field added to an op's input in neither
-list fails here, by name, and so does a hidden option the reference does not table.
+of its op is on the tool's hidden list (`CONTEXT_HIDDEN`), and so is each item field
+`CONTEXT_HIDDEN_ITEM_FIELDS` names, documented in docs/reference/mcp.md and served when
+sent. A field added to an op's input in neither list fails here, by name, and so does a
+hidden option or item field the reference does not table.
 """
 
 from __future__ import annotations
@@ -22,7 +23,12 @@ from server.operations.toolsets import _MCP_CONTEXT_OPS
 from server.settings import settings
 from server.transport import arg_check
 from server.transport import mcp_tools as mt
-from server.transport.mcp_context import CONTEXT_FIXED_SETS, CONTEXT_HIDDEN, CONTEXT_RESERVED
+from server.transport.mcp_context import (
+    CONTEXT_FIXED_SETS,
+    CONTEXT_HIDDEN,
+    CONTEXT_HIDDEN_ITEM_FIELDS,
+    CONTEXT_RESERVED,
+)
 from server.transport.mcp_descriptions import CONTEXT_FIELD_DESCRIPTIONS
 from tests.unit._docs_tables import table
 
@@ -39,6 +45,13 @@ MODELS: dict[str, type[BaseModel]] = {
 def _options(tool: str) -> set[str]:
     """The options of a tool's op: its input fields less the identity the server fills."""
     return set(MODELS[tool].model_fields) - IDENTITY_KEYS
+
+
+def _hidden_item_fields(tool: str) -> set[str]:
+    """The item fields a tool's listing hides, as the reference names them:
+    `<option>[].<field>`."""
+    by_option = CONTEXT_HIDDEN_ITEM_FIELDS.get(tool, {})
+    return {f"{option}[].{field}" for option, fields in by_option.items() for field in fields}
 
 
 def test_every_typed_tool_of_the_roster_has_its_lists() -> None:
@@ -66,14 +79,14 @@ def test_only_reserved_options_are_missing(tool: str) -> None:
 
 @pytest.mark.parametrize("tool", sorted(MODELS))
 def test_each_option_is_tabled_in_the_reference(tool: str) -> None:
-    """The reference tables each option the op takes, listed or hidden, as the lists
-    place it, and no other name."""
+    """The reference tables each option the op takes, listed or hidden, and each hidden
+    item field, as the lists place them, and no other name."""
     rows = table(REFERENCE, f"#### `{tool}` on `context`", ["Option", "Listed", "Does"])
-    tabled = {re.fullmatch(r"`(\w+)`", row["Option"]).group(1): row["Listed"] for row in rows}
+    option = re.compile(r"`(\w+(?:\[\]\.\w+)?)`")
+    tabled = {option.fullmatch(row["Option"]).group(1): row["Listed"] for row in rows}
     fields = set(MODELS[tool].model_fields)
-    assert set(tabled) <= fields, sorted(set(tabled) - fields)
     expected = {name: "yes" for name in CONTEXT_FIXED_SETS[tool] if name in fields}
-    expected |= {name: "hidden" for name in CONTEXT_HIDDEN[tool]}
+    expected |= {name: "hidden" for name in CONTEXT_HIDDEN[tool] | _hidden_item_fields(tool)}
     assert tabled == expected
 
 
@@ -119,8 +132,20 @@ def test_the_listing_shows_the_fixed_sets_in_order(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     ("op_name", "arguments"),
     [
-        ("search.query", {"query": "q", "dedupe": False, "literal": "auto"}),
+        (
+            "search.query",
+            {"query": "q", "dedupe": False, "literal": "auto", "expand": {"links": {}}},
+        ),
         ("knowledge.get", {"source_uri": "doc.md", "include_superseded": True}),
+        (
+            "live.query",
+            {
+                "calls": [{"op": "acme/metrics/requests"}],
+                "handle_ttl_s": 600,
+                "deadline_ms": 5000,
+                "max_age_s": 0,
+            },
+        ),
     ],
 )
 def test_a_hidden_option_is_served_when_sent(op_name: str, arguments: dict[str, Any]) -> None:
@@ -129,3 +154,38 @@ def test_a_hidden_option_is_served_when_sent(op_name: str, arguments: dict[str, 
     hidden = set(arguments) & CONTEXT_HIDDEN[op.mcp_tool_name]
     assert hidden
     assert arg_check.ignored_block(op, {"org": "o", "namespace": "n", **arguments}) == {}
+
+
+def test_loom_query_hides_the_ad_hoc_statement_of_a_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call of `loom_query` lists every field of the op's call but an ad hoc statement's
+    `source` and `sql`, which are hidden and served when sent: the call drops its closed
+    mark, so a client that checks it against the listing still sends them. Neither the
+    tool nor a call requires a field: the tool takes `calls` or `handle`, and a call `op`,
+    or `source` with `sql`."""
+    from server.live.api.models import LiveCallIn, LiveQueryInput
+
+    hidden = CONTEXT_HIDDEN_ITEM_FIELDS["loom_query"]["calls"]
+    assert hidden == {"source", "sql"} and hidden <= set(LiveCallIn.model_fields)
+    schema = _context_listing(monkeypatch)["loom_query"]["inputSchema"]
+    call = schema["$defs"]["LiveCallIn"]
+    assert list(call["properties"]) == [f for f in LiveCallIn.model_fields if f not in hidden]
+    assert "additionalProperties" not in call
+    assert "required" not in call
+    assert "required" not in schema
+    sent = LiveQueryInput.model_validate(
+        {"org": "o", "calls": [{"source": "acme/metrics", "sql": "SELECT 1"}]}
+    )
+    assert sent.calls is not None and sent.calls[0].sql == "SELECT 1"
+
+
+def test_no_description_names_a_hidden_option(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A typed tool's description on a `context` listing names none of the options or
+    item fields its listing hides."""
+    tools = _context_listing(monkeypatch)
+    for tool in MODELS:
+        by_option = CONTEXT_HIDDEN_ITEM_FIELDS.get(tool, {})
+        hidden = CONTEXT_HIDDEN[tool].union(*by_option.values())
+        named = sorted(name for name in hidden if f"`{name}`" in tools[tool]["description"])
+        assert not named, f"{tool}: {named}"

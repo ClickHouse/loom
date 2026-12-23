@@ -1,0 +1,486 @@
+"""The issues of a `github` knowledge source's repositories: an installation's token and
+repositories, a repository's issue pages and an issue's comments.
+
+A source reads through a GitHub App installation. Its token is minted for the whole
+installation, so the permissions it answers are every permission the installation holds:
+one beyond read is refused, and so are one whose name has another shape and a missing
+read of issues or metadata. Every request draws from the upstream budget of the scope its
+caller's entry point opened before it is sent and reports its answer
+(`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
+anything else, so an exhausted budget never reads as a repository the installation cannot
+see. No redirect is followed, and a next link is used only on this host and on the path
+it continues. Errors carry the status, never a response body, and a permission refusal
+names a permission and its level only where each has its checked shape.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import re
+import time
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any
+
+import httpx
+
+from server.clients import _vendor, github_feed, upstream_draw
+from server.clients._http import get_client
+from server.clients._vendor import (
+    CredentialRefused,
+    NotFound,
+    Redirected,
+    TooLarge,
+    Unreachable,
+    VendorError,
+)
+from server.clients.github import _headers, rate_limit_answer
+from server.core import gcra, github_values
+from server.core.capped_body import read_capped
+from server.core.upstream_budget import Declared
+
+API = github_feed.API
+GRAPHQL = API + "/graphql"
+PAGE_MAX_BYTES = 8 * 1024 * 1024  # not a setting: one page of 100 issues with their bodies
+# not a setting: the sizes an issue or comment page is asked in, the API's ceiling first;
+# each next one once a page passed PAGE_MAX_BYTES (`smaller_page`).
+PAGE_SIZES = (100, 25, 5)
+REPOSITORY_PAGE = 100  # not a setting: the API's page ceiling
+MAX_COMMENT_PAGES = 50  # not a setting: past it the oldest comments are counted as cut
+MAX_REPOSITORY_PAGES = 100  # not a setting: an installation's list past it reads incomplete
+REQUEST_TIMEOUT_S = 15  # not a setting: per request, inside the turn's budget
+DEFAULT_RETRY_AFTER_S = 60.0  # not a setting: a rate-limit answer that names no wait
+REQUIRED = MappingProxyType({"issues": "read", "metadata": "read"})
+# The paths a next link of an issue listing and of the installation's list may name.
+_NEXT_PATH = re.compile(r"/(repos/[^/]+/[^/]+|repositories/\d+)/issues")
+_REPOSITORIES_PATH = re.compile(r"/installation/repositories")
+_PERMISSION_WORD = re.compile(r"[a-z_]{1,64}")
+# The shape of a level a refusal names: `write` and `admin` have it.
+_LEVEL_WORD = re.compile(r"[a-z_]{1,16}")
+# How a refusal names a permission whose key has any other shape: never echoed.
+UNRECOGNISED_PERMISSION = "unrecognised_permission"
+# How a refusal names, after its permission, a level of any other shape: never echoed.
+UNRECOGNISED_LEVEL = "unrecognised_level"
+# Every request this client sends, each the method class it draws its budget as.
+METHOD_CLASSES = frozenset({"rest", "graphql", "token"})
+# not a setting: the upstream's published 5,000 requests an hour per installation.
+_DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
+    {"rest": Declared(5000 / 3600, burst=1), "graphql": Declared(5000 / 3600, burst=1)}
+)
+_COMMENTS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      comments(last: $last, before: $before) {
+        totalCount
+        pageInfo { hasPreviousPage startCursor }
+        nodes {
+          databaseId body url createdAt isMinimized
+          author { __typename login ... on User { databaseId } ... on Bot { databaseId } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+class RateLimited(_vendor.RateLimited):
+    """A rate-limit answer, or a request the upstream budget refused: `retry_after_s` is
+    how long until the next call may go out."""
+
+    def __init__(self, message: str, *, retry_after_s: float) -> None:
+        super().__init__(message, status=429)
+        self.retry_after_s = retry_after_s
+
+
+class PermissionRefused(CredentialRefused):
+    """The installation holds a permission beyond read: `names`, each `<permission>:<level>`
+    or UNRECOGNISED_PERMISSION, in lower-case letters, underscores and that one colon."""
+
+    def __init__(self, names: tuple[str, ...]) -> None:
+        super().__init__(f"github installation: beyond read: {', '.join(names)}")
+        self.names = names
+
+
+class MissingPermission(CredentialRefused):
+    """The installation lacks a read the source needs: `names`, each `<permission>:read`."""
+
+    def __init__(self, names: tuple[str, ...]) -> None:
+        super().__init__(f"github installation: missing {', '.join(names)}")
+        self.names = names
+
+
+@dataclass(frozen=True, slots=True)
+class Installation:
+    token: str = field(repr=False)
+    installation_id: int
+    app_id: str
+    permissions: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class InstalledRepo:
+    repo_id: int
+    full_name: str  # owner/name, lower-cased
+    private: bool
+
+
+@dataclass(frozen=True, slots=True)
+class IssuePage:
+    issues: list[dict[str, Any]]  # pull requests already dropped
+    next_url: str  # '' on the last page
+    # The latest `updated_at` the page listed, its pull requests' included; '' for none.
+    newest: str = ""
+
+
+def _retry_after(headers: httpx.Headers) -> float:
+    """The wait a rate-limit answer names: its Retry-After, else its reset time less now
+    (1 s to the longest pause), else DEFAULT_RETRY_AFTER_S."""
+    after = headers.get("retry-after", "")
+    if after.isdigit():
+        return float(after)
+    reset = headers.get("x-ratelimit-reset", "")
+    if reset.isdigit():
+        return min(max(int(reset) - time.time(), 1.0), gcra.MAX_PAUSE_S)
+    return DEFAULT_RETRY_AFTER_S
+
+
+def _graphql_limited(status: int, body: bytes | None) -> bool:
+    """A GraphQL answer whose errors hold a `RATE_LIMITED` one."""
+    if status != 200 or not body:
+        return False
+    try:
+        errors = json.loads(body).get("errors")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(errors, list) and any(
+        isinstance(e, dict) and e.get("type") == "RATE_LIMITED" for e in errors
+    )
+
+
+async def _send(
+    method: str,
+    url: str,
+    token: str,
+    method_class: str,
+    what: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    body: Mapping[str, Any] | None = None,
+    ok: int = 200,
+) -> tuple[Any, httpx.Headers]:
+    """One request, drawn from the budget as `method_class`, and its JSON answer with the
+    answer's headers."""
+    documented = _DOCUMENTED.get(method_class)
+    try:
+        await upstream_draw.draw(method_class, documented=documented)
+    except upstream_draw.BudgetDenied as e:
+        raise RateLimited(f"{what}: rate_limited", retry_after_s=e.retry_after_s) from e
+    try:
+        async with asyncio.timeout(REQUEST_TIMEOUT_S):
+            async with get_client().stream(
+                method,
+                url,
+                headers=_headers(token),
+                params=dict(params) if params is not None else None,
+                json=dict(body) if body is not None else None,
+                follow_redirects=False,
+            ) as resp:
+                data = await read_capped(resp, PAGE_MAX_BYTES)
+                status, headers = resp.status_code, resp.headers
+    except (httpx.RequestError, TimeoutError) as e:
+        raise Unreachable(f"{what}: {type(e).__name__}") from None
+    limited = rate_limit_answer(status, headers, data or b"") or _graphql_limited(status, data)
+    if limited:
+        # The budget learns a pause only from a 429 that names its wait.
+        wait = _retry_after(headers)
+        seen = httpx.Headers(headers)
+        seen.setdefault("retry-after", str(math.ceil(wait)))
+        await upstream_draw.observed(429, seen, method_class, documented=documented)
+        raise RateLimited(f"{what}: rate_limited", retry_after_s=wait)
+    await upstream_draw.observed(status, headers, method_class, documented=documented)
+    if status == 401:
+        raise CredentialRefused(f"{what}: http_401", status=401)
+    if status == 404:
+        raise NotFound(f"{what}: http_404", status=404)
+    if 300 <= status < 400 and "location" in headers:
+        location = str(httpx.URL(url).join(headers["location"]))
+        raise Redirected(f"{what}: http_{status}", status=status, location=location)
+    if status != ok:
+        raise VendorError(f"{what}: http_{status}", status=status)
+    if data is None:
+        raise TooLarge(f"{what}: over {PAGE_MAX_BYTES} bytes")
+    try:
+        return json.loads(data), headers
+    except ValueError:
+        raise VendorError(f"{what}: body is not JSON") from None
+
+
+def smaller_page(size: int) -> int:
+    """The page size to ask after a page of `size` passed PAGE_MAX_BYTES; 0 after the
+    smallest of PAGE_SIZES."""
+    return next((n for n in PAGE_SIZES if n < size), 0)
+
+
+def _inside(url: str, path: re.Pattern[str], what: str) -> str:
+    """`url`, a next link; VendorError when it leaves this host or the path it continues."""
+    parsed = httpx.URL(url)
+    if (
+        f"{parsed.scheme}://{parsed.host}" != API
+        or parsed.port is not None
+        or path.fullmatch(parsed.path) is None
+    ):
+        raise VendorError(f"{what}: next link outside the listing")
+    return url
+
+
+def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
+    """The `Link` next URL of an answer, '' on the last page."""
+    link = httpx.Response(200, headers={"link": headers.get("link", "")}).links.get("next")
+    url = str((link or {}).get("url") or "")
+    return _inside(url, path, what) if url else ""
+
+
+async def installation(app: github_feed.Application) -> Installation:
+    """A token for the whole installation, with the permissions it holds. PermissionRefused
+    naming every permission beyond read (UNRECOGNISED_PERMISSION for a name of another
+    shape, UNRECOGNISED_LEVEL for a level of another shape), MissingPermission naming each
+    missing read of issues or metadata (both, when it states none), CredentialRefused when
+    the key cannot sign or GitHub refuses it: a 401, a 404 (no such installation of the
+    App, or the App was uninstalled) or a 403 that is no rate limit (a suspended
+    installation)."""
+    try:
+        assertion = github_feed.app_assertion(app)
+    except github_values.FeedInputError:
+        raise CredentialRefused("github installation: the key cannot sign an assertion") from None
+    try:
+        data, _ = await _send(
+            "POST",
+            f"{API}/app/installations/{app.installation_id}/access_tokens",
+            assertion,
+            "token",
+            "github installation",
+            ok=201,
+        )
+    except VendorError as e:
+        # `_send` tells a rate limit apart first: a 403 or a 404 left is the credential's.
+        # Each refusal's text is written here, with nothing of the caught error's own.
+        if e.status == 404:
+            raise CredentialRefused("github installation: http_404", status=404) from None
+        if e.status == 403:
+            raise CredentialRefused("github installation: http_403", status=403) from None
+        raise
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token:
+        raise VendorError("github installation: no token in the answer")
+    stated = data.get("permissions")
+    permissions = {str(k): str(v) for k, v in stated.items()} if isinstance(stated, dict) else {}
+    beyond: set[str] = set()
+    for k, v in permissions.items():
+        if not _PERMISSION_WORD.fullmatch(k):
+            # Refused whatever its level, since what it grants is unknown; never echoed.
+            beyond.add(UNRECOGNISED_PERMISSION)
+        elif v != "read":
+            # The level is the answer's text: named only in the shape of one.
+            level = v if _LEVEL_WORD.fullmatch(v) else UNRECOGNISED_LEVEL
+            beyond.add(f"{k}:{level}")
+    if beyond:
+        raise PermissionRefused(tuple(sorted(beyond)))
+    missing = tuple(f"{k}:{v}" for k, v in REQUIRED.items() if permissions.get(k) != v)
+    if missing:
+        raise MissingPermission(missing)
+    return Installation(token, app.installation_id, app.app_id, MappingProxyType(permissions))
+
+
+def _installed(raw: Any) -> InstalledRepo | None:
+    if not isinstance(raw, dict):
+        return None
+    repo_id, name, private = raw.get("id"), raw.get("full_name"), raw.get("private")
+    if not isinstance(repo_id, int) or isinstance(repo_id, bool) or repo_id <= 0:
+        return None
+    if not isinstance(name, str) or not isinstance(private, bool):
+        return None
+    try:
+        return InstalledRepo(repo_id, github_values.repository(name).lower(), private)
+    except github_values.FeedInputError:
+        return None
+
+
+async def installed_repositories(
+    inst: Installation, wanted: Collection[str] | None = None, *, pages: int = MAX_REPOSITORY_PAGES
+) -> tuple[list[InstalledRepo], bool]:
+    """The repositories the installation can read, from at most `pages` of its pages, and
+    whether that list is complete: every page answered. With `wanted` (lower-cased
+    `owner/name`), it stops once it named each of them, or once more of its pages are left
+    than names it has not reached, since a `repository` lookup of each of those costs fewer
+    requests. A rate limit and a refused token raise; any other failure ends the list
+    incomplete."""
+    found: list[InstalledRepo] = []
+    missing = set(wanted) if wanted is not None else None
+    url = f"{API}/installation/repositories?per_page={REPOSITORY_PAGE}"
+    for read in range(1, pages + 1):
+        try:
+            data, headers = await _send("GET", url, inst.token, "rest", "github repositories")
+            if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):
+                raise VendorError("github repositories: unexpected answer")
+            url = _next_url(headers, _REPOSITORIES_PATH, "github repositories")
+        except (RateLimited, CredentialRefused):
+            raise
+        except VendorError:
+            return found, False
+        page = [r for r in map(_installed, data["repositories"]) if r is not None]
+        found.extend(page)
+        if not url:
+            return found, True
+        if missing is not None:
+            missing.difference_update(r.full_name for r in page)
+            total = data.get("total_count")
+            left = math.ceil(total / REPOSITORY_PAGE) - read if type(total) is int else 0
+            if not missing or left > len(missing):
+                return found, False
+    return found, False
+
+
+async def repository(inst: Installation, full_name: str) -> InstalledRepo:
+    """One repository as the token sees it. NotFound when it cannot, Redirected when the
+    repository moved."""
+    path = github_values.repository(full_name)
+    data, _ = await _send("GET", f"{API}/repos/{path}", inst.token, "rest", "github repository")
+    found = _installed(data)
+    if found is None:
+        raise VendorError("github repository: unexpected answer")
+    return found
+
+
+async def issue_page(
+    inst: Installation,
+    full_name: str,
+    *,
+    since: str,
+    url: str = "",
+    newest_first: bool = False,
+    per_page: int = PAGE_SIZES[0],
+) -> IssuePage:
+    """One page of the repository's issues, oldest change first (`newest_first`: the
+    other way), `per_page` of them from `since` (inclusive) when set, or the page at
+    `url`, a next URL this listing gave."""
+    what = "github issues"
+    params: dict[str, Any] | None = None
+    if url:
+        _inside(url, _NEXT_PATH, what)
+    else:
+        url = f"{API}/repos/{github_values.repository(full_name)}/issues"
+        direction = "desc" if newest_first else "asc"
+        params = {"state": "all", "sort": "updated", "direction": direction, "per_page": per_page}
+        if since:
+            params["since"] = since
+    data, headers = await _send("GET", url, inst.token, "rest", what, params=params)
+    if not isinstance(data, list):
+        raise VendorError(f"{what}: unexpected answer")
+    entries = [e for e in data if isinstance(e, dict)]
+    issues = [
+        e
+        for e in entries
+        if "pull_request" not in e
+        and type(e.get("number")) is int
+        and e["number"] > 0
+        and isinstance(e.get("updated_at"), str)
+    ]
+    newest = max((str(e.get("updated_at") or "") for e in entries), default="")
+    return IssuePage(issues, _next_url(headers, _NEXT_PATH, what), newest)
+
+
+async def comments(
+    inst: Installation, full_name: str, number: int, *, max_bytes: int
+) -> tuple[list[dict[str, Any]], int]:
+    """The issue's comments, oldest first, and how many it has. Read newest first, a page
+    at a time, until the bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so
+    the ones left out are the oldest; a page past PAGE_MAX_BYTES is asked again smaller,
+    and TooLarge only past the smallest."""
+    what = "github comments"
+    owner, name = github_values.repository(full_name).split("/")
+    pages: list[list[dict[str, Any]]] = []
+    total, read, before, size = 0, 0, None, PAGE_SIZES[0]
+    while len(pages) < MAX_COMMENT_PAGES:
+        variables = {"owner": owner, "name": name, "number": number, "last": size, "before": before}
+        try:
+            data, _ = await _send(
+                "POST",
+                GRAPHQL,
+                inst.token,
+                "graphql",
+                what,
+                body={"query": _COMMENTS_QUERY, "variables": variables},
+            )
+        except TooLarge:
+            if not (size := smaller_page(size)):
+                raise
+            continue
+        found = _comments_of(data, what)
+        nodes = [n for n in found.get("nodes") or () if isinstance(n, dict)]
+        total = found["totalCount"] if isinstance(found.get("totalCount"), int) else len(nodes)
+        pages.append(nodes)
+        read += sum(len(str(n.get("body") or "").encode()) for n in nodes)
+        info = found.get("pageInfo") or {}
+        before = info.get("startCursor") if isinstance(info, dict) else None
+        if read >= max_bytes or not (isinstance(info, dict) and info.get("hasPreviousPage")):
+            break
+        if not isinstance(before, str) or not before:
+            break
+    ordered = [n for page in reversed(pages) for n in page]
+    return ordered, max(total, len(ordered))
+
+
+def _comments_of(data: Any, what: str) -> dict[str, Any]:
+    """The `comments` object of a comment query's answer."""
+    if not isinstance(data, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    errors = data.get("errors")
+    if isinstance(errors, list) and errors:
+        if any(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors):
+            raise NotFound(f"{what}: not_found", status=404)
+        raise VendorError(f"{what}: graphql_error")
+    try:
+        found = data["data"]["repository"]["issue"]["comments"]
+    except (KeyError, TypeError):
+        raise NotFound(f"{what}: not_found", status=404) from None
+    if not isinstance(found, dict):
+        raise NotFound(f"{what}: not_found", status=404)
+    return found
+
+
+__all__ = [
+    "API",
+    "DEFAULT_RETRY_AFTER_S",
+    "GRAPHQL",
+    "MAX_COMMENT_PAGES",
+    "METHOD_CLASSES",
+    "PAGE_MAX_BYTES",
+    "PAGE_SIZES",
+    "REPOSITORY_PAGE",
+    "REQUIRED",
+    "UNRECOGNISED_LEVEL",
+    "UNRECOGNISED_PERMISSION",
+    "CredentialRefused",
+    "Installation",
+    "InstalledRepo",
+    "IssuePage",
+    "MissingPermission",
+    "NotFound",
+    "PermissionRefused",
+    "RateLimited",
+    "Redirected",
+    "TooLarge",
+    "Unreachable",
+    "VendorError",
+    "comments",
+    "installation",
+    "installed_repositories",
+    "issue_page",
+    "repository",
+    "smaller_page",
+]

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +32,7 @@ from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
     ATOMIC_TOOL_DESCRIPTIONS,
     CODING_TOOL_DESCRIPTIONS,
+    CONTEXT_TOOL_DESCRIPTIONS,
     OP_POINTERS,
     REVISION_POLICY,
     TOOL_DESCRIPTIONS,
@@ -41,22 +44,18 @@ from server.transport.mcp_schemas import (
     SCHEMA_PROFILES,
     apply_schema_profile,
     collapse_nullable,
+    listing_hash,
+    set_tool_loading,
 )
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses, marked
+from tests.unit.mcp_listing import listed_tools
 
 OPS = {op.name: op for op in ALL_OPERATIONS}
 TOOL_TO_OP = {op.mcp_tool_name: op.name for op in ALL_OPERATIONS}
 
 
 def _listing(toolset: str, code: bool, profile: str | None = None) -> list[dict]:
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(settings, "mcp_toolset", toolset)
-    monkey.setattr(settings, "mcp_code_tools", code)
-    monkey.setattr(settings, "mcp_schema_profile", DEFAULT_SCHEMA_PROFILE)
-    try:
-        return asyncio.run(mt._tools_descriptor(schema_profile=profile))
-    finally:
-        monkey.undo()
+    return list(listed_tools(toolset, profile, code=code).values())
 
 
 def _tok(obj) -> int:
@@ -213,7 +212,8 @@ _TOOLSETS = [
 @pytest.mark.parametrize(("toolset", "code"), _TOOLSETS)
 def test_no_listed_text_names_a_hidden_op(toolset: str, code: bool):
     """A hidden op is refused by tools/call — naming it as a fallback sends
-    the model down a dead path. `assistant` lists one hidden search, memory.search."""
+    the model down a dead path. `assistant` lists one hidden search, memory.search, beside
+    `loom_search`, which it lists from the registry."""
     tools = _listing(toolset, code, "full")  # full: output schemas too
     listed = {TOOL_TO_OP.get(t["name"], t["name"]) for t in tools}
     for t in tools:
@@ -306,6 +306,11 @@ _SOURCE_TEXTS = (
     ATOMIC_TOOL_DESCRIPTIONS,
     CODING_TOOL_DESCRIPTIONS,
     ASSISTANT_TOOL_DESCRIPTIONS,
+    CONTEXT_TOOL_DESCRIPTIONS,
+    {
+        f"loom_op on {kind}": mcp_op.loom_op_description(set(), writes=writes, read_surface=True)
+        for kind, writes in (("context", False), ("core+context", True))
+    },
     mcp_op._INSTEAD,
 )
 
@@ -769,7 +774,7 @@ def test_roster_sizes_derive_from_the_registry():
 
 # ---------------------------------------------------------------- budget
 
-# The most the coding and compact listings may reach: 704 and 352 tokens over 9,800
+# The most the coding and compact listings may reach: 805 and 352 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
 # them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
@@ -779,42 +784,56 @@ def test_roster_sizes_derive_from_the_registry():
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
-# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, and the 4 of
-# `vocabulary` among `loom_context_pack`'s `only_sections`.
-CODING_CEILING_END = 10_504
+# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 of
+# `vocabulary` among `loom_context_pack`'s `only_sections`, and the 101 of memory.set's
+# `stage` and `only_for` with the sentence that names them: how an agent saves an idea or a
+# one-off without making it a rule.
+CODING_CEILING_END = 10_605
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_500
+CODING_CEILING = 10_601
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_300
-CORE_CODE_CEILING = 8_769
+CORE_CEILING = 5_479
+CORE_CODE_CEILING = 8_948
 
-# The `context` listing: `loom_search` and `loom_fetch`, each with its fixed set of options,
-# and `loom_op`. It may reach 3,500 tokens, with `loom_search` at most 1,600, `loom_fetch`
-# 650 and `loom_op` 350, and keeps 900 of them for a third typed read tool, so its working
-# ceiling stays at or under 2,600 until that tool is listed. On a connection that joins it
-# to another roster, `loom_search` carries the union of both schemas, at most 1,800, and
-# the listing may reach its parent's ceiling less the parent's own `loom_search` and
-# `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole context
-# listing and 200 for the union.
-CONTEXT_CEILING_END = 3_500
+# The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
+# set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
+# `loom_op` with the read-surface text. It may reach 3,650 tokens, with `loom_search` at
+# most 1,600, `loom_fetch` 800, `loom_query` 900 and `loom_op` 350. On a connection that
+# joins it to another roster, `loom_search` carries the union of both schemas, at most
+# 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
+# and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
+# context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
+# `context` and 1,622 on `core+context`, `loom_fetch` at 774 (139 of them its `links`
+# option: 9 for its description, the rest the names and bounds of its five fields),
+# `loom_query` at 872 and `loom_op` at 230 and 228.
+CONTEXT_CEILING_END = 3_650
 CONTEXT_SEARCH_END = 1_600
-CONTEXT_FETCH_END = 650
+CONTEXT_FETCH_END = 800
 CONTEXT_QUERY_END = 900
 CONTEXT_OP_END = 350
 UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 2_210
-CORE_CONTEXT_CEILING = 6_340
-CORE_CODE_CONTEXT_CEILING = 9_810
-CODING_CONTEXT_CEILING = 11_790
+# What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
+# the `links` description gains when `links.derived` is served.
+CONTEXT_FETCH_HEADROOM = 20
+CONTEXT_CEILING = 3_140
+CORE_CONTEXT_CEILING = 7_419
+CORE_CODE_CONTEXT_CEILING = 10_889
+CODING_CONTEXT_CEILING = 12_831
+# The `coding+context` listing of a plugin that loads on demand, with no repository
+# header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
+# in the compact shapes, measured at 9,086 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_110
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
     assert CODING_CEILING <= CODING_CEILING_END
     assert COMPACT_CEILING <= COMPACT_CEILING_END
-    assert CONTEXT_CEILING <= CONTEXT_CEILING_END - CONTEXT_QUERY_END
+    assert CONTEXT_CEILING <= CONTEXT_CEILING_END
+    tool_ends = CONTEXT_SEARCH_END + CONTEXT_FETCH_END + CONTEXT_QUERY_END + CONTEXT_OP_END
+    assert tool_ends == CONTEXT_CEILING_END
     assert CORE_CONTEXT_CEILING <= CORE_CONTEXT_END
     assert CORE_CODE_CONTEXT_CEILING <= CORE_CODE_CONTEXT_END
     assert CODING_CONTEXT_CEILING <= CODING_CONTEXT_END
@@ -837,7 +856,18 @@ def test_a_listing_with_context_stays_within_its_budget(toolset: str, code: bool
     search_end = CONTEXT_SEARCH_END if toolset == "context" else UNION_SEARCH_END
     assert _tok(tools["loom_search"]) <= search_end
     assert _tok(tools["loom_fetch"]) <= CONTEXT_FETCH_END
+    assert _tok(tools["loom_query"]) <= CONTEXT_QUERY_END
     assert _tok(tools["loom_op"]) <= CONTEXT_OP_END
+
+
+@pytest.mark.parametrize("profile", [None, "compact", "plugin"])
+def test_the_context_listing_shows_its_tools_in_roster_order(profile: str | None):
+    """`context` lists its typed tools in the roster's order, then `loom_op`, on every
+    profile a client may name."""
+    from server.transport.mcp_context import CONTEXT_TOOL_ORDER
+
+    assert CONTEXT_TOOL_ORDER == ("loom_search", "loom_fetch", "loom_query", "loom_op")
+    assert [t["name"] for t in _listing("context", False, profile)] == list(CONTEXT_TOOL_ORDER)
 
 
 def test_listing_budget_chars_over_four():
@@ -909,6 +939,13 @@ def test_listing_budget_chars_over_four():
     # listing and 110 on the atomic one): an agent asks for less of each hit, so more hits
     # fit its reply budget. The coding listing, at its end-state ceiling, and the tasks
     # listing, at its own, leave them out.
+    # `loom_search`'s `expand` with its bounds (78 tokens), on every
+    # listing here and the atomic one: an agent reads each document hit's links in the
+    # search instead of one fetch per hit.
+    # The coding and tasks listings, at their ceilings, leave it out.
+    # memory.set's `stage` and `only_for`, with the sentence of its text that names them
+    # (101 tokens; 92 on the atomic listing, whose text does not), on every listing here:
+    # an agent saves an idea or a one-off without making it a rule.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -940,7 +977,7 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_693
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_863
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1026,6 +1063,108 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     listed = set(compact["loom_code_grep"]["inputSchema"]["properties"])
     assert set(grep) == listed - {"namespaces", "path_prefix", "langs"}
     assert "namespace" in grep and "path_globs" in grep
+
+
+_LISTING_HASHES = Path(__file__).parent / "snapshots" / "mcp_listing_hashes.json"
+
+
+def _plugin_listing(toolset: str, profile: str = "plugin") -> list[dict]:
+    """``toolset`` as a coding-agent plugin that loads on demand lists it, with no
+    repository header. ``profile`` is the server's name for the URL's profile and mode
+    (`plugin-code` for `schema_profile=plugin&mode=code`)."""
+    set_tool_loading("on-demand")
+    try:
+        return _listing(toolset, False, profile)
+    finally:
+        set_tool_loading(None)
+
+
+# The tools `context` brings to a listing, `loom_search` and `loom_op` among them.
+_CONTEXT_TOOLS = {"loom_search", "loom_fetch", "loom_query", "loom_op"}
+
+
+def test_a_coding_context_plugin_listing_fits_its_ceiling():
+    """A plugin connection on `coding+context` lists every tool of the `coding` plugin
+    listing and every `context` tool once, no `loom_activate`, within its ceiling, with
+    `loom_query` within its own."""
+    tools = _plugin_listing("coding+context")  # `listed_tools` refuses a repeated name
+    by_name = {t["name"]: t for t in tools}
+    coding = {t["name"] for t in _plugin_listing("coding")}
+    assert set(by_name) == coding | _CONTEXT_TOOLS
+    assert "loom_activate" not in by_name
+    assert _tok({"tools": tools}) <= CODING_CONTEXT_PLUGIN_CEILING
+    assert _tok(by_name["loom_query"]) <= CONTEXT_QUERY_END
+
+
+def test_the_compact_context_descriptions_on_the_plugin_listing():
+    """On the plugin listing each `context` tool keeps the purpose of its `context` text
+    and its empty-result sentence, `loom_op` keeps the help call and its routing within
+    the compact cut, and every field of a `context` fixed set is described in at most
+    120 characters."""
+    from server.transport.mcp_context import CONTEXT_FIXED_SETS
+    from server.transport.mcp_descriptions import (
+        EMPTY_RESULT_RULE,
+        FETCH_ABSENCE_RULE,
+        QUERY_ABSENCE_RULE,
+    )
+    from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS
+
+    tools = {t["name"]: t for t in _plugin_listing("coding+context")}
+    listed, writes = set(tools), mcp_op.routes_writes("coding+context")
+    rules = {"loom_fetch": FETCH_ABSENCE_RULE, "loom_query": QUERY_ABSENCE_RULE}
+    for op_name in _MCP_CONTEXT_OPS:
+        name = OPS[op_name].mcp_tool_name
+        text = tools[name]["description"]
+        what = mcp_op.name_ops_for_listing(
+            CONTEXT_TOOL_DESCRIPTIONS[op_name].split("\n", 1)[0], listed, writes=writes
+        )
+        assert text.startswith(what), name
+        assert rules.get(name, EMPTY_RESULT_RULE) in text, name
+        assert len(text) <= COMPACT_DESCRIPTION_MAX_CHARS, name
+        props = tools[name]["inputSchema"]["properties"]
+        for field in CONTEXT_FIXED_SETS[name]:
+            if field in props:
+                assert len(props[field].get("description", "")) <= 120, (name, field)
+    head = tools["loom_op"]["description"][:COMPACT_DESCRIPTION_MAX_CHARS]
+    for named in ('"op": "help"', "insights.query", "doc_sets", "loom_search", "loom_fetch"):
+        assert named in head, named
+
+
+def test_the_default_plugin_listing_is_unchanged():
+    """The `coding` plugin listing carries no `context` tool or text; its hash is held by
+    the snapshot test below."""
+    tools = {t["name"]: t for t in _plugin_listing("coding")}
+    assert "loom_fetch" not in tools
+    assert not tools["loom_search"]["description"].startswith("WHAT:")
+    assert '"op": "memory.related"' in tools["loom_op"]["description"]
+
+
+def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
+    """`listing_hash` of the `context` listing, and of the `coding+context` plugin
+    listings in both planes and in code mode and the `coding` one, at the settings'
+    defaults: a change to a tool's name, text or input schema moves its hash."""
+    for name in (
+        "search_top_k_max",
+        "knowledge_fetch_max_items",
+        "live_query_max_calls",
+        "live_result_max_bytes",
+        "live_handle_ttl_s",
+    ):
+        monkeypatch.setattr(settings, name, type(settings).model_fields[name].default)
+    hashes = {
+        "context standard": listing_hash(_listing("context", False)),
+        "coding+context plugin on-demand": listing_hash(_plugin_listing("coding+context")),
+        "coding+context plugin code mode on-demand": listing_hash(
+            _plugin_listing("coding+context", "plugin-code")
+        ),
+        "coding plugin on-demand": listing_hash(_plugin_listing("coding")),
+    }
+    if os.environ.get("LOOM_UPDATE_LISTING_HASHES") == "1":
+        _LISTING_HASHES.write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8")
+    assert json.loads(_LISTING_HASHES.read_text(encoding="utf-8")) == hashes, (
+        "a hashed listing changed: if on purpose, run LOOM_UPDATE_LISTING_HASHES=1 "
+        ".venv/bin/python -m pytest tests/unit/test_mcp_listing_budget.py -k hashes"
+    )
 
 
 # Every toolset that lists `loom_memory_get` but the assistant, a union included; `tasks`
@@ -1258,6 +1397,50 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     assert _listing("core", False, "plugin-memory") == _listing("core", False, "plugin")
 
 
+def test_a_coding_context_plugin_in_one_mode_keeps_the_context_tools():
+    """A mode leaves the `context` tools of `coding+context` listed: code mode lists the
+    code tools and the four `context` tools, memory mode every tool but the code tools, and
+    each `context` tool is the one both planes list, bound to a repository or not. With
+    `loom_op` listed, the code tools keep their pointer at code.diagram. The counts the
+    plugin's README and its integration page state are the builder's."""
+    from server.core.paths import REPO_ROOT
+    from server.transport.mcp import _listing_params
+
+    def profile(mode: str) -> str | None:
+        query = {"toolset": "coding+context", "schema_profile": "plugin", "mode": mode}
+        return _listing_params(SimpleNamespace(query_params=query))["schema_profile"]
+
+    both = {t["name"]: t for t in _plugin_listing("coding+context")}
+    code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
+    assert len(code_names) == 14 and _CONTEXT_TOOLS <= set(both)
+    listed = {}
+    for mode in ("code", "memory"):
+        unbound = _plugin_listing("coding+context", profile(mode))
+        scope = set_code_scope("acme/code-repo")
+        try:
+            assert _plugin_listing("coding+context", profile(mode)) == unbound, mode
+            assert not mt.lists_follow_code_scope("coding+context", profile(mode)), mode
+        finally:
+            reset_code_scope(scope)
+        listed[mode] = {t["name"]: t for t in unbound}
+        for name in _CONTEXT_TOOLS:
+            assert listed[mode][name] == both[name], (mode, name)
+    assert set(listed["code"]) == code_names | _CONTEXT_TOOLS
+    assert set(listed["memory"]) == set(both) - code_names
+    for name in ("loom_code_callers", "loom_code_impact"):
+        assert "code.diagram (via loom_op)" in listed["code"][name]["description"], name
+        assert listed["code"][name] == both[name], name
+    counts = {"both": len(both), "memory": len(listed["memory"]), "code": len(listed["code"])}
+    for page in (
+        "integrations/claude-code-plugin/README.md",
+        "docs/features/integrations/claude-code.md",
+    ):
+        text = (REPO_ROOT / page).read_text()
+        for mode, count in counts.items():
+            row = re.search(rf"^\| `{mode}`[^\n]*\| (\d+) with `context`", text, re.MULTILINE)
+            assert row and int(row.group(1)) == count, f"{page}: {mode}"
+
+
 def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_within_its_own_budget():
     """A second MCP entry for QA work; nothing lands on core/coding."""
     from server.operations.toolsets import _MCP_CODING_OPS, _MCP_CORE_OPS, _MCP_TRACKER_OPS
@@ -1303,7 +1486,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # ends `loom_search`'s `contains` description (9 tokens).
     # `loom_context_pack`'s `only_sections` value `vocabulary` (3 tokens).
     # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
-    assert _tok({"tools": union}) <= 13_279
+    # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens).
+    assert _tok({"tools": union}) <= 13_380
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
@@ -1364,6 +1548,32 @@ def test_marked_fields_are_unlisted_but_still_accepted():
     for op_name, names in keep.items():
         props = set(listed[OPS[op_name].mcp_tool_name]["inputSchema"]["properties"])
         assert names <= props, (op_name, names - props)
+
+
+def test_a_nested_models_marked_fields_are_unlisted_too():
+    """`loom_fetch` lists the fields of `links` an agent sends, never the marked ones,
+    which the model still takes."""
+    tool = {t["name"]: t for t in _listing("all", True)}["loom_fetch"]
+    schema = tool["inputSchema"]
+    links = schema["$defs"]["LinksRequest"]["properties"]
+    assert set(links) == {"relations", "direction", "depth", "limit", "cursor"}
+    m = OPS["knowledge.get"].input_model.model_validate(
+        {
+            "org": "o",
+            "namespace": "n",
+            "source_uri": "u",
+            "links": {"authority": "all", "derived": True},
+        }
+    )
+    assert m.links is not None and m.links.authority == "all" and m.links.derived
+
+
+def test_loom_fetch_leaves_derived_headroom():
+    """`loom_fetch` on `context`, `links` listed, stays CONTEXT_FETCH_HEADROOM tokens
+    under its ceiling, so its `links` description can name `derived` without raising it."""
+    tool = {t["name"]: t for t in _listing("context", False)}["loom_fetch"]
+    assert "links" in tool["inputSchema"]["properties"]
+    assert _tok(tool) <= CONTEXT_FETCH_END - CONTEXT_FETCH_HEADROOM
 
 
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])

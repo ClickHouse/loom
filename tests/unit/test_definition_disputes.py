@@ -1442,5 +1442,5 @@ def test_the_ledger_keeps_no_name_of_a_definition() -> None:
     named `term`, which is neither, so only the request's digest is kept."""
     fields = {"term", "disputes", "names", "unread_names", "claims", "aliases"}
     assert not fields & (IDENTIFIER_KEYS | TEXT_KEYS)
-    kept = project_args({"org": "o", "namespace": "n", "term": "Active user"})
+    kept = project_args({"org": "o", "namespace": "n", "term": "Active user"}, None)
     assert set(kept) == {"_sha256"} and "Active user" not in json.dumps(kept)

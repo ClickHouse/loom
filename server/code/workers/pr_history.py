@@ -156,8 +156,8 @@ async def _run(result: CodePrHistoryResult) -> None:
         nxt = repos[i + 1] if i + 1 < len(repos) else owned[0]
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
-        if not cfg.pr_source:
-            result.note = no_source_note(cfg)
+        if note := _not_read(cfg):
+            result.note = note
             continue
         if await erasing.being_erased(cfg.org, cfg.namespace):
             continue  # the purge waits for no pass that starts after it
@@ -188,6 +188,19 @@ async def _run(result: CodePrHistoryResult) -> None:
         # the other pods walk none.
         walkable = configured if leader.runs_deployment_part() else []
     await _backfill_windows(walkable, repo, budget, result)
+
+
+def _not_read(cfg: Any) -> str:
+    """Why the pass reads no PR history of `cfg`, '' when it does: no source, or a forge
+    whose read would go without the entry's stored token, which waits for the key manager
+    (`repos.token_refusal`). A `git` entry's history is its mirror's."""
+    from server.code.domain.index.repos import token_refusal
+
+    if not cfg.pr_source:
+        return no_source_note(cfg)
+    if cfg.pr_source != "git" and (reason := token_refusal(cfg)):
+        return f"{cfg.label}: {reason}"
+    return ""
 
 
 def _entry_lease(cfg: Any) -> contextlib.AbstractAsyncContextManager[object]:

@@ -912,6 +912,9 @@ _UNNOTED_CALLERS = {
     ("server/code/app/repos.py", "_my_role"): (
         "words `my_role` of a read-only listing, which stores no answer"
     ),
+    ("server/identity/app/caller_home.py", "first_home"): (
+        "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
+    ),
     ("server/identity/app/caller_home.py", "search_home"): (
         "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
     ),
@@ -953,6 +956,11 @@ _UNNOTED_CALLERS = {
     ),
     ("server/insights/app/admin_routes.py", "hidden_in"): (
         "filters the listings of admin routes, which store no answer"
+    ),
+    ("server/insights/app/reads.py", "_kept_unadministered"): (
+        "scopes the receipts of `audit.reads`, a read-only op, which stores no answer, and of "
+        "an evidence pack, whose op (`compliance.export`) keeps no answer (`replays=False`) and "
+        "whose route is no op"
     ),
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"

@@ -22,7 +22,10 @@ written since. Of the ingestion jobs and drafts, which a new write at the addres
 reaches first, it takes only those written before the address's removal. A live head is
 never purged, and a live head still carrying a removed `doc_id` is never treated as
 written again: it is answered in `PurgeResult.unremoved` for its caller to tombstone.
-`residue` counts what a purge leaves, by the same floors.
+An original or extraction artifact of the purged versions goes only when no live
+document or open job needs it and no stored version of a document under an active legal
+hold names it (`_delete_originals`). `residue` counts what a purge leaves, by the same
+floors.
 
 Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
 heads and dataset catalog too: after its deletes, a purge that named an address takes the
@@ -69,7 +72,7 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import blobs, chunks, documents, held_items, pg_documents
+from server.knowledge.store import blobs, chunks, documents, held_items, legal_holds, pg_documents
 
 log = logging.getLogger(__name__)
 
@@ -166,6 +169,7 @@ PURGED_TABLES: Final = (
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
     "loom.chunks",
+    "loom.chunk_ivf",
     "loom.chunk_terms",
     "loom.chunk_supersessions",
     "loom.chunk_vectors",
@@ -276,6 +280,7 @@ _QUOTING_SCOPE: Final = (
 _FLOORED: Final = (
     ("loom.documents", "revs", REV),
     ("loom.chunks", "vers", VER),
+    ("loom.chunk_ivf", "vers", VER),
     ("loom.chunk_supersessions", "vers", VER),
     ("loom.document_parses", "revs", REV),
     ("loom.discussion_turns", "revs", REV),
@@ -328,6 +333,7 @@ _RECORD_BEHIND: Final = (
 # the caller sent its own unwaited postings delete.
 _MUTATED: Final = (
     "chunks",
+    "chunk_ivf",
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
@@ -696,7 +702,8 @@ async def _purge_slice(
     dataset_ids = sorted({i for _, i in datasets})
     scope = {"org": org, "ns": namespace}
     for part in ch_params.chunks(versions):
-        # 2: the chunk rows, then their postings (chunks.delete_versions sends both)
+        # 2: the chunk rows, then their vector copies and their postings
+        # (chunks.delete_versions sends them all)
         await chunks.delete_versions(org, namespace, part, ch=ch)
         # 3: after the chunks: a supersession removed first makes its chunks live
         await ch.execute(
@@ -704,8 +711,8 @@ async def _purge_slice(
             f" AND (source_uri, doc_version) IN {{rows:Array(Tuple(String, UInt64))}}{_SYNC}",
             {**scope, "rows": part},
         )
-        sent += 6  # chunks; the postings: ids, delete, count, delete; supersessions
-    # 4: a vector copy leaves only at a rebuild's partition drop
+        sent += 7  # chunks; copies; the postings: ids, delete, count, delete; supersessions
+    # 4: an index row leaves only at a rebuild's partition drop
     if vectors == "window":
         await index_state.request_purge_within(
             DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, due_by=due_by, ch=ch
@@ -830,14 +837,21 @@ async def _written_since(org: str, namespace: str, plan: _Plan, ch: _CHClient) -
 
 async def _delete_originals(org: str, namespace: str, shas: list[str], ch: _CHClient) -> int:
     """The originals and extraction artifacts of the purged versions that no live
-    document names nor an open upload or ingestion holds (`blobs.needed`). A bucket that
-    refuses the objects' delete raises, so the slice is not answered done."""
+    document names nor an open upload or ingestion holds (`blobs.needed`), and that no
+    stored version of a document under an active legal hold names
+    (`legal_holds.held_originals`, read only for what `blobs.needed` leaves). Holds that
+    cannot be read raise, and so does a bucket that refuses the objects' delete, so the
+    slice is not answered done."""
     sent = 0
     for part in ch_params.chunks(shas):
-        unnamed = sorted(set(part) - await blobs.needed(org, namespace, part, ch=ch))
+        unnamed = set(part) - await blobs.needed(org, namespace, part, ch=ch)
         sent += 1
         if unnamed:
-            deleted = await blobs.delete(org, namespace, unnamed, ch=ch)
+            # read last, next to the delete: a hold keeps what its documents' versions name
+            unnamed -= await legal_holds.held_originals(org, namespace, sorted(unnamed), ch=ch)
+            sent += 1
+        if unnamed:
+            deleted = await blobs.delete(org, namespace, sorted(unnamed), ch=ch)
             sent += 1
             if deleted.error is not None:
                 raise deleted.error
@@ -860,8 +874,9 @@ async def residue_by_uri(
     with no revision column count for whole purges only, an ingestion or a draft only
     when written before the removal. Read with sequential consistency; under the Postgres
     authority its heads, deliveries and jobs count too, and under the ClickHouse authority a
-    `loom authority migrate` pre-copy's rows of the addresses. The vector copies leave at a
-    rebuild and are not counted. An address with nothing left is absent."""
+    `loom authority migrate` pre-copy's rows of the addresses. The index rows
+    (`loom.chunk_vectors`) leave at a rebuild and are not counted. An address with nothing
+    left is absent."""
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     times = removed_at or {}
@@ -975,3 +990,12 @@ async def unfinished_mutations(*, postings: bool = True, ch: _CHClient | None = 
         {"tables": tables},
     )
     return int((row or {}).get("n") or 0)
+
+
+async def close_vector_window_by(org: str, namespace: str, due_by: datetime, *, actor: str) -> None:
+    """Pull the namespace's vector purge window in to close no later than `due_by`
+    (`index_state.request_purge_within`, which only ever pulls a window in): for a caller
+    whose records another purge took first, with a later window."""
+    await index_state.request_purge_within(
+        DOCUMENT_INDEX, org, namespace, actor=actor, due_by=due_by
+    )

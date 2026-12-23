@@ -137,11 +137,14 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_uploads:expire": "pg.retention_sweep",
     "server.knowledge.store.restore:delete_row": "knowledge.restore_undo",
     "server.knowledge.store.retired_purge:delete_chunks": "knowledge.retired_purge",
+    "server.knowledge.store.retired_purge:delete_copies": "knowledge.retired_purge",
     "server.knowledge.store.source_controls:delete_namespaces": "erasure.request",
     "server.knowledge.store.source_rules:delete_namespaces": "erasure.request",
     "server.knowledge.store.sources:erase_connected_owner": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_accounts": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_owner": "source_worker.owner_delete",
+    "server.knowledge.store.vector_centroids:delete_generations_below": "vector_index.ivf_build",
+    "server.knowledge.store.vector_copy:delete_rewritten": "vector_index.ivf_build",
     "server.memory.app.code_links:sweep_unlinkable": "store.derived",
     "server.memory.app.entity_communities:retire_passes": "store.derived",
     "server.memory.app.extraction_queue:clear_queue": "store.settled",
@@ -190,6 +193,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_records:purge_records": "memory.redact",
     "server.memory.store.pg_records:restamp_heads": "store.superseded",
     "server.memory.store.pg_records:write": "record.write",
+    "server.memory.store.read_receipts:delete_for_addresses": "knowledge.revocation_receipts",
+    "server.memory.store.read_receipts:delete_for_source": "knowledge.revocation_receipts",
     "server.memory.store.record_rewrites:delete_below": "store.superseded",
     "server.memory.store.pg_shared:commit": "memory.promote",
     "server.memory.store.pg_shared:delete_below": "pg.delivery",
@@ -403,7 +408,7 @@ def _calls(text: str, names: Collection[str]) -> bool:
 
 
 class Helper(NamedTuple):
-    """A function that deletes from the table one of its parameters names (`position`
+    """One table parameter of a function that deletes from the table it names (`position`
     among the positional ones, None for a keyword-only one): each call deletes from the
     table its argument there names, after the `prefix` the statement writes before it
     (`loom.{table}`)."""
@@ -533,28 +538,30 @@ class _Scan:
             self.codes[id(fn)] = _own_code(fn)
         return self.codes[id(fn)]
 
-    def helpers(self, modules: Iterable[Module]) -> dict[str, Helper]:
-        """Each function whose delete statement takes its table from a parameter, by name."""
-        found: dict[str, Helper] = {}
+    def helpers(self, modules: Iterable[Module]) -> dict[str, set[Helper]]:
+        """name -> each `Helper` of the functions of that name. A call is resolved by name
+        alone, so two functions of one name, and one with two table parameters, each add
+        one."""
+        found: dict[str, set[Helper]] = {}
         for _module, fn in self.functions(modules):
             for statement in self.code(fn).strings:
                 for prefix, ref in _statement_tables(statement):
                     if helper := _helper(fn, ref, _store(statement), prefix):
-                        found[fn.name] = helper
+                        found.setdefault(fn.name, set()).add(helper)
         return found
 
     def forwarders(
-        self, modules: Iterable[Module], helpers: Mapping[str, Helper]
-    ) -> dict[str, Helper]:
+        self, modules: Iterable[Module], helpers: Mapping[str, Collection[Helper]]
+    ) -> dict[str, set[Helper]]:
         """Each function that passes one of its parameters to a helper as its table."""
-        found: dict[str, Helper] = {}
+        found: dict[str, set[Helper]] = {}
         for _module, fn in self.functions(modules, helpers):
             for call in self.code(fn).calls:
-                called = helpers.get(_called(call))
-                arg = _argument(call, called) if called else None
-                if called and isinstance(arg, ast.Name):
-                    if forwarder := _helper(fn, arg.id, called.store, called.prefix):
-                        found[fn.name] = forwarder
+                for called in helpers.get(_called(call), ()):
+                    arg = _argument(call, called)
+                    if isinstance(arg, ast.Name):
+                        if forwarder := _helper(fn, arg.id, called.store, called.prefix):
+                            found.setdefault(fn.name, set()).add(forwarder)
         return found
 
     def sites(self) -> dict[str, Site]:
@@ -569,9 +576,10 @@ class _Scan:
                 if name not in modules and _calls(source, helpers):
                     modules[name] = self.parse(name)
             more = self.forwarders(modules.values(), helpers)
-            if more.keys() <= helpers.keys():
+            if all(ways <= helpers.get(name, set()) for name, ways in more.items()):
                 break
-            helpers = {**more, **helpers}
+            for name, ways in more.items():
+                helpers.setdefault(name, set()).update(ways)
         found = {}
         for module, fn in self.functions(modules.values(), helpers):
             if site := self.site(module, fn, helpers):
@@ -582,7 +590,7 @@ class _Scan:
         self,
         module: Module,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        helpers: Mapping[str, Helper],
+        helpers: Mapping[str, Collection[Helper]],
     ) -> Site | None:
         code = self.code(fn)
         named = [v for n in code.names if (v := self.constant(module, n))]
@@ -608,17 +616,17 @@ class _Scan:
                 unresolved = unresolved or bool(ref and not value and not held)
                 targets |= held
         for call in code.calls:
-            helper = helpers.get(_called(call))
-            arg = _argument(call, helper) if helper else None
-            if helper is None or arg is None:
-                continue
-            arg = defaults.get(_ref(arg), arg)  # a forwarded parameter: its default table
-            if _ref(arg) in params:  # a forwarder: its callers name the table
-                continue
-            value = _text(arg) or self.constant(module, _ref(arg))
-            names = {value} if value else bare if _ref(arg) else set()
-            stores = self.stores(helper.store, module)
-            targets |= {self.census_name(helper.prefix + t, stores) for t in names} - {""}
+            for helper in helpers.get(_called(call), ()):
+                arg = _argument(call, helper)
+                if arg is None:
+                    continue
+                arg = defaults.get(_ref(arg), arg)  # a forwarded parameter: its default table
+                if _ref(arg) in params:  # a forwarder: its callers name the table
+                    continue
+                value = _text(arg) or self.constant(module, _ref(arg))
+                names = {value} if value else bare if _ref(arg) else set()
+                stores = self.stores(helper.store, module)
+                targets |= {self.census_name(helper.prefix + t, stores) for t in names} - {""}
         tables = set(targets)
         if unresolved:
             for statement in pool:
@@ -830,6 +838,99 @@ def test_the_scan_follows_constants_loops_and_helpers():
     }
 
 
+def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
+    """A call is resolved by the name it calls, so two helpers of one name in two modules,
+    whose table sits at another position and after another prefix, and a helper with two
+    table parameters, called itself or through one of two functions of one name that pass
+    both on, are each followed: none hides a table the other deletes from."""
+    first = (
+        "from server.memory.store import seeded_second\n"
+        "\n"
+        "async def drop(table, ch):\n"
+        "    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+        "\n"
+        "async def both_of(ch, old, new):\n"
+        "    await seeded_second.both(old, new, ch)\n"
+    )
+    second = (
+        "async def drop(ch, table):\n"
+        "    await ch.execute(f'DELETE FROM loom.{table} WHERE org = 1')\n"
+        "\n"
+        "async def both(old, new, ch):\n"
+        "    await ch.execute(f'DELETE FROM {old} WHERE org = 1')\n"
+        "    await ch.execute(f'DELETE FROM {new} WHERE org = 1')\n"
+        "\n"
+        "async def both_of(old, new, ch):\n"
+        "    await both(old, new, ch)\n"
+    )
+    callers = (
+        "from server.memory.store import seeded_first, seeded_second\n"
+        "\n"
+        "async def chunks(ch):\n"
+        "    await seeded_first.drop('loom.memory_chunks', ch)\n"
+        "\n"
+        "async def vectors(ch):\n"
+        "    await seeded_second.drop(ch, 'memory_embeddings')\n"
+        "\n"
+        "async def pair(ch):\n"
+        "    await seeded_second.both('loom.memory_records', 'loom.llm_response_cache', ch)\n"
+        "\n"
+        "async def pair_of(ch):\n"
+        "    await seeded_second.both_of('loom.memory_chunks', 'loom.memory_embeddings', ch)\n"
+        "\n"
+        "async def pair_first(ch):\n"
+        "    await seeded_first.both_of(ch, 'loom.memory_records', 'loom.llm_response_cache')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.memory.store.seeded_first", Path("seeded_first.py"), first),
+            ("server.memory.store.seeded_second", Path("seeded_second.py"), second),
+            ("server.memory.app.seeded", Path("seeded.py"), callers),
+        ],
+        census.content_tables(),
+    )
+    assert {site: sorted(s.targets) for site, s in found.items()} == {
+        "server.memory.app.seeded:chunks": ["loom.memory_chunks"],
+        "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
+        "server.memory.app.seeded:pair": ["loom.llm_response_cache", "loom.memory_records"],
+        "server.memory.app.seeded:pair_of": ["loom.memory_chunks", "loom.memory_embeddings"],
+        "server.memory.app.seeded:pair_first": ["loom.llm_response_cache", "loom.memory_records"],
+    }
+
+
+def test_the_scan_follows_a_forwarder_named_as_the_helper_it_calls():
+    """A function that passes its table on to a helper of its own name is a helper of that
+    name too, with its own position for the table: its caller is a site."""
+    helper = (
+        "async def drop(table, ch):\n    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+    )
+    forwarder = (
+        "from server.memory.store import seeded_first\n"
+        "\n"
+        "async def drop(ch, table):\n"
+        "    await seeded_first.drop(table, ch)\n"
+    )
+    # The caller passes no parameter of its own: as a forwarder under a new name it would
+    # keep a loop that stops on names running, and this case would pass.
+    callers = (
+        "from server.memory.store import seeded_second\n"
+        "\n"
+        "async def chunks():\n"
+        "    await seeded_second.drop(client(), 'loom.memory_chunks')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.memory.store.seeded_first", Path("seeded_first.py"), helper),
+            ("server.memory.store.seeded_second", Path("seeded_second.py"), forwarder),
+            ("server.memory.app.seeded", Path("seeded.py"), callers),
+        ],
+        census.content_tables(),
+    )
+    assert {site: sorted(s.targets) for site, s in found.items()} == {
+        "server.memory.app.seeded:chunks": ["loom.memory_chunks"]
+    }
+
+
 def test_the_outbox_reasons_bound_how_long_ids_stay_plain():
     from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 
@@ -837,4 +938,4 @@ def test_the_outbox_reasons_bound_how_long_ids_stay_plain():
         census.NO_MEMORY_CONTENT["loom.governance_outbox"],
         PG_NO_MEMORY_CONTENT["loom.governance_outbox"],
     ):
-        assert "keep period (the longest backup interval plus 7 days)" in reason
+        assert "ended 8 days ago and the journal holds each of its rows" in reason

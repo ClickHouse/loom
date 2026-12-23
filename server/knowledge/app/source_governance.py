@@ -112,10 +112,13 @@ from server.knowledge.domain.sources import (
 from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import legal_holds as holds_store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as store
+from server.knowledge.store.revocation_queue import REMOVAL_CAUSE
 from server.knowledge.store.source_governance import StoredItem
 from server.llm import customer
 from server.memory.domain import lineage
@@ -1737,16 +1740,19 @@ async def hold_conflicts(
     source its tags name; `rule_matched` counts the rule removals deferred on holds that
     its targets cover whose rule is still active on its live source. A record whose rule
     was removed is left out, though the release removes it when another rule of the
-    source matches it then: judging that takes the copies, more than a count reads. One
-    read of the deferred rule removals and one head read per namespace with a document
-    target, then one read each of the sources, controls, governance rows and (with
-    deferred rule removals) rules of every namespace at once, however many holds a page
-    answers. Raises on a failed read (the caller answers `conflicts` null)."""
+    source matches it then: judging that takes the copies, more than a count reads;
+    `revocation_purge` counts the deferred records whose purge a revoked credential asked
+    for that its targets cover (`_revocations_held`). One read of the deferred rule
+    removals and one head read per namespace with a document target, then one read each
+    of the sources, controls, governance rows and (with deferred rule removals) rules of
+    every namespace at once, however many holds a page answers. Raises on a failed read
+    (the caller answers `conflicts` null)."""
     names: set[tuple[str, str]] = set()
     docs: dict[str, set[str]] = {}
     for (ns, _label), ts in targets.items():
         names |= {(ns, v) for k, v in ts if k == "source"}
         docs.setdefault(ns, set()).update(v for k, v in ts if k == "document")
+    revoked = await _revocations_held(org, targets)
     deferred = await gov_store.deferred_rule_removals(org, sorted(docs))
     ruled = {(ns, d.source_name) for ns, records in deferred.items() for d in records}
     heads: dict[str, dict[str, HeadFacts]] = {}
@@ -1756,7 +1762,7 @@ async def hold_conflicts(
             live_heads = [h for h in heads[ns].values() if not h.deleted]
             names |= {(ns, n) for h in live_heads for n in source_names_of(h.tags)}
     if not names and not ruled:
-        return {key: HoldConflicts() for key in targets}
+        return {key: HoldConflicts(revocation_purge=revoked[key]) for key in targets}
     with sequential_reads():
         found = await store.active_sources_in(org, sorted({ns for ns, _ in names | ruled}))
     live = {(s.namespace, s.name): s for s in found if domain.served(s)}
@@ -1801,8 +1807,42 @@ async def hold_conflicts(
             if _past_retention(fact, governed, now):
                 n += 1
         out[(ns, label)] = HoldConflicts(
-            past_retention=n, rule_matched=_rule_matched(counted.get(ns, ()), ts)
+            past_retention=n,
+            rule_matched=_rule_matched(counted.get(ns, ()), ts),
+            revocation_purge=revoked[(ns, label)],
         )
+    return out
+
+
+async def _revocations_held(
+    org: str, targets: Mapping[tuple[str, str], Sequence[tuple[str, str]]]
+) -> dict[tuple[str, str], int]:
+    """Per hold, the deferred records whose purge a revoked credential asked for that its
+    targets cover: in its namespace and the namespace's mirrors by a source target's name,
+    and in its namespace by a document target its source targets do not name, read at the
+    targets themselves, so a draft that no active hold's targets match yet counts as its
+    placed hold would. Two statements with a source target, and one with a document
+    target, for every hold of the answer at once: none for holds that name neither."""
+    namespaces = sorted(
+        {ns for (ns, _), ts in targets.items() if any(k == "source" for k, _ in ts)}
+    )
+    owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
+    counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
+    at = {(ns, v) for (ns, _), ts in targets.items() for k, v in ts if k == "document"}
+    on_docs = await holds_store.deferred_at(org, at, cause=REMOVAL_CAUSE)
+    out: dict[tuple[str, str], int] = {}
+    for (ns, label), ts in targets.items():
+        sources = {v for k, v in ts if k == "source"}
+        docs = {v for k, v in ts if k == "document"}
+        n = sum(
+            c
+            for (where, name, why), c in counts.items()
+            if why == REMOVAL_CAUSE and name in sources and owner_of.get(where, where) == ns
+        )
+        n += sum(
+            1 for where, uri, name in on_docs if where == ns and uri in docs and name not in sources
+        )
+        out[(ns, label)] = n
     return out
 
 

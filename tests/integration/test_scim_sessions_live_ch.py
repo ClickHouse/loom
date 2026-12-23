@@ -75,7 +75,7 @@ class Sessions(ClickHouseStore):
 async def sessions(people: People, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sessions]:
     store = Sessions(people)
     monkeypatch.setattr(oauth, "store", store)
-    monkeypatch.setattr(settings, "jwt_secret", "unit-native-session-sealing-root")
+    monkeypatch.setattr(settings, "sealing_secret", "native-session-sealing-root-" + "0" * 32)
     monkeypatch.setattr(settings, "oauth_login_provider", "")
     # A cell's process holds its org registry; the test org is active in it.
     monkeypatch.setattr(org_registry, "_loaded", True)

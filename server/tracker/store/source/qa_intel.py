@@ -29,6 +29,7 @@ from typing import Any
 from server.core.ch_errors import error_code
 from server.core.hosts import vet_host
 from server.core.remote_ch import connect
+from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.source_circuit import SourceCircuit
@@ -159,9 +160,11 @@ async def _build_client(credential: str) -> Any:
         # No sign-in with an empty password: the source would count each read as a failed
         # one, and its answer would name the wrong cause.
         raise QaIntelUnavailable(
-            f"qa_intel[{credential}] the stored password opens with neither this "
-            "deployment's root secret nor its previous one"
+            f"qa_intel[{credential}] the stored password does not open with {root_names()}"
         )
+    if _sources.credential_waits(credential):
+        # A login with the empty password would fail at the source and count on its breaker.
+        raise SealingUnavailable()
     user, password = _user_password(credential)
     ep = _sources.endpoint(credential)
     if ep is None:
@@ -203,7 +206,8 @@ async def query_rows(
     query_settings: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Rows as dicts through `credential`. Raises QaIntelUnavailable when the
-    breaker is open or the credential is unconfigured; records the outcome
+    breaker is open or the credential is unconfigured, and SealingUnavailable (503)
+    while its stored password waits for the key manager; records the outcome
     on the breaker. `query_settings` are per-statement settings sent beside
     the ceiling (the client already runs every statement under `readonly = 2`,
     which `remoteSecure`-backed views such as `checks` need; readers that
@@ -224,8 +228,8 @@ async def query_rows(
             settings_for_query["max_execution_time"] = max(0.1, float(max_execution_s))
         res = await client.query(sql, parameters=params or {}, settings=settings_for_query)
         rows = [dict(zip(res.column_names, r, strict=True)) for r in res.result_rows]
-    except QaIntelUnavailable:
-        raise
+    except (QaIntelUnavailable, SealingUnavailable):
+        raise  # the source was not asked: nothing to count on its breaker
     except Exception as e:
         # an upstream quota refusal (code 201) is the source rationing this
         # shape, not the service failing: the read is unavailable, the

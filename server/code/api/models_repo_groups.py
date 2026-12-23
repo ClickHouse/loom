@@ -23,11 +23,12 @@ from server.code.domain.repo_groups import (
     MIN_GROUP_MEMBERS,
 )
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 
-class CodeRepoGroupSetInput(PerItemInput):
+class CodeRepoGroupSetInput(PerItemInput, AudienceInput):
     """A maintainer (admin) of every member, old and new, creates or replaces a repository
     group: a named set of 2 to 16 code namespaces of one org."""
 
@@ -55,7 +56,7 @@ class CodeRepoGroupDeleteInput(BaseModel):
     repo_group: str = Field(pattern=GROUP_NAME_RE)
 
 
-class CodeRepoGroupListInput(ReplyResume, PerItemInput):
+class CodeRepoGroupListInput(ReplyResume, PerItemInput, AudienceInput):
     """The repository groups the caller can see: those with a member the caller reads."""
 
     org: str = ""
@@ -87,12 +88,12 @@ class RepoGroup(BaseModel):
     updated_at: str = ""
 
 
-class CodeRepoGroupListOutput(BaseModel):
+class CodeRepoGroupListOutput(AudienceEcho):
     # Sorted by name.
     groups: list[RepoGroup]
 
 
-class CodeRepoGroupSetOutput(BaseModel):
+class CodeRepoGroupSetOutput(AudienceEcho):
     # The group as written: the caller reads and maintains every member.
     group: RepoGroup
     # True when no live group had the name (a deleted group's name counts as free).

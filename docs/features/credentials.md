@@ -32,9 +32,9 @@ other settings also moves.
 
 A sealed value the reseal walks but that is no credential (a crawl's checked claim, an
 account's address, a rebuild's progress, a sign-in session's refresh token, a held span or
-its key) is never listed. Nor is a value kept for no use: a retired signing key, a model
-configuration a later save replaced, or a retired assistant's provisioning. The reseal
-still seals each of them again.
+its key) is never listed. Nor is a value kept for no use: a retired signing key, a retired
+audit key in the day it keeps its private half, a model configuration a later save
+replaced, or a retired assistant's provisioning. The reseal still seals each of them again.
 
 ## Who sees which credential
 
@@ -62,8 +62,8 @@ collections it may not read and the repositories its reach does not cover; a nam
 admin's is the namespaces it administers. Each row shows only the uses, the verified scope
 and the verifications inside the reader's view. A platform admin sees a bot key's roles as
 `/v1/admin/bots.list` lists them; an org admin sees the roles on namespaces in its view.
-When the view cannot be told, no namespace-owned row and no delegation is listed, and the
-other rows show no use and no scope.
+When the view cannot be told, or a read it needs failed and cut it, no namespace-owned row
+and no delegation is listed, and the other rows show no use and no scope.
 
 Every view prints the same line above its rows:
 
@@ -81,7 +81,7 @@ takes the old value off the list and out of the count.
 
 With `credential_max_age_days` above 0, a credential older than that is marked overdue,
 and the hourly count raises [`LoomCredentialRotationDue`](../operations/alerts.md#loomcredentialrotationdue).
-"Sealed under" names the root secret a sealed value opens under: the signing secret, or
+"Sealed under" names the root secret a sealed value opens under: the sealing root, or
 the previous one during a rotation, which a reseal moves it off. A value that opens under
 neither has to be entered again.
 

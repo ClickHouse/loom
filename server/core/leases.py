@@ -1019,10 +1019,11 @@ async def _attempts(
                     break
                 poll_s = min(poll_s * 1.5, poll_max_s)
                 won = await lease.attempt()
-        except BaseException:
+        except BaseException as e:
             # A failed statement may have landed; caller cancellation must wait
             # for this release even when the backend failed before the caller.
             await finish_cleanup(lease.release(), name="lease.take.release")
+            _take_left_nothing(e)
             raise
     if not won:
         await lease.release()  # a key my attempt may have written
@@ -1146,9 +1147,10 @@ class _Keys:
                     # A retry of an insert that landed reads as taken too: delete what is ours
                     await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
                     return None
-            except BaseException:
+            except BaseException as e:
                 # A failed insert may have landed; caller cancellation waits for this release.
                 await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
+                _take_left_nothing(e)
                 raise
         for lease in wave:
             lease._renewed = sent
@@ -1229,6 +1231,15 @@ class _Rows:
         swept."""
         await pg.execute(ROW_SWEEP, *election_fence.fence_args())
         return 1
+
+
+def _take_left_nothing(e: BaseException) -> None:
+    """A take that was cut at its ClickHouse statement has released its key: the cut left
+    nothing of the work a claim guards, so the bound that cut it does not answer
+    `outcome_unknown` for it, as it does not for a take on Postgres rows."""
+    from server.core.ch import cut_write_undone
+
+    cut_write_undone(e)
 
 
 def _store(ch: Any) -> _Keys | _Rows:
@@ -1575,12 +1586,17 @@ async def _claim_block(
     `settle_writes`, early enough that every insert ends before the TTL), each statement
     within `_STATEMENT_SHARE`; ClaimExpired past that, `outcome_unknown` when the cut
     came at a write that may be in force: one whose cancel carries the mark of
-    `pg.mark_commit_in_flight`, or with `settle_writes` a send the server has not
+    `pg.mark_commit_in_flight` or of a ClickHouse write statement
+    (`ch.timeout_cut_a_write`), or with `settle_writes` a send the server has not
     answered; LeaseUnavailable, `outcome_unknown` too, when a send is unanswered at the
     end. A claim with a send unanswered leaves its keys to expire, and its refusal's
-    retry hint is the TTL. Releases every lease, to its end even when cancelled."""
+    retry hint is the TTL; after a cut ClickHouse statement the hint is the statement's
+    bound, the longest the server runs a statement it waits on (a mutation the statement
+    queued is applied after that). A cut at the take of another lease inside the block
+    leaves nothing: the take releases its key. Releases every lease, to its end even when
+    cancelled."""
     from server.core import rmt_carry
-    from server.core.ch import statement_timeout
+    from server.core.ch import statement_timeout, timeout_cut_a_write
 
     # From when the earliest winning attempt was sent, not when its reply came: a reply
     # held up past the TTL must not open the block beside the claim's next holder.
@@ -1610,14 +1626,18 @@ async def _claim_block(
                 else:
                     yield
     except TimeoutError as e:
-        if pg.timeout_cut_a_commit(e) or pending:
+        cut_a_statement = timeout_cut_a_write(e)
+        if pg.timeout_cut_a_commit(e) or cut_a_statement or pending:
             raise ClaimExpired(
                 "the work under this claim was cut off at a write that may be in force; "
                 "read what it wrote before sending the call again",
                 operation=name,
                 outcome_unknown=True,
-                # An unanswered send keeps the claim's keys until they expire.
-                retry_after_s=math.ceil(ttl_s) if pending else 1,
+                # An unanswered send keeps the claim's keys until they expire; a cut
+                # statement can run for its bound; a commit that was sent is already there.
+                retry_after_s=math.ceil(
+                    ttl_s if pending else statement_bound(ttl_s) if cut_a_statement else 1
+                ),
             ) from e
         raise ClaimExpired(
             f"the work under claim {name} did not finish in time", operation=name

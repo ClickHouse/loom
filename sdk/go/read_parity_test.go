@@ -49,8 +49,14 @@ func typedCall[In, Out any](call func(context.Context, *Client, In) (*Out, error
 
 // One entry per vector, written by hand: TestReadParity fails when a vector has none.
 var parityCalls = map[string]parityCall{
+	"audit.reads": typedCall(func(ctx context.Context, c *Client, in AuditReadsInput) (*AuditReadsOutput, error) {
+		return c.Audit.Reads(ctx, WithInput(in))
+	}),
 	"code.repos": typedCall(func(ctx context.Context, c *Client, in CodeReposInput) (*CodeReposOutput, error) {
 		return c.Code.Repos(ctx, WithInput(in))
+	}),
+	"compliance.export": typedCall(func(ctx context.Context, c *Client, in ComplianceExportInput) (*ComplianceExportOutput, error) {
+		return c.Compliance.Export(ctx, in)
 	}),
 	"context.pack": typedCall(func(ctx context.Context, c *Client, in ContextPackInput) (*ContextPackOutput, error) {
 		return c.Context.Pack(ctx, "", WithInput(in))
@@ -64,6 +70,9 @@ var parityCalls = map[string]parityCall{
 	"credentials.list": typedCall(func(ctx context.Context, c *Client, in CredentialsListInput) (*CredentialsListOutput, error) {
 		return c.Credentials.List(ctx, WithInput(in))
 	}),
+	"delegation.admin_consent.list": typedCall(func(ctx context.Context, c *Client, in DelegationAdminConsentListInput) (*DelegationAdminConsentListOutput, error) {
+		return c.Delegation.AdminConsentList(ctx, WithInput(in))
+	}),
 	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
 		return c.Delegation.List(ctx, WithInput(in))
 	}),
@@ -72,6 +81,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"erasure.status": typedCall(func(ctx context.Context, c *Client, in ErasureStatusInput) (*ErasureStatusOutput, error) {
 		return c.Erasure.Status(ctx, in.ErasureID, WithInput(in))
+	}),
+	"identity.members_in": typedCall(func(ctx context.Context, c *Client, in IdentityMembersInInput) (*IdentityMembersInOutput, error) {
+		return c.Identity.MembersIn(ctx, in)
 	}),
 	"insights.query": typedCall(func(ctx context.Context, c *Client, in InsightsQueryInput) (*InsightsQueryOutput, error) {
 		return c.Insights.Query(ctx, in.SQL, WithInput(in))

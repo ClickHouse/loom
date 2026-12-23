@@ -159,8 +159,13 @@ def test_the_tracker_keeps_and_names_a_held_namespace(monkeypatch: pytest.Monkey
     async def nothing(*_a: Any, **_k: Any) -> Any:
         return None
 
+    source = SimpleNamespace(namespaces={"trk-held": {}, "trk-free": {}})
+
     async def authority(*_a: Any, **_k: Any) -> Any:
-        return "acme/trk", SimpleNamespace(namespaces=["trk-held", "trk-free"])
+        return "acme/trk", source
+
+    async def stored(*_a: Any, **_k: Any) -> Any:
+        return source
 
     @asynccontextmanager
     async def lock(*_a: Any) -> Any:
@@ -174,13 +179,11 @@ def test_the_tracker_keeps_and_names_a_held_namespace(monkeypatch: pytest.Monkey
         written.append(ns)  # the delete's first write
         return []
 
-    async def deactivated(*_a: Any, **_k: Any) -> bool:
-        return True
-
     monkeypatch.setattr(sources, "_require_self_service", lambda: None)
     monkeypatch.setattr(sources, "_authority", authority)
+    monkeypatch.setattr(sources, "_stored", stored)
     monkeypatch.setattr(sources, "_forget_feed", nothing)
-    monkeypatch.setattr(registry_sources, "deactivate_source", deactivated)
+    monkeypatch.setattr(registry_sources, "deactivate_source", nothing)
     monkeypatch.setattr(registry_sources, "refresh_db_sources", nothing)
     monkeypatch.setattr(qa_intel, "forget", nothing)
     monkeypatch.setattr(namespace_ops, "sources_lease", lock)

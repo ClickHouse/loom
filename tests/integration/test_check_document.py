@@ -114,7 +114,9 @@ async def test_a_retention_removal_is_found_by_its_address(control_plane_url: st
             decided=Decided("retention"),
         )
         records = await document_removals.removals_where(org, ns, state="removed", limit=10)
-        await worker._record_run([await worker._purge_batch(org, ns, records, "p_t2")], "p_t2")
+        await worker._record_run(
+            [await document_removals.purge_batch(org, ns, records, "p_t2")], "p_t2"
+        )
     admin = _admin(mint_test_token, org, ns)
     rows = await _found(
         control_plane_url,

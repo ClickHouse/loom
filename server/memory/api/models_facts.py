@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -38,7 +38,7 @@ Relations = Annotated[list[str], AfterValidator(_named)]
 # ============================================================
 
 
-class FactsListInput(ReplyResume, PerItemInput):
+class FactsListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Only triples with this subject, in any spelling a stored node can have for it
@@ -79,6 +79,14 @@ class FactsListInput(ReplyResume, PerItemInput):
     )
 
 
+class SourceRef(BaseModel):
+    memory_key: str
+    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
+    # "deleted" for a deleted memory, or "" when no row was found. A key with several
+    # rows reads as its live one.
+    status: str
+
+
 class FactRow(BaseModel):
     subject: Annotated[str, CONTENT]
     relation: str
@@ -110,15 +118,7 @@ class FactRow(BaseModel):
     not_current_reason: Annotated[str | None, CONTENT] = None
 
 
-class SourceRef(BaseModel):
-    memory_key: str
-    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
-    # "deleted" for a deleted memory, or "" when no row was found. A key with several
-    # rows reads as its live one.
-    status: str
-
-
-class FactsListOutput(OmitsEmptyIdentity):
+class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
     # The matching triples in `sort_by` order. Without `as_of`, only the triples a live
     # memory's current value states and whose interval has not ended.
     rows: list[FactRow]
@@ -141,7 +141,7 @@ class FactsListOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsRelatedInput(ReplyResume, PerItemInput):
+class FactsRelatedInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The entity whose neighbours to list, matched as subject or object in any spelling a
@@ -163,7 +163,7 @@ class _RelatedEntity(BaseModel):
     role: Literal["subject", "object", "both"]
 
 
-class FactsRelatedOutput(OmitsEmptyIdentity):
+class FactsRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
     # `entity` canonicalised like a write, or "" when it has no canonical form.
     entity: Annotated[str, CONTENT]
     # Its type among the namespace's accepted entity types: the one the most rows gave
@@ -185,7 +185,7 @@ class FactsRelatedOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsTraverseInput(ReplyResume, PerItemInput):
+class FactsTraverseInput(ReplyResume, PerItemInput, AudienceInput):
     """Walk the entity co-occurrence graph N hops out from a seed, one
     bounded query per hop. At each hop every frontier
     entity keeps its `top_k_per_hop` strongest unvisited neighbours and
@@ -255,8 +255,8 @@ class FactsTraverseInput(ReplyResume, PerItemInput):
     # (everything that depends on it). Up to max_hops (4 unless sent), cycle-safe, no
     # top-K or hub trimming; each node carries the chain of stored facts behind it, and
     # `truncated` says when max_nodes ended the walk. The relation must be marked
-    # transitive. Walks facts recorded in memories, not code imports: for code use
-    # code.impact or code.callers.
+    # transitive; an alias walks as its name, the inverse the other way. Walks facts
+    # recorded in memories, not code imports: for code use code.impact or code.callers.
     closure: Literal["out", "in"] | None = None
 
 
@@ -313,7 +313,7 @@ class _TraversalNode(BaseModel):
     chain: list[_PathEdge] = Field(default_factory=list)
 
 
-class FactsTraverseOutput(OmitsEmptyIdentity):
+class FactsTraverseOutput(OmitsEmptyIdentity, AudienceEcho):
     # the first name of the seed's cluster with an edge, else its canonical form
     seed: Annotated[str, CONTENT]
     # Community of the seed in the latest community pass; `None` when unclustered.
@@ -338,7 +338,7 @@ class FactsTraverseOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsPathInput(ReplyResume, PerItemInput):
+class FactsPathInput(ReplyResume, PerItemInput, AudienceInput):
     """Find how two entities are connected: a bounded bidirectional
     breadth-first search over the same validity-filtered edge set
     `facts.traverse` walks, meeting in the middle. `max_hops` bounds the
@@ -370,7 +370,7 @@ class FactsPathInput(ReplyResume, PerItemInput):
     labeled: bool = False
 
 
-class FactsPathOutput(OmitsEmptyIdentity):
+class FactsPathOutput(OmitsEmptyIdentity, AudienceEcho):
     entity_a: Annotated[str, CONTENT]  # canonical form searched
     # Canonical form searched for the other end.
     entity_b: Annotated[str, CONTENT]

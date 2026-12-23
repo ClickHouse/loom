@@ -152,6 +152,7 @@ The Holds and erasures page, `loom holds show` and `would_run` count these recor
 | An assigned source's copies retired by the retirement queue                | `source_retired` or `copy_expired`, change `retirement_queue` | Cancelled: the queue retries the copy and deletes it once the hold is gone.           |
 | A source worker's report that a copy is gone, denied or absent             | `store_retired`                                               | Retired.                                                                              |
 | The privacy purge of a removed document, and its repair of a live head     | the removal's privacy cause                                   | Deleted for good once an evaluator for the cause is registered; until then it waits.  |
+| A revocation purge of a rolling source's copy                              | `credential_revoked`                                          | Deleted for good, unless the same registration read its upstream again since.         |
 | A complete listing's retirement of a mirrored source's copy, in the mirror | `store_retired`                                               | Retired, unless the store lists it again first.                                       |
 | A repository document whose file left the tree or the selection            | `store_retired` under `repo:<id>`, change `retirement_queue`  | Cancelled: the repository's next ingest pass retires the document.                    |
 
@@ -192,15 +193,45 @@ today's statement where none is active:
 - The old-tombstone purge keeps the parses, anchors and open marks of a held deleted
   document. `loom.document_mark_events` still leaves by its partition TTL, which a hold
   can't stop; it holds no document text.
-- The original-blob GC skips a namespace with an active hold. Once older rows merge away,
+- The original-blob GC skips a namespace with an active hold. It reads the holds for each
+  page of namespaces it walks, one keyed read an org of the page, and again next to each
+  delete of a namespace's originals, one keyed read, each after one registry read when a
+  name is a mirror's: a namespace with a hold at that read deletes nothing more in the
+  pass, and one with no candidate to delete costs no read of its own. Once older rows
+  merge away,
   nothing says which document an older original belonged to, so the whole namespace
   waits; this costs storage only. A user's erasure does not wait with it: it erases the
   user's own originals of the namespace that no stored version of a held document names
   ([erasures and legal holds](#erasures-and-legal-holds)).
 
+The privacy purge of documents (`document_purge.purge_documents`) is a fourth reader,
+whoever calls it: the `knowledge_document_purge` worker, a person's erasure and its
+release runner, the attribution opt-out, the held-value purge, a source's purges and its
+rolling documents' older versions. Its originals step deletes an original or extraction
+artifact of the versions it purged only when no live document, open upload or open job
+needs it and no stored version of a document under an active hold of the namespace names
+it: the head, an older version whose row is stored, or the head of a deleted document
+(`legal_holds.held_originals`). A purge in a mirror reads the holds of the namespace the
+mirror belongs to, after its registry row. The read sits next to the delete and is made
+only for the originals nothing else needs: one keyed read of the holds where none is
+active, with no read of documents, and one statement over the namespace's stored versions
+where one is. An original no held document names goes in a held namespace too. A kept
+original keeps its catalog row, its upload records and its bytes, and nothing is written
+for it.
+
+A released hold keeps no original at this step, which reads active holds only. Where a
+person's erasure waits on the held document, its release runner purges the document's
+versions through the same step, which deletes the original unless something still needs
+it or a document under another active hold names it. An original no erasure waits on
+stays while a live head names it, and is otherwise the original-blob GC's once the
+namespace has no active hold.
+
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
 pass; the retired-version purge walks past them and reads them again at its next sweep.
+The privacy purge of documents raises before the delete of an original it could not
+check and before it reaches `loom.documents`, so it answers no address of the slice done
+and its caller runs the slice again.
 
 ## The release leg
 
@@ -220,6 +251,8 @@ records that no active hold covers any more:
    | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
    | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
    | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
+   | `linear`, `channel_change`    | remove: the record was written when the document's team, or the team its issue moved into, is private or no longer seen by the key, or when its customer requests left a namespace that is no longer restricted; a later full listing writes the document again if the source may read it by then.                                                               |
+   | `*`, `credential_revoked`     | remove, unless the registration that wrote it read its upstream again after the record (a worker's turn ended without an error), which cancels; a newer row (a pause, a discovery switch) or a later registration of the same name removes it. A rolling source's revocation purge wrote it. The Slack evaluator answers for a Slack source.                     |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -251,6 +284,35 @@ change lets go whose cause has an evaluator; `still_held` counts, per other acti
 those it keeps; `decisions_*` count the decisions mined only from the first 1,000 of them.
 `preview_sha256` covers each group's count and a digest of its addresses, so a record
 added or swapped after the preview makes the confirm stale.
+
+## Revocation purges
+
+A legal hold outranks the purge of a rolling source whose credential was revoked
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)): a
+held copy gets a `deferred` record of cause `credential_revoked` naming its holds, and the
+purge's receipt lists those holds. The `("*", "credential_revoked")` evaluator deletes the
+copy for good at the release, unless the registration that wrote it read its upstream
+again after the record: a turn of its worker ended without an error, with its access
+standing. A newer registry row is no such evidence, as a pause or a discovery switch
+writes one too, and a connected source is never active again. A record in a mirror is
+judged by the registry row of the namespace the mirror serves, as the mirror holds none,
+so the Slack evaluator still answers for a mirrored Slack source. Once the release has
+deleted a copy, the revocation leg's next pass deletes the read receipts filed for it while
+the hold kept it, as the purge did for the copies it reached, and a failed delete is run
+again by the pass after.
+
+Placing or updating a hold whose targets name a rolling source answers a warning for each
+such source, in `warnings` and in the dialog:
+
+> Hold H-7 covers rolling source 'notes'. Its copies stay past the terms bound, and a
+> credential revocation's purge waits until the hold is released.
+
+The named sources' modes are read together, one statement each for their cards and sync
+states. A failed read of the sources or of their modes answers no warning and is noted in
+`degraded`. A hold's `conflicts.revocation_purge` counts the deferred records of
+cause `credential_revoked` its targets cover, shown to the hold's namespace admins as the
+other conflicts are. A document target is counted at its own address, so a place or update
+dry run counts a deferral no active hold names yet.
 
 ## Why a hold refuses a table TTL
 
@@ -408,7 +470,28 @@ whatever its checkpoint names: a step that runs again beside a hold placed since
 run skips a document, and the step writes its `waiting` row. A replay after a restore
 (`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then,
 which the reconcile has first brought up to date ([a restore](#a-restore)).
-After a ClickHouse restore it runs the step `erasure_hold_waits.record` last, and its
+After a ClickHouse restore the replay also reads, at each of those steps but the one of
+the index and at its
+record, the heads of its scope that Postgres holds and its erasure covered
+(`steps_held.covered_heads`), by the head's own times and whatever holds are active: for
+a user's scope the heads the user wrote, last committed up to the second the erasure
+completed in or with a text written up to it, and for a namespace's scope or a list's
+the namespaces' heads last committed up to that second, or first committed up to it with
+a text written up to it. It reads them in an org whose record of the holds has a hold
+placed up to that second and not released more than a second before the erasure was
+requested, of any namespace, and reads none in an org with
+no such hold. The read runs on a Postgres session of its own, with no statement timeout.
+Each such head is a held document of the replay, whose restored rows and
+originals stay: the namespace of the head is read as a held namespace, and of its
+originals only those the erasable documents name go.
+The record writes its `waiting` row with the holds that cover it, none
+when no hold does. Where ClickHouse stores the head's version, restored or published
+again by the reconcile, the release leg erases the document on its first pass that finds
+no active hold on it. A head whose text was written after that second is none of them.
+A head of the scope committed after the erasure's last count of its heads and up to the end
+of the second it completed in, in an org with such a hold, is one of them: it gets its
+`waiting` row, and the release leg erases it.
+After a ClickHouse restore the replay runs the step `erasure_hold_waits.record` last, and its
 completed row names the step. Every head committed since the restore point is owed to
 ClickHouse again by then, so of the held heads a delivery still owes the step takes
 those the erasure covered, read from the head's own times. For any scope that is a head
@@ -423,21 +506,26 @@ written up to it. The three rules compare times two clocks stamp, a head's commi
 by Postgres and the erasure's completion and a row's text and name times by the servers,
 and assume the two agree within the second: with the Postgres clock behind, the step
 records a head committed after the erasure, and with it ahead, it leaves out a
-namespace's kept head. A commit that stores no text (a metadata edit without `reindex`, a
+namespace's kept head. A commit that stores no new text (a metadata edit with or without
+`reindex`, a write that sends the text the document holds with no new original,
+`loom rechunk`, a
 protection, a retag, a recheck, the restore of a deleted document) carries the writer,
 the text's time and the time of each name it does not set from the row it replaces, so
 a kept document the user wrote, or any of a namespace's, is recorded however often such
 a commit followed. A head whose text was written after that second gets no row, at an
 address the erasure kept too: a document first written after the erasure, a text the
 user wrote after it over their own document or another writer's, whatever name of the
-user the head carries from before, and a text stored again unchanged after it
-(`knowledge.update_metadata` with `reindex`, an unguarded write that sends the same
-text), which takes the time of that write. A head that names the user only since after
+user the head carries from before, and a revision published from a draft after it,
+which takes the time of its publish. A head that names the user only since after
 that second gets none, and for a namespace a document moved in after the erasure gets
 none: it keeps the time of its text and has a later first commit. Such a document stays
 after its hold is released, until an erasure requested after the release reaches it.
 Another writer's head that names the user since before is recorded whenever its text
 was written, and the release leg stands `<erased>` in for the name and leaves the text.
+Another writer's head that does not name the user is recorded, whatever its times, where
+ClickHouse stores a row of the user's at its address, or Postgres a delivery not yet
+settled that the user wrote or that names the user: the release erases the user's
+rows there and leaves the head.
 The cases with no row are for addresses the restored ClickHouse does not list. A
 document it lists is recorded whatever its head's times, and the release then erases at
 that address what the release of the scope erases there, a text written after the
@@ -506,7 +594,12 @@ committed in Postgres and not yet published holds it (`held_documents_naming_bef
 the predicate of the count of named versions over the held addresses of the scope,
 bound, one statement per 64 KiB of addresses). ClickHouse's side of the rewrite leaves
 out every held document of the scope, so a held document both stores name the user on
-keeps the name in both. At every other held address the statement takes the head
+keeps the name in both.
+In `loom erasure-re-verify --completed-since` with `--resume` the two sides run beside
+one read of the held scope, made before the first of them, which `held_by_address` and
+`beside_holds` take from their caller, and the count of what is left runs under that
+read's filter by address.
+At every other held address the statement takes the head
 as it takes a document outside the holds: an address the erasure erased with no hold on
 it, one whose row reads `done`, and one no run of the erasure recorded a row for, a held
 head the record after a ClickHouse restore left out among them. The two document steps
@@ -526,10 +619,13 @@ the held scope. It is marked as one by address (`DocFilter.by_address`).
 
 **Originals.** A user's erasure keeps an original, with the record of who uploaded it,
 while a held document names it, whoever wrote the document: at a head committed in
-Postgres and not yet published, or, for a held document whose held head ClickHouse
-stores, in any stored version, the head or an older version whose row is still stored.
-For a document held only through a head committed in Postgres and not yet published,
-those are the originals that head names. It erases every other original of the user's
+Postgres and not yet published, or in any version ClickHouse stores at the held
+document's address, the head or an older version whose row is still stored, whether
+ClickHouse stores the held head or the document is held only through a head committed
+in Postgres and not yet published. At the address of a held head not yet published it
+also keeps an original that a delivery not yet settled there names, any writer's: a
+version committed in Postgres that ClickHouse does not store yet. It erases
+every other original of the user's
 own in a held namespace as it does anywhere else, bytes, catalog row and upload record:
 an original of a document no hold covers, replaced or not, and one no stored version
 names. It reads them from the user's upload records and the stored versions of the
@@ -539,7 +635,9 @@ while the rows that name them are stored. A page of erasable documents then carr
 the originals its documents name, only erasable ones, and leaves out the address of a
 held document whose head is committed in Postgres and not yet published: for a
 namespace's scope every such head, for a user's scope one the user wrote or that names
-the user. A kept original has no wait row of its own: the held document's row stands for
+the user, and any other writer's at whose address ClickHouse stores a row of the user's,
+or Postgres a delivery not yet settled that the user wrote or that names the user.
+A kept original has no wait row of its own: the held document's row stands for
 it, and the release leg erases it with the document where the held document holds a row
 of the user's and a version stored at the release names the original. The release leg
 reads the held heads of the namespace not yet published before the stored versions: an
@@ -548,7 +646,12 @@ address waits as one held again. A record of bytes another document still names,
 bytes only another writer's held document names, or of an older version whose row merged
 away while the hold was active, stays until the original is swept or the user's erasure
 runs again. The census counts a user's upload records in a held namespace but those of
-the kept originals, so a record the step left fails the erasure.
+the kept originals, so a record the step left fails the erasure. Its counts of the
+document tables leave out the documents ClickHouse lists as held: while a document is
+held only through a head not yet published, the census counts the rows of the scope that
+ClickHouse stores at its address, so the erasure fails, and its next run verifies it once
+the head's delivery has landed. With no such row the erasure completes, with the wait
+row of each such document of its scope.
 
 Under the Postgres authority the records are rows of `loom.document_uploaders`, counted
 by the same rule. Beside a hold `pg_document_catalog.delete` first erases whole, as
@@ -563,9 +666,14 @@ then holds what the user wrote after the erasure, so the step erases no original
 and stamps no document. Under the filter by address the replay of a user erasure keeps
 the user's upload records of the originals the held documents name, as the erasure's own
 run does, and the catalog rows of a held namespace.
+A replay after a ClickHouse restore deletes no original's object, so a held document's
+original stays as the bucket holds it.
 
 The step and the census read the kept originals with one statement
-(`_originals_sql(held=True, stored=True)`). Under the Postgres authority each statement
+(`originals_sql(held=True, stored=True)`), and the versions stored at the addresses of
+the held heads not yet published with one more read, after a Postgres read of the
+deliveries not yet settled at those addresses (`_stored_at`). Under the Postgres
+authority each statement
 on the user's upload records binds a list of its own:
 
 | Statement                                           | Binds                                                                             | Takes or counts                                                                          |
@@ -589,9 +697,13 @@ with no upload record in a held namespace the census sends no read of the kept o
 for the Postgres count. The ClickHouse count of `loom.blob_uploads` leaves out the
 records of the same kept originals: those the stored versions name by that statement,
 and those the held heads not yet published name by a list the census reads from Postgres
-before its counts and binds whole (`bind_held`). A
+before its counts and binds whole (`bind_held`). That list also holds the originals
+the versions stored at those heads' addresses name, and those the deliveries not yet
+settled there name. A
 namespace's erasure keeps every original of a held namespace but those an erasable head
-names and no held head does.
+names and no held head does. It also keeps an original that the head ClickHouse stores
+at the address of a held head not yet published names, or that a delivery not yet
+settled there names, whether or not an erasable head names the same bytes.
 
 Under the Postgres authority its `pg_document_catalog.delete` then deletes, in a held
 namespace, the catalog row of each original whose bytes are gone and that no held head

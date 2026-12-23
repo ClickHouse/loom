@@ -480,7 +480,7 @@ _NO_JSON = {
     "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
-    "whoami": "prints the stored session as JSON",
+    "whoami": "prints the server's answer as JSON, with the credential and server it asked",
     "token create": "an account route, printed as JSON",
     "token list": "an account route, printed as JSON",
     "token revoke": "an account route, printed as JSON",
@@ -496,6 +496,7 @@ _NO_JSON = {
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
     "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
+    "compliance verify": "checks a pack file offline and reads no answer",
     "scip-upload": "prints the conversion's counts, the batch and the outcome of its apply",
 }
 
@@ -555,7 +556,6 @@ _NO_SESSION = {
     "cli_history_served._compare_body": _SENTENCE,
     "cli_instructions._check": _LOCAL,
     "cli_live._add_query": _SUBJECT,
-    "cli_live._query": _SUBJECT,
     "cli_live._refused": _SUBJECT,
     "cli_live._run_query": _SUBJECT,
     "cli_live._verb": _SUBJECT,

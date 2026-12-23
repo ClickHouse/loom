@@ -207,6 +207,8 @@ export interface CodeRepoAddResult {
   /** Other branches registered in the same call, and per-branch refusals. */
   also?: { branch: string; namespace: string; remote_head: string }[];
   skipped?: { branch: string; reason: string }[];
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 /** Any signed-in person adds a repository index and becomes its first maintainer (through a delegated token,
@@ -226,6 +228,9 @@ export async function addCodeRepo(
     scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
     /** More branches chosen at add time, each its own index. */
     branches?: string[];
+    /** What the namespace of each index is made of in place of the repository's own name:
+     *  `code-<name>`, or `code-<name>-<branch>` off `main` and `master`. */
+    name?: string;
   },
 ): Promise<CodeRepoAddResult> {
   return post<CodeRepoAddResult>("/v1/code.repo.add", { org, ...body });
@@ -325,7 +330,9 @@ export async function removeCodeRepoAll(
 
 /** A maintainer sets a repository's access — classification and join policy — or whether a
  *  branch takes its trunk's readers. A call on the trunk applies its access to every branch
- *  that takes them (`applied_to`) and leaves the others (`left_unchanged`). Opening a
+ *  it changed, listed in `applied_to`, and leaves the others (`left_unchanged`). It changes
+ *  each branch that takes the trunk's readers, and a restriction also restricts a branch
+ *  set to take them under a stricter join rule, which keeps that rule. Opening a
  *  restricted index needs `confirm` = namespace (the page passes it after the person types
  *  it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {

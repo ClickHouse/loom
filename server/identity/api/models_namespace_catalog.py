@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
@@ -33,7 +34,7 @@ from server.operations.reply_shape import ReplyResume
 from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
-class NamespaceTaxonomyInput(ReplyResume, PerItemInput):
+class NamespaceTaxonomyInput(ReplyResume, PerItemInput, AudienceInput):
     """The de-facto taxonomy of a namespace — tags + entities across its
     memories. Lets a writing agent reuse existing vocabulary instead of
     inventing new tags, reducing topic drift across sessions.
@@ -65,7 +66,7 @@ class _TaxonomyCommunity(BaseModel):
     top_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
-class NamespaceTaxonomyOutput(BaseModel):
+class NamespaceTaxonomyOutput(AudienceEcho):
     # The most frequent tags on live rows, most used first, at most `top_n_tags`.
     tags: list[_TaxonomyEntry]
     # The most frequent entities on live rows, most used first, at most `top_n_entities`.
@@ -114,7 +115,7 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
-class NamespaceListCategoriesInput(ReplyResume, PerItemInput):
+class NamespaceListCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
 
@@ -126,12 +127,12 @@ class _CategoryEntry(BaseModel):
     item_count: int
 
 
-class NamespaceListCategoriesOutput(BaseModel):
+class NamespaceListCategoriesOutput(AudienceEcho):
     # Live categories, most linked memories first, then by name.
     categories: list[_CategoryEntry]
 
 
-class NamespaceSearchCategoriesInput(ReplyResume, PerItemInput):
+class NamespaceSearchCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Text embedded and compared with each category's embedding.
@@ -149,13 +150,13 @@ class _CategoryHit(BaseModel):
     similarity: float
 
 
-class NamespaceSearchCategoriesOutput(BaseModel):
+class NamespaceSearchCategoriesOutput(AudienceEcho):
     # Embedded categories nearest to the query first; empty when the query could not be
     # embedded.
     results: list[_CategoryHit]
 
 
-class NamespaceSummaryInput(ReplyResume, PerItemInput):
+class NamespaceSummaryInput(ReplyResume, PerItemInput, AudienceInput):
     """Aggregated read-only metadata for one namespace, for a single-shot
     dashboard tile (category/memory counts, top entities, recent activity)."""
 
@@ -177,7 +178,7 @@ class _NamespaceTopEntity(BaseModel):
     degree: int
 
 
-class NamespaceSummaryOutput(BaseModel):
+class NamespaceSummaryOutput(AudienceEcho):
     org: str
     namespace: str
     # Live (non-tombstoned) rows in the namespace.
@@ -188,11 +189,11 @@ class NamespaceSummaryOutput(BaseModel):
     top_entities: list[_NamespaceTopEntity]
     recent_writes: int  # memory write calls in the activity window
     recent_recalls: int  # memory.search calls in the window
-    # Distinct agents with a ledger row in the activity window; the dashboard's and the
+    # Distinct agents with a call in the activity window; the dashboard's and the
     # assistant toolset's calls are left out, as they are of the recalls above, except a
     # change to a memory (a set, a delete, a pin).
     distinct_agents: int
-    # Time of the newest ledger row in the activity window, the same calls left out.
+    # Time of the newest call in the activity window, the same calls left out.
     last_activity_at: datetime | None
     # Memories this namespace served to agents in the last seven days: one for each
     # memory an agent's read returned, context packs included. The dashboard's and the
@@ -203,7 +204,7 @@ class NamespaceSummaryOutput(BaseModel):
 
 # `attribute`: a memory-key attribute (`pet`, `employer`, `pet_name`); with
 # `cardinality` it says whether a subject holds one value or many for it.
-_OntologyKind = Literal["entity_type", "relation_verb", "attribute"]
+OntologyKind = Literal["entity_type", "relation_verb", "attribute"]
 
 
 _OntologyStatus = Literal["accepted", "pending", "tombstoned"]
@@ -231,7 +232,7 @@ class RelationAttributeIn(ClosedModel):
     required: bool = False
 
 
-class NamespaceRegisterOntologyInput(PerItemInput):
+class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     """Register an entity type or relation verb for a namespace.
 
     The extractor reads the accepted set and prefers registered names (cuts
@@ -240,13 +241,16 @@ class NamespaceRegisterOntologyInput(PerItemInput):
 
     A relation verb also describes links: its inverse, direction, authority class,
     endpoint types, typed attributes and upstream spellings. Those relation fields apply
-    to a relation_verb only, each left out (null) keeps the stored value, and memory verbs
-    ignore them."""
+    to a relation_verb only and each left out (null) keeps the stored value. A memory
+    verb's aliases count for declared cardinality, for a closure and for the ontology
+    warnings. A closure also accepts the verb's inverse, which walks the verb's facts the
+    other way; facts stated under the inverse are not walked. The other relation fields
+    apply to links only."""
 
     org: str
     namespace: str
     # `entity_type`, `relation_verb` or `attribute` (a memory-key attribute).
-    kind: _OntologyKind
+    kind: OntologyKind
     # The name the extractor should prefer; registering it again replaces the entry.
     name: str = Field(min_length=1, max_length=200)
     # Free text on what the name means, at most 4000 characters (a stored description is
@@ -421,7 +425,7 @@ class _OntologyEntry(BaseModel):
     entity: EntitySpec | None = None
 
 
-class NamespaceRegisterOntologyOutput(BaseModel):
+class NamespaceRegisterOntologyOutput(AudienceEcho):
     # Always true once the entry is written.
     registered: bool
     org: str
@@ -438,10 +442,10 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     entry: _OntologyEntry | None = None
 
 
-class NamespaceListOntologyInput(ReplyResume, PerItemInput):
+class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    kind: _OntologyKind | None = None  # None = both
+    kind: OntologyKind | None = None  # None = both
     # Only entries with this status; None lists every status.
     status: _OntologyStatus | None = "accepted"
     # Only `seed` or only `namespace` entries; None lists both.
@@ -463,7 +467,7 @@ class VocabularyDelivery(BaseModel):
     capped: int
 
 
-class NamespaceListOntologyOutput(BaseModel):
+class NamespaceListOntologyOutput(AudienceEcho):
     # The matching entries, ordered by kind, then name.
     entries: list[_OntologyEntry]
     org: str
@@ -477,7 +481,7 @@ class NamespaceListOntologyOutput(BaseModel):
 _ValidateSeverity = Literal["error", "warning", "info"]
 
 
-class NamespaceValidateInput(ReplyResume, PerItemInput):
+class NamespaceValidateInput(ReplyResume, PerItemInput, AudienceInput):
     """Integrity report for one namespace, in one call, shaped for the agent
     that just wrote to it.
 
@@ -525,7 +529,7 @@ class _NamespaceValidateFinding(FindingContract):
     totals: dict[str, int] = Field(default_factory=dict)
 
 
-class NamespaceValidateOutput(BaseModel):
+class NamespaceValidateOutput(AudienceEcho):
     org: str
     namespace: str
     # errors == 0 (and warnings == 0 when strict).

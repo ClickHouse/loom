@@ -79,7 +79,10 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SELF_SERVICE_OFF: "The operator turned this off:",
   // A refresh of a worker source that was paused after the list was read.
   SOURCE_PAUSED: "Paused: resume it first.",
-  REPO_EXISTS: "This repository is already indexed:",
+  // An add of a repository or of a branch: the branch is indexed here already, or the
+  // namespace its index would get is taken. The server's words say which reason it is, and
+  // for an add of a repository the way through.
+  REPO_EXISTS: "Not added:",
   DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",

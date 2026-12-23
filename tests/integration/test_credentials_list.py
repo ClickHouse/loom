@@ -5,8 +5,9 @@ caller gets, an org admin's without a restricted namespace hidden from it, equal
 org's in which that namespace holds nothing, and a namespace admin's to the namespaces it
 administers; changes outside a view that leave its answer as it was; each removal taking
 its row out of every list; the refusals for another org, the deployment and a role below
-admin; the deployment's values in force; a page walk; and the age a value's token dates,
-with `credential_max_age_days` marking it overdue.
+admin; the deployment's values in force; a page walk; the age a value's token dates, with
+`credential_max_age_days` marking it overdue; and the deployment's audit key, which only
+the deployment's list holds.
 
 The Postgres authority's rows are listed in their own suites: a sign-in connection's with
 its removal (`org.sso.delete`) in test_org_oidc_connections_pg.py, and a read-service
@@ -206,7 +207,7 @@ async def test_an_org_admin_lists_a_stored_credential_and_never_its_value(
         ns,
     )
     assert row["holder"] == {"kind": "source", "namespace": ns, "name": "chat"}
-    assert row["held_by"] == "loom" and row["root"] == "jwt" and row["proof"] == ""
+    assert row["held_by"] == "loom" and row["root"] == "sealing" and row["proof"] == ""
     assert row["age_days"] == 0 and row["sealed_at"] and not row["overdue"]
     assert [(u["kind"], u["namespace"], u["name"]) for u in row["uses"]] == [("source", ns, "chat")]
     assert row["scope"] == ["slack"] and row["uses_total"] == 1
@@ -349,6 +350,43 @@ async def test_a_platform_admin_lists_another_org_and_the_deployment(
     assert (secret["kind"], _uses(secret)) == ("service_secret", [("", "analysis", "")])
     assert ids[retired] not in by_id
     assert sealed[:12] not in json.dumps(seen)
+
+
+async def test_a_platform_admin_lists_the_audit_key_by_age_and_never_its_private_part(
+    served: Any, mint_test_token: Any
+) -> None:
+    from server.core import audit_keys
+    from server.core.ch import get_client
+
+    # `keep=None` blanks no retired key's private part: this process cannot tell which key
+    # the server under test, on this ClickHouse, still signs its governance journal with.
+    await audit_keys.ensure(keep=None)
+    sealed = await get_client().query_all(
+        "SELECT sealed_private FROM loom.audit_keys FINAL WHERE sealed_private != ''"
+    )
+    assert sealed, "no audit key was made"
+    org = unique_org("cred-audit")
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+
+    seen: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        r = await _post(served, platform, {"scope": "deployment", "limit": 500, "cursor": cursor})
+        assert r.status_code == 200, r.text[:500]
+        assert "PRIVATE KEY" not in r.text
+        assert not [s for s in sealed if str(s["sealed_private"])[:12] in r.text]
+        page = r.json()
+        seen += [c for c in page["credentials"] if c["kind"] == "audit_key"]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen, "the audit key is not listed"
+    for row in seen:
+        assert (row["org"], row["owner_scope"], row["held_by"]) == ("", "deployment", "loom")
+        assert row["age_days"] is not None and row["age_days"] >= 0 and row["sealed_at"]
+    # Only the deployment's list holds it, never an org's.
+    org_list = await _listed(served, platform, {"org": org})
+    assert not [c for c in org_list["credentials"] if c["kind"] == "audit_key"]
 
 
 async def test_a_page_walk_visits_the_rows_one_listing_returns(

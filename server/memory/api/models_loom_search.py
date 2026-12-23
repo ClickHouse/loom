@@ -34,6 +34,8 @@ from server.core.content_tag import CONTENT
 from server.core.evidence import MatchedBy
 from server.core.read_envelope import (
     Applied,
+    AudienceEcho,
+    AudienceInput,
     Coverage,
     CoverageView,
     Cut,
@@ -53,6 +55,7 @@ from server.knowledge.api.models_docset import (
     LiteralPass,
     LiteralText,
     Preference,
+    RecheckPermissions,
     ReplyFormat,
     Rewrite,
     SeenRef,
@@ -65,6 +68,8 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_links import ExpandRequest, LinkedItem, NodeCut
+from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
@@ -91,7 +96,7 @@ BodiesMode = Literal["full", "excerpt", "none", "unit"]
 BODIES: tuple[str, ...] = get_args(BodiesMode)
 
 
-class SearchInput(ReplyChars, PerItemInput):
+class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     """Search every plane of the caller's Loom content in one call.
 
     Knowledge hits under the similarity floor are counted in
@@ -220,7 +225,8 @@ class SearchInput(ReplyChars, PerItemInput):
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources and the search operations of the live sources
-    # of the namespaces read, without storing their results; off by default. Not run with
+    # of the namespaces read, storing only the connected-source hits a reply budget cuts,
+    # as a short-lived live handle that `cut.next_live` pages; off by default. Not run with
     # tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
@@ -266,6 +272,9 @@ class SearchInput(ReplyChars, PerItemInput):
     # cut hit carries `snippet_truncated` and a `next` that reads the whole passage. Other
     # sections' hits are not cut. Unset = the whole passage.
     snippet_chars: SnippetChars = None
+    # How many top per-item knowledge hits to recheck live at the source (0 to 50, capped
+    # by knowledge_search_recheck_max_items); default 0.
+    recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
     # `ref`, `next` and `source_class`. An unknown name is refused (reason
@@ -353,6 +362,10 @@ class SearchInput(ReplyChars, PerItemInput):
     # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
     # `coverage.legs[].rerank`.
     rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    # What to add to each knowledge hit once the answer is ranked, which moves none:
+    # `links` adds the links of its document you may read under `linked`. Refused with a
+    # time field; unset adds nothing.
+    expand: ExpandRequest | None = None
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -403,6 +416,10 @@ class SearchInput(ReplyChars, PerItemInput):
             "A table renders the hits of every section; knowledge.search renders its "
             "document and live hits."
         ),
+        "literal": (
+            "Defaults to auto, which also runs whole-identifier passes over the documents; "
+            "knowledge.search defaults to off."
+        ),
     }
 
     @field_validator("contains")
@@ -440,6 +457,9 @@ class LiveSearchHit(BaseModel):
     # Read live from an upstream: its title and text are fenced wherever a model reads them
     # (`prompt_fence.fence_untrusted`).
     source_class: Literal["external"] = "external"
+    # The connected source the hit came from: the namespace it is registered in and its
+    # name there; null from a build that does not state it.
+    source: LiveSourceRef | None = None
 
 
 class LiveRowHit(BaseModel):
@@ -466,7 +486,7 @@ class LiveRowHit(BaseModel):
 
 
 class LiveSearchResults(BaseModel):
-    """Connected-source hits and live-source rows returned only in this response."""
+    """Connected-source hits and live-source rows; a cut's dropped hits stay in its live handle."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -545,6 +565,13 @@ class SearchSectionHit(  # type: ignore[call-arg]  # mypy does not read PEP 728 
             "reads it."
         ),
     ]
+    # A knowledge hit of a search with `expand.links`: the links of its document you may
+    # read and the item at each one's other end; absent when it has none.
+    linked: list[LinkedItem]
+    # The links past `linked` and the knowledge.get that reads them; absent when `linked`
+    # holds every link. A reply budget that leaves `linked` out counts its links here
+    # too, reason `reply_budget`.
+    linked_cut: NodeCut
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
@@ -621,7 +648,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(BaseModel):
+class SearchOutput(AudienceEcho):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.

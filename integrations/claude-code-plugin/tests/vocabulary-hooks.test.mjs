@@ -10,18 +10,18 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { LABEL, LEAD, readSeen, startVocabulary } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { lateLauncher } from "./late-launcher.mjs";
 import { CUSTOMER, MANIFEST } from "./vocabulary-manifest.mjs";
 
 const PROMPT_HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
 const SUBAGENT_HOOK = fileURLToPath(new URL("../hooks/loom-subagent-recall.mjs", import.meta.url));
 const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
-const CLIENT = fileURLToPath(new URL("../lib/loom-client.mjs", import.meta.url));
 const HEAD = `${LABEL}\n${LEAD}`;
 const CUSTOMER_ID = "entity_type/customer";
 const BY = "memory:n/definition/customer";
@@ -111,7 +111,7 @@ async function fixture(t, respond = () => ({}), env = {}) {
     /** The session start's answer `res`, as the hook keeps it. */
     started: (res) => inTmp(() => startVocabulary("session", res)),
     seen: (key = "main") => inTmp(() => readSeen("session", key)),
-    has: (kind) => fs.existsSync(sessionStatePath(kind, "session", { tmp })),
+    has: (kind, ext) => fs.existsSync(sessionStatePath(kind, "session", { tmp, ext })),
   };
 }
 
@@ -288,17 +288,24 @@ for (const [name, setup, text] of [
   });
 }
 
-test("a shadowed term's line is told after a compaction took the definition printed before it", async (t) => {
+test("after a compaction the recall gives a definition again, and without it its term's line is told", async (t) => {
   const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+  // The pack prints the definition for a prompt about a total alone.
   const box = await fixture(t, (url, body) =>
     pack({
-      lines: [definition("customer: a paying account (definition)")],
-      cites: [BY],
+      ...(body.query.includes("total") && {
+        lines: [definition("customer: a paying account (definition)")],
+        cites: [BY],
+      }),
       vocabulary: { served_ids: [], shadowed: body.query.includes("customer") ? shadowed : [], matched: 1 },
     }),
   );
   box.started({ vocabulary_manifest: MANIFEST });
   assert.match(context(await box.prompt("why is the invoice total off?")), /a paying account \(definition\)/);
+  assert.deepEqual(await box.start(FILE_HOOK, ["PreCompact"], {}), SILENT);
+  const again = context(await box.prompt("why is the customer total off?"));
+  assert.match(again, /a paying account \(definition\)/);
+  assert.ok(!again.includes(LABEL), again);
   assert.deepEqual(await box.start(FILE_HOOK, ["PreCompact"], {}), SILENT);
   const told = context(await box.prompt("why is the customer count off?"));
   assert.ok(!told.includes("(definition)"), told);
@@ -382,27 +389,32 @@ for (const [name, answer] of [
   });
 }
 
-test("a prompt's terms and records are not held when the launcher stopped waiting for its answer", async (t) => {
-  // The recall's pack, which gives a definition whole, comes after the launcher's 50 ms:
-  // nothing is printed.
-  const box = await fixture(t, async () => {
-    await sleep(400);
-    return pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] });
+// The recall's pack gives a definition whole. A match file with the terms asks no more; a
+// stub, with no vocabulary decision in the pack, also asks namespace.try_ontology.
+for (const [late, res, lateUrl, waitMs] of [
+  ["its recall's pack", { vocabulary_manifest: MANIFEST }, "/v1/context.pack", 50],
+  ["the try after its recall's pack", null, "/v1/namespace.try_ontology", 500],
+]) {
+  test(`a prompt's terms and records are not held when the launcher stopped waiting for ${late}`, async (t) => {
+    const answered = [];
+    const box = await fixture(t, async (url) => {
+      if (url === lateUrl) await sleep(waitMs + 350);
+      answered.push(url);
+      return url === "/v1/context.pack"
+        ? pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] })
+        : { matched: [{ id: CUSTOMER_ID }], text: `${HEAD}\n- customer — from try`, entries: 3 };
+    });
+    box.started(res);
+    const payload = { cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" };
+    const driver = lateLauncher(box.tmp, PROMPT_HOOK, payload, waitMs);
+    assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
+    assert.equal(answered.at(-1), lateUrl, "it came while the hook still ran");
+    assert.equal(box.has("shown-records", ".jsonl"), false);
+    assert.equal(box.has("file-context"), false);
+    assert.deepEqual(box.seen(), []);
+    assert.equal(box.has("vocabulary-held"), false);
   });
-  box.started({ vocabulary_manifest: MANIFEST });
-  const driver = path.join(box.tmp, "driver.mjs");
-  const raw = JSON.stringify({ cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" });
-  fs.writeFileSync(
-    driver,
-    `import { runHooksTogether } from ${JSON.stringify(pathToFileURL(CLIENT).href)};
-     const answers = await runHooksTogether(${JSON.stringify(raw)}, [${JSON.stringify(pathToFileURL(PROMPT_HOOK).href)}], undefined, [50]);
-     process.stdout.write(JSON.stringify(answers));\n`,
-  );
-  assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
-  assert.ok(box.has("prompt-recall"), "the hook ran on past the pack's answer");
-  assert.deepEqual(box.seen(), []);
-  assert.equal(box.has("vocabulary-held"), false);
-});
+}
 
 test("LOOM_VOCABULARY=off tells no term and sends no vocabulary field", async (t) => {
   const box = await fixture(t, () => pack(), { LOOM_VOCABULARY: "off" });

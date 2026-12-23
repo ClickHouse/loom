@@ -23,6 +23,7 @@ from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
 from server.code.domain.scope import current_code_scope
 from server.core import request_work
+from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
@@ -154,6 +155,55 @@ async def _read_resource(
             **cache_hints(PRIMER_TTL_MS, "private"),
         },
     )
+
+
+def audience_bound(auth: Any) -> bool:
+    """Whether `auth` is a token bound to an audience (`aud_principal`). The primer
+    renders the caller's own profile and routing, which no surface can keep to an
+    audience: `initialize` and `server/discover` leave the profile out for such a token,
+    and the `loom` prompt, the resources and `loom_activate` refuse it
+    (`audience_refusal`)."""
+    return isinstance(auth, AuthorizationClaims) and bool(auth.aud_principal)
+
+
+def profile_withheld(auth: Any) -> bool:
+    """Whether the primer leaves the caller's authored profile out. The render reads for
+    the caller alone, and the handshake binds no reach to narrow it, so a token bound to an
+    audience (`audience_bound`) and a bot that must name one (`require_audience`) get
+    none; a grants-only bot reads no memory (`_reads_nothing`), so it gets none either."""
+    return (
+        audience_bound(auth)
+        or _reads_nothing(auth)
+        or (isinstance(auth, AuthorizationClaims) and auth.bot_flags.require_audience)
+    )
+
+
+# The row of a `loom_activate` call whose primer leaves the caller's profile out
+# (`profile_withheld`): a name outside `PROFILE_READ_OPERATIONS`, so the call is in cost
+# and audit and counts as no profile read.
+ACTIVATE_WITHOUT_PROFILE_OP = "loom_activate.without_profile"
+
+
+def must_name_audience(auth: Any) -> bool:
+    """Whether `auth` is a bot that must name an audience (`require_audience`) on a token
+    that names none, so a content read the server makes for it, which carries no
+    `audience` argument, is refused 400 `audience_required`."""
+    return (
+        isinstance(auth, AuthorizationClaims)
+        and auth.bot_flags.require_audience
+        and not auth.aud_principal
+    )
+
+
+def audience_refusal() -> AuthInsufficientError:
+    """The refusal of a primer surface to a token bound to an audience (`audience_bound`):
+    the HTTP routes' 403 `audience_unsupported`, counted alike."""
+    from server.auth.bearer import audience_unsupported
+    from server.observability.metrics import record_auth_refusal
+
+    refused = audience_unsupported()
+    record_auth_refusal(refused, transport="mcp")
+    return refused
 
 
 async def _render_primer_and_emit(
@@ -348,9 +398,9 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     profile.render at conversation start" nudge does not fire reliably. The render runs
     as the caller, under the token's read scope: a token pinned to one user gets that
     user's sections and the namespace's own, and one whose scope needs a user or a
-    session the handshake cannot name gets none. A grants-only bot reads no memory, so
-    it gets none either."""
-    if not (defaults and defaults["namespace"]) or _reads_nothing(auth):
+    session the handshake cannot name gets none, and nor does a caller whose profile the
+    primer withholds (`profile_withheld`)."""
+    if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
     try:
         from server.auth.context import current_auth_var
@@ -402,9 +452,10 @@ async def _loom_primer_text(
     """The Loom-first-mode primer for the `loom` prompt, the `loom://primer`
     resource and the `loom_activate` tool: the rules, then the caller's profile.
     ``toolset`` and ``schema_profile`` are the connection's ``?toolset=`` and
-    ``?schema_profile=``. A connection that lists the code tools alone gets the
-    code routing its startup instructions carry: the rules route memory through
-    tools it does not list."""
+    ``?schema_profile=``. A connection that lists the code plane
+    (`code_only_listing`) gets the code routing its startup instructions carry: the
+    rules route memory through tools it does not list, and on a toolset with a
+    `context` part the context tools' own descriptions carry their routing."""
     if assistant_connection(toolset):
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
     defaults = await _caller_defaults(auth)
@@ -660,14 +711,15 @@ async def _initialize_instructions(
     code scope, the workspace, then the profile. Coding connections use fixed
     wording for implicit scopes and read usage hints during the session. Other
     connections also get their current mentor hint. A connection that lists the
-    code tools alone (`code_only_listing`) carries no memory, workspace or
-    `loom_op` text, and a coding-agent plugin's (`_plugin_instructions`) one
-    paragraph, since its hooks carry the routing. Clients control display and
-    context limits. ``client_name`` sets the agent the workspace line reports and the
-    mentor line reads, the one the session's writes carry. The profile comes only with a verified
-    bearer: an anonymous probe (discovery_only / open modes) must not read
-    profile content. A plugin's connection in code mode reads no memory at
-    `initialize`, so its paragraph is the whole text (`inlines_profile`).
+    code plane (`code_only_listing`) carries no memory, workspace or `loom_op` text,
+    and a coding-agent plugin's (`_plugin_instructions`) one paragraph, since its
+    hooks carry the routing and the context tools a `context` part keeps carry
+    their own. Clients control display and context limits. ``client_name`` sets
+    the agent the workspace line reports and the mentor line reads, the one the
+    session's writes carry. The profile comes only with a verified bearer: an
+    anonymous probe (discovery_only / open modes) must not read profile content.
+    A plugin's connection in code mode reads no memory at `initialize`, so its
+    paragraph is the whole text (`inlines_profile`).
     """
     from server.settings import settings
 
@@ -694,8 +746,9 @@ async def _initialize_instructions(
             else f"\n\n**Code index scope for this connection:** `{scope[0]}/{scope[1]}` — "
             "applied to every loom_code_* call that names no namespace."
         )
-    # A coding client needs the workspace name only when it must pass one;
-    # a listing of code tools alone has no call that takes it.
+    # A coding client needs the workspace name only when it must pass one, and the
+    # code plane never must: its calls fill in a namespace they leave out, and
+    # `loom_search` takes none.
     if code_only_listing(toolset, schema_profile):
         workspace = ""
     elif coding:
@@ -802,8 +855,9 @@ def _coding_instructions(
 ) -> str:
     """Code and memory routing for coding clients, including clients without hooks.
     ``schema_profile`` is the URL's own value. A connection that lists the code
-    tools alone (`code_only_listing`) gets the code routing alone, since its
-    listing carries no memory tool and no `loom_op`."""
+    plane (`code_only_listing`) gets the code routing alone: it lists no memory
+    tool, and on a toolset with a `context` part the context tools' own
+    descriptions carry their routing."""
     from server.settings import settings
 
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (
