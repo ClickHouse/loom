@@ -29,7 +29,11 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
-from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
+from server.memory.domain.delete_marks import (
+    DELETE_VERSION_TRACE,
+    TRACE_BODY_SQL,
+    WITHDRAW_VERSION_TRACE,
+)
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
@@ -2477,14 +2481,15 @@ async def versions_above(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str, bool]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
     above the lowest version among `rows`, newest first, with whether it is a delete's
     tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
-    version it removed (0 otherwise), and the content_sha256 of a live version ('' for
-    any tombstone). From loom.memory_versions, which keeps every version (a merge of
-    loom.memory keeps only the newest). Read with sequential consistency, since the answer
-    feeds the write."""
+    version it removed (0 otherwise), the content_sha256 of a live version ('' for any
+    tombstone), and whether that tombstone of memory.delete_version is a withdrawal's.
+    From loom.memory_versions, which keeps every version (a merge of loom.memory keeps
+    only the newest). Read with sequential consistency, since the answer feeds the
+    write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -2496,16 +2501,23 @@ async def versions_above(
         "v": min(int(r["version"]) for r in rows),
         "sweep": SWEEP_REASON_PREFIX,
         "dv": DELETE_VERSION_TRACE,
+        "wv": WITHDRAW_VERSION_TRACE,
     }
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
+               arrayReverseSort(
+                   groupArray((version, deleted, target, live_sha, withdrawn))
+               ) AS versions
         FROM (
             SELECT agent, user_id, session_id, memory_key, version,
                    tombstoned_at IS NOT NULL
                        AND NOT startsWith(expire_reason, {{sweep:String}}) AS deleted,
-                   if(
+                   tombstoned_at IS NOT NULL
+                       AND startsWith(source_trace, {{wv:String}}) AS withdrawn,
+                   multiIf(
+                       withdrawn,
+                       toUInt64OrZero(substring(source_trace, length({{wv:String}}) + 1)),
                        tombstoned_at IS NOT NULL AND startsWith(source_trace, {{dv:String}}),
                        toUInt64OrZero(substring(source_trace, length({{dv:String}}) + 1)),
                        0
@@ -2524,7 +2536,7 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
+            (int(v), bool(d), int(t), hash_text(sha), bool(w)) for v, d, t, sha, w in f["versions"]
         ]
         for f in found
     }

@@ -2402,6 +2402,12 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_GOVERNANCE_JOURNAL_FAILURE_DOMAIN` | `str` | `''` |  | The failure domain the journal store sits in, as the operator declares it (another zone or account for a bucket, another cluster for Postgres). Shown by Health and loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at startup. |
 | `LOOM_GOVERNANCE_JOURNAL_OBJECT_LOCK_DAYS` | `int` | `400` |  | Days each bucket journal object is kept under compliance-mode object lock: at least the longest backup retention. Read at startup. |
 
+### Native backups
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_BACKUP_DESTINATION` | `str` | `''` |  | Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup. |
+
 ### Retention
 
 Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events, agent_events_private and memory_usage_events, 4 hours by default elsewhere.
@@ -2426,7 +2432,6 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` | `int` | `604800` | live | Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together. |
 | `LOOM_RETENTION_HOLD_RESTAMP_INTERVAL_S` | `int` | `21600` | live | Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share. |
 | `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` | `int` | `500` | live | Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp. |
-| `LOOM_RETENTION_PATCH_FOLD_AGE_S` | `int` | `604800` | live | Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts. |
 
 ### Storage tiering
 

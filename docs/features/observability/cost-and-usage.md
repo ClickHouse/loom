@@ -570,9 +570,10 @@ ORDER BY cost_usd DESC
 
 A coding-agent hook's request can name what started it. Each value is a label the client
 declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
-ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` and
-neither of the other two, so the statement below returns rows only for a client that sends
-`recall_trigger`:
+ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` with
+each hook's request, `recall_trigger` with each automatic recall (a session's start, a
+prompt, a subagent's start, a file read or edit), and `recall_cause` with a file's, its
+path in the checkout:
 
 | `args` key       | Header                  | Value                                                                                                                                                     |
 | ---------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

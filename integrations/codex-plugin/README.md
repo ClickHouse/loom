@@ -99,7 +99,8 @@ with the same name replaces the plugin's, and one under another name lists
 every tool twice. The helper also names the repository of Codex's working
 directory (`X-Loom-Repo: repo:<id>`, `X-Loom-Client: codex`), as the hooks do
 on the primer, the prompt recall and the file lookup: the server then leaves
-out the memories that the repository's `AGENTS.md` already carries.
+out the memories that the repository's `AGENTS.md` already carries, reads the
+repository for a code call that names none, and says so when it is not indexed.
 
 The helper and the hooks read the token from `LOOM_API_KEY`; then, for an
 agent (`LOOM_CLIENT_ID` with `LOOM_WORKLOAD_TOKEN` or

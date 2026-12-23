@@ -1105,6 +1105,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "sources_capped",
                     "settings_notices",
                     "governance_journal",
+                    "backups",
                 )
             ),
         ]
@@ -1124,7 +1125,28 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
         _doctor_governance_journal_check(),
+        _doctor_backups_check(settings),
     ]
+
+
+def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
+    """The `backups` doctor line: the migration head `loom backup restore` can take every
+    group at, each group's age from its backup there and its recovery point
+    (`backup_groups.backups_check`), as `ops.health` reports it. Loom Lite takes no native
+    backup: its data directory is its backup."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+
+    if settings.storage == "chdb":
+        return ("backups", PASS, backup_groups.LITE)
+    try:
+        rows = _doctor_ch_query(settings, backup_points.RESTORABLE_SQL + " FORMAT JSONEachRow", {})
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("backups", WARN, f"could not read loom.backup_points: {e}")
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
+    status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
+    text = f"{detail}: {repair}" if repair else detail
+    return ("backups", _DOCTOR_GRADE[status], text)
 
 
 _GOVERNANCE_JOURNAL_READ_S = 30.0  # not a setting: a bound on one diagnostic read

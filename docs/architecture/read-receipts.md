@@ -754,9 +754,9 @@ For a document, filter `kind = 'document'` with the source URI as `item_key`, an
 A session capture that counts [user corrections](../features/memory/user-corrections.md)
 reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
 pack, prompt recall and file context the session's reads were labelled with. The plugin's
-file-context lookups (`memory.for_file`) and its recalls for a prompt and for a subagent's
-task (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows they print
-are filed under that run. A recall's body names the run too, which files its receipts and
+file-context lookups (`memory.for_file`) and its packs for a session's start, a prompt and
+a subagent's task (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows
+they print are filed under that run. A pack's body names the run too, which files its receipts and
 its ledger row; the search inside the pack is handed no run, so its exposure row takes the
 header's. The statement
 filters on `run_id` alone, which `run_id_bloom_idx` serves; an `OR session_id` would read
@@ -1703,7 +1703,7 @@ at most once a minute for each table (`read receipts not committed to <table>`).
 Not every receipted op is covered alike. `memory.history`, `knowledge.grep`,
 `live.query`, the code reads, `decision.pr_block`, `run.get`, `memory.timeline`,
 `memory.related` and `memory.inspect` are receipted from `RECEIPT_COVERAGE_MIGRATION`
-(`367_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
+(`369_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
 While a live process is known to run one, a covered read of those ops queues its
 receipts as at `off`; once every live process runs this release it commits them, and
 with no recent read of the replica list it commits or is refused as any covered read is
@@ -2210,7 +2210,7 @@ An older build writes no receipt for `memory.history`, `knowledge.grep`, `live.q
 a code read, `decision.pr_block`, `run.get`, `memory.timeline`, `memory.related`,
 `memory.inspect` or a write's `peers`, and over MCP labels none of `knowledge.grep`,
 `live.query`, `memory.inspect`, `run.get` and the code reads with the session's run, so a
-session of code reads alone begins no run there (rule 713). While both builds serve, such a read has receipts
+session of code reads alone begins no run there (rule 717). While both builds serve, such a read has receipts
 or none by the replica that answered it, and a missing receipt means "not recorded". A
 `code_unit` row has the columns of any receipt, so both builds erase it by namespace and
 by reader, and neither build's `run.reliance` lists it. Under `audit_reads_required`

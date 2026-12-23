@@ -22,6 +22,7 @@ from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
+from server.transport.code_answers import with_source
 from server.transport.code_lean import lean_prefixes
 from server.transport.lean_results import (
     fit_for_assistant,
@@ -477,6 +478,7 @@ async def _success_response(
         lean_dict = {**lean_dict, "namespace_resolved": resolved}
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+        lean_dict = with_source(lean_dict, call.source)
     lean_dict = fit_for_assistant(op.name, lean_dict)
 
     # The text is the structured content as sent.

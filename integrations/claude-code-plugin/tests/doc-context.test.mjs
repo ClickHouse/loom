@@ -324,7 +324,7 @@ const lookedUp = (res) =>
     tokenBudget: 300,
     entry: null,
     repoIds: [],
-    post: async () => res,
+    post: async () => ({ status: 200, body: res }),
   });
 
 test("a read offers the covering section in the memory block", async () => {

@@ -130,6 +130,16 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   restoration cannot publish a refused value again. `memory.restore` still reverses an
   automatic supersession or expiry when no refusal applies. See
   [memory consent](../../architecture/memory-consent.md).
+- `memory.delete_version` with `withdraw_version: true` withdraws the version instead of
+  deleting it: it writes the same tombstone and removal record and records no refusal.
+  The same text can be written again, under this key or another, and `memory.restore`
+  brings the version back within its window. It is for a caller that removes its own copy
+  of a source, where the removal decides nothing about the text. It lifts no refusal
+  recorded before. During a rolling upgrade the same call has two answers, by the replica
+  it reaches: one on the release that stores the choice answers 503 `rollout_incomplete`
+  until every replica runs it, and one on the release before answers 422
+  `UNKNOWN_ARGUMENT`, since it does not know the field. Neither writes anything: send the
+  call again after either answer until the upgrade ends.
 - `memory.clear` (admin) tombstones every memory for an agent or user in a namespace;
   `confirm_subject` must repeat the concrete `user_id` or `agent` (neither `'*'` nor `'-'`
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and

@@ -11,12 +11,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  READ_LOOKUPS_PER_SESSION,
-  READ_LOOKUP_TIMEOUT_MS,
-  READ_UNANSWERED_PER_SESSION,
-  heldLine,
-} from "../lib/file-context.mjs";
+import { READ_LOOKUPS_PER_SESSION, READ_LOOKUP_TIMEOUT_MS, heldLine } from "../lib/file-context.mjs";
+import { PAUSE_MS, noteCall, recallCounts } from "../lib/recall-gate.mjs";
+import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
+import { appendLog } from "../lib/session-log.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -49,27 +47,44 @@ function sandbox(more = []) {
   return { dir, tmp, done: () => [dir, tmp].forEach((d) => fs.rmSync(d, { recursive: true, force: true })) };
 }
 
-/** A fake Loom: `mode` is ok | hang | error. `asked` lists the paths looked up.
- *  `files` is what memory.for_file answers by path, `pack` what context.pack
- *  answers, and an answer comes `delayMs` after its request. */
-async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: RENDERED } }, pack, delayMs = 0 } = {}) {
+/** A fake Loom: `mode` is ok | hang | error. `asked` lists the paths looked up,
+ *  `causes` the cause each lookup names, `teams` its extra namespaces, and
+ *  `urls` every request's. `files` is what memory.for_file answers by path,
+ *  `pack` what context.pack and `repos` what code.repos answers, and an answer
+ *  comes `delayMs` after its request. */
+async function loom(
+  mode = "ok",
+  { files = { "src/a.py": { total: 1, rendered: RENDERED } }, pack, repos, delayMs = 0 } = {},
+) {
   const asked = [];
+  const causes = [];
+  const teams = [];
+  const urls = [];
   const srv = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const body = raw ? JSON.parse(raw) : {};
-      if (req.url === "/v1/memory.for_file") asked.push(body.path);
+      urls.push(req.url);
+      if (req.url === "/v1/memory.for_file") {
+        asked.push(body.path);
+        causes.push(req.headers["x-loom-recall-cause"]);
+        teams.push(body.extra_namespaces);
+        assert.equal(req.headers["x-loom-recall-trigger"], "file");
+      }
       if (mode === "hang") return;
       res.statusCode = mode === "error" ? 500 : 200;
       res.setHeader("content-type", "application/json");
-      const answer = req.url === "/v1/context.pack" ? pack : files[body.path];
+      const answer = { "/v1/context.pack": pack, "/v1/code.repos": repos }[req.url] || files[body.path];
       setTimeout(() => res.end(JSON.stringify(answer || { total: 0, rendered: "" })), delayMs);
     });
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   return {
     asked,
+    causes,
+    teams,
+    urls,
     url: `http://127.0.0.1:${srv.address().port}`,
     close: () => {
       srv.closeAllConnections();
@@ -122,6 +137,8 @@ const edit = (box, rel, extra = {}) => ({
   ...extra,
 });
 const state = (box) => JSON.parse(fs.readFileSync(sessionStatePath("file-context", "s1", { tmp: box.tmp }), "utf8"));
+/** What the session's recall did, from the state in the box. */
+const counts = (box) => withTmpdir(box.tmp, () => recallCounts("s1"));
 
 test("the first read of a file with memory carries its block; a later read or edit of it asks nothing", async () => {
   const box = sandbox();
@@ -220,7 +237,7 @@ test("a compaction forgets what was shown, not what the session has spent", asyn
   try {
     assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context);
     assert.equal((await hook(box, srv.url, "PreCompact", { trigger: "auto" })).context, "");
-    assert.deepEqual(state(box), { seen: {}, reads: 1, unanswered: 0 });
+    assert.deepEqual(state(box), { seen: {}, reads: 1 });
     assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context.includes(RENDERED));
     assert.deepEqual(srv.asked, ["src/a.py", "src/a.py"]);
     assert.equal(state(box).reads, 2);
@@ -265,37 +282,207 @@ test("past the session's read lookups a read asks nothing, and the edit still as
   }
 });
 
-test("a server that never answers holds a read for the lookup bound, and reads stop asking after a few", async () => {
+test("a server that never answers holds a read for the lookup bound, and after two such calls nothing asks", async () => {
   const box = sandbox();
   const srv = await loom("hang");
   try {
-    const files = ["src/a.py", "src/b.py", "docs/c.md"];
-    assert.ok(files.length >= READ_UNANSWERED_PER_SESSION);
-    for (const f of files.slice(0, READ_UNANSWERED_PER_SESSION)) {
+    for (const f of ["src/a.py", "src/b.py"]) {
       const r = await hook(box, srv.url, "PostToolUse", read(box, f));
       assert.equal(r.context, "");
       assert.ok(r.ms >= READ_LOOKUP_TIMEOUT_MS - 100, `gave up after ${r.ms} ms`);
       assert.ok(r.ms < 2 * READ_LOOKUP_TIMEOUT_MS + 1000, `held the read ${r.ms} ms`);
     }
-    assert.deepEqual(state(box), { reads: 3, unanswered: 3 }, "an unanswered file stays unseen");
-    const asked = srv.asked.length;
-    const r = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
-    assert.equal(srv.asked.length, asked, "no more lookups from reads in this session");
-    assert.ok(r.ms < READ_LOOKUP_TIMEOUT_MS, `waited ${r.ms} ms for nothing`);
+    assert.deepEqual(state(box), {}, "an unanswered file stays unseen and spends no lookup");
+    for (const call of [
+      ["PostToolUse", read(box, "docs/c.md")],
+      ["PreToolUse", edit(box, "src/a.py")],
+    ]) {
+      const r = await hook(box, srv.url, ...call);
+      assert.ok(r.ms < READ_LOOKUP_TIMEOUT_MS, `waited ${r.ms} ms for nothing`);
+    }
+    assert.deepEqual(srv.asked, ["src/a.py", "src/b.py"]);
   } finally {
     srv.close();
     box.done();
   }
 });
 
-test("a server that answers with an error leaves the file unseen, so its edit asks again", async () => {
+test("a read that renews the repository entry first still notes its miss in time, and two pause the recall", async () => {
   const box = sandbox();
-  const down = await loom("error");
+  const srv = await loom("hang");
+  // The checkout has no remote: the variable names the repository the renewal asks about.
+  const renewingRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, { LOOM_CODE_REPO: "o/x" });
+  try {
+    for (const f of ["src/a.py", "src/b.py"]) {
+      assert.equal((await renewingRead(f)).context, "");
+      // The unresolved entry lapses after a minute: the next read renews it again.
+      fs.rmSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
+    }
+    const { calls, pauses } = counts(box);
+    assert.deepEqual([calls, pauses.length], [2, 1]);
+    const sent = srv.urls.length;
+    await renewingRead("docs/c.md");
+    assert.equal(srv.urls.length, sent, "a paused read sends nothing");
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+/** The environment in which each git call that matches a pattern of `slow` (a
+ *  shell `case`) first sleeps for its seconds. */
+function slowGit(box, slow) {
+  const bin = path.join(box.tmp, "bin");
+  fs.mkdirSync(bin);
+  const cases = Object.entries(slow).map(([pattern, seconds]) => `${pattern}) sleep ${seconds} ;;`);
+  const script = `#!/bin/sh\ncase "$*" in ${cases.join(" ")} esac\nPATH="$REAL_PATH" exec git "$@"\n`;
+  fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
+  return { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
+}
+/** Give the checkout an `origin` for the repository lookup to ask about. */
+const addRemote = (box) =>
+  execFileSync("git", ["remote", "add", "origin", "https://git.example/o/x.git"], { cwd: box.dir });
+// Node does not start the slow `git`, a shell script, on Windows.
+const SLOW_GIT = { skip: process.platform === "win32" };
+
+test("a miss is noted in time when git is slow to name the request's branch", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("hang");
+  addRemote(box);
+  // The two calls that name the branch for the request's headers.
+  const env = slowGit(box, { "symbolic-ref*": 0.55, "*symref:short*": 0.55 });
+  const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
+  const asked = { serverUrl: srv.url, token: TOKEN };
+  try {
+    writeCache(box.dir, { ts: Date.now(), indexed: false }, box.tmp, asked);
+    await slowRead("src/a.py");
+    assert.deepEqual([srv.urls, counts(box).calls], [["/v1/memory.for_file"], 1]);
+    // With no entry the first request is the repository lookup's.
+    fs.rmSync(cachePathFor(box.dir, box.tmp, asked));
+    await slowRead("src/b.py");
+    assert.equal(srv.urls[1], "/v1/code.repos");
+    assert.deepEqual([counts(box).calls, counts(box).pauses.length], [2, 1]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a miss of the repository lookup is noted in time when the lookup's own git is slow", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("hang");
+  addRemote(box);
+  // The lookup lists the remotes and their default branches before its request. The
+  // last call, after it, runs past the read's 2 s and holds back the exit until it ends.
+  const env = slowGit(box, { "remote*": 0.55, "*refs/remotes/[*]/HEAD": 0.6, "*--get-regexp*": 0.4 });
+  try {
+    for (const f of ["src/a.py", "src/b.py"]) {
+      await hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
+      // The unresolved entry lapses after a minute: the next read renews it again.
+      fs.rmSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
+    }
+    const { calls, pauses } = counts(box);
+    assert.deepEqual([srv.urls, calls, pauses.length], [["/v1/code.repos", "/v1/code.repos"], 2, 1]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a repository lookup that git left no time to send is not kept: the file's edit makes it", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom();
+  addRemote(box);
+  // The lookup's own calls, before its request: each ends within its bound.
+  const env = slowGit(box, { "remote*": 0.8, "*refs/remotes/[*]/HEAD": 0.9 });
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
+    const kept = fs.existsSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
+    assert.deepEqual([srv.urls, kept, counts(box).calls], [[], false, 0]);
+    assert.ok((await hook(box, srv.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
+    assert.deepEqual(srv.urls, ["/v1/code.repos", "/v1/memory.for_file"]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a repository named too late to ask its status is kept: the next read asks its team rules", SLOW_GIT, async () => {
+  const box = sandbox();
+  const row = { org: "o", namespace: "code-x-1", repo: "o/x", branch: "main", primary_namespace: "code-x" };
+  const srv = await loom("ok", { repos: { repos: [row] }, delayMs: 700 });
+  addRemote(box);
+  // The lookup's own call, before its first request: with the answer's delay, 1.5 s of the read's 1.75 s.
+  const env = slowGit(box, { "*refs/remotes/[*]/HEAD": 0.8 });
+  const org = { LOOM_ORG: "o" };
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, { ...env, ...org });
+    const kept = fs.readFileSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }), "utf8");
+    const { indexed, status } = JSON.parse(kept);
+    assert.deepEqual([srv.urls, indexed, status, counts(box).calls], [["/v1/code.repos"], true, null, 0]);
+    const next = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, org);
+    assert.ok(next.context.includes(RENDERED));
+    assert.deepEqual([srv.urls, srv.teams], [["/v1/code.repos", "/v1/memory.for_file"], [["code-x"]]]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("error");
+  addRemote(box);
+  // The second call reads the remotes' ids, after the lookup.
+  const env = slowGit(box, { "*--show-toplevel": 0.6, "*--get-regexp*": 1 });
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
+    assert.deepEqual([srv.urls, counts(box).calls], [["/v1/code.repos"], 0]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a read whose time local git all but used up asks nothing and is no miss of the server's", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom();
+  // Each call ends within its own bound; together they leave the request too little for an answer.
+  const env = slowGit(box, { "*--show-toplevel": 1, remote: 0.55 });
+  const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
+  try {
+    assert.equal((await slowRead("src/a.py")).context, "");
+    // An earlier hook's repository lookup went unanswered: still no miss of this read's.
+    const unanswered = {
+      ts: Date.now(),
+      indexed: false,
+      unresolved: true,
+      by: "test",
+      boundMs: READ_LOOKUP_TIMEOUT_MS,
+    };
+    writeCache(box.dir, unanswered, box.tmp, { serverUrl: srv.url, token: TOKEN });
+    assert.equal((await slowRead("src/b.py")).context, "");
+    assert.deepEqual([srv.asked, counts(box).calls, counts(box).pauses], [[], 0, []]);
+    const next = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
+    assert.ok(next.context.includes(RENDERED), "the file stays unseen: its next read asks");
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("three files in one read are one call", async () => {
+  const box = sandbox();
+  const down = await loom("hang");
   const up = await loom();
   try {
-    assert.equal((await hook(box, down.url, "PostToolUse", read(box, "src/a.py"))).context, "");
-    assert.deepEqual(state(box), { reads: 1, unanswered: 1 });
-    assert.ok((await hook(box, up.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
+    const three = bash("cat src/a.py; cat src/b.py; cat docs/c.md");
+    assert.equal((await hook(box, down.url, "PostToolUse", three)).context, "");
+    assert.equal(down.asked.length, 3);
+    assert.deepEqual([counts(box).calls, counts(box).pauses], [1, []], "three unanswered files do not pause");
+    assert.ok((await hook(box, up.url, "PostToolUse", three)).context.includes(RENDERED));
+    assert.equal(counts(box).calls, 2);
+    assert.equal(state(box).reads, 3, "only what the server answered counts");
   } finally {
     down.close();
     up.close();
@@ -303,18 +490,58 @@ test("a server that answers with an error leaves the file unseen, so its edit as
   }
 });
 
-test("an edit lookup the server did not answer is not repeated at the next edit, and the file stays unseen for a read", async () => {
+test("after a pause the next read and the next edit ask again", async () => {
+  const box = sandbox();
+  const srv = await loom();
+  try {
+    // Two unanswered calls whose pause has just ended.
+    const ended = Date.now() - PAUSE_MS;
+    withTmpdir(box.tmp, () => {
+      for (const t of [ended - 1000, ended]) appendLog("recall-gate", "s1", { t, e: "call", k: "file", a: 0 });
+    });
+    assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context.includes(RENDERED));
+    await hook(box, srv.url, "PreToolUse", edit(box, "src/b.py"));
+    assert.deepEqual(srv.asked, ["src/a.py", "src/b.py"]);
+    // The answer ended the row of misses: one more does not pause.
+    withTmpdir(box.tmp, () => noteCall("s1", { kind: "file", answered: false }));
+    await hook(box, srv.url, "PostToolUse", read(box, "docs/c.md"));
+    assert.equal(srv.asked.length, 3);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a path is the cause, a secret is not", async () => {
+  const secret = `keys/ghp_${"a1B2".repeat(9)}.py`;
+  const box = sandbox([secret]);
+  const srv = await loom();
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
+    await hook(box, srv.url, "PreToolUse", edit(box, "src/b.py"));
+    await hook(box, srv.url, "PostToolUse", read(box, secret));
+    // A file outside the checkout has no path in it.
+    const outside = path.join(box.tmp, "notes.txt");
+    await hook(box, srv.url, "PreToolUse", { tool_name: "Edit", tool_input: { file_path: outside } });
+    assert.deepEqual(srv.asked, ["src/a.py", "src/b.py", secret, "notes.txt"]);
+    assert.deepEqual(srv.causes, ["src/a.py", "src/b.py", undefined, undefined]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("an answer with an error is an answer: the file stays unseen, its next edit and read ask, and nothing pauses", async () => {
   const box = sandbox();
   const down = await loom("error");
   const up = await loom();
   try {
-    assert.equal((await hook(box, down.url, "PreToolUse", edit(box, "src/a.py"))).context, "");
-    assert.equal((await hook(box, down.url, "PreToolUse", edit(box, "src/a.py"))).context, "");
-    assert.deepEqual(down.asked, ["src/a.py"], "one edit lookup per file within the window");
-    const r = await hook(box, up.url, "PostToolUse", read(box, "src/a.py"));
-    assert.ok(r.context.includes(RENDERED), "no block was shown, so the read asks");
-    assert.equal((await hook(box, up.url, "PreToolUse", edit(box, "src/a.py"))).context, "", "the read showed it");
-    assert.deepEqual(up.asked, ["src/a.py"]);
+    assert.equal((await hook(box, down.url, "PostToolUse", read(box, "src/a.py"))).context, "");
+    assert.deepEqual(state(box), { reads: 1 });
+    for (const _ of [1, 2]) await hook(box, down.url, "PreToolUse", edit(box, "src/a.py"));
+    assert.equal(down.asked.length, 3);
+    assert.ok((await hook(box, up.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
+    assert.equal((await hook(box, up.url, "PostToolUse", read(box, "src/a.py"))).context, "", "the edit showed it");
   } finally {
     down.close();
     up.close();
@@ -505,7 +732,7 @@ test("a compaction forgets the records the session held: they are printed again"
     // The prompt's record whole, and the line the block printed.
     assert.deepEqual(Object.keys(state(box).held), [`${LESSONS}/whole`, heldLine(`${LESSONS}/shared`, head("shared"))]);
     assert.equal((await hook(box, srv.url, "PreCompact", { trigger: "auto" })).context, "");
-    assert.deepEqual(state(box), { seen: {}, reads: 1, unanswered: 0 });
+    assert.deepEqual(state(box), { seen: {}, reads: 1 });
     // The prompt's record and the first file's block went with the context.
     assert.deepEqual(printedIn((await hook(box, srv.url, "PostToolUse", cat("two.py", "one.py"))).context), {
       "two.py": ["shared"],

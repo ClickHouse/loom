@@ -153,7 +153,8 @@ import {
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
-import { teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
+import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
+import { answeredCall, mayRecall, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
@@ -193,8 +194,9 @@ import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mj
  *  checkout's root ("" outside one, without a remote or with the memory plane
  *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
  *  the promise of this start's `namespaceState` (null without the memory
- *  plane). */
-const attentionProviders = [instructionsOfferProvider, captureReviewItems, workPointerProvider];
+ *  plane). workPointerProvider, which names a stored brief, joins them where
+ *  the start may read memory. */
+const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
@@ -327,6 +329,8 @@ async function main() {
   // The endpoint the hooks themselves use (`claudeEntryInUse`).
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
+  // Whether the start reads stored text: its other memory lines are counts and names.
+  const recall = mayRecall({ payload, kind: "start", view }).ok;
   const code = planeEnabled("code");
   const client = hookClient();
   const switches = promptHookWired(client);
@@ -371,7 +375,7 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory
+    recall
       ? attentionSlot.then((slot) =>
           startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
         )
@@ -380,7 +384,7 @@ async function main() {
     // additive to the primer's).
     codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInbox(scope, token) : NO_TASKS,
-    memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
+    recall && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
     // on from it (`recordOnce`), beside the other reads.
@@ -388,19 +392,21 @@ async function main() {
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
     // The person's open user-correction offers (lib/user-corrections.mjs).
-    memory ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
+    recall ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
     Promise.all(
-      attentionProviders.map((provide) =>
+      [...attentionProviders, ...(recall ? [workPointerProvider] : [])].map((provide) =>
         provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
       ),
     ).then((lists) => lists.flat()),
   ]);
 
+  if (started) noteCall(payload.session_id, { kind: "start", answered: answeredCall(started) });
   const result = okBody(started);
   // The prompt and file hooks match the session's team vocabulary from these files.
   // A pack refused for the token leaves none (not a stub), so no prompt of the
-  // session is sent to `namespace.try_ontology` to be refused again.
-  if (memory) {
+  // session is sent to `namespace.try_ontology` to be refused again. A start that asks
+  // for no pack keeps the files of the session's last one.
+  if (recall) {
     const on = vocabularyMode() !== "off" && !refusedToken(started);
     startVocabulary(payload.session_id, result, { on });
   }
@@ -663,8 +669,15 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
-  // The server leaves out what the checkout's instruction file already says.
-  const headers = repoHeader(scope);
+  // The server leaves out what the checkout's instruction file already says and another
+  // repository's memories, and files the pack under the session's run.
+  const headers = {
+    ...repoHeader(scope),
+    ...recallHeaders(payload, {
+      trigger: payload.source === "compact" ? "compaction" : "session_start",
+      repoIds: checkoutRepoIds(scope, checkoutDir(payload)),
+    }),
+  };
   const ask = (bookmark) =>
     postBoundedResult(
       "context.pack",

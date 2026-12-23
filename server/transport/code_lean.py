@@ -45,6 +45,7 @@ from server.code.domain.symbol_documentation import description_repeats_body
 from server.code.domain.units import estimate_json_tokens
 from server.core.invisible_chars import json_literal
 from server.settings import settings
+from server.transport.weak_search import weak_search_note
 
 # Accounting counters and ranking internals no agent acts on.
 _DROP_KEYS: frozenset[str] = frozenset(
@@ -970,9 +971,17 @@ def lean_code(
     fn = _PER_OP.get(op_name)
     if fn is not None:
         fn(out)
-    if op_name == "code.search" and search_as_places(arguments):
-        _search_places(out, payload.get("results"), arguments or {})
-        return out
+    if op_name == "code.search":
+        # From every place, before the budget cut of `_search_places` hides their spread.
+        path_prefix = str((arguments or {}).get("path_prefix") or "")
+        note = weak_search_note(
+            payload, path_prefix=path_prefix, names_symbol="loom_code_symbol" in followups
+        )
+        if note:
+            out["search_note"] = note
+        if search_as_places(arguments):
+            _search_places(out, payload.get("results"), arguments or {})
+            return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)
     _hoist_defaults(out)

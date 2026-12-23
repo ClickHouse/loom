@@ -50,6 +50,7 @@ from server.code.app.symbol.edges import (
     _overlay_added_rows,
     _pr_overlay,
 )
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.app.symbol.test_links import (
     LINK_DEPTH,
@@ -90,7 +91,7 @@ from server.code.domain.spread import round_robin_by_file
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
-from server.core.errors import NotFoundError, caller_text
+from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -920,7 +921,7 @@ async def _symbol_seeds(
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
-        raise NotFoundError(f"symbol not found: {input.name or input.symbol_id}")
+        raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)
     seed_ids = _seed_ids_of(seeds)
     seed_paths = sorted({str(r["path"]) for r in seeds})
     # Same virtual-dispatch rule as code.callers: an override's blast radius flows

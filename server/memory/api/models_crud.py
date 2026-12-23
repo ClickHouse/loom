@@ -166,6 +166,16 @@ class CodeLink(BaseModel):
     # link where it was written, and for code that was not found.
     was_path: Annotated[str, CONTENT] = ""
     was_symbol: Annotated[str, CONTENT] = ""
+    # Somebody said the memory is still true after this mark was made (`memory.verify`), so
+    # `code_state` counts the link as `fresh`. Left out when false.
+    confirmed: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_unconfirmed(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.confirmed:
+            data.pop("confirmed", None)
+        return data
 
 
 class CodeStateOptional(BaseModel):
@@ -587,8 +597,8 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
-    # `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are
-    # refused. Not in the MCP listing.
+    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`
+    # and `memory.set_aside:` are refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -784,6 +794,13 @@ class MemoryDeleteVersionInput(_Identity):
     # decimal string is accepted: a nanosecond version is above 2^53, which a JavaScript
     # number rounds.
     version: int | str
+    # True withdraws the version: its tombstone, check, derived rows and removal record
+    # are written as for any delete, and no refusal is recorded, so the same text can be
+    # written again and the version restored. For a caller removing its own copy of a
+    # source. The name holds the word `version` on purpose: a server a release behind
+    # refuses the call as a misspelling of `version`, where it would serve any other name
+    # as a refusing delete.
+    withdraw_version: bool = False
 
     @field_validator("version")
     @classmethod
@@ -855,8 +872,10 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
-    An `agent` of `*` answers 422: name the agent the row was written under."""
+    """Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
+    A withdrawal is a version removed by `memory.delete_version` with `withdraw_version`;
+    a deletion or an erasure records the refusal. An `agent` of `*` answers 422: name the
+    agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str
@@ -1964,9 +1983,10 @@ class MemoryVerifyOutput(BaseModel):
     # The row's key; '' when not found.
     memory_key: str = ""
     namespace: str = ""
-    # The attester now on the row; '' after a revoke. For a decision, the earliest person
-    # other than its writer whose confirmation stands at this content (else the writer);
-    # `verified_at` is the newest such confirmation, or your repeat of one.
+    # The attester now on the row; '' after a revoke. With `attestation_kept`, the person
+    # who attested before this call. For a decision, the earliest person other than its
+    # writer whose confirmation stands at this content (else the writer); `verified_at` is
+    # the newest such confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None
@@ -1976,3 +1996,11 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
+    # The memory's code showed as changed, unresolved or missing before this call, and every
+    # read now shows it as fresh until that code changes again. False when it showed no such
+    # mark, when its code links could not be read, and for a revoke.
+    marks_cleared: bool = False
+    # This was not a person's own call and a person's attestation binds this content: the
+    # attestation stays as it was, its time included, and the marks are cleared. False for a
+    # decision, whose review records decide its attestation.
+    attestation_kept: bool = False

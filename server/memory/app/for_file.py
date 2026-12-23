@@ -303,7 +303,7 @@ def _is_whole(hit: dict[str, Any]) -> bool:
 
 def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
     """The first `_FIX_PLACES` definitions, in the file's order, that one of `names` names
-    and a link of the row is at (`code_change.LOCATED`): each once, by its name in the
+    and a link of the row is at (`code_change.located`): each once, by its name in the
     file, alone and with the lines the index has it at. A link without lines is last."""
     at = sorted(
         (
@@ -313,7 +313,7 @@ def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, 
                 local_name(str(a["qualified_name"]), str(a.get("path") or "")),
             )
             for a in hit.get("links") or []
-            if a.get("state") in code_change.LOCATED
+            if code_change.located(a)
             and a.get("qualified_name")
             and any(names_symbol(n, a["qualified_name"], str(a.get("path") or "")) for n in names)
         ),
@@ -1692,8 +1692,7 @@ def _located_names(links: list[LinkRow]) -> list[str]:
     """The qualified name of each link, '' for one that is cut by the caps, a file link,
     or code that was not found: what a reader matches against the symbols it serves."""
     return [
-        a["qualified_name"] if a.get("complete") and a["state"] in code_change.LOCATED else ""
-        for a in links
+        a["qualified_name"] if a.get("complete") and code_change.located(a) else "" for a in links
     ]
 
 
