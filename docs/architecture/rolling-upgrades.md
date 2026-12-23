@@ -313,6 +313,11 @@ in ClickHouse as before.
     reads that list, as `loom memory-search --reviewed-only` does. A page parked by such
     a search carries the key `reviewed_only`; N-1 serves that page without reading the
     key and checks no review on it.
+    `consolidations.list`'s `agent` and `user_id` do not hold on an N-1 replica, which
+    declares both and lists the runs of every agent and user in the namespace; since it
+    takes both fields, it names neither in `ignored_args`, so a caller cannot tell that
+    answer from N's until N-1 stops serving. Nothing is stored, so a rollback leaves
+    nothing behind.
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.

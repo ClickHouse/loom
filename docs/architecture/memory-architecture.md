@@ -1942,9 +1942,11 @@ Each row carries the agent and the user of the call that recorded it
 (`memory.consolidate` or `memory.consolidate_apply`). `consolidations.list` answers a
 namespace's rows, newest first, of every agent and user; its `agent` and `user_id` keep
 the list to one of each, and `*`, `-` or `''` in either names none
-(`handle_consolidations_list` in `server/memory/app/consolidate.py`). The SDKs send `*`
-for the agent in place of their bound one (`OpFacts.every_agent` in
-`scripts/codegen/common.py`).
+(`handle_consolidations_list` in `server/memory/app/consolidate.py`). Over HTTP and the
+SDKs a call that names no agent lists every agent's runs: the SDKs send `*` in place of
+their bound agent, or no agent (Rust) (`OpFacts.every_agent` in
+`scripts/codegen/common.py`). An MCP call that names no agent is filled with the
+connection's agent, as on every op with an `agent` field, and lists that agent's runs.
 
 A reader that holds a memory id tells a merged memory from a deleted one with
 `live_or_merged` (`server/memory/app/id_liveness.py`), which reads the head of each key
