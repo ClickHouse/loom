@@ -5,16 +5,20 @@ for another body.
 
 These tests fail when a batch holds more than 200 rows or shares a key, a dry run writes
 a row or a checkpoint, a resume sends a batch the checkpoint recorded, sends the batch in
-flight under another key or continues batches cut another way, a stopped import counts a
-batch its checkpoint does not record, a row is stored twice or without its valid_at and
-source trace, a valid_at is sent in a form the server reads as another time, a repeat
-the op reads as the same entry stops the file, a row holding a credential or a row's
-text reaches a request, the checkpoint or the output, a refused file or checkpoint sends
-a request, and a refusal, an ignored field or a held row exits 0.
+flight under another key, gives up while the server still runs that batch's first send,
+or continues batches cut another way, a stopped import counts or reports a batch its
+checkpoint does not record, a checkpoint of another import (another server, identity or
+cut of the file) is taken for this one, or blocks it once finished or with no batch
+recorded, a row is stored twice or without its valid_at and source trace, a valid_at is
+sent in a form the server reads as another time, a repeat the op reads as the same entry
+stops the file, a row holding a credential or a row's text reaches a request, the
+checkpoint or the output, a refused file or checkpoint sends a request, and a refusal,
+an ignored field or a held row exits 0.
 """
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import re
@@ -40,6 +44,7 @@ from loom.cli_memory_import import (
     VALUE_MAX,
 )
 from loom.pointers import redact_secrets
+from loom.transport import Transport
 
 from server.cli.login import SDK_COMMANDS
 from server.memory.api import models_import
@@ -80,6 +85,9 @@ class _Server:
         self.sent: list[tuple[dict[str, Any], str]] = []
         self.refused_values: set[str] = set()
         self.refusal: tuple[int, dict[str, Any]] | None = None
+        # How many requests to answer as the server answers a key whose first send it still
+        # runs.
+        self.busy = 0
         self.extra: dict[str, Any] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -90,6 +98,10 @@ class _Server:
         self.sent.append((body, key))
         if self.refusal is not None:
             return httpx.Response(self.refusal[0], json=self.refusal[1])
+        if self.busy:
+            self.busy -= 1
+            detail = {"code": "IDEMPOTENT_IN_PROGRESS", "message": "running", "in_progress": True}
+            return httpx.Response(503, headers={"Retry-After": "1"}, json={"detail": detail})
         digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
         if key in self.answers:
             first, answer = self.answers[key]
@@ -173,7 +185,7 @@ def _kill_after(
     error: type[BaseException] | BaseException = _Killed,
 ) -> None:
     """End the process at the checkpoint write after `batch`, once the server stored it, or
-    fail that write with `error`."""
+    fail that write with `error`; -1 is the write before the first batch."""
     real = cli_memory_import.write_atomic
 
     def write(path: Path, data: bytes, mode: int | None = None) -> None:
@@ -222,7 +234,7 @@ def test_the_command_refuses_the_source_traces_the_op_refuses() -> None:
     ]
     assert marks
     for trace in [*traces, "notes:1", "moved", "amend"]:
-        assert _refuses(cli_memory_import._trace, trace) == _refuses(
+        assert _refuses(cli_memory_import._check_trace, trace) == _refuses(
             delete_marks.caller_trace, trace
         ), trace
 
@@ -261,9 +273,9 @@ def test_batches_hold_at_most_200_and_each_has_its_own_key(
     keys = [key for _, key in server.sent]
     assert all(KEY.match(key) for key in keys) and len(set(keys)) == 3
     assert [line for line in err.splitlines() if line.startswith("batch ")] == [
-        "batch 1/3: written 200, held 0, skipped 0, refused 0",
-        "batch 2/3: written 400, held 0, skipped 0, refused 0",
-        "batch 3/3: written 450, held 0, skipped 0, refused 0",
+        "batch 1/3: duplicates 0, written 200, left as stored 0, refused 0",
+        "batch 2/3: duplicates 0, written 400, left as stored 0, refused 0",
+        "batch 3/3: duplicates 0, written 450, left as stored 0, refused 0",
     ]
 
 
@@ -326,7 +338,7 @@ def test_a_resume_refuses_the_file_cut_into_other_batches(
         patched.setattr(
             cli_memory_import, "redact_secrets", lambda t: "held" if "step 9 " in t else t
         )
-        _kill_after(patched, 0)
+        _kill_after(patched, 1)
         with pytest.raises(_Killed):
             _import(capsys, path)
     # ... and the same count of batches once line 10 is sent, each from another row.
@@ -340,7 +352,7 @@ def test_a_resume_refuses_the_file_cut_into_other_batches(
             "this file into other batches"
         ) in err
         assert f"delete the checkpoint {checkpoint} to start over" in err
-        assert "on its own file" not in err
+        assert "finish that import" not in err
 
 
 def test_valid_at_is_sent_as_the_instant_the_server_reads(
@@ -399,16 +411,103 @@ def test_a_complete_checkpoint_of_another_file_starts_a_fresh_run(
     assert _import(capsys, path)[0] == 0
     run_id = _checkpoint(path)["run_id"]
     _write(path, _plain(250, start=3))
+    del server.sent[:]
+    code, _, err = _import(capsys, path, "--resume")
+    assert (code, server.sent) == (2, [])
+    assert (
+        f"the checkpoint {path}.loom-import.json holds a finished import of other content "
+        "(file_sha256 differs): start this one without --resume"
+    ) in err
     code, out, err = _import(capsys, path)
     assert code == 0 and "written 250" in out
     assert "starting a new import: the checkpoint" in err and "file_sha256 differs" in err
     assert _checkpoint(path)["run_id"] != run_id and len(server.stored) == 253
-    # An unfinished import of other content still blocks.
-    _kill_after(monkeypatch, 0)
+    # An unfinished import of other content that recorded a batch still blocks.
+    _kill_after(monkeypatch, 1)
     with pytest.raises(_Killed):
         _import(capsys, _write(path, _plain(250, start=300)))
     _write(path, _plain(250, start=600))
     assert _import(capsys, path)[0] == 2
+
+
+def test_a_checkpoint_of_another_server_neither_stops_nor_answers_for_an_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first, other = _Server(), _Server()
+    servers = {"example.invalid": first, "other.example.invalid": other}
+    _wired(monkeypatch, tmp_path, lambda request: servers[request.url.host](request))
+    path = _write(tmp_path / "store.jsonl", _plain(450))
+    to_other = ("--server", "http://other.example.invalid")
+    checkpoint = f"{path}.loom-import.json"
+    _kill_after(monkeypatch, 1)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    code, _, err = _import(capsys, path, *to_other, "--resume")
+    assert (code, other.sent) == (2, [])
+    assert f"the checkpoint {checkpoint} holds an unfinished import of other content" in err
+    assert "(server differs)" in err
+    assert _import(capsys, path, "--resume")[0] == 0 and len(first.stored) == 450
+    # A finished import into the first server is no import into the other.
+    code, _, err = _import(capsys, path, *to_other, "--resume")
+    assert (code, other.sent) == (2, [])
+    assert (
+        f"the checkpoint {checkpoint} holds a finished import of other content "
+        "(server differs): start this one without --resume"
+    ) in err
+    code, out, err = _import(capsys, path, *to_other)
+    assert code == 0 and "written 450" in out.splitlines()
+    assert f"starting a new import: the checkpoint {checkpoint} was of a finished import" in err
+    assert (
+        len(other.stored) == 450 and _checkpoint(path)["server"] == "http://other.example.invalid"
+    )
+
+
+def test_an_import_that_recorded_no_batch_gives_way_to_one_with_other_flags(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.refusal = (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "writer required"}})
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    assert _import(capsys, path, agent="typo")[0] == 1
+    server.refusal = None
+    del server.sent[:]
+    was = "an import of other content (agent differs) that recorded no batch"
+    code, _, err = _import(capsys, path, "--resume")
+    assert (code, server.sent) == (2, [])
+    assert f"holds {was}: start this one without --resume" in err
+    code, out, err = _import(capsys, path)
+    assert code == 0 and "written 3" in out.splitlines()
+    assert (
+        f"starting a new import: the checkpoint {path}.loom-import.json was of {was}, which "
+        "this import replaces"
+    ) in err.splitlines()
+    assert _checkpoint(path)["agent"] == "bot" and len(server.stored) == 3
+
+
+def test_a_finished_import_of_the_file_in_other_batches_is_imported_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    assert _import(capsys, path)[0] == 0
+    # An SDK whose patterns hold line 2 sends lines 1 and 3 alone.
+    monkeypatch.setattr(
+        cli_memory_import, "redact_secrets", lambda t: "held" if "step 1 " in t else t
+    )
+    del server.sent[:]
+    code, _, err = _import(capsys, path, "--resume")
+    assert (code, server.sent) == (2, [])
+    assert "holds a finished import of this file in other batches" in err
+    code, out, err = _import(capsys, path)
+    # Its counts are this run's: line 2 is held, and lines 1 and 3 were stored.
+    assert code == 1 and "starting a new import" in err
+    assert out.splitlines()[:4] == [
+        "rows 3",
+        "duplicates 2",
+        "secret holds 1 (lines 2; never sent)",
+        "written 0",
+    ]
+    assert len(server.stored) == 3 and set(server.stored.values()) == {1}
 
 
 def test_a_dry_run_with_holds_exits_0_and_lists_their_lines(
@@ -463,11 +562,11 @@ def test_json_is_one_document_for_the_dry_run_and_the_run(
             "checkpoint": None if dry_run else f"{path}.loom-import.json",
         }
         progress = (
-            "would write 249, would hold 0, would skip 0, would refuse 0"
+            "would write 249, would leave as stored 0, would refuse 0"
             if dry_run
-            else "written 249, held 0, skipped 0, refused 0"
+            else "written 249, left as stored 0, refused 0"
         )
-        assert f"batch 2/2: {progress}" in err.splitlines()
+        assert f"batch 2/2: duplicates 0, {progress}" in err.splitlines()
         assert not any(row["value"] in out + err for row in rows)
 
 
@@ -557,6 +656,34 @@ def test_only_the_first_errors_are_printed(
     assert code == 2 and err.count("not a JSON object") == 20 and "  and 5 more" in err
 
 
+def test_a_file_that_cannot_be_read_as_utf8_lines_stops_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    missing = tmp_path / "missing.jsonl"
+    code, _, err = _import(capsys, missing)
+    assert code == 2
+    assert f"the file {missing} cannot be read (No such file or directory)" in err
+    code, _, err = _import(capsys, tmp_path)
+    assert code == 2 and f"the file {tmp_path} cannot be read (Is a directory)" in err
+    latin = tmp_path / "latin.jsonl"
+    latin.write_bytes(b'{"value": "a"}\n{"value": "caf\xe9"}\n')
+    code, _, err = _import(capsys, latin)
+    assert code == 2 and "  line 2: not UTF-8 text" in err.splitlines()
+    assert not server.sent
+
+
+def test_a_byte_order_mark_is_no_part_of_the_first_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = tmp_path / "store.jsonl"
+    path.write_bytes(codecs.BOM_UTF8 + b'{"value": "a"}\r\n{"value": "b"}\r\n')
+    assert _import(capsys, path)[0] == 0
+    [(body, _)] = server.writes()
+    assert body["entries"] == [{"value": "a"}, {"value": "b"}]
+
+
 def test_secret_rows_are_never_sent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -596,7 +723,7 @@ def test_the_checkpoint_holds_no_row_text_and_is_private(
         "bot",
         "-",
     )
-    assert held["file"] == str(path.resolve())
+    assert held["file"] == str(path.resolve()) and held["server"] == "http://example.invalid"
 
 
 @pytest.mark.parametrize(
@@ -637,7 +764,7 @@ def test_resume_refuses_another_file_or_identity(
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server())
     path = _write(tmp_path / "store.jsonl", _plain(450))
-    _kill_after(monkeypatch, 0)
+    _kill_after(monkeypatch, 1)
     with pytest.raises(_Killed):
         _import(capsys, path)
     checkpoint = f"{path}.loom-import.json"
@@ -674,7 +801,9 @@ def test_a_checkpoint_write_that_fails_stops_at_the_counts_it_records(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server())
-    path = _write(tmp_path / "store.jsonl", _plain(450))
+    rows = _plain(450)
+    server.refused_values.add(rows[250]["value"])
+    path = _write(tmp_path / "store.jsonl", rows)
     _kill_after(monkeypatch, 1, OSError(28, "No space left on device"))
     code, out, err = _import(capsys, path, "--json")
     held = _checkpoint(path)
@@ -684,10 +813,46 @@ def test_a_checkpoint_write_that_fails_stops_at_the_counts_it_records(
         doc["totals"] == held["totals"] == {"written": 200, "held": 0, "skipped": 0, "refused": 0}
     )
     assert doc["complete"] is False and "No space left on device" in err
+    assert "line 251: refused" not in err
     # The server stored batch 1, which the resume sends again under its key.
-    code, out, _ = _import(capsys, path, "--resume", "--json")
-    assert code == 0 and json.loads(out)["totals"]["written"] == 450
-    assert len(server.stored) == 450 and set(server.stored.values()) == {1}
+    code, out, err = _import(capsys, path, "--resume", "--json")
+    assert code == 1 and json.loads(out)["totals"]["written"] == 449
+    assert err.count("line 251: refused (blacklist)") == 1
+    assert len(server.stored) == 449 and set(server.stored.values()) == {1}
+
+
+def test_a_batch_sent_while_its_first_send_runs_waits_for_its_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    waits: list[float] = []
+
+    async def no_wait(
+        op_path: str, policy: object, attempt: int, delay: float, why: str, request_id: str
+    ) -> float:
+        waits.append(delay)
+        return delay
+
+    monkeypatch.setattr(Transport, "_backoff", staticmethod(no_wait))
+    # More answers in progress than the SDK's three attempts outlast.
+    server.busy = 5
+    code, _, _ = _import(capsys, _write(tmp_path / "store.jsonl", _plain(3)))
+    assert code == 0 and waits == [1.0] * 5 and len(server.stored) == 3
+    assert len(server.sent) == 6 and len({key for _, key in server.sent}) == 1
+
+
+def test_a_checkpoint_that_cannot_be_written_stops_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    _kill_after(monkeypatch, -1, OSError(13, "Permission denied"))
+    code, out, err = _import(capsys, path)
+    assert (code, out, server.sent) == (2, "", [])
+    assert (
+        f"loom memory import: the checkpoint {path}.loom-import.json cannot be written "
+        "(Permission denied): name another with --checkpoint"
+    ) in err.splitlines()
 
 
 def test_ignored_args_exit_1(
@@ -699,7 +864,9 @@ def test_ignored_args_exit_1(
     code, _, err = _import(capsys, path)
     assert code == 1
     assert "not applied by this server: entries; the server stored the batch without it" in err
-    assert _checkpoint(path)["next_batch"] == 0
+    # The batch stands, so the checkpoint records it and no resume is offered.
+    assert (_checkpoint(path)["next_batch"], _checkpoint(path)["complete"]) == (1, False)
+    assert "continue with" not in err
     code, _, err = _import(capsys, path, "--dry-run")
     assert code == 1
     assert "not applied by this server: entries; try again after the upgrade" in err

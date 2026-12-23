@@ -817,28 +817,32 @@ so the lines it lists are what to fix before the import.
 The import sends batches in file order, each under an `Idempotency-Key` drawn from a random
 id of the run, the file's SHA-256, the batch's index and the batch's own hash. After each
 batch the server answered, the checkpoint (`<file>.loom-import.json`, or `--checkpoint`)
-records how far the import got. It holds counts and the import's org, namespace, agent and
-user id, never a row's text, and only its owner can read it. A stopped import prints the
-`--resume` command that continues it. The resume sends the batch in flight again under the
-same key: within the server's 24-hour idempotency window the server replays its answer,
-and after it the rows' text keys answer `skipped` (`unchanged`). Either way no row is
-stored twice.
+records how far the import got. It holds counts, the server's address without credentials
+and the import's org, namespace, agent and user id, never a row's text, and only its owner
+can read it. A stopped import prints the `--resume` command that continues it. The resume
+sends the batch in flight again under the same key. While the server still runs that
+batch's first send, it answers 503 with `Retry-After`, and the command waits up to two
+minutes for the first send's answer. Within the server's 24-hour idempotency window the
+server replays that answer, and after it the rows' text keys answer `skipped`
+(`unchanged`). Either way no row is stored twice.
 
-The checkpoint decides what a run may do:
+The checkpoint decides what a run may do. The same import is the same file, server, org,
+namespace, agent and user id, cut into the same batches:
 
 | The checkpoint holds                               | Without `--resume`                           | With `--resume` |
 | -------------------------------------------------- | -------------------------------------------- | --------------- |
 | nothing                                            | a new import                                 | exit 2          |
-| an unfinished import of this file and identity     | exit 2: continue it or delete the checkpoint | continues it    |
-| an unfinished import of other content              | exit 2, naming the field that differs        | exit 2          |
-| an unfinished import of this file in other batches | exit 2: delete the checkpoint                | exit 2          |
-| a finished import of this file and identity        | prints its counts, sends nothing, exits 0    | the same        |
-| a finished import of other content                 | a new import that replaces the checkpoint    | exit 2          |
+| the same import, unfinished                        | exit 2: continue it or delete the checkpoint | continues it    |
+| the same import, finished                          | prints its counts, sends nothing, exits 0    | the same        |
+| another import, unfinished, with a batch recorded  | exit 2, naming what differs                  | exit 2          |
+| another import, finished or with no batch recorded | a new import that replaces the checkpoint    | exit 2          |
 
-A version of the command whose credential patterns hold other rows cuts the same file
-into other batches. A resume continues by batch index, so it exits 2 rather than skip a
-row. Once the checkpoint is deleted, a new import sends every row again, and the server
-answers the rows already stored `skipped`.
+An import that recorded no batch, such as one refused at its first batch for a wrong
+`--namespace` or `--agent`, gives way to the run with the flags put right. A version of the
+command whose credential patterns hold other rows cuts the same file into other batches. A
+resume continues by batch index, so it exits 2 rather than skip a row, and a finished
+import's counts are of its own batches, so the file is imported again. A new import sends
+every row, and the server answers the rows already stored `skipped`.
 
 Progress and refusals go to standard error, and the summary to standard output, ending
 with the next step: a `loom memory consolidate` preview with `--min-age-seconds 0`, since
