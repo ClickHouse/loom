@@ -16054,9 +16054,9 @@ in ClickHouse as before.
      checks its key canary and leaves the views to the newer version.
      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the views,
      `tests/unit/test_analysis_event_views.py` checks the columns on N's views,
-     `tests/unit/test_ledger_served_items.py` checks the count of a cut reply and of its
-     pages, and the mixed-version gate checks that the stored entities are at N's version
-     while both builds answer `insights.query`.
+     `tests/unit/test_ledger_served_items.py` checks the count of a cut reply, of its
+     pages and of an MCP `code.search`'s places, and the mixed-version gate checks that
+     the stored entities are at N's version while both builds answer `insights.query`.
 
 ## What checks them
 

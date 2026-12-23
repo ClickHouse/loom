@@ -1335,7 +1335,7 @@ async def fit_answer(
     by `shape`, else `op`'s, with the parkers `PARKERS` and `LIVE_PARKERS` and the pin
     `PINNERS` name for it. The ledger row records the budget and the cut, the fit's or else
     the one an op that fits itself made (`request_work.note_reply`), and the items of each
-    list the reply carried (`request_work.note_reply_kept`). A cut the op made, or
+    list the reply carried (`request_work.narrow_reply_kept`). A cut the op made, or
     one that left out or clipped an item, is counted: a page within its budget that names
     the rest of its list is no cut to the budget. A reply that is no object, or of an op
     with no shape, is sent as it is, and so is one with no budget unless its call continues
@@ -1363,7 +1363,7 @@ async def fit_answer(
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
     )
     # The items the reply carried, which the ledger row counts (`out_served_n`).
-    request_work.note_reply_kept(op.name, fitted.kept)
+    request_work.narrow_reply_kept(op.name, fitted.kept)
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None and budget.chars is not None:
         ledger = ledger_cut(cut, live=fitted.live_dropped, live_handle=fitted.live_handle)

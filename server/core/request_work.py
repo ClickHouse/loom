@@ -148,9 +148,9 @@ class RequestWork:
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
     reply_chars: int | None = None
     reply_cut: str = ""
-    # The op whose reply was fitted and each list of its answer the reply held less of, as
+    # The op whose reply holds less of its answer, and each list it holds less of, as
     # (first, end, held): the answer's items the reply carried and all it held
-    # (`reply_budget.Fitted.kept`, `note_reply_kept`); empty when the reply held all of it.
+    # (`note_reply_kept`, `narrow_reply_kept`); empty when the reply held all of it.
     reply_kept_op: str = ""
     reply_kept: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     # Milliseconds the gates waited on what the op's budget does not price (the comment
@@ -531,11 +531,28 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 
 
 def note_reply_kept(op_name: str, kept: Mapping[str, tuple[int, int, int]]) -> None:
-    """Note the lists of `op_name`'s answer that the call's reply held less of
-    (`reply_budget.Fitted.kept`), for its ledger row."""
+    """Note the lists of `op_name`'s answer that the call's reply holds less of, each as
+    (first, end, held), for its ledger row: those the transport shortened before the fit
+    (MCP's `code.search` places)."""
     bag = _current.get()
     if bag is not None:
         bag.reply_kept_op, bag.reply_kept = op_name, dict(kept)
+
+
+def narrow_reply_kept(op_name: str, kept: Mapping[str, tuple[int, int, int]]) -> None:
+    """Narrow what `note_reply_kept` noted of `op_name`'s answer by the fit's spans
+    (`reply_budget.Fitted.kept`): a span of a list the transport shortened first counts
+    within the items that cut kept, and a span of any other list is noted as it is."""
+    bag = _current.get()
+    if bag is None:
+        return
+    prior = bag.reply_kept if bag.reply_kept_op == op_name else {}
+    noted = dict(prior)
+    for path, (first, end, held) in kept.items():
+        if (cut := prior.get(path)) is not None:
+            first, end, held = cut[0] + first, cut[0] + end, cut[2]
+        noted[path] = (first, end, held)
+    bag.reply_kept_op, bag.reply_kept = op_name, noted
 
 
 def reply_kept(op_name: str) -> dict[str, tuple[int, int, int]]:

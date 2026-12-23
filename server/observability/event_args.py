@@ -1356,8 +1356,8 @@ def _held(
 ) -> list[Any] | None:
     """The list at the dotted `path` of `result` as the reply carried it: the answer's items
     from `first` to `end` where `kept` names (first, end, held) for `path`, the reply of a
-    cut or of a continued page holding less of it (`reply_budget.Fitted.kept`), else all of
-    it; None where `result` holds no list."""
+    cut, of a continued page or of an MCP `code.search`'s places holding less of it
+    (`request_work.reply_kept`), else all of it; None where `result` holds no list."""
     rows = _at(result, path)
     if not isinstance(rows, list):
         return None
@@ -1467,7 +1467,7 @@ def project_result(
     answer are kept either way.
 
     `kept` names each list of the answer that the reply held less of, as (first, end,
-    held) (`reply_budget.Fitted.kept`): `out_served_n` counts the items the reply carried.
+    held) (`request_work.reply_kept`): `out_served_n` counts the items the reply carried.
     """
     try:
         if hasattr(result, "model_dump"):

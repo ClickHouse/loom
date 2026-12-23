@@ -199,12 +199,12 @@ _EVENT_COLUMNS = (
         "returned_items",
         "Nullable(UInt32)",
         "how many items the reply to a served read carried, an abstaining search's "
-        "included: the hits or finds of search.query, of a knowledge.get of several "
-        "documents and of the ops the assistant's found map names, a bulk read's keys "
-        "found, 1 or 0 for a read of one item; 0 only when it carried none; NULL when no "
-        "count is recorded: a failed call, a marked row, a write or admin op, a read whose "
-        "op records no list count, a list read an older build recorded (whose knowledge.get "
-        "of several documents reads 1 or 0)",
+        "included: the hits, rows or finds of a list read (memory.search, memory.list, "
+        "knowledge.search, code.search, search.query, a knowledge.get of several documents "
+        "and others), a bulk read's keys found, 1 or 0 for a read of one item; 0 only when "
+        "it carried none; NULL when no count is recorded: a failed call, a marked row, a "
+        "write or admin op, a read whose op records no list count, a list read an older "
+        "build recorded (whose knowledge.get of several documents reads 1 or 0)",
     ),
     _c(
         "error_class",
