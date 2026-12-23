@@ -794,6 +794,62 @@ async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
     )
 
 
+@pytest.mark.asyncio
+async def test_a_task_and_an_inbox_stored_past_the_caps_still_serve(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bound of the inputs reaches a stored row: a task whose brief or outcome
+    is past `TASK_OBJECT_MAX_BYTES`, as one stored before the bound, must still read, be
+    claimed, finish and be reassigned with its brief whole, and an inbox that lists a
+    poster name past `POSTER_MAX_CHARS` must still take that poster's posts."""
+    await _register(fake)
+    await inboxes.handle_inbox_register(
+        wire.InboxRegisterInput(
+            **_caller("public", "admin"),
+            inbox="public-bot",
+            owner_agent="public-reviewer",
+            accept_disclosure=["public_ok", "internal", "confidential"],
+        )
+    )
+    big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    owned = (await _post(fake, **_caller("private", "private-bot"), from_subject="")).task
+    fake.tasks[owned.task_id]["brief"] = json.dumps(big)
+    got = await reads.handle_task_get(
+        wire.TaskGetInput(**_caller("private"), task_id=owned.task_id)
+    )
+    assert got.found and got.task.brief == big
+    claimed = await transitions.handle_task_claim(
+        wire.TaskClaimInput(**_caller("private", "bot-a"), task_id=owned.task_id)
+    )
+    assert claimed.task.status == "in_progress" and claimed.task.brief == big
+    done = await transitions.handle_task_complete(
+        wire.TaskCompleteInput(**_caller("private", "bot-a"), task_id=owned.task_id, fence=1)
+    )
+    assert done.task.status == "done" and done.task.brief == big
+    fake.tasks[owned.task_id]["outcome"] = json.dumps(big)
+    got = await reads.handle_task_get(
+        wire.TaskGetInput(**_caller("private"), task_id=owned.task_id)
+    )
+    assert got.task.outcome == big
+
+    poster = "sa:" + "p" * wire.POSTER_MAX_CHARS
+    fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:public-bot", poster]
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": poster)
+    posted = (await _post(fake, from_subject="")).task
+    assert fake.tasks[posted.task_id]["from_subject"] == poster
+    fake.tasks[posted.task_id]["brief"] = json.dumps(big)
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    moved = await transitions.handle_task_reassign(
+        wire.TaskReassignInput(
+            **_caller("private", "alice"),
+            task_id=posted.task_id,
+            to_inbox="public-bot",
+            reason="upstream",
+        )
+    )
+    assert moved.task.status == "cancelled" and moved.replacement.brief == big
+
+
 # ------------------------------------------------------------ claim, fence, lease
 
 

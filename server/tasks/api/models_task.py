@@ -36,9 +36,9 @@ from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskSt
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
 MAX_WAIT_SECONDS = 30
-# The longest poster name an inbox lists (`posters`), a rule covers (`poster`) or a task
-# list filters by (`posted_by`): a subject or an agent label. A person's subject can be an
-# address of up to 320 characters.
+# The longest poster name an inbox lists (`posters`), a rule covers (`poster`), a task
+# list filters by (`posted_by`) or a dev-mode call names (`from_subject`): a subject or an
+# agent label. A person's subject can be an address of up to 320 characters.
 POSTER_MAX_CHARS = 512  # not a setting: the wire contract's bound
 # The most a task's brief or outcome holds, in bytes of its compact JSON in UTF-8.
 TASK_OBJECT_MAX_BYTES = 256 * 1024  # not a setting: the wire contract's bound
@@ -358,7 +358,7 @@ class TaskCreateInput(_Caller, PerItemInput, AudienceInput):
     # "" never deduplicates.
     idempotency_key: str = Field(default="", max_length=256)
     # Dev mode only (no token): who is posting.
-    from_subject: str = Field(default="", max_length=256)
+    from_subject: str = Field(default="", max_length=POSTER_MAX_CHARS)
 
 
 class TaskCreateOutput(AudienceEcho):
@@ -703,7 +703,7 @@ class TaskUpdatesInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
     # Seconds to long-poll while no event is available, up to 30; 0 returns at once.
     wait_seconds: int = Field(default=0, ge=0, le=MAX_WAIT_SECONDS)
     # Dev mode only (no token): whose posts to follow; a token's subject wins.
-    from_subject: str = Field(default="", max_length=256)
+    from_subject: str = Field(default="", max_length=POSTER_MAX_CHARS)
 
 
 class TaskUpdatesOutput(AudienceEcho):

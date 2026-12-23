@@ -47,10 +47,10 @@ holds, is completed with the fence read, and the line printed names the holder.
 `--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as
 `@-` for standard input. `--note` is free text. When another claimant takes the task
 between the calls, nothing is completed, nothing is sent again and the command says so.
-When the call that completes fails after this run's claim, the task stays in progress
-under that claim: the command names the fields the server refused, to fix before running
-it again, and after any other failure says to run it again, since a call that got no
-answer may have completed it.
+When the server refuses the outcome or the note after this run's claim, the task stays
+in progress under that claim and the command names the refused fields to fix before
+running it again; after any other failure it says to run it again, since a call that got
+no answer may have completed the task.
 
 `dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is
 how a weekly reminder is closed. `reassign` cancels a task and posts its copy to another
@@ -724,11 +724,11 @@ def _after_claim(e: LoomError) -> str:
     that got no answer may have completed the task."""
     if e.code == "VALIDATION_FAILED":
         errors = [err for err in e.detail.get("errors") or () if isinstance(err, Mapping)]
-        named = sorted({str(err["loc"][0]) for err in errors if err.get("loc")})
+        named = sorted({_line(err["loc"][0]) for err in errors if err.get("loc")})
         return (
             "loom tasks complete: this run claimed the task, which stays in progress under "
-            f"that claim, and the server refused {', '.join(named) or 'its input'}; fix it and "
-            "run the command again to complete it"
+            f"that claim, and the server refused {', '.join(named) or 'its input'}; fix "
+            f"{'them' if len(named) > 1 else 'it'} and run the command again to complete it"
         )
     return (
         "loom tasks complete: this run claimed the task and the call that completes it "

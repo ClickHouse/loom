@@ -182,9 +182,10 @@ issue its `origin` names with [a receiver it runs](../guides/post-task-results.m
 
 A brief or an outcome is measured as compact JSON in UTF-8, and `task.update`, `task.complete` and `task.fail` hold
 it to the same 256 KiB. `task.accept` takes `constraints` of up to 8,000 characters that keep the brief within it.
-A poster name is at most 512 characters, in `inbox.register`'s `posters`, `inbox.policy_set`'s `poster` and
-`task.list`'s `posted_by`. A task stored with a larger brief or outcome still reads, moves and finishes, and an inbox
-with a longer poster name still takes posts; an edit that sends such a value back is refused (422).
+A poster name is at most 512 characters, in `inbox.register`'s `posters`, `inbox.policy_set`'s `poster`, the dev-mode
+`from_subject` of `task.create` and `task.updates`, and `task.list`'s `posted_by`. A task stored with a larger brief
+or outcome still reads, moves and finishes, and an inbox that lists a longer poster name still takes posts from a
+token with that subject; an edit that sends such a value back is refused (422).
 
 The kind `namespace_reminder` is reserved for the
 [reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for

@@ -860,13 +860,27 @@ def test_a_lost_fence_says_the_task_was_taken_and_exits_1(
             " complete it",
         ),
         (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "the outcome and the note are too large",
+                "errors": [
+                    {"loc": ["outcome"], "msg": "at most 262144 bytes"},
+                    {"loc": ["note"], "msg": "at most 4000 characters"},
+                ],
+            },
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused note, outcome; fix them and run the command again"
+            " to complete it",
+        ),
+        (
             409,
-            {"code": "CONFLICT", "message": "the outcome is too large"},
+            {"code": "CONFLICT", "message": "the task changed under the call"},
             "loom tasks complete: this run claimed the task and the call that completes it"
             " failed; run the command again to complete it",
         ),
     ],
-    ids=["refused-input", "other-failure"],
+    ids=["refused-input", "refused-inputs", "other-failure"],
 )
 def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
     monkeypatch: pytest.MonkeyPatch,
@@ -882,7 +896,7 @@ def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
     server = _wired(monkeypatch, tmp_path, _Server([_task(fence=3)]))
     # A refusal the transport never sends again.
     server.refusals[COMPLETE] = (status, refusal)
-    refused = f"loom tasks: [{refusal['code']}] the outcome is too large"
+    refused = f"loom tasks: [{refusal['code']}] {refusal['message']}"
     fields = [f"  {e['loc'][0]}: {e['msg']}" for e in refusal.get("errors", ())]
     code, out, err = _run(capsys, "complete", TID)
     assert (code, out) == (1, "")

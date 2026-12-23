@@ -1,9 +1,10 @@
 """The task plane's free text and objects have caps of their own, below the request body
 limit: a brief or an outcome is at most `TASK_OBJECT_MAX_BYTES` of compact JSON in UTF-8,
 an accept's `constraints` at most 8,000 characters, and a poster name (an inbox's
-`posters`, a policy's `poster`, a task list's `posted_by`) at most `POSTER_MAX_CHARS`. Over HTTP an overlong value answers the 422 VALIDATION_FAILED every
-other refused field answers, naming the field, and the handler never runs; a value at the
-cap is served."""
+`posters`, a policy's `poster`, a task list's `posted_by`, a dev-mode `from_subject`) at
+most `POSTER_MAX_CHARS`. Over HTTP an overlong value answers the 422 VALIDATION_FAILED
+every other refused field answers, naming the field, and the handler never runs; a value
+at the cap is served."""
 
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ _BASE: dict[str, dict[str, Any]] = {
     "inbox.register": {**_CALLER, "inbox": "i", "owner_agent": "a"},
     "inbox.policy_set": {**_CALLER, "inbox": "i", "mode": "review"},
     "task.list": {**_CALLER, "inbox": "i"},
+    "task.updates": dict(_CALLER),
 }
 # `{"t":""}` is 8 bytes: the rest of a capped object is the string it holds.
 _FRAME = len('{"t":""}')
@@ -52,6 +54,8 @@ def _answer(op_name: str) -> Any:
         return out.model_construct(policy=None, removed=True)
     if op_name == "task.list":
         return out.model_construct(tasks=[], truncated=False)
+    if op_name == "task.updates":
+        return out.model_construct(events=[], next_seq=0, waited_ms=0)
     task = TaskPayload.model_construct(task_id="t", status="todo")
     return out.model_construct(task=task, created=True, seq=1)
 
@@ -121,6 +125,8 @@ _FIELDS = pytest.mark.parametrize(
         ),
         ("inbox.policy_set", "poster", "p" * POSTER_MAX_CHARS, "p" * (POSTER_MAX_CHARS + 1)),
         ("task.list", "posted_by", "p" * POSTER_MAX_CHARS, "p" * (POSTER_MAX_CHARS + 1)),
+        ("task.create", "from_subject", "p" * POSTER_MAX_CHARS, "p" * (POSTER_MAX_CHARS + 1)),
+        ("task.updates", "from_subject", "p" * POSTER_MAX_CHARS, "p" * (POSTER_MAX_CHARS + 1)),
     ],
     ids=[
         "create-brief",
@@ -132,6 +138,8 @@ _FIELDS = pytest.mark.parametrize(
         "register-posters",
         "policy-poster",
         "list-posted-by",
+        "create-from-subject",
+        "updates-from-subject",
     ],
 )
 
