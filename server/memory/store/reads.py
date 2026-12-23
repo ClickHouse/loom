@@ -17,7 +17,7 @@ from server.core.ch import sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.label_scope import LabelScope
-from server.core.naming import named, target_of
+from server.core.naming import is_shadow, named, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
@@ -513,12 +513,12 @@ async def live_heads(
     rejected and redacted heads included: a namespace that holds an id under two keys
     answers two. `namespaces`: only heads in these and their readable shadows, the same
     names under either authority, judged by the request's label scope of them; None reads
-    every namespace of `org`, each head judged by its own namespace's scope
-    (`_readable`), with the label columns read only while the request's org-wide scope
-    leaves rows out; an empty list none. A head its scope leaves out is absent. An id that
-    is no UUID holds no head. `strong`: read with sequential consistency. More than
-    `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the namespaces go a form
-    field a statement, and each head is judged after its version is resolved
+    every namespace of `org`, under the request's org-wide scope: while it leaves rows
+    out, the heads carry their label columns and each is judged by its own namespace's
+    scope (`_readable`); an empty list none. A head its scope leaves out is absent. An id
+    that is no UUID holds no head. `strong`: read with sequential consistency. More than
+    `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the namespaces go a form field
+    a statement, and each head is judged after its version is resolved
     (`label_scope.admits`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
@@ -533,7 +533,7 @@ async def live_heads(
     label = await label_scope.scope(org, namespaces)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label)
-        return heads if label.targets is not None else await _readable(org, heads)
+        return heads if label.targets is not None else await _readable(org, heads, label)
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
     params: dict[str, Any] = {"org": org, "ids": sorted(wanted)}
@@ -555,13 +555,18 @@ async def live_heads(
         for r in rows
     ]
     if label.targets is None:
-        return await _readable(org, heads)
+        return await _readable(org, heads, label)
     return [h for h in heads if label_scope.admits(h, label)]
 
 
-async def _readable(org: str, heads: list[IdHead]) -> list[IdHead]:
+async def _readable(org: str, heads: list[IdHead], label: LabelScope) -> list[IdHead]:
     """The heads the request may read, each judged by its namespace's label scope
-    (`label_scope.admits`), as a read by id of that namespace judges its row."""
+    (`label_scope.admits`), as a read by id of that namespace judges its row. While the
+    org-wide `label` the heads were read under leaves no row out, they carry no label
+    column and that one scope decides: only a shadow's head, which an org-wide read never
+    serves, is left out."""
+    if not label.reads_labels:
+        return [h for h in heads if not is_shadow(h.namespace)]
     scopes = {
         ns: await label_scope.scope(org, [target_of(ns)]) for ns in {h.namespace for h in heads}
     }
@@ -1166,7 +1171,7 @@ KIND_HEAD_TEXT_CHARS = 400
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
-       substringUTF8(value, 1, {chars:UInt32}) AS head_value
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed
 FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
@@ -1207,6 +1212,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         sensitivity=str(r["sensitivity"] or ""),
         # A value cut mid-escape is no JSON: claim_text keeps its raw text.
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
+        reach_removed=tuple(r.get("reach_removed") or ()),
     )
 
 
@@ -1221,9 +1227,10 @@ async def kind_heads(
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
-    tags, writer, creation time and the first 400 characters of their value. With `held`,
-    every row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a
-    proposal too), expired or past its validity or not, as a worklist ranking lists them.
+    tags, writer, creation time, removal entries and the first 400 characters of their
+    value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
+    duplicate or a proposal too), expired or past its validity or not, as a worklist
+    ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
     the identity `first` names leads its key, so the cut never drops it. A row the
     namespace's label scope leaves out is not read; a write that derives what it sets from
@@ -1252,8 +1259,9 @@ async def kind_heads_for_write(
 ) -> list[record_kinds.KindHead]:
     """The rows `kind_heads` reads over the whole namespace, none left out by the
     request's label scope: a hypothesis's status is the namespace's, so its recompute
-    (`kind_status`) reads every row it sets and every experiment that assesses it, whoever
-    asked. A read that serves rows calls `kind_heads`."""
+    (`kind_status`) reads every row it sets and every experiment that may assess it,
+    whoever asked, and counts an experiment for a row by the removal entries both carry
+    (`record_kinds.assesses`). A read that serves rows calls `kind_heads`."""
     return await _kind_heads(
         org,
         namespace,

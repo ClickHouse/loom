@@ -7,8 +7,10 @@ at most `KIND_HEADS_PER_KEY` a key, the calling writer's row always among them),
 active record of the writer of each hypothesis row read, which holds the status that
 writer stated. Each live hypothesis row gets the status of its latest assessment
 (`record_kinds.status_from`) as its `kind-status*` tags. An experiment assesses a row only
-when every reader of the row can read the experiment (`record_kinds.reaches`), so no label
-names an experiment its reader cannot read.
+when every reader of the row can read the experiment, by its user and session and by the
+removal entries it carries (`record_kinds.assesses`), so no tag names an experiment its
+reader cannot read, and the status is the same whoever asks. The caller's answer names only
+the rows its label scope keeps: a read answers the others as missing.
 
 An experiment assesses only while it is done (`record_kinds.planned_experiment`): the
 outcome edges of a planned one stand and set nothing until it is recorded done.
@@ -39,6 +41,7 @@ from contextvars import ContextVar
 from itertools import batched
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
 from server.core.error_summary import error_summary
@@ -51,8 +54,8 @@ from server.memory.domain.record_kinds import (
     KINDS,
     Assessment,
     KindHead,
+    assesses,
     planned_experiment,
-    reaches,
     state_of,
     status_from,
     with_status,
@@ -88,15 +91,15 @@ async def recompute(
     writer: tuple[str, str, str] | None = None,
 ) -> list[StatusSet]:
     """Write each live hypothesis row at `keys` the status its assessments give, pass by
-    pass until one writes nothing; each row written, with the last status this call wrote
-    there, which a concurrent write may have changed since. A key's rows past its
-    first `KIND_HEADS_PER_KEY` by identity keep their tags, but the row of `writer`
-    (agent, user_id, session_id), the caller's own, is always read. At most
-    `operator_edges.EDGE_KEYS` keys (ValueError beyond)."""
+    pass until one writes nothing; each row written that the caller's label scope keeps,
+    with the last status this call wrote there, which a concurrent write may have changed
+    since. A key's rows past its first `KIND_HEADS_PER_KEY` by identity keep their tags,
+    but the row of `writer` (agent, user_id, session_id), the caller's own, is always
+    read. At most `operator_edges.EDGE_KEYS` keys (ValueError beyond)."""
     wanted = sorted({k for k in keys if k})
     if len(wanted) > operator_edges.EDGE_KEYS:
         raise ValueError(f"a recompute takes at most {operator_edges.EDGE_KEYS} keys")
-    written: dict[str, StatusSet] = {}
+    written: dict[str, StatusSet | None] = {}
     for _ in range(CONTENDED_TRIES):
         try:
             batch = await _pass(org, namespace, wanted, actor=actor, writer=writer)
@@ -104,17 +107,18 @@ async def recompute(
             # Nothing of this pass was written; the next reads again.
             continue
         if batch is None:
-            return list(written.values())
+            return [s for s in written.values() if s is not None]
         written |= batch
     raise pg_memory.AdmissionContendedError("hypothesis status kept changing while it was set")
 
 
 async def _pass(
     org: str, namespace: str, keys: list[str], *, actor: str, writer: tuple[str, str, str] | None
-) -> dict[str, StatusSet] | None:
+) -> dict[str, StatusSet | None] | None:
     """One pass: read, derive, and write over the heads read. The rows written, by memory
-    id; None when it wrote nothing, every row holding its status or gone by the write.
-    Raises `_HeadMoved` before any write when a head was written since the read."""
+    id, each with its status set, or None for a row the caller's label scope leaves out;
+    None when it wrote nothing, every row holding its status or gone by the write. Raises
+    `_HeadMoved` before any write when a head was written since the read."""
     at = set(keys)
     with sequential_reads():
         edges = await operator_edges.evidence_into(org, namespace, keys)
@@ -143,7 +147,8 @@ async def _pass(
     # column, and the write re-reads only the ids given here, so `str(row.memory_id)` in
     # `skip` and `update` is always a key of `seen` and `changed`.
     seen = {h.memory_id: h.version for h in heads}
-    batch: dict[str, StatusSet] = {}
+    readable = await label_scope.scope(org, [namespace])
+    batch: dict[str, StatusSet | None] = {}
 
     def skip(row: MemoryRow) -> bool:
         mid = str(row.memory_id)
@@ -154,7 +159,7 @@ async def _pass(
     def update(row: MemoryRow) -> dict[str, object]:
         mid = str(row.memory_id)
         new = with_status(row.tags, changed[mid])
-        batch[mid] = _status_set(row, new)
+        batch[mid] = _status_set(row, new) if label_scope.admits(row, readable) else None
         return {"tags": new, "actor": actor}
 
     await write_versions_by_ids(
@@ -187,25 +192,24 @@ def _winners(
     }
     win: dict[str, Assessment | None] = {}
     for h in hypotheses:
-        row = (h.user_id, h.session_id)
         found = [
             edge_assessment(e)
             for e in edges
             if e.to_key == h.memory_key
-            and any(reaches(x, row) for x in experiments.get(e.from_key, ()))
+            and any(assesses(x, h) for x in experiments.get(e.from_key, ()))
         ]
         writer = told.get((h.memory_key, (h.agent, h.user_id, h.session_id)))
         win[h.memory_id] = status_from([*found, writer] if writer else found)
     return win
 
 
-def assessing_experiments(heads: Iterable[KindHead]) -> dict[str, list[tuple[str, str]]]:
-    """The (user_id, session_id) of each experiment row of `heads` that assesses, by key:
-    every one that is not planned."""
-    experiments: dict[str, list[tuple[str, str]]] = {}
+def assessing_experiments(heads: Iterable[KindHead]) -> dict[str, list[KindHead]]:
+    """Each experiment row of `heads` that assesses, by key: every one that is not
+    planned. Whether it counts for a hypothesis row is `record_kinds.assesses`."""
+    experiments: dict[str, list[KindHead]] = {}
     for h in heads:
         if h.memory_type == "experiment" and not planned_experiment(h.memory_type, h.tags):
-            experiments.setdefault(h.memory_key, []).append((h.user_id, h.session_id))
+            experiments.setdefault(h.memory_key, []).append(h)
     return experiments
 
 

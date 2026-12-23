@@ -2,13 +2,13 @@
 heads and runs `skip` and `update` on them: a row already holding its status is not
 written; a pass that read older evidence never overwrites a newer status; a pass that wrote
 is checked by the next, and one whose rows are gone by its write ends the call; the answer
-names each status the call wrote; a status that keeps moving answers 503; an experiment a
-reader of the hypothesis cannot read assesses nothing, and one the caller's label scope
-leaves out still does; the reads take the calling writer's row first; and the records read
-hold the newest of every hypothesis row's writer, however many write a key. A planned
-experiment assesses nothing, and `after_experiments` recomputes what the live evidence
-edges out of its experiments reach, a slice of keys at a time, only while the kinds gate
-is open."""
+names each status the call wrote, but for a row the caller's label scope leaves out; a
+status that keeps moving answers 503; an experiment a reader of the hypothesis cannot read,
+by its user and session or by its removal entries, assesses nothing, whoever asks; the
+reads take the calling writer's row first; and the records read hold the newest of every
+hypothesis row's writer, however many write a key. A planned experiment assesses nothing,
+and `after_experiments` recomputes what the live evidence edges out of its experiments
+reach, a slice of keys at a time, only while the kinds gate is open."""
 
 from __future__ import annotations
 
@@ -345,19 +345,27 @@ def test_tests_assesses_nothing_and_a_missing_experiment_row_counts_for_nothing(
     assert _recompute() == [] and world.writes == []
 
 
-def test_an_experiment_the_caller_cannot_read_still_sets_the_status(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("hides", [True, False])
+def test_an_experiment_counts_for_the_rows_whose_readers_read_it_whoever_asks(
+    world: _World, monkeypatch: pytest.MonkeyPatch, hides: bool
 ) -> None:
-    """Fails when the recompute reads its rows through the caller's label scope: a status
-    is the namespace's, so an experiment that scope leaves out still decides the status
-    the caller's write sets, as it does for a caller who reads it."""
+    """Fails when the recompute reads its rows through the caller's label scope, when an
+    experiment counts for a row that carries fewer removal entries than it does, or when
+    the answer names a row the caller's scope leaves out: each row takes the same status
+    whoever asks, and its tags name no experiment one of its readers cannot read."""
     entry = "finance#0:default_label"
-    # A later refutation the caller cannot read, and an earlier support it can.
-    world.heads |= {"exp:a": _exp("exp:a"), "exp:b": _exp("exp:b")}
+    # A later refutation that carries the entry, and an earlier support that does not;
+    # one hypothesis row carries the entry too, and one does not.
+    world.heads = {
+        "h1": dataclasses.replace(world.hypothesis(), reach_removed=(entry,)),
+        "h2": head("hypothesis", ("perf",), memory_id="h2", agent="b"),
+        "exp:a": dataclasses.replace(_exp("exp:a"), reach_removed=(entry,)),
+        "exp:b": _exp("exp:b"),
+    }
     world.edges = [_edge("exp:a", "refutes", T0 + timedelta(days=1)), _edge("exp:b", "supports")]
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, unheld={"n": (entry,)})
+        return LabelScope(targets=targets, unheld={"n": (entry,)} if hides else {})
 
     async def live_key_heads(
         org: str, ns: str, keys: list[str], *, scope: Any, status: str = ""
@@ -365,7 +373,6 @@ def test_an_experiment_the_caller_cannot_read_still_sets_the_status(
         return [
             dataclasses.asdict(h)
             | {"value": h.text, "status": "active", "expires_at": None, "valid_to": None}
-            | {"reach_removed": [entry] if h.memory_key == "exp:a" else []}
             for h in world.heads.values()
             if h.memory_key in keys
         ]
@@ -374,10 +381,14 @@ def test_an_experiment_the_caller_cannot_read_still_sets_the_status(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
     monkeypatch.setattr(kind_status, "kind_heads_for_write", reads.kind_heads_for_write)
-    served = asyncio.run(reads.kind_heads("o", "n", ["exp:a", "exp:b"], scope=WHOLE_NAMESPACE))
-    assert [h.memory_key for h in served] == ["exp:b"]
+    keys = [HYP, "exp:a", "exp:b"]
+    served = asyncio.run(reads.kind_heads("o", "n", keys, scope=WHOLE_NAMESPACE))
+    assert len(served) == (2 if hides else 4)
     out = _recompute()
-    assert [(s.status, s.status_by) for s in out] == [("refuted", "exp:a")]
+    (written,) = world.writes
+    assert "kind-status-by:exp:a" in written["h1"] and "kind-status-by:exp:b" in written["h2"]
+    answered = sorted((s.memory_id, s.status, s.status_by) for s in out)
+    assert answered == [("h1", "refuted", "exp:a")] * (not hides) + [("h2", "supported", "exp:b")]
 
 
 def test_recompute_reads_the_writers_row_first(world: _World) -> None:

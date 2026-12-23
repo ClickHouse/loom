@@ -159,7 +159,7 @@ async def test_a_status_recompute_reads_every_kind_row(
     await memory_reads.kind_heads_for_write(ORG, NS, ["k"], ch=ch)
     served, written = ch.calls
     assert TESTS in served.sql
-    assert "reach_removed" not in written.sql and "(namespace = {ls_t0:String})" in written.sql
+    assert TESTS not in written.sql and "(namespace = {ls_t0:String})" in written.sql
     assert hiding == [(ORG, (NS,))]
 
 
@@ -190,7 +190,9 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the id resolution behind a read by id selects the label columns for a
-    caller whose org-wide scope leaves no row out, under either authority."""
+    caller whose org-wide scope leaves no row out, or judges its heads by scopes loaded
+    after that one, under either authority: that scope alone decides, and leaves out
+    only a shadow's head."""
     asked: list[tuple[str, ...] | None] = []
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -198,23 +200,31 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
         return LabelScope(targets=targets)
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    head = {"namespace": NS, "id": MID, "deleted_at": None, "head_status": "active"}
-    ch = RecordingCH().on("argMax(memory_id", [head | {"redacted": False}])
+    heads = [
+        {"namespace": ns, "id": MID, "deleted_at": None, "head_status": "active"}
+        for ns in (NS, naming.shadow_of(NS))
+    ]
+    ch = RecordingCH().on("argMax(memory_id", [h | {"redacted": False} for h in heads])
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
     (statement,) = ch.calls
     assert "reach_removed" not in statement.sql and "label_set_id" not in statement.sql
-    assert asked == [None, (NS,)]
     calls: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
         calls.append(sql)
-        return []
+        return [
+            {"namespace": h["namespace"], "memory_id": MID, "deleted_at": None}
+            | {"head_status": "active", "redacted": False}
+            for h in heads
+        ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True) == []
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True) == [NS]
     (sql,) = calls
     assert "reach_removed" not in sql and "label_set_id" not in sql
+    # No namespace's scope is loaded beside the org-wide one.
+    assert asked == [None, None]
 
 
 async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
