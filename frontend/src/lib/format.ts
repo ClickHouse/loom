@@ -133,6 +133,15 @@ export function utcDate(time: string | null | undefined): string {
   return d ? utcMonthDayYear(d) : "";
 }
 
+/** A time's UTC day as a sentence names it: "12 November", or "12 November 2025" in another
+ *  year; "" for no time or one that does not parse. */
+export function utcDayWords(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  const day = `${d.getUTCDate()} ${fmt("utc-month", { month: "long", timeZone: "UTC" }).format(d)}`;
+  return d.getUTCFullYear() === new Date().getUTCFullYear() ? day : `${day} ${d.getUTCFullYear()}`;
+}
+
 function utcMonthDayYear(d: Date): string {
   return fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
 }

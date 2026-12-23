@@ -904,6 +904,78 @@ export function agentSessionsFixture(now = Date.now()): Record<string, unknown> 
   };
 }
 
+/** `session.receipt` for `agentSessionsFixture`'s own session: two answers that served it
+ *  memories, one before its first code step and one between two, and what it cost. */
+export function sessionReceiptFixture(now = Date.now()): Record<string, unknown> {
+  const start = now - 3 * 3_600_000;
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  const memory = (memory_key: string, fields: Record<string, unknown> = {}) => ({
+    namespace: "team",
+    memory_key,
+    version: "2",
+    since: "current",
+    pinned: false,
+    verified: false,
+    used: false,
+    likely_used: false,
+    misled: false,
+    ...fields,
+  });
+  const cost = (usd: number, fields: Record<string, unknown> = {}) => ({
+    usd,
+    input_tokens: 0,
+    output_tokens: 0,
+    embedding_tokens: 0,
+    estimated: false,
+    unpriced_calls: 0,
+    ...fields,
+  });
+  return {
+    session_id: "sess-e2e",
+    client: "claude-code",
+    first_ts: at(-1),
+    last_ts: at(6),
+    own: true,
+    running: false,
+    empty_reason: "",
+    cost: {
+      agent_model: cost(4.12, { input_tokens: 1_200_000, output_tokens: 38_000 }),
+      loom_requests: cost(0.01, { input_tokens: 41_000, embedding_tokens: 9_000 }),
+      loom_background: cost(0.03, { input_tokens: 88_000, output_tokens: 6_000, estimated: true }),
+      total: cost(4.16, { input_tokens: 1_329_000, output_tokens: 44_000, embedding_tokens: 9_000 }),
+      partial: ["subagents_not_counted"],
+      shared_work_note: "Consolidation and repository indexing are shared work, not part of a session.",
+    },
+    reads: [
+      {
+        ts: at(-1),
+        request_id: "req-e2e-1",
+        trigger: "session_start",
+        cause: "",
+        operation: "context.pack",
+        items: [
+          memory("mergetree/parts-limit", { pinned: true, used: true }),
+          memory("mergetree/settings-owner", { since: "changed" }),
+        ],
+      },
+      {
+        ts: at(6),
+        request_id: "req-e2e-2",
+        trigger: "file",
+        cause: "src/Core/Settings.cpp",
+        operation: "context.pack",
+        items: [memory("core/settings-review", { misled: true })],
+      },
+    ],
+    totals: { reads: 2, memories: 3, used: 1, likely_used: 0, misled: 1, no_signal: 1 },
+    silent: { total: 5, by_reason: { same_topic: 4, not_confident: 1 } },
+    silent_known: true,
+    coverage: { receipts_on: true, kept_since: null, truncated: false, starts_before: false },
+    degraded: [],
+    next_cursor: "",
+  };
+}
+
 /** `code.session_timeline` for `agentSessionsFixture`'s own session: two code calls, a local
  *  search the index answered and the agent followed, a read that ran locally, a shell search,
  *  a call whose query only its author reads, and one call of the same person that named no
@@ -2049,6 +2121,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(agentSessionsFixture());
       case "/v1/code.session_timeline":
         return json(sessionTimelineFixture());
+      case "/v1/session.receipt":
+        return json(sessionReceiptFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.

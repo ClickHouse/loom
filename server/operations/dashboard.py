@@ -398,9 +398,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
         ),
     },
-    # ---- one coding session: its cost and the memories it was served
+    # ---- the coding sessions a person can see
     {
-        "session.receipt": f"{NOT_YET_IN_DASHBOARD}: the session timeline of the Code page",
         "session.list": (
             f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
             "list (code.agent_sessions)"

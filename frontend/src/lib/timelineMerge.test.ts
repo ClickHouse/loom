@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { timelineStep } from "../test/agentUse";
+import { memoryRead } from "../test/session";
+import { mergeSteps, rowKey, secondOf, sharedSeconds } from "./timelineMerge";
+
+const at = (s: number) => new Date(Date.parse("2026-12-10T10:00:00Z") + s * 1000).toISOString();
+const code = (...seconds: number[]) => seconds.map((s) => timelineStep({ ts: at(s) }));
+const reads = (...seconds: number[]) => seconds.map((s) => memoryRead({ ts: at(s), request_id: `req-${s}` }));
+const names = (...args: Parameters<typeof mergeSteps>) => mergeSteps(...args).map(rowKey);
+
+describe("a session's two lists as one", () => {
+  it("memory steps after the last loaded code step wait", () => {
+    expect(names(code(1, 5), reads(0, 3, 9), true)).toEqual(["mreq-0-0", "c0", "mreq-3-1", "c1"]);
+    expect(names(code(1, 5, 12), reads(0, 3, 9), false)).toEqual([
+      "mreq-0-0",
+      "c0",
+      "mreq-3-1",
+      "c1",
+      "mreq-9-2",
+      "c2",
+    ]);
+    // A list of one kind is that kind, in its order.
+    expect(names([], reads(0, 3), false)).toEqual(["mreq-0-0", "mreq-3-1"]);
+    expect(names(code(1, 5), [], true)).toEqual(["c0", "c1"]);
+  });
+
+  it("a tie puts the memory step first and marks the second", () => {
+    const steps = code(4, 5, 7.25);
+    const served = reads(5, 7, 9);
+    expect(names(steps, served, false)).toEqual(["c0", "mreq-5-0", "c1", "mreq-7-1", "c2", "mreq-9-2"]);
+    expect(sharedSeconds(steps, served)).toEqual(new Set([secondOf(at(5)), secondOf(at(7))]));
+  });
+
+  it("reads a time with no zone as UTC, beside one that names it", () => {
+    const step = timelineStep({ ts: "2026-12-10 10:00:05" });
+    expect(sharedSeconds([step], reads(5))).toEqual(new Set([secondOf(at(5))]));
+  });
+});

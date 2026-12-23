@@ -1,7 +1,11 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodeRepoSummary } from "../../api";
+import { getMemory, type CodeRepoSummary } from "../../api";
 import { codeAgentSessions, codeSessionTimeline, type CodeSessionTimeline } from "../../api/agentUse";
+import { recordMemoryOutcome } from "../../api/memoryLifecycle";
+import { sessionReceipt, type SessionReceipt } from "../../api/session";
+import { MemoryInspector } from "../../components/MemoryInspector";
+import { toast } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -9,16 +13,33 @@ import { sessionRow, sessionsPage, timeline, timelineStep } from "../../test/age
 import { codeRepoFixture } from "../../test/codeRepos";
 import { must } from "../../test/must";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { memoryRead, noReceipt, receiptOf, servedMemory, sessionCost } from "../../test/session";
 import { SessionTimelinePage } from "./SessionTimeline";
 
-// One session's code lookups in order: code calls and the local reads and searches its code
-// hook checked, each row expanding in place; the calls that named no session in a lane of
-// their own; and what only one of two compared sessions touched.
+// One session in order: code calls and the local reads and searches its code hook checked,
+// and the answers that served it memories, each row expanding in place; what it cost; the
+// calls that named no session in a lane of their own; and what only one of two compared
+// sessions touched.
 
 vi.mock("../../api/agentUse", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/agentUse")>()),
   codeSessionTimeline: vi.fn(),
   codeAgentSessions: vi.fn(),
+}));
+vi.mock("../../api/session", () => ({ sessionReceipt: vi.fn() }));
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  getMemory: vi.fn(),
+  conflictKeys: vi.fn(async (): Promise<string[]> => []),
+  listMine: vi.fn(async () => []),
+}));
+vi.mock("../../api/memoryLifecycle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/memoryLifecycle")>()),
+  recordMemoryOutcome: vi.fn(),
+}));
+vi.mock("../../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/Toast")>()),
+  toast: vi.fn(),
 }));
 
 const SESSION = "sess-0001-aaaa-bbbb";
@@ -99,6 +120,8 @@ function pending<T>(): { promise: Promise<T>; land: (value: T) => Promise<void> 
   return { promise, land: (value) => act(async () => resolve(value)) };
 }
 
+/** What a server a release behind answers for an op it does not serve. */
+const absent = () => new ApiError({ status: 404, code: "UNKNOWN_OP" });
 const navigate = vi.fn();
 const askedTimeline = () => vi.mocked(codeSessionTimeline).mock.calls.map(([q]) => q);
 const askedSessions = () => vi.mocked(codeAgentSessions).mock.calls.map(([q]) => q);
@@ -122,6 +145,7 @@ beforeEach(() => {
   navigate.mockReset();
   useStore.setState({ navigate });
   vi.mocked(codeSessionTimeline).mockReset().mockResolvedValue(timeline(STEPS));
+  vi.mocked(sessionReceipt).mockReset().mockRejectedValue(absent());
   vi.mocked(codeAgentSessions).mockReset();
 });
 afterEach(() => {
@@ -598,5 +622,458 @@ describe("Compare with…", () => {
       await within(dialog).findByText(/^Paste a session id instead; couldn't load sessions: /),
     ).toBeInTheDocument();
     expect(within(dialog).getByRole("textbox", { name: "Session id" })).toBeInTheDocument();
+  });
+});
+
+describe("the memory steps and the cost", () => {
+  // Nine answers: the first before any code step, the second in the second of the first
+  // follow-up, and seven after the last code step.
+  const first = memoryRead({
+    ts: at(-30),
+    request_id: "req-first",
+    items: [
+      servedMemory("acme/ch-port", { pinned: true, used: true }),
+      servedMemory("acme/deploy-freeze", { since: "changed" }),
+      servedMemory("acme/token-ttl", { since: "deleted", misled: true, namespace: "platform" }),
+      servedMemory("acme/retry-limits"),
+    ],
+  });
+  const shared = memoryRead({
+    ts: at(12 * 60 + 4),
+    request_id: "req-shared",
+    trigger: "file",
+    cause: "src/api/auth.py",
+    items: [servedMemory("acme/auth-owner")],
+  });
+  const later = Array.from({ length: 7 }, (_, i) =>
+    memoryRead({
+      ts: at(3600 + i),
+      request_id: `req-later-${i}`,
+      trigger: "agent_search",
+      items: [servedMemory(`acme/later-${i}`)],
+    }),
+  );
+  const READS = [first, shared, ...later];
+  const names = () => rows(steps()).map((r) => head(r).dataset.step?.replace(/^m(.*)-\d+$/, "$1"));
+  const row = (name: string) =>
+    must(
+      rows(steps()).find((r) => head(r).dataset.step?.startsWith(name)),
+      name,
+    );
+  const kinds = () => screen.getByRole("group", { name: "Steps shown" });
+  const pressed = () => within(kinds()).getByRole("button", { pressed: true }).textContent;
+  const kindsSaid = () =>
+    within(kinds())
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+
+  /** The page with the drawer App.tsx draws over it. */
+  function Shell() {
+    const key = useStore((s) => s.inspectedMemoryKey);
+    return (
+      <main id="main">
+        <SessionTimelinePage org="dev" session={SESSION} repos={[MAIN]} />
+        {key && (
+          <MemoryInspector
+            identity={{ org: "dev", namespace: "team", agent: "*" }}
+            memoryKey={key}
+            onClose={() => useStore.getState().inspect(null)}
+            onChanged={() => useStore.getState().bumpMemoriesVersion()}
+          />
+        )}
+      </main>
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS));
+    vi.mocked(toast).mockReset();
+    vi.mocked(getMemory).mockReset().mockResolvedValue({
+      found: true,
+      memory_id: "m-1",
+      value: "port 9440",
+      version: 3,
+      status: "active",
+      memory_type: "fact",
+      confidence: 0.9,
+      pinned: false,
+      created_at: "2026-12-01T10:00:00Z",
+    });
+    vi.mocked(recordMemoryOutcome).mockReset().mockResolvedValue({ recorded: true, quarantined: false });
+    useStore.setState({
+      inspectedMemoryKey: null,
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+      whoami: { authenticated: false, subject: "", org: "dev", roles: [], namespaces: [] },
+    });
+  });
+
+  it("sits between the code steps in time order, with the counts of both", async () => {
+    const { container } = show();
+    await screen.findByText("13 steps · 12 memories served", { exact: false });
+    expect(vi.mocked(sessionReceipt).mock.calls[0][0]).toEqual({ org: "dev", session_id: SESSION, since_hours: 720 });
+    expect(names().slice(0, 6)).toEqual(["req-first", "c0", "c1", "req-shared", "c2", "c3"]);
+    expect(kindsSaid()).toEqual(["All 13", "Code 4", "Memory 9"]);
+    expect(pressed()).toBe("All 13");
+    expect(
+      screen.getByText("What Loom served and what the code hook checked in this session, in order."),
+    ).toBeInTheDocument();
+    // Times count from the earlier start of the two reads.
+    expect(head(row("c0")).querySelector("time [aria-hidden]")?.textContent).toBe("+0:30");
+    expect(screen.getByText("Cost $4.16: agent model $4.12, Loom $0.04.")).toBeInTheDocument();
+
+    const closed = row("mreq-first");
+    expect(head(closed)).toHaveTextContent("At the start of the session");
+    expect(head(closed)).toHaveTextContent("acme/ch-port, acme/deploy-freeze, acme/token-ttl, acme/retry-limits");
+    expect(closed).toHaveTextContent("4 memories1 used1 misled1 changed since1 deleted since");
+    expect(head(row("mreq-shared"))).toHaveTextContent("Because the agent opened auth.py");
+    expect(row("mreq-shared")).toHaveTextContent(/1 memory$/);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("opens a memory step on each memory: what it is, what became of it, what was reported", async () => {
+    const user = userEvent.setup();
+    const { container } = show();
+    await screen.findByText("13 steps", { exact: false });
+    await user.click(head(row("mreq-first")));
+    const items = within(row("mreq-first")).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      "acme/ch-portteampinnedused",
+      "acme/deploy-freezeteamchanged since",
+      "acme/token-ttlplatformdeleted sincemisled",
+      "acme/retry-limitsteam",
+    ]);
+    expect(within(row("mreq-first")).getByText("No signal on the other 2.")).toBeInTheDocument();
+    expect(row("mreq-first")).not.toHaveTextContent("Order within this second");
+
+    await user.click(head(row("mreq-shared")));
+    expect(within(row("mreq-shared")).getByText("src/api/auth.py")).toBeInTheDocument();
+    expect(within(row("mreq-shared")).getByText("Order within this second is not recorded.")).toBeInTheDocument();
+    expect(within(row("mreq-shared")).getByText("No signal on this one.")).toBeInTheDocument();
+    await user.click(head(row("c2")));
+    expect(within(row("c2")).getByText("Order within this second is not recorded.")).toBeInTheDocument();
+    await user.click(head(row("c1")));
+    expect(row("c1")).not.toHaveTextContent("Order within this second");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("Memory lists all nine past Load more", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(
+      timeline(STEPS.slice(0, 2), { total_steps: 4, next_cursor: "c2" }),
+    );
+    show();
+    // The answers after the last loaded code step wait for the next page.
+    expect(await screen.findByText("3 of 13 steps")).toBeInTheDocument();
+    expect(names()).toEqual(["req-first", "c0", "c1"]);
+    await user.click(within(kinds()).getByRole("button", { name: "Memory 9" }));
+    expect(rows(steps())).toHaveLength(9);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    await user.click(within(kinds()).getByRole("button", { name: "Code 4" }));
+    expect(names()).toEqual(["c0", "c1"]);
+    expect(screen.getByText("2 of 4 steps")).toBeInTheDocument();
+  });
+
+  it("Load more focuses the first new row, a memory row too", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline)
+      .mockResolvedValueOnce(timeline(STEPS.slice(0, 2), { total_steps: 4, next_cursor: "c2" }))
+      .mockResolvedValueOnce(timeline(STEPS.slice(2), { total_steps: 4 }));
+    show();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(rows(steps())).toHaveLength(13));
+    expect(head(row("mreq-shared"))).toHaveFocus();
+  });
+
+  it("the toggle is in the address", async () => {
+    const user = userEvent.setup();
+    show(`/repositories?session=${SESSION}&show=memory`);
+    await screen.findByText("13 steps", { exact: false });
+    expect(pressed()).toBe("Memory 9");
+    await user.click(within(kinds()).getByRole("button", { name: "Code 4" }));
+    expect(window.location.search).toBe(`?session=${SESSION}&show=code`);
+    await user.click(within(kinds()).getByRole("button", { name: "All 13" }));
+    expect(window.location.search).toBe(`?session=${SESSION}`);
+    expect(rows(steps())).toHaveLength(13);
+  });
+
+  it("a session with no code step opens on Memory, and offers no Compare without a code step", async () => {
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([]));
+    show();
+    await screen.findByText("9 steps · 12 memories served", { exact: false });
+    expect(pressed()).toBe("Memory 9");
+    expect(rows(steps())).toHaveLength(9);
+    expect(screen.queryByText("No code lookups to show")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compare with…" })).toBeNull();
+    expect(window.location.search).toBe(`?session=${SESSION}`);
+  });
+
+  it("the default view does not change after a click", async () => {
+    const user = userEvent.setup();
+    const code = pending<CodeSessionTimeline>();
+    vi.mocked(codeSessionTimeline).mockReturnValue(code.promise);
+    show();
+    await screen.findByText("Loading the code steps", {}, { timeout: 2500 });
+    expect(kindsSaid()).toEqual(["All", "Code", "Memory 9"]);
+    await user.click(head(row("mreq-first")));
+    await code.land(timeline([]));
+    expect(kindsSaid()).toEqual(["All 9", "Code 0", "Memory 9"]);
+    expect(pressed()).toBe("All 9");
+    expect(head(row("mreq-first"))).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("a late half does not move the focused row", async () => {
+    const user = userEvent.setup();
+    const late = pending<SessionReceipt>();
+    vi.mocked(sessionReceipt).mockReturnValue(late.promise);
+    // jsdom has no layout: a row is 73 px, in the order of the list.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const place = [...(document.getElementById("session-steps")?.children ?? [])].indexOf(this);
+      const top = place < 0 ? 0 : place * 73 - must(document.getElementById("main"), "main").scrollTop;
+      return new DOMRect(0, top, 100, place < 0 ? 0 : 73);
+    });
+    window.history.replaceState(null, "", `/repositories?session=${SESSION}`);
+    render(<Shell />);
+    expect(screen.getByText("Reading the cost…")).toBeInTheDocument();
+    await screen.findByText("Loading the memory steps", {}, { timeout: 2500 });
+    expect(rows(steps())).toHaveLength(4);
+    await user.click(head(row("c1")));
+    const main = must(document.getElementById("main"), "main");
+    main.scrollTop = 100;
+    const focused = head(row("c1"));
+    await late.land(receiptOf(READS));
+    expect(names().slice(0, 3)).toEqual(["req-first", "c0", "c1"]);
+    expect(focused).toHaveFocus();
+    expect(focused).toHaveAttribute("aria-expanded", "true");
+    // One row landed above the first row on screen.
+    expect(main.scrollTop).toBe(173);
+    expect(screen.getByText("9 memory steps added.")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("Loading the memory steps")).toBeNull();
+  });
+
+  it("each half fails alone and is retried alone", async () => {
+    const user = userEvent.setup();
+    vi.mocked(sessionReceipt).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    show();
+    expect(await screen.findByText(/^Couldn't load the memory steps: /)).toBeInTheDocument();
+    expect(screen.getByText("Couldn't read what this session cost.")).toBeInTheDocument();
+    expect(names()).toEqual(["c0", "c1", "c2", "c3"]);
+    expect(kindsSaid()).toEqual(["All", "Code 4", "Memory"]);
+    await user.click(screen.getAllByRole("button", { name: "Try again" })[1]);
+    await screen.findByText("13 steps", { exact: false });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(askedTimeline()).toHaveLength(1);
+    cleanup();
+
+    vi.mocked(codeSessionTimeline).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    vi.mocked(sessionReceipt).mockClear();
+    show();
+    expect(await screen.findByText(/^Couldn't load the code steps: /)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(pressed()).toBe("All");
+    expect(rows(steps())).toHaveLength(9);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("13 steps", { exact: false });
+    expect(sessionReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("says which half an answer lacks, and keeps the other", async () => {
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([], { reads: null, totals: null }));
+    show();
+    expect(await screen.findByText("Couldn't load the memory steps.")).toBeInTheDocument();
+    expect(screen.getByText("Cost $4.16: agent model $4.12, Loom $0.04.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS, { cost: null }));
+    show();
+    expect(await screen.findByText("Couldn't read what this session cost.")).toBeInTheDocument();
+    expect(rows(steps())).toHaveLength(13);
+  });
+
+  it("code intelligence off has no Try again", async () => {
+    vi.mocked(codeSessionTimeline).mockRejectedValue(absent());
+    show();
+    expect(await screen.findByText("Code steps are not recorded on this server.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(pressed()).toBe("Memory 9");
+    expect(kindsSaid()).toEqual(["All", "Code", "Memory 9"]);
+    cleanup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([], { empty_reason: "trace_log_off" }));
+    show();
+    expect(await screen.findByText("Code steps are not recorded on this server.")).toBeInTheDocument();
+    expect(rows(steps())).toHaveLength(9);
+  });
+
+  it("says that nothing was served, and what the reads may lack", async () => {
+    const user = userEvent.setup();
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([]));
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText("Loom served no memory in this session.")).toBeInTheDocument();
+    await user.click(within(kinds()).getByRole("button", { name: "All 4" }));
+    expect(screen.queryByText("Loom served no memory in this session.")).toBeNull();
+    cleanup();
+
+    const coverage = { receipts_on: false, kept_since: "2026-11-12T00:00:00Z", truncated: true, starts_before: true };
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([], { coverage }));
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(
+      await screen.findByText("Memory reads are not recorded on this server. An operator can turn that on."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Memory reads before 12 November are no longer kept.")).toBeInTheDocument();
+    expect(screen.getByText("The session began before what was read; earlier steps are missing.")).toBeInTheDocument();
+    expect(screen.getByText("More than 5,000 memories.")).toBeInTheDocument();
+    // What was not recorded or kept may have been served.
+    expect(screen.queryByText("Loom served no memory in this session.")).toBeNull();
+  });
+
+  it("shows the empty state of a session neither read knows", async () => {
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([]));
+    vi.mocked(sessionReceipt).mockResolvedValue(noReceipt());
+    show();
+    expect(await screen.findByText("No code lookups to show")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Look back 180 days" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Steps shown" })).toBeNull();
+    expect(screen.queryByText(/cost/i)).toBeNull();
+  });
+
+  it("opens the cost by line, with what it leaves out", async () => {
+    const user = userEvent.setup();
+    const cost = sessionCost({ partial: ["subagents_not_counted"] });
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS, { cost }));
+    const { container } = show();
+    expect(
+      await screen.findByText("At least $4.16: subagents are not counted. Agent model $4.12, Loom $0.04."),
+    ).toBeInTheDocument();
+    const details = screen.getByRole("button", { name: "Cost details" });
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    await user.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    const table = screen.getByRole("table", { name: "What the session cost, in dollars and tokens" });
+    expect(document.getElementById(must(details.getAttribute("aria-controls"), "its table"))).toContainElement(table);
+    const cells = within(table)
+      .getAllByRole("row")
+      .map((r) => [...r.children].map((c) => c.textContent));
+    expect(cells).toEqual([
+      ["Part", "USD", "Input", "Output", "Embedding", "Note"],
+      ["Agent model", "4.12", "1.2M", "38k", "-", ""],
+      ["Loom requests", "0.01", "41k", "-", "9k", ""],
+      ["Loom background", "0.03", "88k", "6k", "-", "estimate"],
+      ["Total", "4.16", "1.3M", "44k", "9k", ""],
+    ]);
+    expect(screen.getByText("Partial: subagents are not counted.")).toBeInTheDocument();
+    expect(screen.getByText(cost.shared_work_note)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("gives no total when the client reports no turns", async () => {
+    const user = userEvent.setup();
+    const cost = sessionCost({ agent_model: null, total: null, partial: ["no_agent_turns"] });
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS, { cost, client: "codex" }));
+    show();
+    expect(await screen.findByText("Loom $0.04. Codex does not report what its own model cost.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cost details" }));
+    expect(screen.getByRole("row", { name: "Agent model not reported" })).toBeInTheDocument();
+    expect(screen.queryByRole("rowheader", { name: "Total" })).toBeNull();
+  });
+
+  it("a running session says so twice", async () => {
+    const cost = sessionCost({ partial: ["session_open"] });
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS, { cost, running: true }));
+    show();
+    expect(await screen.findByText(/^At least \$4\.16: the session is still running\. /)).toBeInTheDocument();
+    expect(screen.getByText("Silent recalls are counted when the session ends.")).toBeInTheDocument();
+  });
+
+  it("says how often Loom stayed silent, and why", async () => {
+    const silent = { total: 12, by_reason: { same_topic: 9, not_confident: 2, limit: 1 } };
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS, { silent, silent_known: true }));
+    show();
+    expect(
+      await screen.findByText(
+        "Loom stayed silent 12 times: 9 on the same topic, 2 with no confident match, 1 past the limit of 4.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("a follow-up's link focuses its answer in All", async () => {
+    const user = userEvent.setup();
+    show();
+    await screen.findByText("13 steps", { exact: false });
+    await user.click(head(row("c2")));
+    await user.click(within(row("c2")).getByRole("button", { name: "the answer at +1:12" }));
+    expect(head(row("c1"))).toHaveFocus();
+    expect(head(row("c1"))).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("arrow keys cross both kinds of row", async () => {
+    const user = userEvent.setup();
+    show();
+    await screen.findByText("13 steps", { exact: false });
+    act(() => head(row("mreq-first")).focus());
+    await user.keyboard("{ArrowDown}");
+    expect(head(row("c0"))).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(head(row("mreq-shared"))).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(head(row("c1"))).toHaveFocus();
+  });
+
+  it("an older server shows the page of today", async () => {
+    vi.mocked(sessionReceipt).mockRejectedValue(absent());
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText("4 steps", { exact: false })).toBeInTheDocument();
+    expect(names()).toEqual(["c0", "c1", "c2", "c3"]);
+    expect(screen.queryByRole("group", { name: "Steps shown" })).toBeNull();
+    expect(screen.queryByText(/cost/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("closing the drawer returns the focus to the key", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", `/repositories?session=${SESSION}`);
+    render(<Shell />);
+    await screen.findByText("13 steps", { exact: false });
+    await user.click(head(row("mreq-first")));
+    const key = () => within(row("mreq-first")).getByRole("button", { name: "Open memory acme/ch-port" });
+    await user.click(key());
+    expect(await screen.findByText("port 9440")).toBeInTheDocument();
+    // A change in the drawer reads the receipt again, and the row under it stays open.
+    vi.mocked(sessionReceipt).mockResolvedValue(
+      receiptOf([
+        { ...first, items: [servedMemory("acme/ch-port", { since: "changed" }), ...first.items.slice(1)] },
+        ...READS.slice(1),
+      ]),
+    );
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(row("mreq-first")).toHaveTextContent("2 changed since"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByText("port 9440")).toBeNull());
+    expect(key()).toHaveFocus();
+  });
+
+  it.each([
+    ["This helped", false, "Recorded as used."],
+    ["This misled", true, "Recorded as misled. The memory is now rejected."],
+  ])("a mark in the drawer says what it counts for: %s", async (action, quarantined, said) => {
+    const user = userEvent.setup();
+    vi.mocked(recordMemoryOutcome).mockResolvedValue({ recorded: true, quarantined });
+    render(<Shell />);
+    await screen.findByText("13 steps", { exact: false });
+    const mark = async () => {
+      await user.click(await screen.findByRole("button", { name: "More actions" }));
+      await user.click(await screen.findByRole("menuitem", { name: action }));
+    };
+    await user.click(head(row("mreq-first")));
+    await user.click(within(row("mreq-first")).getByRole("button", { name: "Open memory acme/ch-port" }));
+    await mark();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        `${said} It counts for the memory; this session's steps show only what the agent reported.`,
+        "ok",
+      ),
+    );
+    // Opened from anywhere else, the mark is all there is to say.
+    act(() => useStore.getState().inspect(null));
+    act(() => useStore.getState().inspect("acme/ch-port", { agent: "*", namespace: "team" }));
+    await mark();
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith(said, "ok"));
   });
 });

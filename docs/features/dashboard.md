@@ -4302,6 +4302,10 @@ routes serve the dashboard; they are not an integration surface.
   **Load more**, and at **Retry** or **Try again** after a failed read, with the steps the
   caller may see in every repository it reads, under the same rule as `code.agent_sessions`:
   everyone's steps on a repository the caller maintains, the caller's own elsewhere.
+- `session.receipt` (hidden from MCP): the same page reads the session's memory steps, cost
+  and silent recalls when it opens, at each window change, after a change in the memory
+  drawer and at **Try again**, 1,000 memory steps a call until it has them all: every
+  session's in a namespace the caller administers, the caller's own elsewhere.
 - `code.catch_up`: a repository's **Catch up** tab reads it when an area is picked, at
   each change of the start, at **show the next 200** and at **Retry**, always with
   `remember` off, so opening the tab moves no catch-up position; **Mark as caught up**

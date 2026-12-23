@@ -520,6 +520,7 @@ export function MemoryInspector({
   // Set by "Ask about this", which closes the drawer for the assistant panel's field.
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
+  const fromSession = useStore((s) => s.inspectedFrom === "session");
   const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
   // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
   const openDefinition =
@@ -1136,7 +1137,8 @@ export function MemoryInspector({
       </Unavailable>
     );
 
-  // A person's verdict on the fact: it helped, or relying on it went badly.
+  // A person's verdict on the fact: it helped, or relying on it went badly. The session
+  // timeline's steps keep what the agent reported, so a mark made from one says so.
   const onOutcome = async (outcome: "positive" | "negative") => {
     if (!detail?.memory_id) return;
     try {
@@ -1146,13 +1148,14 @@ export function MemoryInspector({
         toast("Couldn't record that", "error");
         return;
       }
-      if (r.quarantined) {
+      const said = [
+        outcome === "positive" ? "Recorded as used." : "Recorded as misled.",
         // Enough bad outcomes retire the memory: it leaves search.
-        toast("Recorded as unhelpful; the memory is now rejected", "ok");
-        await reread();
-        return;
-      }
-      toast(outcome === "positive" ? "Recorded as helpful" : "Recorded as unhelpful", "ok");
+        r.quarantined && "The memory is now rejected.",
+        fromSession && "It counts for the memory; this session's steps show only what the agent reported.",
+      ];
+      toast(said.filter(Boolean).join(" "), "ok");
+      if (r.quarantined) await reread();
     } catch (e) {
       toastError("Couldn't record that", e);
     }
