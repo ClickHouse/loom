@@ -18,7 +18,7 @@ from server.core.datetimes import iso_utc_ms, to_whole_ms
 from server.core.errors import ValidationError
 
 # The table of the export rows; tests/unit/test_compliance_window.py ties it to the file.
-COMPLIANCE_EXPORTS_MIGRATION: Final = 357
+COMPLIANCE_EXPORTS_MIGRATION: Final = 358
 
 # The sections a caller selects. "reads" is not one: `read_rows` alone adds its file, so the
 # one option is "read-audit rows (off: the summary only)".

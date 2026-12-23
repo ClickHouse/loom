@@ -15655,13 +15655,13 @@ in ClickHouse as before.
      `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
      gate does not check this rule.
 
-683. **An org's evidence pack is exported once every process knows its table**
-     (`357_compliance_exports.sql`, a new table; `COMPLIANCE_EXPORTS_MIGRATION` in
+685. **An org's evidence pack is exported once every process knows its table**
+     (`358_compliance_exports.sql`, a new table; `COMPLIANCE_EXPORTS_MIGRATION` in
      `server/insights/domain/compliance.py`). N adds `compliance.export` and its stream
      route `POST /v1/compliance/pack`; N-1 serves neither, so a call that reaches an N-1
      replica answers as for an unknown op or route. N answers both with 503 `OVERLOADED`,
      `reason: "rollout_incomplete"` and `retry_after_s` 30 until `machines.fleet_at` says
-     every live process runs migration 357: an N-1 process neither reads the table nor
+     every live process runs migration 358: an N-1 process neither reads the table nor
      scrubs its `actor` in a user erasure, so no export row is written while one serves.
      One export per org runs under the lease `compliance.export:<org>`, a name N-1 never
      takes. A pack is never stored: a replica that stops mid-stream leaves the client a
