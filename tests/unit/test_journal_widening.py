@@ -239,6 +239,58 @@ def test_a_change_is_held_by_a_row_holding_it_or_written_after_it_and_before_unt
     assert held is expected
 
 
+def _edit(at: datetime) -> journal_widening._Edit:
+    return journal_widening._Edit((at, 1), "r-1", "c-1", frozenset({"retention_days"}))
+
+
+AT = T0 + timedelta(minutes=1)
+UNTIL = T0 + MARGIN
+
+
+@pytest.mark.parametrize(
+    ("edits", "expected"),
+    [
+        ([], UNTIL),
+        # Long before: its replay versions the row before the change.
+        ([AT - timedelta(minutes=30)], UNTIL),
+        # Within a second before: rounded up to the second, its version may follow the change.
+        ([AT - timedelta(milliseconds=500)], AT - timedelta(milliseconds=500)),
+        ([AT + timedelta(minutes=1)], AT + timedelta(minutes=1)),
+        # Two in one second: the second's version is a second past the first's.
+        (
+            [AT - timedelta(milliseconds=1500), AT - timedelta(milliseconds=1400)],
+            AT - timedelta(milliseconds=1400),
+        ),
+    ],
+)
+def test_a_version_is_trusted_until_a_restriction_whose_replay_may_follow_the_change(
+    edits: list[datetime], expected: datetime
+) -> None:
+    trusted = journal_widening._trusted_until(AT, [_edit(e) for e in edits], UNTIL)
+    assert trusted == expected
+
+
+def test_a_change_a_wider_one_followed_before_the_backup_is_held_after_an_old_restriction(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retention was shortened half an hour before the backup, then the cost cap raised
+    twice in its last minutes. The backup holds the wider cap at the second raise's version:
+    both raises are held, since no replay of the old restriction writes a version after
+    them."""
+    old = _ns_head(retention_days=10, daily_cost_cap_usd=10.0)
+    twenty = {**old, "daily_cost_cap_usd": 20.0}
+    thirty = {**old, "daily_cost_cap_usd": 30.0}
+    rows = [
+        *_records(NS, {**old, "retention_days": 30}, old, T0 - timedelta(minutes=30)),
+        *_records(NS, old, twenty, T0 - timedelta(minutes=2)),
+        *_records(NS, twenty, thirty, T0 - timedelta(minutes=1)),
+    ]
+    store = _Store(monkeypatch, (NS, {**thirty, "updated_at": datetime(2026, 3, 1, 9, 59)}))
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 0
+    assert run.report.widening == [] and store.events == []
+
+
 def test_a_created_row_is_held_while_the_restored_table_holds_it_live() -> None:
     created = {"key": {"org": "acme", "subject": "eve"}, "fields": {"row": {"set": True}}}
     admins = "loom.org_admins"
@@ -812,6 +864,36 @@ def test_a_set_of_digests_is_counted_and_a_long_list_cut() -> None:
     shown = journal_widening.ids(SA, many, "-")["namespaces"]
     assert len(shown) < journal_widening.MEMBERS_SHOWN + 20
     assert re.search(r" and \d+ more$", shown)
+
+
+def test_an_event_counts_the_members_its_readers_may_not_see(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold's targets are its admins' to read, and a repository group's members are
+    named only to whom `code.repos` lists them: a hold narrowed and a group widened after
+    the backup each get an event that counts the members and names none."""
+    at = T0 + timedelta(minutes=1)
+    kept = ("document", "https://docs.example.com/plan", "src-1")
+    taken = ("source", "acme-wiki", "src-2")
+    hold = {**HOLD_KEY, "state": "active", "targets": [kept, taken]}
+    group = {"org": "acme", "repo_group": "platform", "members": ["acme-api"], "is_deleted": False}
+    rows = [
+        *_records(HOLDS, hold, {**hold, "targets": [kept]}, at),
+        *_records(
+            "loom.code_repo_groups", group, {**group, "members": ["acme-api", "acme-billing"]}, at
+        ),
+    ]
+    store = _Store(monkeypatch)
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 0
+    assert [(e["subject"]["ids"], e["org"], e["namespace"]) for e in store.events] == [
+        ({"hold_no": "7", "targets": "1 removed"}, "acme", "team"),
+        ({"repo_group": "platform", "members": "1 added"}, "acme", "-"),
+    ]
+    subjects = json.dumps([e["subject"] for e in store.events])
+    assert [m for m in ("acme-wiki", "src-2", "acme-billing") if m in subjects] == []
+    # Each set an event names is a set a field rule reads.
+    assert {GOVERNED_FIELDS[f].kind for f in journal_widening._NAMED} == {"set_diff"}
 
 
 # -- coverage ---------------------------------------------------------------------------------

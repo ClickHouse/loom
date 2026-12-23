@@ -67,6 +67,11 @@ def missed_at(row: Mapping[str, Any] | None) -> datetime | None:
     return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
 
 
+def missed(rows: Mapping[str, Mapping[str, Any] | None]) -> dict[str, datetime]:
+    """When each recorded restore that missed its recovery target ran, by store."""
+    return {store: at for store, row in rows.items() if (at := missed_at(row)) is not None}
+
+
 def warning(row: Mapping[str, Any], at: datetime) -> str:
     reasons = row.get("reasons") or ["no reason recorded"]
     restored = row.get("restored", "a store")
@@ -75,19 +80,37 @@ def warning(row: Mapping[str, Any], at: datetime) -> str:
     )
 
 
+def verdict(
+    rows: Mapping[str, Mapping[str, Any] | None], later: Mapping[str, bool]
+) -> tuple[bool, str]:
+    """The readiness check's and the doctor line's answer from the last restore of each
+    store (`rows`, None where there is none) and, for each that missed its recovery target,
+    whether a governance backup completed after it (`later`): a warning while one did not,
+    else what holds."""
+    quiet: list[str] = []
+    for store, row in rows.items():
+        if row is None:
+            continue
+        if (at := missed_at(row)) is None:
+            quiet.append(f"the restore of {store} at {row.get('at')} met its recovery target")
+        elif not later.get(store):
+            return False, warning(row, at)
+        else:
+            quiet.append(
+                f"a governance backup completed after the restore of {store} at {at.isoformat()}"
+            )
+    return True, "; ".join(quiet) or "no restore recorded"
+
+
 async def check() -> readiness.CheckResult:
     """Fails, as a reported check, while the last restore of either store missed its
     recovery target and no governance backup completed after it."""
     ch = get_client()
-    for store in STORES:
-        row = await deployment_config.read_named(ch, row_name(store))
-        if row is None or (at := missed_at(row)) is None:
-            continue
+    rows = {store: await deployment_config.read_named(ch, row_name(store)) for store in STORES}
+    later: dict[str, bool] = {}
+    for store, at in missed(rows).items():
         after = at.replace(tzinfo=None)
-        if await backup_points.first_completed("governance", after=after, ch=ch) is None:
-            return readiness.result(False, warning(row, at))
-    return readiness.CheckResult(True)
-
-
-def register() -> None:
-    readiness.register(CHECK, check, required=False, ttl_s=60.0)
+        later[store] = (
+            await backup_points.first_completed("governance", after=after, ch=ch) is not None
+        )
+    return readiness.result(*verdict(rows, later))

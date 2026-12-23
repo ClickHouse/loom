@@ -313,6 +313,11 @@ def _record_unjournalled(args: argparse.Namespace, report: RestoreReport) -> Non
         if unfinished(e):
             raise
         why = error_with_code(e)
+    _not_recorded(why)
+
+
+def _not_recorded(why: str) -> None:
+    """The run is done; only its readiness note is lost."""
     print(
         f"loom reconcile: the last restore was not recorded for readiness: {why}", file=sys.stderr
     )
@@ -350,11 +355,7 @@ async def _record_restore(ch: Any, report: RestoreReport, code: int) -> None:
             reasons=report.recovery_target_reasons,
         )
     except Exception as e:  # noqa: BLE001 — the restore is done; only its readiness note is lost
-        why = error_with_code(e)
-        print(
-            f"loom reconcile: the last restore was not recorded for readiness: {why}",
-            file=sys.stderr,
-        )
+        _not_recorded(error_with_code(e))
 
 
 def _end_report(report: RestoreReport, path: Path | None, steps: list[StepTime], code: int) -> None:

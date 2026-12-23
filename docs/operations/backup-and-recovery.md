@@ -1651,10 +1651,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   reads as holding a widening of the same row. A row drawn after the change was recorded
   holds it, or a later change of the row, when the restored copy could hold that version:
   drawn before the group's point plus the write margin, and before each restrictive record
-  of the row, at whose commit time the replay writes the row's version. Any other row holds
-  the change when it holds its values: an older row, one drawn at the same time, and one
-  drawn later, such as a row an earlier run of the same restore wrote. So a second run
-  lists what the first listed. The outbox is never asked: a backup copies its tables one
+  of the row whose replay may version the row after the change. The replay versions a row
+  at its record's commit time rounded up to the second, or a second past the version it
+  wrote for the record before. Any other row holds the change when it holds its values: an
+  older row, one drawn at the same time, and one drawn later, such as a row an earlier run
+  of the same restore wrote. So a second run lists what the first listed. The outbox is never asked: a backup copies its tables one
   after another, so a restored outbox row says nothing about the table the change was
   made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
@@ -1665,9 +1666,13 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   for the operator who ran it, and a platform admin makes it again. A change filed on a
   namespace the restore lacks is filed on its org, and names the namespace in
   `namespace_missing`.
-- Its subject names ids: the row's key, the set members the change added or removed to
-  widen access (counted where they are digests), the record and its change, never a
-  value. It names the change in plain words
+- Its subject names ids: the row's key, the record and its change, and the set members
+  the change added or removed to widen access, never a value. Members are named only where
+  every reader of the event's scope sees them: a bot's or service account's namespaces and
+  roles, a consent's namespaces, a directory group's members and a directory user's
+  subjects. Any other set's members are counted (`2 removed`): a hold's targets, a
+  repository group's members, a source group's members, keys and URIs. It names the change
+  in plain words
   (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
   how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how to
   redo it. A change whose restored row cannot be read by its key (a Postgres head keyed

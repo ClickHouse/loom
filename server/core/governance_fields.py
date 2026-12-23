@@ -16,6 +16,7 @@ No I/O: core and the standard library only.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -1200,8 +1201,11 @@ def redo_of(kind: str, key: Mapping[str, Any]) -> Redo:
     override, or one recorded without its kind) takes an entry with no control that names
     the ops its table's field rules name."""
     name = str(key.get("kind") or "") if kind == "runtime_overrides" else kind
-    if (redo := REDO.get(name)) is not None:
-        return redo
+    return REDO.get(name) or _unnamed_redo(kind)
+
+
+@functools.cache
+def _unnamed_redo(kind: str) -> Redo:
     table = f"loom.{kind}"
     ops = sorted({r.redo for (t, _), r in GOVERNED_FIELDS.items() if t == table and r.redo})
     how = "an admin makes it again" + (f" ({', '.join(f'`{op}`' for op in ops)})" if ops else "")

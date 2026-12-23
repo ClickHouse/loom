@@ -302,6 +302,7 @@ def _may_replace(stored: dict[str, Any], live: list[dict[str, Any]]) -> bool:
 __all__ = [
     "KEYS_ENTRY",
     "MUST_MATCH",
+    "READ_SQL",
     "STATE",
     "check",
     "check_keys",
@@ -310,7 +311,10 @@ __all__ = [
     "fingerprints",
     "key_fingerprints",
     "publish",
+    "read_named",
     "read_published",
     "snapshot",
+    "stored_object",
     "write",
+    "write_named",
 ]

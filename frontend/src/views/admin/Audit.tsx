@@ -315,7 +315,8 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
 
 /** A widening change a restore did not re-apply: the change in the event's own words, the
  *  ids it names and what makes it again. The subject holds ids and those words, never a
- *  value, so nothing else is read from it. */
+ *  value, so nothing else is read from it. The redo text marks op names as code (`op`),
+ *  which a line of plain text prints bare. */
 function restoreNotReapplied(subject: Record<string, unknown>, s: (k: string) => string): string {
   const ids = isRecord(subject["ids"])
     ? Object.entries(subject["ids"])
@@ -324,7 +325,8 @@ function restoreNotReapplied(subject: Record<string, unknown>, s: (k: string) =>
         .join(", ")
     : "";
   const control = s("control");
-  const redo = control && control !== "—" ? `Redo in ${control}: ${s("redo")}` : `Redo: ${s("redo")}`;
+  const how = s("redo").replaceAll("`", "");
+  const redo = control && control !== "—" ? `Redo in ${control}: ${how}` : `Redo: ${how}`;
   const notes = [
     // The restored row could not be read by its key: the change may still be held.
     subject["checked"] === false ? "not checked: confirm before redoing" : "",

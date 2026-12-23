@@ -81,7 +81,8 @@ EventStatus = Literal["would write", "written", "already written", "failed"]
 class NotReapplied(_Out):
     """A widening change the restored store lacks, one row of its record: the report's line
     and, but for `filed` and `event`, its audit event's subject. Ids only: the key's columns
-    and the members a set gained, never a value, a label's text or a hash."""
+    and the members a set gained, named where the event's readers see them and counted
+    otherwise; never a value, a label's text or a hash."""
 
     restore_id: str
     record_id: str

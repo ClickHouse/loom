@@ -20,7 +20,8 @@ A change's event is filed on its namespace, its org (`-` namespace) or the deplo
 on a namespace the restore lacks is filed on its org, naming the namespace. Its request id is
 the restore's id (`restore_id`) and the row's place, so a second run of the same restore
 finds the events the first wrote and writes none again. The subject names ids only: the
-row's key, the members a set gained, the record and its change, never a value.
+row's key, the record and its change, and the members a set gained where every reader of
+the event's scope sees them (`_NAMED`); any other set's members are counted, never shown.
 
 It also names the windows in which a change may be in no record: a governed field that
 joined the journal after its table group's replay start (`coverage`).
@@ -34,9 +35,9 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.cli.journal_replay import (
     GroupPoint,
@@ -68,6 +69,24 @@ EVENT: Final = "governance.restore_not_reapplied"
 HEADS_BATCH: Final = 1_000
 # The most characters of a set's members one event names; the rest are counted.
 MEMBERS_SHOWN: Final = 300
+# The sets whose members an event names: principal ids, namespaces and roles every reader
+# of the scope it is filed on already sees. Any other set's members are counted: a hold's
+# targets and a repository group's members are an admin's to read, a source group's members
+# and an account's released aliases are people's addresses, and keys and URIs are values.
+_NAMED: Final = frozenset(
+    {
+        ("loom.principal_groups", "members"),
+        ("loom.scim_users", "subjects"),
+        ("loom.service_accounts", "roles"),
+        ("loom.service_accounts", "namespaces"),
+        ("loom.service_accounts", "ns_roles"),
+        ("loom.machine_identities", "ns_roles"),
+        ("loom.delegation_consents", "namespaces"),
+    }
+)
+# The most a replay's version of a row runs past its record's commit time: a whole-second
+# version is rounded up to the next second (`governance_replay.version_at`).
+_VERSION_STEP: Final = timedelta(seconds=1)
 _DIRECTORY: Final = frozenset({"principal_groups", "scim_users"})
 _WRITTEN_SQL: Final = (
     "SELECT request_id FROM loom.audit_log "
@@ -203,7 +222,7 @@ def _shown(members: Sequence[str]) -> str:
 
 def ids(table: str, entry: Mapping[str, Any], namespace: str) -> dict[str, str]:
     """The ids an event names: the row's key, but its org and the namespace it is filed on,
-    and the members each set gained, counted where they are digests."""
+    and the members each set gained, counted unless `_NAMED` lists the set."""
     key = entry.get("key")
     out = {
         str(k): str(v)
@@ -216,8 +235,7 @@ def ids(table: str, entry: Mapping[str, Any], namespace: str) -> dict[str, str]:
             continue
         side = widened(rule)
         if listed := [str(m) for m in fragment.get(side) or ()]:
-            hashed = rule.items == "jwks" or name.endswith("_sha256")
-            out[name] = f"{len(listed)} {side}" if hashed else _shown(listed)
+            out[name] = _shown(listed) if (table, name) in _NAMED else f"{len(listed)} {side}"
     return dict(islice(out.items(), 20))
 
 
@@ -241,14 +259,10 @@ def _edits(records: Iterable[Opened]) -> _Edits:
         table = f"loom.{r.kind}"
         if family(r.kind) != "field":
             continue
+        at, change_id = (r.committed_at, r.seq), _change_id(r)
         for entry in _rows(r):
             if (key := _key(table, entry)) is not None:
-                edit = _Edit(
-                    (r.committed_at, r.seq),
-                    r.record_id,
-                    _change_id(r),
-                    frozenset(entry.get("fields") or ()),
-                )
+                edit = _Edit(at, r.record_id, change_id, frozenset(entry.get("fields") or ()))
                 out[(table, governance_replay.key_of(table, key))].append(edit)
     return out
 
@@ -259,23 +273,30 @@ def _row_edits(edits: _Edits, table: str, entry: Mapping[str, Any]) -> list[_Edi
     return edits.get((table, governance_replay.key_of(table, key)), []) if key else []
 
 
-def _trusted_until(
-    table: str, row_edits: Iterable[_Edit], points: Sequence[GroupPoint]
-) -> datetime:
-    """The time a restored row of `table` must be drawn before for its version alone to say
-    it holds a widening change recorded earlier: the earliest of its group's point plus the
-    margin (`restored_until`) and the commit time of each restrictive record of the row. A
-    later version may be one a reconcile of the same restore wrote: the replay writes a
-    row's version at one of its restrictive records' commit time or after it, and the other
+def _trusted_until(at: datetime, row_edits: Iterable[_Edit], restored: datetime) -> datetime:
+    """The time a restored row must be drawn before for its version alone to say it holds a
+    widening change committed at `at`: its group's point plus the margin (`restored`), or
+    the commit time of the row's first restrictive record whose replay may version the row
+    after `at`, when earlier. A reconcile of the same restore may have written such a
+    version: the replay versions a row at its record's commit time, rounded up to the
+    second, or a second past the version it wrote for the record before, and the other
     steps at the time they run."""
-    return min([restored_until(points, group_of(table)), *(e.at[0] for e in row_edits)])
+    replayed = datetime.min.replace(tzinfo=UTC)
+    for e in sorted(row_edits, key=lambda e: e.at):
+        # The latest version the replay may write for this record, past the ones before it.
+        replayed = max(replayed, e.at[0]) + _VERSION_STEP
+        if replayed > at:
+            return min(restored, e.at[0])
+    return restored
 
 
-def _related(edits: Sequence[_Edit], record: Opened, fields: frozenset[str]) -> tuple[str, str]:
+def _related(
+    edits: Sequence[_Edit], record: Opened, change_id: str, fields: frozenset[str]
+) -> tuple[str, str]:
     """The restrictive record of the same row and field just before the widening one,
     which it reverses, and the one just after, which supersedes it; '' for none. A change's
-    own restrictive part is neither, and a row's creation or removal touches every field."""
-    change_id = _change_id(record)
+    own restrictive part (`change_id`) is neither, and a row's creation or removal touches
+    every field."""
     at = (record.committed_at, record.seq)
     same = [
         e
@@ -332,37 +353,42 @@ async def report_widening(
         return 1
     with query_tag("reconcile.journal.widening"):
         try:
-            edits = _edits(run.records)
-            if not (lacking := _lacking(run, records, heads, edits, restored)):
+            until = restored_until(run.points, "governance")
+            lacking = _lacking(records, heads, _edits(run.records), restored=restored, until=until)
+            if not lacking:
                 return 0
             restore = restore_id(run.report.restored, run.points)
-            places = await restored_namespaces((r for r, _, _ in lacking), ch=ch)
-            filed = {r.record_id: filing(r, places) for r, _, _ in lacking}
+            places = await restored_namespaces((r for r, _ in lacking), ch=ch)
+            filed = {r.record_id: filing(r, places) for r, _ in lacking}
             orgs = {org for org, _, _ in filed.values()}
             done = await written(f"{restore}:", orgs, earliest(run.points), ch=ch)
-            return await _listed(run, restore, lacking, filed, done, edits, apply=apply, ch=ch)
+            return await _listed(run, restore, lacking, filed, done, apply=apply, ch=ch)
         except Exception as e:  # noqa: BLE001 — a listing must not stop the reconcile steps after it
             _not_listed(e)
             return 1
 
 
-_Lacking = list[tuple[Opened, int, Mapping[str, Any]]]
+# Each record with a row the restored store lacks, and each such row: its place in the
+# record, the row, and the restrictive records' changes of it.
+_Lacking = list[tuple[Opened, list[tuple[int, Mapping[str, Any], list[_Edit]]]]]
 
 
 def _lacking(
-    run: JournalRun, records: Iterable[Opened], heads: Heads, edits: _Edits, restored: str
+    records: Iterable[Opened], heads: Heads, edits: _Edits, *, restored: str, until: datetime
 ) -> _Lacking:
-    """Each row of `records` the restored store does not hold (`held`), with its place in
-    its record."""
+    """Each row of `records` the restored store does not hold (`held`); `until` is the
+    governance tables' point plus the margin (`restored_until`)."""
     out: _Lacking = []
     for record in records:
-        table = f"loom.{record.kind}"
+        table, at = f"loom.{record.kind}", record.committed_at
+        rows = []
         for n, entry in enumerate(_rows(record)):
-            until = _trusted_until(table, _row_edits(edits, table, entry), run.points)
-            if not held(
-                table, entry, heads, restored=restored, at=record.committed_at, until=until
-            ):
-                out.append((record, n, entry))
+            row_edits = _row_edits(edits, table, entry)
+            trusted = _trusted_until(at, row_edits, until)
+            if not held(table, entry, heads, restored=restored, at=at, until=trusted):
+                rows.append((n, entry, row_edits))
+        if rows:
+            out.append((record, rows))
     return out
 
 
@@ -372,7 +398,6 @@ async def _listed(
     lacking: _Lacking,
     filed: Mapping[str, tuple[str, str, str]],
     done: set[str],
-    edits: _Edits,
     *,
     apply: bool,
     ch: Any,
@@ -380,9 +405,6 @@ async def _listed(
     """`lacking` in the report and, with `apply`, each as an audit event of the restore
     `restore` filed where `filed` says (`filing`), unless `done` holds its request id: how
     many events failed."""
-    from server.erasure.app.replay import REPLAY_ACTOR
-    from server.observability import audit
-
     report = run.report
     # The changes that also restrict: a widening record of one is its widening part.
     parts = {_change_id(r) for r in run.records} - {""}
@@ -392,65 +414,81 @@ async def _listed(
     scim: dict[str, ScimSummary] = {}
     failed = 0
     try:
-        for record, n, entry in lacking:
+        for record, rows in lacking:
             table = f"loom.{record.kind}"
             org, namespace, missing = filed[record.record_id]
-            fields = frozenset(entry.get("fields") or ())
-            redo = redo_of(record.kind, entry.get("key") or {})
-            reverses, superseded_by = _related(_row_edits(edits, table, entry), record, fields)
-            request_id = f"{restore}:{record.record_id}:{n}"
-            out = NotReapplied(
-                restore_id=restore,
-                record_id=record.record_id,
-                entry=n,
-                seq=record.seq,
-                kind=record.kind,
-                change_id=_change_id(record),
-                committed_at=record.committed_at,
-                fields=sorted(fields),
-                ids=ids(table, entry, namespace),
-                label=redo.label,
-                control=redo.control,
-                redo=redo.how,
-                self_service=redo.self_service,
-                part="widening part" if _change_id(record) in parts else "whole",
-                checked=checkable(table, entry),
-                reverses=reverses,
-                superseded_by=superseded_by,
-                namespace_missing=missing,
-                filed=(org, namespace),
-                event="already written" if request_id in done else "would write",
+            change_id = _change_id(record)
+            part: Literal["whole", "widening part"] = (
+                "widening part" if change_id in parts else "whole"
             )
-            if apply and out.event == "would write":
-                try:
-                    await audit.emit_strict(
-                        EVENT,
-                        org=org,
-                        namespace=namespace,
-                        actor=REPLAY_ACTOR,
-                        subject=out.model_dump(mode="json", exclude={"filed", "event"}),
-                        request_id=request_id,
-                        ch=ch,
-                    )
-                    out.event = "written"
-                except Exception as e:  # noqa: BLE001 — one event's failure must not strand the rest
-                    out.event = "failed"
-                    failed += 1
-                    print(f"  failed: {error_with_code(e)}", file=sys.stderr)
-            report.widening.append(out)
-            if superseded_by:
-                superseded[record.record_id] = None
-            if reverses:
-                reversals[(record.record_id, reverses)] = None
-            if record.kind in _DIRECTORY:
-                _count_directory(scim, record, entry)
-            print(f"  {record.kind} {record.record_id}#{n}: not re-applied, event {out.event}")
+            for n, entry, row_edits in rows:
+                fields = frozenset(entry.get("fields") or ())
+                redo = redo_of(record.kind, entry.get("key") or {})
+                reverses, superseded_by = _related(row_edits, record, change_id, fields)
+                request_id = f"{restore}:{record.record_id}:{n}"
+                out = NotReapplied(
+                    restore_id=restore,
+                    record_id=record.record_id,
+                    entry=n,
+                    seq=record.seq,
+                    kind=record.kind,
+                    change_id=change_id,
+                    committed_at=record.committed_at,
+                    fields=sorted(fields),
+                    ids=ids(table, entry, namespace),
+                    label=redo.label,
+                    control=redo.control,
+                    redo=redo.how,
+                    self_service=redo.self_service,
+                    part=part,
+                    checked=checkable(table, entry),
+                    reverses=reverses,
+                    superseded_by=superseded_by,
+                    namespace_missing=missing,
+                    filed=(org, namespace),
+                    event="already written" if request_id in done else "would write",
+                )
+                if apply and out.event == "would write":
+                    failed += not await _write(out, request_id, ch=ch)
+                report.widening.append(out)
+                if superseded_by:
+                    superseded[record.record_id] = None
+                if reverses:
+                    reversals[(record.record_id, reverses)] = None
+                if record.kind in _DIRECTORY:
+                    _count_directory(scim, record, entry)
+                print(f"  {record.kind} {record.record_id}#{n}: not re-applied, event {out.event}")
     finally:
         # What was listed, also when a fault stopped the listing.
         report.widening_by_kind = dict(Counter(w.kind for w in report.widening))
         report.superseded, report.reversals = list(superseded), list(reversals)
         report.scim = list(scim.values())
     return failed
+
+
+async def _write(out: NotReapplied, request_id: str, *, ch: Any) -> bool:
+    """`out`'s audit event, filed on `out.filed`: whether it was written, as `out.event`
+    then says."""
+    from server.erasure.app.replay import REPLAY_ACTOR
+    from server.observability import audit
+
+    org, namespace = out.filed
+    try:
+        await audit.emit_strict(
+            EVENT,
+            org=org,
+            namespace=namespace,
+            actor=REPLAY_ACTOR,
+            subject=out.model_dump(mode="json", exclude={"filed", "event"}),
+            request_id=request_id,
+            ch=ch,
+        )
+    except Exception as e:  # noqa: BLE001 — one event's failure must not strand the rest
+        out.event = "failed"
+        print(f"  failed: {error_with_code(e)}", file=sys.stderr)
+        return False
+    out.event = "written"
+    return True
 
 
 def _change_id(record: Opened) -> str:

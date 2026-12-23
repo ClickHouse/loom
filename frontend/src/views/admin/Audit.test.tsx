@@ -158,7 +158,7 @@ describe("Audit rows", () => {
       const line = summarize("governance.restore_not_reapplied", event);
       expect(line).toBe(
         "Not re-applied after a restore: access granted (subject public). " +
-          "Redo: a namespace admin grants it again from the namespace's members (`grants.create`)",
+          "Redo: a namespace admin grants it again from the namespace's members (grants.create)",
       );
       expect(line).not.toContain("namespace_grants");
       expect(line).not.toContain("viewer");
@@ -170,11 +170,11 @@ describe("Audit rows", () => {
         ids: { kind: "tenant.quota", key: '["acme","documents"]' },
         label: "org quota raised",
         control: "Orgs",
-        redo: "a platform admin raises the org's limit again from its row",
+        redo: "a platform admin raises the org's limit again from its row (`/v1/admin/tenant_quota.set`)",
       };
       expect(summarize("governance.restore_not_reapplied", quota)).toBe(
         'Not re-applied after a restore: org quota raised (kind tenant.quota, key ["acme","documents"]). ' +
-          "Redo in Orgs: a platform admin raises the org's limit again from its row",
+          "Redo in Orgs: a platform admin raises the org's limit again from its row (/v1/admin/tenant_quota.set)",
       );
     });
 
