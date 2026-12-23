@@ -15,11 +15,13 @@ from fastapi.testclient import TestClient
 
 import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
+from server.auth import sharing
 from server.auth.jwt import mint_token
+from server.core import grant_cache
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED
 from server.identity.app import me_callers, token_grants
 from server.memory.domain.trust import actor_for
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
 
@@ -60,6 +62,27 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         return grants.get((org, ns, subject))
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
+
+    # A collection's grants are read through the grant cache under the org's collection
+    # tree (`sharing.granted_role`): each `col-` name granted here is a root collection.
+    # The cache holds only those, so a test clears it after each collection grant it
+    # adds; the mint reads the other grants through `_grant`, and caps no claim at them.
+    async def _grant_rows(org, subject):
+        mine = {
+            ns: r
+            for (o, ns, s), r in grants.items()
+            if (o, s) == (org, subject) and sharing.is_collection(ns)
+        }
+        return grant_cache.GrantMap(
+            ranks={ns: grant_rank(r.name.lower()) for ns, r in mine.items()}
+        )
+
+    async def _tree(org):
+        named = {ns for (o, ns, _s) in grants if o == org and sharing.is_collection(ns)}
+        return sharing.Tree(parent=dict.fromkeys(named, ""))
+
+    monkeypatch.setattr(grant_cache, "_read", _grant_rows)
+    monkeypatch.setattr(sharing, "tree", _tree)
 
     async def _role_on(org, ns, subject):
         role = grants.get((org, ns, subject))
@@ -833,6 +856,7 @@ def test_saves_to_is_a_writable_memory_namespace_of_the_list_and_answered(client
     # A list token that writes only a collection records no target.
     shared = f"{COLLECTION_PREFIX}shared"
     client.grants[(ORG, shared, "ops@x")] = Role.WRITER
+    grant_cache.invalidate(ORG)  # as a grant write does: a collection's grants are cached
     r = _mint(client, headers, [shared])
     assert r.status_code == 200, r.json()
     assert r.json()["saves_to"] == ""
@@ -853,6 +877,7 @@ def test_saves_to_is_a_writable_memory_namespace_of_the_list_and_answered(client
     # Nor is a collection: it is shared reading, never a token's home, so the mint refuses it.
     col = f"{COLLECTION_PREFIX}team"
     client.grants[(ORG, col, "ops@x")] = Role.WRITER
+    grant_cache.invalidate(ORG)
     saved = len(client.saved)
     r = _mint(client, headers, [col, "*"])
     assert r.status_code == 422 and "collection" in r.json()["detail"]["message"]

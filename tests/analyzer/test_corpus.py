@@ -15,8 +15,9 @@ in the reason (fails under `CI`, where the migrate step precedes it).
 
 `test_shapes_file_matches_builders` needs no ClickHouse: it renders every
 case and compares the shape set with `shapes.txt`. When a builder changes
-shape on purpose, regenerate the file (`python -m tests.analyzer.corpus
---write`) and review the diff — a new line is a new statement shape.
+shape on purpose, regenerate the file
+(`LOOM_ENV_FILE= python -m tests.analyzer.corpus --write`) and review the
+diff — a new line is a new statement shape.
 """
 
 from __future__ import annotations
@@ -77,7 +78,8 @@ async def test_shapes_file_matches_builders() -> None:
     if new or gone:
         lines = [
             f"statement shapes changed: {len(new)} new, {len(gone)} gone.",
-            "If the change is intended: python -m tests.analyzer.corpus --write, then review the diff.",
+            "If the change is intended: LOOM_ENV_FILE= python -m tests.analyzer.corpus --write, "
+            "then review the diff.",
         ]
         for s in new[:20]:
             lines.append(f"  + {s}  {sorted(shapes[s].cases)}  {rendered[s][:120]}")
@@ -370,7 +372,7 @@ def test_shapes_file_is_in_written_form() -> None:
     assert all(len(s) == 12 and int(s, 16) >= 0 for s in heads), "a shape key is not 12 hex digits"
     assert all(len(h) <= corpus.HEAD_CHARS for h in heads.values())
     assert text == corpus.shapes_text(heads), (
-        "shapes.txt is not in the form `python -m tests.analyzer.corpus --write` writes"
+        "shapes.txt is not in the form `LOOM_ENV_FILE= python -m tests.analyzer.corpus --write` writes"
     )
 
 

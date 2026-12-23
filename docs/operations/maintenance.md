@@ -227,7 +227,7 @@ whose census a read receipt landed after. The command selects an erasure by the 
 its census, which precedes its completion. To reach the erasures completed since a
 moment, pass a time well before it: an earlier time only re-verifies more erasures,
 oldest first. For those it counts, and with `--resume`
-deletes, three things in the saga's scope: the orphan row links (rows of
+deletes, these in the saga's scope: the orphan row links (rows of
 `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
 row and no row written since the saga's census), the read receipts that landed after the
 census: a namespace's stamped before the second its census finished in, a user's stamped
@@ -254,8 +254,17 @@ before the first rewrite, so a held document both stores name the user on at tha
 keeps the name in both, and the count of what is left leaves out the held documents that
 read's filter keeps.
 The line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
-one per person column of a head or owed row, so it can be larger than the count. A user
-saga's receipt count reads every receipt of the org under the DDL deadline
+one per person column of a head or owed row, so it can be larger than the count.
+For a saga whose copy step was run by a build that did not re-centre the clusters
+(`chunk_ivf.delete` in its `steps_completed`, where this build's step is
+`chunk_ivf.recentre`), it also counts the clustered document copies of the scope (of
+every namespace of the org, for a user) whose centroids were all last trained, or
+re-centred whole, before the census, and those that still hold a copy row of the scope
+written before it: such an erasure may have left them computed from erased vectors.
+With `--resume` each is re-centred from the rows left, one namespace at a time under
+its clusters lease and beside the documents a legal hold covers, and those rows are deleted
+([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+A user saga's receipt count reads every receipt of the org under the DDL deadline
 (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when it finds rows, the
 step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
 saga whose directory cannot be read is reported and skipped, and the run exits 1. With

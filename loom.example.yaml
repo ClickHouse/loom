@@ -323,6 +323,14 @@ settings:
   # [live]
   # vector_search_quantized_min_shortlist: 90
 
+  # Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked
+  # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
+  # vector_scan_concurrent_read_min_rows: 1024
+
+  # Milliseconds of server time at which one statement of a document search's vector leg
+  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # vector_cold_read_ms: 150
+
   # Seconds between re-reads of which vector columns are coded and which coded tables
   # carry patch parts. A write that embeds reads again on its own when the reading is
   # older than a few seconds (codes_state.FRESH_READING_S). [restart]
@@ -1377,6 +1385,11 @@ settings:
   # [live]
   # label_removals_max: 10000
 
+  # Days a run's record of the namespaces it read is kept: a run begun within it may be
+  # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
+  # their expiry from the write, so a change applies to rows written after it. [live]
+  # run_reads_retention_days: 30
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1796,8 +1809,9 @@ settings:
   # derived from code_repo: `var/code_repos/<name>.git`. [restart]
   # code_git_dir: ""
 
-  # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`.
-  # [restart]
+  # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A
+  # URL with a user name under `https://`, or a password under `https://` or `ssh://`,
+  # is refused: a token goes in `code_github_token`. [restart]
   # code_git_remote: ""
 
   # The scalar entry's branch: the one the ingest worker fetches and indexes. [restart]
@@ -4674,8 +4688,10 @@ settings:
   # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
   # knowledge_extractors_per_source_max: 64
 
-  # The distinct extractor matches one item keeps across its extractors, in profile
-  # order, 10 to 10,000; the rest are counted per item and extractor (`capped`). [live]
+  # The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its
+  # extractors with a link or mention output share one allowance, the rest counted per
+  # item and extractor (`capped`), and those with a key output share another, the rest
+  # giving no key and counted in a dry run's totals (`key_capped`). [live]
   # knowledge_extractor_matches_per_item_max: 500
 
   # ===== The live broker: legs read from upstreams at request time =====
@@ -7086,10 +7102,12 @@ settings:
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
   # for local CH) at the comparison site, and sets the entity identity read's timeout
   # (50 ms times this; past it a read matches names as written and lists
-  # identity_unavailable) and the upstream notes read's (50 ms times this; past it a
-  # read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on
-  # Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their
-  # clusters and reads name changed upstreams. [restart]
+  # identity_unavailable), the upstream notes read's (50 ms times this; past it a read
+  # lists no upstream change and names upstream_unavailable) and the one that confirms
+  # names_replaced (100 ms times this; past it a read leaves the field out and names
+  # names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
+  # RTT, name-matching reads keep their clusters and reads name changed upstreams.
+  # [restart]
   # latency_budget_multiplier: 1.0
 
   # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
@@ -7840,8 +7858,8 @@ settings:
   # long a read that judges a head once it settles (a write whose commit answer was
   # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
   # projection repair) waits on each head's lock, and how long a read that drops a
-  # knowledge head ClickHouse no longer backs waits for its namespace's lock before it
-  # leaves the head to a later read. [restart]
+  # knowledge head ClickHouse no longer backs waits for each lock it takes (its
+  # namespace's, its org's rows) before it leaves the head to a later read. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
@@ -8001,6 +8019,19 @@ settings:
   # Document ids an erasure reads from ClickHouse per statement, and keeps as deletion
   # evidence per insert: what one page of a large scope holds in memory. [restart]
   # pg_erasure_evidence_page_rows: 10000
+
+  # Seconds after an org's content key retirement was claimed before its next one is, so
+  # the key deletes of an interval share one re-wrap of the org's keys; an org's first
+  # deletes after a quiet interval are claimed at once. [live]
+  # pg_content_key_retire_interval_s: 86400
+
+  # Bytes of WAL a second a content key retirement's statements write at most, measured
+  # from their own plans (the standbys absorb it under synchronous replication). [live]
+  # pg_content_key_rewrap_wal_bytes_per_second: 8388608
+
+  # Bytes a second a content key retirement's statements read from outside shared
+  # buffers at most, measured from their own plans. [live]
+  # pg_content_key_rewrap_read_bytes_per_second: 33554432
 
   # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
   # holds the scope's refusal locks, and a user page those of the namespaces it removes

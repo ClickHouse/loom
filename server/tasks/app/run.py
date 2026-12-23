@@ -41,11 +41,15 @@ from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
-from server.memory.app import run_feedback, run_retention
+from server.memory.app import run_feedback, run_reads, run_retention
+from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
+from server.memory.domain.run_reads import PARENT_CHAIN_MAX
+from server.observability.budget_shape import note_budget_shape
 from server.observability.invocation import call_transport
 from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
+from server.settings import settings
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
     Requirement,
@@ -402,8 +406,6 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
 async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] | None:
     """Distinct keys memory.search returned under the run; None when the
     trace log is off (absence of telemetry is not zero recalls)."""
-    from server.settings import settings
-
     if not settings.search_trace_log_enabled:
         return None
     return await runs_store.traced_recall_keys(ch, org, ns, run_id)
@@ -517,6 +519,12 @@ async def begin_session_run(input: RunBeginInput, *, started_at: datetime) -> No
                 "metadata": {**metadata, **input.metadata},
             }
         )
+    try:
+        record = await _run_record(input, "", opens_anyway=True)
+        if record is not None:
+            await run_reads.begin(input.org, input.run_id, record.principal, record.ident)
+    except Exception as e:  # noqa: BLE001 — the session run opens either way; a read that finds no begin row writes one
+        log.warning("begin row of a session run not written: %s", type(e).__name__)
     await _open_run(ch, input, input.run_id, existing, started_at=started_at, version=version)
 
 
@@ -708,27 +716,179 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     first keeps it, so no other user's begin can take the id before a row holds it.
     Without a claim (ClickHouse-only with no Keeper, or Keeper failed) a narrowed caller
     keeps a supplied id only for a run of its own that already exists; a new one gets a
-    server-made id. Under the Postgres authority a claim that fails answers 503."""
+    server-made id. Under the Postgres authority a claim that fails answers 503. A begin
+    whose run is recorded writes its begin row first, and goes elsewhere when the id's
+    record belongs to another run family (`_recorded_run`); one that step refuses has
+    written no run row, so it releases the claim it won."""
     if repeated := _repeated_requirement(input.requirements):
         raise ValidationError(f"requirement ids must be unique: {repeated}")
     ch = get_client()
     supplied = (input.run_id or "").strip()
-    if named(supplied) is None:
+    parent = input.parent_run.strip()
+    _refuse_self_parent(parent, supplied)
+    record = await _run_record(input, parent)
+    claim: runs_store.RunClaim | runs_store.NoClaim | None = None
+    made = named(supplied) is None
+    if made:
         # A server-made id cannot collide: nothing to claim or check.
-        return await _open_run(ch, input, uuid.uuid4().hex, None)
-    if is_reserved_run_id(supplied):
+        run_id, existing = uuid.uuid4().hex, None
+    elif is_reserved_run_id(supplied):
         # The MCP transport's session runs open only through begin_session_run, and the
         # row of a curator pass or of a request for opinions is the server's alone.
         run_id, existing = await _own_run(ch, input, supplied)
-        return await _open_run(ch, input, run_id, existing)
-    claim = await runs_store.claim_run(
-        ch, input.org, input.namespace, supplied, _user_of(input), _claim_session(input)
+    else:
+        claim = await runs_store.claim_run(
+            ch, input.org, input.namespace, supplied, _user_of(input), _claim_session(input)
+        )
+        run_id, existing = await _target_run(ch, input, supplied, claim)
+    won = isinstance(claim, runs_store.RunClaim) and claim.won
+    if record is not None:
+        note_budget_shape("parent" if record.parent else "recorded")
+        try:
+            run_id, existing = await _recorded_run(
+                ch, input, supplied, run_id, existing, record, made=made
+            )
+        except Exception:  # raised again: no run row holds the id, so nothing keeps it
+            if won:
+                await runs_store.delete_claim(ch, input.org, input.namespace, supplied)
+            raise
+    opened = await _open_run(
+        ch, input, run_id, existing, parent_run=record.parent if record is not None else ""
     )
-    run_id, existing = await _target_run(ch, input, supplied, claim)
-    opened = await _open_run(ch, input, run_id, existing)
-    if isinstance(claim, runs_store.RunClaim) and claim.won:
+    if won:
         await runs_store.delete_claim(ch, input.org, input.namespace, supplied)
     return opened
+
+
+@dataclass(frozen=True, slots=True)
+class _RunRecord:
+    """What a begin records of its run: its writer, the identity of its rows, and the
+    run it continues ('' for none), already checked."""
+
+    principal: labels.Principal
+    ident: run_reads.Ident
+    parent: str
+
+
+async def _run_record(
+    input: RunBeginInput, parent: str, *, opens_anyway: bool = False
+) -> _RunRecord | None:
+    """The begin row a begin writes, with its checked `parent` ('' for none); None when
+    this begin records nothing (`run_reads.recorded_writer`): auth off, a read-only bot
+    without a companion, or a fleet where an older build may serve or that cannot be read.
+    A bot's begin while an older build serves again answers the fleet gate's refusal, and
+    while a fleet once read at the migration cannot be read `run_label_unavailable`,
+    unless the run `opens_anyway` (an MCP session's), which then records nothing. A parent
+    outside the caller's run family (and not the run of a bot that names the caller's as
+    its companion writer), past retention or unknown answers as a run that does not
+    exist."""
+    from server.auth.context import current_auth
+
+    p = await run_reads.recorded_writer(input.org, current_auth(), refuses=not opens_anyway)
+    if p is None:
+        return None
+    if parent:
+        await _check_parent(input.org, parent, p)
+    return _RunRecord(p, run_reads.identity(input, p), parent)
+
+
+async def _recorded_run(
+    ch: Any,
+    input: RunBeginInput,
+    supplied: str,
+    run_id: str,
+    existing: RunLedgerRow | None,
+    record: _RunRecord,
+    *,
+    made: bool,
+) -> tuple[str, RunLedgerRow | None]:
+    """Write the begin row, and the parent row, of the run a recorded begin opens, and
+    answer that run with its row: `run_id` while no other run family's record holds it.
+    A supplied id is claimed per namespace and a run's record kept per org, and a person
+    and a bot acting for them share a user, so the id picked can hold another family's
+    record, whose reads this run's would never join. The begin then goes to the caller's
+    own id for `supplied`, and from there, or when another family's begin of the same id
+    is the earliest begin row read back, to a fresh server-made id. The parent row waits
+    for that read-back (`run_reads.link_parent`); a server-made id (`made`) holds no
+    record, so it takes both rows in one insert. A link to the run the begin opens, or one
+    that would make the run's chain too long (`_check_chain`), answers 422 before anything
+    is written, and a row not stored `run_label_unavailable`; neither opens a run."""
+    org, p, ident = input.org, record.principal, record.ident
+    if not made and await _of_another_family(org, run_id, p):
+        run_id, existing = await _own_run(ch, input, supplied)
+        if await _of_another_family(org, run_id, p):
+            run_id, existing, made = uuid.uuid4().hex, None, True
+    if record.parent:
+        # The id the begin opens, which can be the caller's own id for the one it supplied.
+        # A fresh id taken below continues no run yet, so the check holds for it too.
+        _refuse_self_parent(record.parent, run_id)
+        await _check_chain(org, run_id, record)
+    if not made:
+        await _stored(p, run_reads.begin(org, run_id, p, ident))
+        if not await _of_another_family(org, run_id, p, fresh=True):
+            if record.parent:
+                await _stored(p, run_reads.link_parent(org, run_id, record.parent, p, ident))
+            return run_id, existing
+        # Another family's begin of the same id is the earlier one
+        # (`server.memory.store.run_reads` says how far that order is the storage order).
+        run_id, existing = uuid.uuid4().hex, None
+    await _stored(p, run_reads.begin(org, run_id, p, ident, parent=record.parent))
+    return run_id, existing
+
+
+def _refuse_self_parent(parent: str, run_id: str) -> None:
+    if parent and parent == run_id:
+        raise ValidationError("a run cannot continue itself", reason="parent_is_self")
+
+
+async def _stored(p: labels.Principal, write: Awaitable[None]) -> None:
+    """Await a write of the run's record; one not stored refuses the begin."""
+    try:
+        await write
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(p, "store_unavailable", e)
+
+
+async def _of_another_family(
+    org: str, run_id: str, p: labels.Principal, *, fresh: bool = False
+) -> bool:
+    """Whether the run's record names a run family other than `p`'s as its owner; `fresh`
+    reads past the process's cache."""
+    try:
+        b = await run_reads.family_of_run(org, run_id, fresh=fresh)
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(p, "store_unavailable", e)
+    return b is not None and b.family != p.family
+
+
+async def _check_parent(org: str, parent: str, p: labels.Principal) -> None:
+    from server.tasks.app.run_resolve import NO_RUN  # run_resolve imports this module
+
+    try:
+        b = await run_reads.family_of_run(org, parent)
+        oldest = _now() - timedelta(days=int(settings.run_reads_retention_days))
+        if b is None or to_naive_utc(b.began_at) < oldest:
+            raise NotFoundError(NO_RUN, run_id=parent)
+        if b.family != p.family and not await run_reads.companion_of(org, b.family, p.family):
+            raise NotFoundError(NO_RUN, run_id=parent)
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(p, "store_unavailable", e)
+
+
+async def _check_chain(org: str, run_id: str, record: _RunRecord) -> None:
+    """Refuse a link that would make the run's chain hold more than `PARENT_CHAIN_MAX`
+    runs: the run, the parent's chain and, for a run begun again with another parent, the
+    runs it already continues."""
+    key, parent = labels.run_key(run_id), labels.run_key(record.parent)
+    try:
+        chain = await run_reads.chain_of(org, key, parent=parent)
+    except run_reads.RunReadsUnavailable as e:
+        run_reads.refuse(record.principal, "store_unavailable", e)
+    if len(chain) > PARENT_CHAIN_MAX:
+        raise ValidationError(
+            f"a run's parent chain holds at most {PARENT_CHAIN_MAX} runs",
+            reason="parent_chain_too_long",
+        )
 
 
 async def _open_run(
@@ -739,9 +899,12 @@ async def _open_run(
     *,
     started_at: datetime | None = None,
     version: int | None = None,
+    parent_run: str = "",
 ) -> RunBeginOutput:
     """Write the run's active row and answer with its id. A new row starts at
-    `started_at` (default: now); `version` replaces the server's (a session run's first begin)."""
+    `started_at` (default: now); `version` replaces the server's (a session run's first
+    begin). `parent_run`: the run it continues, linked by the parent row written before
+    (`_recorded_run`), which the answer echoes."""
     # A re-sent begin that names no session or budget keeps the run's. A cost
     # budget belongs to its session, so it is kept only while the session is.
     prior = existing or {}
@@ -814,7 +977,11 @@ async def _open_run(
             f" re-send budget_usd with session_id={session_id} to set one."
         )
     return RunBeginOutput(
-        run_id=run_id, status="active", started_at=iso_utc_ms(started), next=next_step
+        run_id=run_id,
+        status="active",
+        started_at=iso_utc_ms(started),
+        next=next_step,
+        parent_run=parent_run,
     )
 
 

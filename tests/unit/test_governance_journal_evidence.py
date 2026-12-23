@@ -68,10 +68,16 @@ def log() -> list[tuple[str, Any]]:
 
 @pytest.fixture
 def outbox(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]) -> Outbox:
-    """A bucket journal store under the ClickHouse authority: the outbox is ClickHouse's."""
+    """A bucket journal store under the ClickHouse authority: the outbox is ClickHouse's,
+    and the journal holds no genesis yet, so notes are signed under the audit key table's
+    history."""
+    from server.core import governance_journal_store as journal_store
+    from tests.fixtures.governance import MemoryJournalStore
+
     monkeypatch.setattr(settings, "document_object_store", "s3")
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(settings, "governance_journal_store", "")
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **kw: MemoryJournalStore())
     fake = Outbox(log)
     monkeypatch.setattr(governance_outbox, "insert_ch", fake.insert_ch)
     return fake
@@ -164,6 +170,88 @@ def test_an_evidence_record_is_restrictive_under_its_stable_id() -> None:
         governance_journal.evidence_change(
             "erasure.request", "e-1", body={}, actor="a", filed_on="org"
         )
+
+
+def _speaker_scope(documents: int, address: int) -> str:
+    """A speaker scope's stored form (`hash_speaker_scope`) whose selection keeps one label
+    in each of `documents` documents, each address `address` characters long."""
+    from server.erasure.domain.scopes import hash_speaker_scope, parse_speaker_scope
+
+    selected = {
+        f"https://docs.example.com/{n:05d}/" + "p" * (address - 31): ["Ana"]
+        for n in range(documents)
+    }
+    request = {
+        "namespaces": ["team"],
+        "identifiers": {"emails": ["ana@example.com"]},
+        "selection": {"team": selected},
+    }
+    scope = parse_speaker_scope(json.dumps(request))
+    stored = hash_speaker_scope(
+        "acme", scope, preview_sha256="0" * 64, narrowed={}, decisions_reach="scope"
+    )
+    assert parse_speaker_scope(stored).hashed
+    return stored
+
+
+def _request_body(scope_value: str) -> dict[str, Any]:
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+
+    request = ErasureRequestInput.model_construct(
+        org="acme", scope_type="speaker", scope_value=scope_value, requester="ops"
+    )
+    return dict(saga._erasure_change(request, "e-1", "human:ana@example.com").body)
+
+
+def test_an_erasure_request_names_its_requester_sealed_and_its_urgency() -> None:
+    """Both are fixed for the erasure, so a request the recovery worker resumes after a
+    restore runs under them; the requester is sealed once the journal takes it."""
+    body = _request_body("ada")
+    assert (body["requester"], body["urgency"]) == ("ops", "normal")
+    assert "requester" in governance_journal.SEALED_KEYS
+
+
+def test_an_erasure_request_keeps_a_scope_within_its_bound_whole() -> None:
+    """A speaker scope selecting one label in each of the 5,000 documents its contract
+    allows, at addresses of 130 characters, is far over the bound of other records: the
+    request keeps it whole, so a replay after a restore can run it, and only its own kind
+    may carry such a body."""
+    from server.erasure.domain.scopes import MAX_SELECTED_DOCUMENTS
+
+    scope = _speaker_scope(MAX_SELECTED_DOCUMENTS, 130)
+    body = _request_body(scope)
+    assert body["scope_value"] == scope
+    text = governance_journal.canonical(body, "erasure.request")
+    assert len(text.encode()) > governance_journal.BODY_MAX_BYTES
+    with pytest.raises(ValueError):
+        governance_journal.canonical(body)
+    with pytest.raises(ValueError):
+        governance_journal.canonical(body, "memory.delete")
+
+
+def test_an_erasure_scope_past_its_kinds_bound_is_named_by_its_digest() -> None:
+    """One more character an address, and the same selection is past the bound."""
+    from server.erasure.domain.scopes import MAX_SELECTED_DOCUMENTS
+
+    scope = _speaker_scope(MAX_SELECTED_DOCUMENTS, 131)
+    body = _request_body(scope)
+    assert "scope_value" not in body
+    assert body["scope_value_sha256"] == hashlib.sha256(scope.encode()).hexdigest()
+    assert body["scope_value_length"] == len(scope)
+    governance_journal.canonical(body, "erasure.request")
+    # Other free text keeps its own bound.
+    assert "pattern_sha256" in governance_journal.text_field("pattern", "p" * 5000)
+
+
+def test_an_erasure_request_body_past_its_kinds_bound_is_refused() -> None:
+    """The kind's bound holds for the whole body, as BODY_MAX_BYTES does for others."""
+    bound = governance_journal.BODY_BOUNDS["erasure.request"]
+    body = {"erasure_id": "e-1", "scope_type": "speaker", "scope_value": "x" * (bound - 100)}
+    governance_journal.canonical(body, "erasure.request")
+    body["scope_value"] += "x" * 100
+    with pytest.raises(ValueError, match=f"over {bound} bytes"):
+        governance_journal.canonical(body, "erasure.request")
 
 
 # -- checkpoints ---------------------------------------------------------------------
@@ -368,12 +456,14 @@ async def test_a_completed_erasure_records_its_receipt_before_its_completed_row(
         "namespace",
         completed["actor"],
     )
-    # The requester's free text stays in the ledger row: a journal record is never erased.
-    # The stores reached are the completed row's, as ids and counts.
+    # The requester, which the journal seals under its month key; the reference's free
+    # text stays in the ledger row. The stores reached are the completed row's, as ids and
+    # counts.
     reached = json.loads(completed["detail"])["copies_reached"]
     assert json.loads(receipt["body"]) == {
         "erasure_id": out.erasure_id,
         "scope_type": "namespace",
+        "requester": "ops",
         "urgency": "normal",
         "requested_at": iso_utc_ms(out.requested_at),
         "completed_at": iso_utc_ms(completed["completed_at"]),
@@ -382,6 +472,53 @@ async def test_a_completed_erasure_records_its_receipt_before_its_completed_row(
         "mirror_marked": False,
         "copies_reached": [[r["store"], r["rows"], r["residue"]] for r in reached],
     }
+    # The journal seals the requester, as the actor, under the month key of its append.
+    from server.core import governance_journal_store as journal_store
+
+    record = {**receipt, "body": json.loads(receipt["body"])}
+    key = bytes(range(32))
+    sealed = journal_store.seal_record(record, key=key, period="2026-09")
+    assert sealed["body"]["requester"].startswith("s1:2026-09:")
+    assert sealed["actor"].startswith("s1:2026-09:")
+    assert journal_store.open_record(sealed, {"2026-09": key}) == record
+
+
+# Fails when a requester the wire leaves unbounded fails the receipt's body bound after
+# every step ran, so the recovery worker runs the erasure again until it is abandoned.
+async def test_a_long_requester_is_recorded_by_its_digest_and_the_saga_completes(
+    erasure: Any, outbox: Outbox
+) -> None:
+    """Over TEXT_RECORD_MAX, the request's record and the receipt name the requester by
+    its SHA-256 and length, sealed as the requester is; a replay from them runs under the
+    reconcile's actor, as for an earlier build's record."""
+    from server.core import governance_journal_store as journal_store
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import replay, saga
+
+    requester = "r" * 17_000
+    request = ErasureRequestInput(
+        org="o", scope_type="namespace", scope_value="B", requester=requester
+    )
+    request, row, erasure_id, now = await saga.begin_erasure(request)
+    out = await saga.run_saga(
+        input=request, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+    )
+    assert out.status == "completed" and erasure.rows[-1]["status"] == "completed"
+    digest = {
+        "requester_sha256": hashlib.sha256(requester.encode()).hexdigest(),
+        "requester_length": len(requester),
+    }
+    (asked,) = outbox.records("erasure.request")
+    (receipt,) = outbox.evidence("erasure.receipt")
+    bodies = [json.loads(r["body"]) for r in (asked, receipt)]
+    for body in bodies:
+        assert "requester" not in body and digest.items() <= body.items()
+    key = bytes(range(32))
+    record = {**receipt, "body": bodies[1]}
+    sealed = journal_store.seal_record(record, key=key, period="2026-09")
+    assert sealed["body"]["requester_sha256"].startswith("s1:2026-09:")
+    opened = {"org": "o", "committed_at": iso_utc_ms(now), "body": bodies[0]}
+    assert replay.entry_from_journal(opened, {"body": bodies[1]})["requester"] is None
 
 
 def test_a_receipt_naming_every_census_table_fits_a_record_body() -> None:
@@ -513,3 +650,23 @@ async def test_a_refused_export_record_stops_the_pack_before_its_manifest(
     data, error = await stream(hold_of(plan_of(["audit"]), PAGES))
     assert isinstance(error, pack.PackAborted) and error.reason == "evidence_unavailable"
     assert b"manifest.json" not in data and got.audit == []
+
+
+# Fails when a key rotated during the stream, which the journal's history does not list
+# yet, ends the pack as an audit failure rather than the retryable answer.
+async def test_a_key_the_journals_history_does_not_list_yet_stops_the_pack_retryably(
+    monkeypatch: pytest.MonkeyPatch, outbox: Outbox
+) -> None:
+    from server.insights.app import audit_signing
+
+    fake_audit_key(monkeypatch)
+    got = capture(monkeypatch)
+
+    async def unlisted() -> str:
+        raise audit_signing.KeyNotInHistory("the key history does not list ak-2 yet")
+
+    monkeypatch.setattr(audit_signing, "current_kid", unlisted)
+    data, error = await stream(hold_of(plan_of(["audit"]), PAGES))
+    assert isinstance(error, pack.PackAborted) and error.reason == "evidence_unavailable"
+    assert b"manifest.json" not in data and got.audit == []
+    assert outbox.evidence("compliance.export") == []

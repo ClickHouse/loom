@@ -546,13 +546,14 @@ coverage projection. No statement is added per turn.
   pass that read its candidates before the pause landed may still ask the source once.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
-  (`fresh._reread`, after every refusal of the read, so another person, a read for an
-  audience and a copy whose reader reads no access list still read `not_permitted` or
-  `no_binding`, as for an unpaused source). So a permission recheck serves the hit as
-  last synced and names it in `recheck_unavailable`, and a copy past the source's
-  recheck age is withheld as `recheck_unavailable`, as for a source that gives no
-  answer. A live leg is an upstream call like a turn's, and a pause is used when the
-  upstream must not be called.
+  (`fresh._reread`, after every refusal of the read and after the source's exclusion
+  rules, which read only what Loom stored, so another person, a read for an audience, a
+  copy whose reader reads no access list and a copy a rule removes still read
+  `not_permitted`, `no_binding` or `excluded`, as for an unpaused source). So a
+  permission recheck serves the hit as last synced and names it in
+  `recheck_unavailable`, and a copy past the source's recheck age is withheld as
+  `recheck_unavailable`, as for a source that gives no answer. A live leg is an upstream
+  call like a turn's, and a pause is used when the upstream must not be called.
 - **Copies.** A pause stops no clock, and a paused source takes no listing. A mirrored
   source's copies are served only while its last listing started within
   `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer
@@ -2816,8 +2817,11 @@ the latest user message through `memory.search` and persist conversation items t
 `memory.set`, so both are session content. Its coalesced delivery through
 `memory.bulk_set` has the same class. Automatic tool interception also sends
 `code.test_gate`, `code.symbol`, `code.outline`, `code.enclosing` and
-`tracker.duplicate_check` with session-derived inputs. The rule decides; the
-registry's classes and a test over what the shipped hooks send pin the full set.
+`tracker.duplicate_check` with session-derived inputs. A field can carry the class alone:
+`code.callers`, `code.callees`, `code.verify_citations` and `code.review_brief` are session
+content only in a call that sends a checkout's edited files (`session_content_fields`).
+The rule decides; the registry's classes and a test over what the shipped hooks send pin
+the full set.
 
 Once a session has seen the flag, no Loom hook sends any op from it, reads included, and
 no client sends a session-content op on its own; the calls the agent makes go on,
@@ -4942,6 +4946,11 @@ statements and census keys against these, and its tests pin each one:
   gets a new mirror; the registry keeps them, so a resume or a replay after a restore
   still reaches them. A `user_id` erasure touches no mirror row (the sync writes them
   as `-`), and its census and export name none.
+- A person erasure that includes a mirror line reads the mirror by every stored version
+  of its documents, not their heads alone: a version below a head edited or deleted
+  since the preview, which a preview of the namespace never lists, still names the
+  person, and the saga purges it and its census counts it until it is gone
+  ([speaker erasure](speaker-erasure.md#change-history-and-mirrors)).
 - A source's record of held writes lives and dies with its sync state row: it is served
   by no op once the source is removed, reset when a source of the name is registered
   again, and deleted with the namespace's other rows of the table by the namespace's

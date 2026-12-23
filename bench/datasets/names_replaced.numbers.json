@@ -1,0 +1,350 @@
+{
+ "served": {
+  "build": {
+   "all": {
+    "notes": 234,
+    "marks": 49,
+    "worth": 45,
+    "share": 0.918,
+    "share_ci95": [
+     0.808,
+     0.968
+    ],
+    "missed": 42
+   },
+   "new_text": {
+    "notes": 78,
+    "marks": 11,
+    "worth": 11,
+    "share": 1.0,
+    "share_ci95": [
+     0.741,
+     1.0
+    ],
+    "missed": 21
+   },
+   "superseded": {
+    "notes": 60,
+    "marks": 15,
+    "worth": 14,
+    "share": 0.933,
+    "share_ci95": [
+     0.702,
+     0.988
+    ],
+    "missed": 16
+   },
+   "set_aside": {
+    "notes": 48,
+    "marks": 23,
+    "worth": 20,
+    "share": 0.87,
+    "share_ci95": [
+     0.679,
+     0.955
+    ],
+    "missed": 3
+   },
+   "rewording": {
+    "notes": 48,
+    "marks": 0,
+    "worth": 0,
+    "share": null,
+    "share_ci95": [
+     0.0,
+     1.0
+    ],
+    "missed": 2
+   }
+  },
+  "held_out": {
+   "all": {
+    "notes": 246,
+    "marks": 56,
+    "worth": 48,
+    "share": 0.857,
+    "share_ci95": [
+     0.743,
+     0.926
+    ],
+    "missed": 39
+   },
+   "new_text": {
+    "notes": 78,
+    "marks": 15,
+    "worth": 15,
+    "share": 1.0,
+    "share_ci95": [
+     0.796,
+     1.0
+    ],
+    "missed": 19
+   },
+   "superseded": {
+    "notes": 72,
+    "marks": 16,
+    "worth": 16,
+    "share": 1.0,
+    "share_ci95": [
+     0.806,
+     1.0
+    ],
+    "missed": 15
+   },
+   "set_aside": {
+    "notes": 48,
+    "marks": 18,
+    "worth": 17,
+    "share": 0.944,
+    "share_ci95": [
+     0.742,
+     0.99
+    ],
+    "missed": 5
+   },
+   "rewording": {
+    "notes": 48,
+    "marks": 7,
+    "worth": 0,
+    "share": 0.0,
+    "share_ci95": [
+     0.0,
+     0.354
+    ],
+    "missed": 0
+   }
+  }
+ },
+ "others_unread": {
+  "build": {
+   "all": {
+    "notes": 234,
+    "marks": 67,
+    "worth": 58,
+    "share": 0.866,
+    "share_ci95": [
+     0.764,
+     0.928
+    ],
+    "missed": 29
+   },
+   "new_text": {
+    "notes": 78,
+    "marks": 21,
+    "worth": 19,
+    "share": 0.905,
+    "share_ci95": [
+     0.711,
+     0.973
+    ],
+    "missed": 13
+   },
+   "superseded": {
+    "notes": 60,
+    "marks": 21,
+    "worth": 18,
+    "share": 0.857,
+    "share_ci95": [
+     0.654,
+     0.95
+    ],
+    "missed": 12
+   },
+   "set_aside": {
+    "notes": 48,
+    "marks": 25,
+    "worth": 21,
+    "share": 0.84,
+    "share_ci95": [
+     0.653,
+     0.936
+    ],
+    "missed": 2
+   },
+   "rewording": {
+    "notes": 48,
+    "marks": 0,
+    "worth": 0,
+    "share": null,
+    "share_ci95": [
+     0.0,
+     1.0
+    ],
+    "missed": 2
+   }
+  },
+  "held_out": {
+   "all": {
+    "notes": 246,
+    "marks": 84,
+    "worth": 67,
+    "share": 0.798,
+    "share_ci95": [
+     0.7,
+     0.87
+    ],
+    "missed": 20
+   },
+   "new_text": {
+    "notes": 78,
+    "marks": 29,
+    "worth": 25,
+    "share": 0.862,
+    "share_ci95": [
+     0.694,
+     0.945
+    ],
+    "missed": 9
+   },
+   "superseded": {
+    "notes": 72,
+    "marks": 30,
+    "worth": 25,
+    "share": 0.833,
+    "share_ci95": [
+     0.664,
+     0.927
+    ],
+    "missed": 6
+   },
+   "set_aside": {
+    "notes": 48,
+    "marks": 18,
+    "worth": 17,
+    "share": 0.944,
+    "share_ci95": [
+     0.742,
+     0.99
+    ],
+    "missed": 5
+   },
+   "rewording": {
+    "notes": 48,
+    "marks": 7,
+    "worth": 0,
+    "share": 0.0,
+    "share_ci95": [
+     0.0,
+     0.354
+    ],
+    "missed": 0
+   }
+  }
+ },
+ "any_dropped_word": {
+  "build": {
+   "all": {
+    "notes": 234,
+    "marks": 70,
+    "worth": 50,
+    "share": 0.714,
+    "share_ci95": [
+     0.599,
+     0.807
+    ],
+    "missed": 37
+   },
+   "new_text": {
+    "notes": 78,
+    "marks": 13,
+    "worth": 13,
+    "share": 1.0,
+    "share_ci95": [
+     0.772,
+     1.0
+    ],
+    "missed": 19
+   },
+   "superseded": {
+    "notes": 60,
+    "marks": 20,
+    "worth": 17,
+    "share": 0.85,
+    "share_ci95": [
+     0.64,
+     0.948
+    ],
+    "missed": 13
+   },
+   "set_aside": {
+    "notes": 48,
+    "marks": 23,
+    "worth": 20,
+    "share": 0.87,
+    "share_ci95": [
+     0.679,
+     0.955
+    ],
+    "missed": 3
+   },
+   "rewording": {
+    "notes": 48,
+    "marks": 14,
+    "worth": 0,
+    "share": 0.0,
+    "share_ci95": [
+     0.0,
+     0.215
+    ],
+    "missed": 2
+   }
+  },
+  "held_out": {
+   "all": {
+    "notes": 246,
+    "marks": 75,
+    "worth": 56,
+    "share": 0.747,
+    "share_ci95": [
+     0.638,
+     0.831
+    ],
+    "missed": 31
+   },
+   "new_text": {
+    "notes": 78,
+    "marks": 20,
+    "worth": 20,
+    "share": 1.0,
+    "share_ci95": [
+     0.839,
+     1.0
+    ],
+    "missed": 14
+   },
+   "superseded": {
+    "notes": 72,
+    "marks": 20,
+    "worth": 19,
+    "share": 0.95,
+    "share_ci95": [
+     0.764,
+     0.991
+    ],
+    "missed": 12
+   },
+   "set_aside": {
+    "notes": 48,
+    "marks": 18,
+    "worth": 17,
+    "share": 0.944,
+    "share_ci95": [
+     0.742,
+     0.99
+    ],
+    "missed": 5
+   },
+   "rewording": {
+    "notes": 48,
+    "marks": 17,
+    "worth": 0,
+    "share": 0.0,
+    "share_ci95": [
+     0.0,
+     0.184
+    ],
+    "missed": 0
+   }
+  }
+ }
+}

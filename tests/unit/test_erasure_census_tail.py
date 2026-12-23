@@ -1288,12 +1288,19 @@ def _no_living_documents(monkeypatch) -> None:
 
 
 def _no_lineage_edges(monkeypatch) -> None:
-    """The scope holds no lineage edge written before the census."""
+    """The scope holds no lineage edge written before the census, and no clustered copy
+    whose centroids were named before it."""
+    from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
         return 0
 
+    async def none_named(org, namespaces, *, before, left, **_):
+        return 0
+
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
+    monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
+    monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 
 
 def _no_principals(monkeypatch) -> None:

@@ -13,7 +13,7 @@ from server.core.ch import write_limit_s
 from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
-from server.memory.store import review_gate, suite_gate
+from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
@@ -79,14 +79,15 @@ async def checked_write(
         current = await memory_rows_by_identity_keys(
             list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )
-        admit(
-            rows,
-            current,
-            writer=writer,
-            rules=rules.review,
-            protection=rules.protection,
-            suite=required,
-        )
+        with protection_gate.counting_refusals():
+            admit(
+                rows,
+                current,
+                writer=writer,
+                rules=rules.review,
+                protection=rules.protection,
+                suite=required,
+            )
         if expected_heads is not None:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

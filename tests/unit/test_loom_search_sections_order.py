@@ -140,6 +140,16 @@ def test_each_section_checks_the_filter_then_the_word_then_the_order(
     assert _legs(_plan(**request_)) == expected
 
 
+def test_a_key_kind_skips_the_sections_that_hold_no_keys() -> None:
+    """Fails when the catalogue or the live section runs under a key kind, which keeps
+    the knowledge chunks that hold its keys: neither a card nor a live hit holds one."""
+    keyed = dataclasses.replace(SOURCED, key_kinds=("error_code",))
+    p = _plan(kinds=["error_code"], selection=True)
+    legs = _legs(dataclasses.replace(p, source_scope=SearchScope(("home",), (), keyed)))
+    assert legs["knowledge"] is None
+    assert legs["live"] == legs["catalog"] == FILTERED
+
+
 def test_a_query_with_no_word_is_ordered_by_date_and_says_so() -> None:
     """Fails when a listing is not served in date order, or the answer does not name the
     order it was served in; an order sent as recent is named nowhere."""

@@ -55,16 +55,21 @@ async def _file_symbol_rows(
     repo: CodeRepo, org: str, ns: str, *, path: str, local: str, written: str
 ) -> list[dict[str, Any]]:
     rows = await repo.symbols_by_name(org, ns, local, path=path)
-    anchored = written.strip().replace("\\", "/").startswith(("/", "./"))
-    if rows or anchored or "/" not in path or not _safe_path(path):
+    if rows or not await is_partial_path(repo, org, ns, path, written=written):
         return rows
-    # A live exact path still constrains the lookup when it lacks the symbol.
-    if await repo.file_rows_for_paths(org, ns, [path]):
-        return []
     matches = (await repo.paths_by_suffix(org, ns, [path], limit=2)).get(path, [])
     if len(matches) != 1:
         return []
     return await repo.symbols_by_name(org, ns, local, path=matches[0])
+
+
+async def is_partial_path(repo: CodeRepo, org: str, ns: str, path: str, *, written: str) -> bool:
+    """Whether the `path` of the name `written` can be the end of a longer one."""
+    anchored = written.strip().replace("\\", "/").startswith(("/", "./"))
+    if anchored or "/" not in path or not _safe_path(path):
+        return False
+    # A live exact path still constrains the lookup when it lacks the symbol.
+    return not await repo.file_rows_for_paths(org, ns, [path])
 
 
 def _parse_location(name: str) -> tuple[str, int] | None:
@@ -139,13 +144,13 @@ def definitions_at_lines(
 
 # How many near misses a not_found name or `path:line` lists.
 # not a setting: part of a not_found answer's shape, not an operator's knob
-_NEAR_LIMIT = 10
+NEAR_LIMIT = 10
 
 
 def line_candidates(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The candidates `near_misses` gives a line of a file in no definition, from the
     file's `rows`."""
-    return [_near_miss(row) for row in _nearest(rows, line, limit=_NEAR_LIMIT)]
+    return [_near_miss(row) for row in _nearest(rows, line, limit=NEAR_LIMIT)]
 
 
 class AtLine(NamedTuple):
@@ -221,7 +226,7 @@ def owning(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`rows` with the ids of the compiler rows `_prefer_scip` left unjoined lent to the
-    parser rows of their qualified name (`_definition_key`) in the same file. Their
+    parser rows of their qualified name (`definition_key`) in the same file. Their
     spans, written by an older index run, may describe an older file, so they claim no
     line; they carry the call edges. A name with one row in each tier is one definition
     (`_twin`). A name with several definitions in a tier lends every overload's compiler
@@ -233,7 +238,7 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if _joined(row):
             continue
         group = compilers if _is_compiler(row) else parsers
-        group.setdefault((str(row["path"]), _definition_key(row)), []).append(row)
+        group.setdefault((str(row["path"]), definition_key(row)), []).append(row)
     finished: dict[int, dict[str, Any]] = {}
     for key, named in parsers.items():
         lenders = compilers.get(key, [])
@@ -248,7 +253,7 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 _TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
 
 
-def _definition_key(row: dict[str, Any]) -> str:
+def definition_key(row: dict[str, Any]) -> str:
     """The qualified name both tiers spell alike: anonymous namespaces, the file's own
     path and template argument lists dropped (the compiler tier scopes a file-local name
     under `$anonymous_namespace_<path>` or, for a `static` one, under the path itself,
@@ -271,6 +276,7 @@ def _twin(parser: dict[str, Any], compiler: dict[str, Any]) -> dict[str, Any]:
     return {
         **compiler,
         "tier_ids": list(dict.fromkeys((str(compiler["symbol_id"]), str(parser["symbol_id"])))),
+        "parsed": True,  # as in an outline: the parser has a row at its first line
         "start_line": parser["start_line"],
         "end_line": parser["end_line"],
         "extent_commit": parser["extent_commit"],
@@ -299,8 +305,17 @@ def _joined(row: dict[str, Any]) -> bool:
     return bool(row.get("tier_ids"))
 
 
+def starts_at_name(row: dict[str, Any]) -> bool:
+    """Whether an index row starts at the line of the definition's name, as the compiler tier
+    gives it, and not at the parser's start, which a row has when the parser has one there
+    (`parsed`) or when both tiers gave the definition one id (`symbol_rank._prefer_scip`)."""
+    if row.get("tier") != "scip" or row.get("parsed"):
+        return False
+    return row.get("tier_ids") != [row.get("symbol_id")]
+
+
 async def _functions_near(
-    repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = _NEAR_LIMIT
+    repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = NEAR_LIMIT
 ) -> list[dict[str, Any]]:
     """Functions in `path` ordered by distance to `line` — the candidates
     for a path:line lookup that landed at file scope, read as the lookup reads the file
@@ -339,7 +354,7 @@ async def near_misses(
     name: str,
     *,
     fallback: str = "",
-    limit: int = _NEAR_LIMIT,
+    limit: int = NEAR_LIMIT,
 ) -> list[dict[str, Any]]:
     """Suggest declarations related to the missed name or source line."""
     loc = _parse_location(name)

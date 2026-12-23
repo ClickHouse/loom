@@ -9353,7 +9353,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) is True
+        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, 0)
     finally:
         await ch.disconnect()
         await pg.close_pool()

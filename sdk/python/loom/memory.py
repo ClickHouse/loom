@@ -444,6 +444,7 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "pinned": (409, "PINNED_CONFLICT", "the key is pinned"),
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
     "locked": (423, "LOCKED", "the key is locked read_only"),
+    "memory_protected": (423, "LOCKED", "only a person can change the memory the key holds"),
     "blacklisted": (422, "BLACKLISTED", "value matches a blacklist pattern"),
     "checks_required": (
         409,
@@ -470,9 +471,11 @@ def _refusal_detail(
     row: dict[str, Any], status: int, code: str, message: str
 ) -> tuple[int, dict[str, Any]]:
     """The error detail for a refused coalesced entry. A pinned refusal names the
-    blocker and the peers, as memory.set does; the row carries no lock or blacklist
-    pattern, so those name the key only."""
+    blocker and the peers, and a protected memory's its reason, as memory.set does; the
+    row carries no lock or blacklist pattern, so those name the key only."""
     detail: dict[str, Any] = {"code": code, "message": message, "memory_key": row["memory_key"]}
+    if row["conflict_verdict"] == "memory_protected":
+        detail["reason"] = "memory_protected"
     if code == "PINNED_CONFLICT":
         blocker = str(row.get("pinned_blocker_id") or "")
         peer_ids = [str(p.get("memory_id") or "") for p in row.get("peers") or []]
@@ -586,6 +589,9 @@ class MemorySearchHit:
     # row was written or last confirmed, and the newest such change; None otherwise.
     upstream_changed: bool | None = field(default=None, kw_only=True)
     upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
+    # True when only a person may change the row: they pinned or verified it, and its
+    # namespace's `memory_protection` is `people`.
+    protected: bool = field(default=False, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -888,6 +894,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
         upstream_change=r.get("upstream_change"),
+        protected=bool(r.get("protected") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
@@ -1466,8 +1473,10 @@ class MemoryClient:
         confidence down) or anonymize (replace the value with a marker).
 
         Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key) and "touched_count".
-        `touched=False` means the key doesn't exist (or is tombstoned).
+        with `memory_keys`, also "results" (one per key), "touched_count" and
+        "skipped_protected" (the keys only a person may end sooner).
+        `touched=False` means the key doesn't exist (or is tombstoned), or is one
+        of those.
         """
         payload = self._identity(user_id, session_id)
         if memory_keys:
@@ -1808,9 +1817,10 @@ class MemoryClient:
         both are set) — defense against accidental clears.
 
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped,
-        tombstoned_at, version}`; locked rows stay and are counted in `locked_skipped`.
-        Under the ClickHouse authority `tombstoned_at` is the time each tombstone
-        carries, and each tombstone is at `version` or the one above.
+        tombstoned_at, version, skipped_protected}`; locked rows stay and are counted in
+        `locked_skipped`, and so do those only a person may change (`skipped_protected`),
+        but on a person's own call. Under the ClickHouse authority `tombstoned_at` is the
+        time each tombstone carries, and each tombstone is at `version` or the one above.
         History remains, but restoration and re-writing refused content are
         blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.
@@ -2629,19 +2639,22 @@ class MemoryClient:
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
         not written and why — `skipped_pinned` (a pinned row holds the key in
         its scope: the writer's own, the same user's under another agent or
-        session, or a shared one), `skipped_locked` (the live row is locked),
+        session, or a shared one), `skipped_protected` (a person pinned or verified
+        the memory, and the namespace's `memory_protection` lets only a person change
+        it), `skipped_locked` (the live row is locked),
         `skipped_blacklisted`, `merged`, `rejected_pinned`, and
         `skipped_checks_required` (entries whose text a required regression
         suite holds, each with its suite and the `content_sha256` to record
         results under). A row not written has version 0, and its
         `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked` (too
         long for this request's blacklist regexes: send it in a smaller
-        request), `pinned`, `locked`, `rejected` (close to
-        a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
-        `rejected`), `checks_required` or `review_required`. Where the
-        namespace requires independent review, a service account's batch also
-        answers `proposed` (the keys stored as a proposal an admin accepts) and
-        `skipped_review_required` (the keys that hold a fact, not written).
+        request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
+        a pinned row; `pinned_blocker_id` names the row that refused the entry for
+        `pinned`, `memory_protected` and `rejected`), `checks_required` or
+        `review_required`. Where the namespace requires independent review, a
+        service account's batch also answers `proposed` (the keys stored as a
+        proposal an admin accepts) and `skipped_review_required` (the keys that
+        hold a fact, not written).
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed

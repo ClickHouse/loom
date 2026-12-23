@@ -61,6 +61,7 @@ from server.cli.reports import (
 )
 from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
 from server.cli.restore_carry import _add_restore_carry_parser
+from server.cli.restore_drill import _add_restore_drill_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -71,6 +72,7 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
+from server.cli.upgrade_check import _add_upgrade_parser
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
@@ -362,6 +364,8 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_restore_carry_parser,
     _add_governance_journal_parser,
     _add_backup_parser,
+    _add_restore_drill_parser,
+    _add_upgrade_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,

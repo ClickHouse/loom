@@ -737,17 +737,19 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         else:
             stack.enter_context(sequential_reads())
 
-        async def refuses(key: _Key, retired: bool, inspected: list[Any]) -> bool:
+        for (key, retired), members in groups.items():
+            inspected = [v for own in members.values() for v in own]
             ids = frozenset(sessions[(key, retired)])
+            # The group probe also waits for unfinished erasures.
             if conn is not None:
-                return await _matches_postgres(
+                found = await _matches_postgres(
                     conn, key, inspected, erasure_only=retired, sessions=ids
                 )
-            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired, sessions=ids)
-
-        for (key, retired), members in groups.items():
-            # The group probe also waits for unfinished erasures.
-            if not await refuses(key, retired, [v for own in members.values() for v in own]):
+            else:
+                found = await _matches_clickhouse(
+                    ch, key, inspected, erasure_only=retired, sessions=ids
+                )
+            if not found:
                 continue
             if len(members) == 1:
                 refused.extend(members)
@@ -1115,17 +1117,17 @@ def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str
 
 
 def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
-    """One ` UNION ALL` leg for a statement of four columns (`units` and three strings)
-    and what it binds: each literal length, anchor and whole-value hash the refusal
-    scopes of the users `uids` hold, with the scope that holds it. `sizes_of` gives
-    each of `probes` the rows of its own scope. The leg reads one range of the table
-    for any number of users: a leg for each probe costs a page of many users more
-    than its other statements together."""
+    """A `SELECT` of four columns (`units` and three strings), sent alone or as one leg
+    of a `UNION ALL`, and what it binds: each literal length, anchor and whole-value
+    hash the refusal scopes of the users `uids` hold, with the scope that holds it.
+    `sizes_of` gives each of `probes` the rows of its own scope. The leg reads one
+    range of the table for any number of users: a leg for each probe costs a page of
+    many users more than its other statements together."""
     # A literal too long to look for everywhere is found through its anchor once it
     # carries the `anchored` mark (`refusals.literal`). The filter names the table's
     # `units`: the bare name is the Int64 output alias.
     leg = (
-        f" UNION ALL SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
+        f"SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
         f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
         "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
         "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
@@ -1163,7 +1165,7 @@ async def _read_sizes(ch: _CHClient, probes: Sequence[ReadProbe]) -> list[list[i
     held: list[tuple[str, str, str, int]] = []
     for uids in chunks(sorted({probe.key[2] for probe in probes})):
         leg, binds = read_sizes_leg(probes, uids)
-        for r in await ch.query_all(leg.removeprefix(" UNION ALL "), binds):
+        for r in await ch.query_all(leg, binds):
             held.append((str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"])))
     return sizes_of(probes, held)
 

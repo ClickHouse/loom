@@ -351,6 +351,20 @@ again and then could write neither the records nor its progress row leaves the p
 where it was. With no store the fields are cleared, so a store configured later walks
 from the oldest checkpoint again.
 
+With a store configured, a note is signed only by a key the journal's key history lists
+(`server/insights/app/audit_signing.py`): a key `loom secrets rotate --audit-key` made
+signs once the drainer has recorded its rotation, and until then the leg seals its windows
+unsigned, which a later signed checkpoint covers. The history is kept in the process for a
+minute and served from there while the store does not answer, which is asked again every
+few seconds meanwhile and logged once; a process that has read none seals unsigned until
+the store answers. While the history does not list the key, or none
+has been read, an evidence pack export is refused before it streams with 503
+`evidence_unavailable`, a retryable answer whose message names the journal's key history.
+Before the drainer appends the genesis, which names every key the audit key table holds,
+the table's history signs. `loom compliance verify-chain` checks notes under the journal's
+history alone, so with a store configured it exits 2 until the genesis is appended,
+`--no-journal` included.
+
 ### What a recount finds
 
 A recount is classified by `classify_window` in `server/insights/domain/audit_chain.py`,
@@ -588,6 +602,22 @@ Exit 0 when every window is `verified`, `unsigned`, `covered` or `unsealed`; 1 o
 stderr; 2 when the chain cannot be read (bad arguments, no database, a failed query, an
 unreadable key history while a checkpoint it checks carries a note). The command reads
 every org's rows of its range, so its time grows with the deployment.
+
+With a governance journal store configured (`--journal`, the default then; `--no-journal`
+leaves it out), the command also verifies the journal and matches each window's
+checkpoint rows against the journal's latest record of the window, a second state per
+window (`… verified journal=pending`) with its own tally. With the journal, each note is
+judged by its journal record's seq: a note of a key rotated for compromise past its trusted
+record is a `signature` break and covers no unsigned window. `--no-journal` leaves out the match and
+that compromise check; the notes are still checked under the key history the command
+reads once from the store, and a store that cannot be read exits 2. A window sealed again
+after a restore is `restored` when a `restore.reconciled` record the audit key signed lies
+between its records, and `journal_missing`, `journal_mismatch`, `journal_rewrite` and
+`ch_missing` are breaks
+([verifying the audit log after a restore](../../operations/backup-and-recovery.md#verifying-the-audit-log-after-a-restore)).
+Without `--all`, a `verified` window is printed only when its journal state is neither
+`matched` nor `restored`. A deleted checkpoint the journal holds reads `ch_missing`, so the
+closing note then covers only the newest checkpoints the journal does not hold yet.
 
 ### Exporting an evidence pack
 

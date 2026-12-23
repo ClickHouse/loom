@@ -281,6 +281,7 @@ _DATA_TABLES = frozenset(
         "loom.tasks",
         "loom.upstream_budgets_km",
         "loom.user_state",
+        "loom.vector_centroids",
         "loom.working_memory",
     }
 )

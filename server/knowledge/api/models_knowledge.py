@@ -548,7 +548,8 @@ class _SearchHit(Evidence):
     block_type: str = ""
     locator: Annotated[dict[str, Any] | None, CONTENT] = None
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML
-    # key path), from the exact-key leg of a hybrid search; empty otherwise.
+    # key path), and its terms under a key kind in `kinds` (`<kind>:<term>`), from the
+    # exact-key leg of a hybrid search; empty otherwise.
     keys_matched: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # With `glossary`: the name of the query's definition this passage holds, which
     # brought it in after the ordinary hits; absent on an ordinary hit.
@@ -712,8 +713,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # name the caller cannot read is refused (`unknown_source`). At most
     # `search_sources_max` names. Empty = every source.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
-    # both must hold. At most `search_sources_max` kinds. Empty = every kind.
+    # Keep only documents from sources of these kinds (a source's `kind`), or the chunks
+    # that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's
+    # extractor declares; with `sources`, both must hold. A key kind needs a term
+    # (`key_kind_needs_query`). At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep only documents with a visible link to the item at `address`, of `relations`
     # (unset: any), `direction` read from the address's side (default both). A link counts
@@ -1094,6 +1097,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
+    # Not on the wire: whether the vector reads were warm or cold (`leg_work.Tier`;
+    # None when none was measured), which the coverage's documents leg names.
+    _tier: str | None = PrivateAttr(default=None)
     # Not on the wire: what the literal passes did (None when no literal applied), which
     # the coverage's documents leg names.
     _literal: LiteralOutcome | None = PrivateAttr(default=None)

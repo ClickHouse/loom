@@ -145,7 +145,10 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+  `locked_skipped`, and so do
+  [protected memories](./conflicts-and-refusal.md#protected-memories), in
+  `skipped_protected`, unless a person clears them on their own call. Cleared values
+  receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
@@ -178,9 +181,11 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
-(admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
-keeps a live expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. With `memory_keys`, an agent's
+touch leaves each [protected memory](conflicts-and-refusal.md#protected-memories) it would
+end sooner, and lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one
+sweep for a namespace on demand, with `dry_run`. An edit to other fields keeps a live
+expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -268,6 +273,12 @@ The `documents` window counts from `ingested_at`, the time a document's text was
 which an edit of details, a reindex, `loom rechunk` or a save of the same text with no
 new original keeps, and which a draft's publish sets to the time of the publish,
 whatever its text; the `chunks` window counts from when each chunk row was stored.
+A chunk the `chunks` window removes takes its row in `chunk_ivf` with it and records
+nothing, so the centroid of the cluster that row was in may still be computed from its
+vector until that cluster is next re-centred. A user erasure therefore re-centres every
+cluster of each clustered namespace where the user wrote a document; a user whose
+documents the `documents` window took as well leaves nothing for an erasure to find
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -596,9 +607,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 370 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 373 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `371_erasure_receipts.sql`
+holds erasures from the last time any build before migration `374_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1084,7 +1095,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`371_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`374_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1321,7 +1332,9 @@ sagas verified since then instead of the failed ones: the erasures a previous bu
 during an upgrade, and any erasure whose census a read receipt landed after. With
 `--resume` it deletes only their orphan row links, the read receipts that landed after
 their census and the rows of the history of shared copies stamped before it
-([maintenance](../../operations/maintenance.md#erasure)). See
+([maintenance](../../operations/maintenance.md#erasure)), and re-centres the clustered
+document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are
@@ -1600,16 +1613,17 @@ version purged), those no stored version held any more (`already_removed`) and t
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`); the source kinds whose upstream
-system keeps its own original (`upstream_holders`); the copies Loom holds no record of,
-which no erasure reaches (`held_outside`: a table source owner's raw copy, answers the
-chat app posted, Ask AI conversations a browser keeps, results callers kept); and two
-fixed sentences: what the erasure leaves inside a message, comment or block the source
-credits to another author, the code-host and tracker kinds named as "edits by others not
-checked" (`unattributed`), the same on every receipt, and what it covered, worded for the
-kind of view its requester confirmed it from, a namespace admin's, an org admin's or a
-platform admin's, the same on every receipt of that kind whoever reads it
-(`scope_sentence`).
+erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+purged of every version that named the person below a head that no longer does); the
+source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
+Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's
+raw copy, answers the chat app posted, Ask AI conversations a browser keeps, results
+callers kept); and two fixed sentences: what the erasure leaves inside a message, comment
+or block the source credits to another author, the code-host and tracker kinds named as
+"edits by others not checked" (`unattributed`), the same on every receipt, and what it
+covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
+an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
+it (`scope_sentence`).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them, a copy in an included mirror too;

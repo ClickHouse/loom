@@ -64,6 +64,10 @@ COMPUTED_TARGETS = {
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
+    ("server/erasure/store/removal_markers.py", "_insert_sql"): (
+        "the audit removal markers, outside namespace retention: each dropped at its own "
+        "`drop_after`"
+    ),
     ("server/erasure/store/steps_memory.py", "<module>"): (
         "the alias map, outside namespace retention: a user erasure maps a mention as "
         "itself in its own (org, namespace)"
@@ -138,6 +142,10 @@ COMPUTED_TARGETS = {
         "namespace's stamps (`retention_stamps.stamp_rows`), the audit rows carry none"
     ),
     ("server/memory/store/webhooks.py", "mark_dead"): "webhook attempts",
+    ("server/storage/retention_state.py", "_reset_sql"): (
+        "the retention ledgers, outside namespace retention: a restore writes an entry again "
+        "in its own table"
+    ),
 }
 
 # Materialized views whose target is a stamped table: why they copy the stamps.

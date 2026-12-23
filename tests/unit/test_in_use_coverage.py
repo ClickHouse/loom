@@ -35,8 +35,9 @@ _STORED_ANSWER = (
     "a stored answer of a keyed call, served only to the subject, operation and key it "
     "was stored for, so a later owner of the name is served no answer but one of its own "
     "call; row_namespace names the namespace that held the row its call addressed, "
-    "handler_checks names the namespaces the call's handler checked, and the namespace "
-    "erasure deletes the org's stored answers"
+    "handler_checks names the namespaces the call's handler checked, served_namespaces "
+    "the ones it noted it served from, and the namespace erasure deletes the org's stored "
+    "answers"
 )
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids, counts and who "
@@ -268,6 +269,9 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
+    "loom.content_key_retirements": (
+        "an org's retirement state; its cursor names the namespace a key pass reached, no content"
+    ),
     "loom.shared_sources": "the sources of a shared head, which the in-use check reads",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
@@ -303,6 +307,10 @@ PG_EXEMPT: dict[str, str] = {
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
+    "loom.run_reads": (
+        "the namespaces a run read, each with the incarnation it was read at, which a later "
+        "owner of the name does not hold; names, no content, and they expire with the run"
+    ),
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
     "loom.idempotency": _STORED_ANSWER,

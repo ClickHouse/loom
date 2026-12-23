@@ -44,6 +44,7 @@ from server.core.errors import caller_text
 from server.core.shielded import to_its_end
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import lock as _lock
+from server.memory.domain import protection
 from server.memory.domain.expire_reasons import (
     ANONYMIZED_REASON,
     ANONYMIZED_SHA,
@@ -279,7 +280,11 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
 
         cancelled = False
         try:
-            with governance_journal.not_journalled("memory.expiry_sweep"):
+            with (
+                governance_journal.not_journalled("memory.expiry_sweep"),
+                # Its writer or a person gave the row its end, and reads hide it already.
+                protection.exempt("retention"),
+            ):
                 version_rows, mirrors = await _over_unmoved_heads(
                     version_rows, mirrors, res, ch=ch, on_commit=committed
                 )

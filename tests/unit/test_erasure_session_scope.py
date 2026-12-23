@@ -1285,6 +1285,7 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
         "raw_evidence.delete",
         "link_suggestions.delete",
         "run_ledger.delete",
+        "run_reads.delete",
         "instance_transfers.drop",
     ]
     assert result.completed == 1

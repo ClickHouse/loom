@@ -35,7 +35,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, pg_records, review_gate
+from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -158,22 +158,23 @@ async def commit(
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
     try:
-        return await pg_memory.commit_versions(
-            rows,
-            # the caller, never the earlier writer a copy carries
-            [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
-            writer=writer,
-            rules=rules.review,
-            protection=rules.protection,
-            targets=targets,
-            admission=admission,
-            request_id=rid,
-            idempotency=idempotency.bound_key() if idempotent else None,
-            documents=documents,
-            follow_ups=follow_ups,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
+        with protection_gate.counting_refusals():
+            return await pg_memory.commit_versions(
+                rows,
+                # the caller, never the earlier writer a copy carries
+                [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
+                writer=writer,
+                rules=rules.review,
+                protection=rules.protection,
+                targets=targets,
+                admission=admission,
+                request_id=rid,
+                idempotency=idempotency.bound_key() if idempotent else None,
+                documents=documents,
+                follow_ups=follow_ups,
+                refuse_values=refuse_values,
+                caused=caused,
+            )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
         if moved.generations and all(scope in added for scope in moved.generations):
