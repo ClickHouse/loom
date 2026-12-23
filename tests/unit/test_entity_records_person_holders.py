@@ -3,7 +3,8 @@ the asked (namespace, kind) pairs that hold it, at most `pool` of each key; anot
 kind's, another namespace's, another org's and a record retired past the window are no
 holders; a statement serves the pool of every key it binds, so none is read again; and
 the read narrows by the sort key and the person-keys index. Over a fake client: however
-many chunks the keys take, no more than four statements run at once."""
+many chunks the keys take, no more than four statements run at once, and no pair or no
+key makes no statement."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from server.memory.domain import entity_kinds as ek
 from server.memory.domain.entity_kinds import EntitySpec
 from server.memory.store import entity_records as store
 from tests.unit import item_link_rows as rows
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -180,13 +182,12 @@ async def test_the_chunks_of_many_keys_run_four_statements_at_once() -> None:
     assert sorted(k for part in overlap.reads for k in part) == keys
 
 
-@needs_clickhouse
-async def test_no_pair_or_no_key_reads_nothing(tmp_path: Path) -> None:
-    counted = _Counted(await _stored(tmp_path))
-    ch: Any = counted
+async def test_no_pair_or_no_key_reads_nothing() -> None:
+    recording = RecordingCH()
+    ch: Any = recording
     assert await store.person_holders(ORG, [], ["k-1"], history_days=30, pool=5, ch=ch) == {}
     assert await store.person_holders(ORG, [PAIR], [], history_days=30, pool=5, ch=ch) == {}
-    assert counted.reads == []
+    assert recording.calls == []
 
 
 @needs_clickhouse

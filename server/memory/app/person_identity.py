@@ -380,14 +380,14 @@ class _HolderIndex:
     def candidates(self, keys: tuple[str, ...]) -> dict[tuple[str, str], Holder] | None:
         """The candidates of the identity holding `keys`, by (namespace, address): the
         counted holders of each key of its hop, which is taken again now the decisions are
-        known, within its hop as `extend` read it (its keys alone when `extend` skipped
-        it), so a `different` that narrows it lets in no key its bound left out, even one
-        another identity of the call read. A key one hop on whose holders were not all read
-        adds none (`counted`). None when the identity is shared: a key of its own whose
-        holders were not all read, or more than HOLDERS_MAX candidates."""
+        known, within its hop as `extend` read it, so a `different` that narrows it lets in
+        no key its bound left out, even one another identity of the call read. A key one hop
+        on whose holders were not all read adds none (`counted`). None when the identity is
+        shared: a key of its own whose holders were not all read, or more than HOLDERS_MAX
+        candidates."""
         if self.cut.intersection(keys):
             return None
-        first = set(self.first_hop.get(keys, keys))
+        first = set(self.first_hop[keys])
         found = {
             (h.namespace, h.address): h
             for k in self.hop(keys)
@@ -405,9 +405,8 @@ class _HolderIndex:
         # an end any candidate is kept over stands for none
         kept = {
             other: keep
-            for (ns, other), keeps in self.kept.items()
-            if (ns, other) in candidates
-            for keep in keeps
+            for ns, other in candidates
+            for keep in self.kept.get((ns, other), ())
             if (ns, keep) in candidates
         }
         chosen = anchor(list(candidates.values()), kept)

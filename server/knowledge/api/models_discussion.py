@@ -88,7 +88,7 @@ class DiscussionParticipant(BaseModel):
     )
     person: str | None = Field(
         default=None,
-        description="Your person address (entity:<kind>/<key>), the same across tools; null when "
+        description="This participant's person address for you (entity:<kind>/<key>); null when "
         "no record you can read holds its identifiers, too many do, or the lookup failed.",
     )
 

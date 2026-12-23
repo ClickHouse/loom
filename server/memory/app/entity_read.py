@@ -28,6 +28,7 @@ from server.auth.authz import readable_among
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
+from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
@@ -325,15 +326,15 @@ async def decisions_between(
 ) -> list[list[PairRow]] | None:
     """The unrevoked decisions between the ends of `groups`, kind -> its groups, each a
     namespace and the addresses whose decisions there are asked: a list per kind in kind
-    order, one `decisions_among` read each, run side by side, with the row reads'
-    sequential consistency when `sequential`. None before every replica can hold a
+    order, one `decisions_among` read each, run side by side until one fails, with the row
+    reads' sequential consistency when `sequential`. None before every replica can hold a
     decision."""
     if not groups:
         return []
     if not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
         return None
     with sequential_reads() if sequential else nullcontext():
-        return await asyncio.gather(
+        return await gather_or_cancel(
             *(entity_pairs.decisions_among(org, k, groups[k]) for k in sorted(groups))
         )
 

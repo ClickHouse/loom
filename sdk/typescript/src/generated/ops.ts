@@ -10362,7 +10362,7 @@ export interface DiscussionParticipant {
   name: string;
   /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
   email?: string | null;
-  /** Your person address (entity:<kind>/<key>), the same across tools; null when no record you can read holds its identifiers, too many do, or the lookup failed. */
+  /** This participant's person address for you (entity:<kind>/<key>); null when no record you can read holds its identifiers, too many do, or the lookup failed. */
   person?: string | null;
 }
 

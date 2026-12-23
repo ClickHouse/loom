@@ -5,10 +5,12 @@ keeps two records apart, a `same` keeps its kept end, more holders than one pers
 serve none, a key one hop on that too many records hold adds no candidate, and an
 unverifiable reach reads nothing it cannot check. Whether an identity is shared depends
 on its own holders alone, however many identities share the call, and the decisions
-between the holders are read whole however many there are."""
+between the holders are read whole however many there are, at most four statements at
+once."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterator
 from itertools import combinations
@@ -275,6 +277,41 @@ async def test_a_decisions_read_splits_until_every_part_is_under_its_bound(
         pair_ends(a.address, b.address) for a, b in combinations(recs, 2)
     )
     assert len(people.decisions_reads()) == 10
+
+
+class _Overlap:
+    """`People`'s client, keeping the most statements that ran at once."""
+
+    def __init__(self, people: People) -> None:
+        self.ch = people.ch
+        self.running = self.most = 0
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        await asyncio.sleep(0)
+        self.running -= 1
+        return await self.ch.query_all(sql, params)
+
+
+async def test_a_split_decisions_read_runs_four_statements_at_once(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # every pair of twelve records decided, three rows a read: the second split reads
+    # eight parts
+    recs = [Rec("people", f"r{n:02}", f"stream:s{n}", n, ("k",)) for n in range(12)]
+    for a, b in combinations(recs, 2):
+        people.decide(a, b, "different")
+    monkeypatch.setattr(entity_pairs, "DECISIONS_READ_MAX", 3)
+    overlap = _Overlap(people)
+    ch: Any = overlap
+    got = await entity_pairs.decisions_among(
+        ORG, ["people"], "person", [r.address for r in recs], whole=True, ch=ch
+    )
+    assert sorted(d.ends for d in got) == sorted(
+        pair_ends(a.address, b.address) for a, b in combinations(recs, 2)
+    )
+    assert overlap.most == entity_pairs.DECISIONS_AT_ONCE
 
 
 async def test_a_decisions_read_between_two_records_at_its_bound_fails_the_lookup(
