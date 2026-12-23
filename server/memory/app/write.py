@@ -161,12 +161,14 @@ async def _key_holder(
 
 
 async def _over_note(
-    input: MemorySetInput, note: MemoryRow, holder: PinnedHolder | None, ch: Any
+    input: MemorySetInput, existing: MemoryRow | None, holder: PinnedHolder | None, ch: Any
 ) -> tuple[MemorySetInput, PinnedHolder | None]:
-    """A write over the private note `note` with the tags its version stores, and the pinned
-    row that holds the key in their scope, which the note's team is part of: `holder` was
-    read for the tags the write names."""
-    tags = carry_state(input.tags, note.tags)
+    """A write over a private note with the tags its version stores, and the pinned row that
+    holds the key in their scope, which the note's team is part of: `holder` was read for
+    the tags the write names. Over any other row, both as they are."""
+    if existing is None or not private_notes.private_to(existing):
+        return input, holder
+    tags = carry_state(input.tags, existing.tags)
     if tags == input.tags:
         return input, holder
     return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
@@ -950,8 +952,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder = await _set_fetch_existing(input, ch)
     existing = head if head is not None and head.tombstoned_at is None else None
-    if existing is not None and private_notes.private_to(existing):
-        input, holder = await _over_note(input, existing, holder, ch)
+    input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
