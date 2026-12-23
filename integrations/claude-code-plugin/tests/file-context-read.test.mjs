@@ -382,6 +382,24 @@ test("a miss of the repository lookup is noted in time when the lookup's own git
   }
 });
 
+test("a repository lookup that git left no time to send is not kept: the file's edit makes it", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom();
+  addRemote(box);
+  // The lookup's own calls, before its request: each ends within its bound.
+  const env = slowGit(box, { "remote*": 0.8, "*refs/remotes/[*]/HEAD": 0.9 });
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
+    const kept = fs.existsSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
+    assert.deepEqual([srv.urls, kept, counts(box).calls], [[], false, 0]);
+    assert.ok((await hook(box, srv.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
+    assert.deepEqual(srv.urls, ["/v1/code.repos", "/v1/memory.for_file"]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
 test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom("error");

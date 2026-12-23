@@ -315,23 +315,31 @@ function diskPath(abs) {
  *  lookup gets no more than what is left as it is sent, since the lookup asks
  *  git and waits for another process's lookup before it, and none is sent with
  *  less than READ_LEAST_MS left. A file the lookup leaves no time for stays
- *  unseen, and its next read asks with the renewed entry. True when the
- *  server left this lookup unanswered: an HTTP error is an answer, though the
- *  entry is unresolved after it too. */
+ *  unseen for its next read or edit, which looks the checkout up again when a
+ *  request was not sent: that lookup keeps no entry. True when the server left
+ *  this lookup unanswered: an HTTP error is an answer, though the entry is
+ *  unresolved after it too. */
 async function renewRepoEntry(root, deadline = Infinity) {
   const leftMs = () => deadline - Date.now();
   if (!CODE || !root || leftMs() < READ_LEAST_MS || readCache(root)) return false;
   const ends = [];
+  const notSent = new Error("no time left for the repository lookup");
   const post = async (op, body, bound) => {
     const left = leftMs();
-    if (left < READ_LEAST_MS) return null;
+    // Thrown, so that the lookup ends without an entry: null is cached as a server that did not answer.
+    if (left < READ_LEAST_MS) throw notSent;
     const res = await postBoundedResult(op, body, { ...bound, timeoutMs: Math.min(bound.timeoutMs, left) });
     ends.push(res);
     return okBody(res);
   };
   const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs());
-  const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
-  return Boolean(unresolved) && answeredCall(...ends) === false;
+  try {
+    const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
+    return Boolean(unresolved) && answeredCall(...ends) === false;
+  } catch (e) {
+    if (e !== notSent) throw e;
+    return false;
+  }
 }
 
 /** The documents fields of the session's `memory.for_file` requests: none,

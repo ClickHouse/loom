@@ -1270,8 +1270,9 @@ in.
   least, for its second, ahead of the request's own bound. On a read each
   request, the lookup's and then the file's, has at most what is left of the
   read's 2 s, less 0.25 s, as it is sent, and with under 0.25 s of that left
-  it is not sent: the file stays unseen, and its next read asks with the
-  renewed lookup.
+  it is not sent: the file stays unseen, and its next read or edit asks. A
+  repository lookup with a request that was not sent is not kept, so that
+  read or edit looks the checkout up again.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (the result is held no longer than 2 s
   whatever hangs: the script ends its process by then, and the launcher
