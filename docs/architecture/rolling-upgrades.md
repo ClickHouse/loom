@@ -16194,6 +16194,24 @@ in ClickHouse as before.
      `tests/unit/test_agent_turn_usage.py` check N's side; the mixed-version gate checks
      the carry of an unknown column (rule 2) and no more of this rule.
 
+705. **A stale link names the commit that changed its code**
+     (`server/code/app/anchor_since.py`; no migration, no stored form): over a range of
+     several commits, N writes the commit that changed or removed the code in the
+     `changed_since` of a memory's link, a document's anchor and a vocabulary ref and in
+     the `first_commit` of a document's part, and the newest that changed the code in
+     the part's `latest_commit` and a ref's `last_change_commit`. N-1 writes the range's
+     head in `changed_since`, and in the others the newest commit that changed the file.
+     Either build checks a confirmation against the commit stored. N reads a link
+     `missing` where N-1 reads it `unresolved`: the removing commit added nothing that
+     could be its new form, or only definitions of another kind. One host rechecks a
+     repository at a time, so a range is read by one build. N settles an `unresolved`
+     link of N-1 at its next recheck within 30 days or when its file changes, and N-1
+     leaves a `missing` one as it is. A link already `changed` keeps the commit it names
+     under either. `since_walks` and `since_capped` are two more numbers in the pass
+     outcome, which every build serves as stored. No gate holds the rollout.
+     `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

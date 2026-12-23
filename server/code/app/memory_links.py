@@ -732,20 +732,19 @@ async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
     await CodeRepo().set_state("", namespace, name, value)
 
 
-async def last_commits(
+async def path_commits(
     org: str, namespace: str, base: str, head: str, paths: Sequence[str]
-) -> dict[str, gitrepo.CommitRef]:
-    """path -> the newest first-parent commit of `base..head` that changed it (`base` ''
-    reads `head`'s history); {} without a mirror or when git cannot tell."""
+) -> dict[str, list[gitrepo.CommitRef]]:
+    """path -> the newest first-parent commits of `base..head` that changed it, newest
+    first (`base` '' reads `head`'s history); {} without a mirror or when git cannot
+    tell."""
     cfg = repo_for_namespace(org, namespace)
     if cfg is None or not head or not paths:
         return {}
     try:
-        return await gitrepo.last_commits(cfg.git_dir, base, head, paths)
+        return await gitrepo.path_commits(cfg.git_dir, base, head, paths)
     except gitrepo.GitError as e:
-        log.warning(
-            "document anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e
-        )
+        log.warning("code anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e)
         return {}
 
 

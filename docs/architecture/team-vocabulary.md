@@ -64,7 +64,7 @@ A row holds:
 
 - the follow columns of `loom.memory_code_links`, with their names and meanings, so the follow engine reads and writes it as it does memory links and document anchors;
 - the prints of the definition at the baseline and at the last check: `sig_hash`, `doc_blind_hash`, `own_hash`, `members_sig_hash` and their `checked_` pairs, with the version of their rules (`prints_version`, `fingerprint_version`);
-- what readers are told: `shown_state` (`pending`, `current`, `renamed`, `changed`, `missing`, `unresolved`), `state_since`, `change_kind` and `last_change_commit`, written by every writer from the follow state;
+- what readers are told: `shown_state` (`pending`, `current`, `renamed`, `changed`, `missing`, `unresolved`), `state_since`, `change_kind` and `last_change_commit` (the commit that changed or removed the code, or for a further change the newest that changed its file), written by every writer from the follow state;
 - what a reviewer reads: the declaration's head at the baseline and now (`baseline_signature`, `checked_signature`, at most 500 characters) and, for a members or columns change, the line naming each member or column, or a Markdown section's lines around the change (`members_before`, `members_now`, at most 30 of 120 characters each);
 - the last confirmation: `confirmed_by`, `confirmed_at`, `confirmed_note`;
 - `tombstoned_at`, and `kept_for_restore`, 1 on the tombstone of a row whose entry stopped being accepted while it still stores the ref.

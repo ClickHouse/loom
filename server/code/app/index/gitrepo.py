@@ -22,7 +22,7 @@ import struct
 import tempfile
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from pathlib import Path
 from typing import Any, TypedDict
@@ -1658,18 +1658,23 @@ class CommitRef:
     author: str  # %an
     time: int  # %ct, unix seconds
     rank: int = 0  # its position in a range's first-parent log, 0 = newest
+    parent: str = ""  # the first of %P; '' for a root commit
 
 
-_COMMIT_FORMAT = "%H%x1f%an%x1f%ct"
+# the time last: a field that may be empty at the end would go with the line's `strip`
+_COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
 
 
-def _commit_ref(line: str, rank: int = 0) -> CommitRef | None:
+def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
+    parents, _, rest = rest.partition("\x1f")
     author, _, when = rest.partition("\x1f")
     when = when.strip()
-    return CommitRef(sha, author, int(when), rank) if sha and when.isdigit() else None
+    if not sha or not when.isdigit():
+        return None
+    return CommitRef(sha, author, int(when), parent=parents.partition(" ")[0])
 
 
 async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
@@ -1689,14 +1694,15 @@ async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
     return _commit_ref(out.strip())
 
 
-async def last_commits(
-    git_dir: str, base: str, head: str, paths: Sequence[str]
-) -> dict[str, CommitRef]:
-    """path -> the newest first-parent commit of `base..head` that changed it, its rank
-    the number of first-parent steps back from `head`. A rename counts as its old and its
-    new path (`--no-renames`), so a moved and a deleted file both find their commit."""
+async def path_commits(
+    git_dir: str, base: str, head: str, paths: Sequence[str], *, per_path: int = 33
+) -> dict[str, list[CommitRef]]:
+    """path -> the first-parent commits of `base..head` that changed it, newest first and
+    at most `per_path`, each with its rank: the number of first-parent steps back from
+    `head`. A rename counts as its old and its new path (`--no-renames`), so a moved and a
+    deleted file both find their commits. A path none changed is absent."""
     wanted = sorted(set(paths))
-    out: dict[str, CommitRef] = {}
+    out: dict[str, list[CommitRef]] = {}
     if not wanted:
         return out
     rng = f"{_object_id(base)}..{_object_id(head)}" if base else _object_id(head)
@@ -1706,9 +1712,10 @@ async def last_commits(
     for part in batched(wanted, _LOG_PATHS):
         text = await _git(git_dir, *_NAMED_LOG, rng, "--", *part)
         for ref, names in _named_commits(text):
-            ranked = CommitRef(ref.sha, ref.author, ref.time, ranks.get(ref.sha, 0))
+            ranked = replace(ref, rank=ranks.get(ref.sha, 0))
             for name in names:
-                out.setdefault(name, ranked)
+                if len(refs := out.setdefault(name, [])) < per_path:
+                    refs.append(ranked)
     return out
 
 

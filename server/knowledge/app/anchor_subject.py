@@ -18,6 +18,7 @@ from typing import Any, Protocol, cast
 
 from server.code.app import anchor_follow
 from server.code.app.anchor_reads import Cursor, MirrorLimits, RepoReads
+from server.code.app.anchor_since import told_commits
 from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Link, cited_fingerprint
 from server.code.domain.anchor_rows import FileRead, Move
@@ -187,13 +188,13 @@ class DocumentAnchors:
         """The moves of a batch, written as edits under their documents' claims, marks
         first. A document's file anchor is never replaced, so no move drops its row."""
         moved = [m for m in moves if m.link is not None]
-        commits = await self._commits(moved, head)
+        told = await told_commits(self.files, moved, head)  # git reads, before any claim
         at = naive_utc_now_ms()
         edits = []
-        for m in moved:
+        for m, ref in zip(moved, told, strict=True):
             assert m.link is not None
-            edits.append(await self._moved(m.row, m.link, commits, head, at))
-        await self.write_edits(edits, rank=_ranks(commits))
+            edits.append(await self._moved(m.row, m.link, ref, head, at))
+        await self.write_edits(edits, rank={ref.sha: ref.rank for ref in told if ref})
 
     async def write_edits(self, edits: Sequence[Edit], *, rank: Mapping[str, int]) -> None:
         """Write `edits` one claim wave of documents at a time: under the wave's claims the
@@ -293,33 +294,18 @@ class DocumentAnchors:
         if not held.get("all"):
             await _hold(cursor, _held_docs(held) | set(docs))
 
-    async def _commits(
-        self, moves: Sequence[Move[AnchorRow]], head: str
-    ) -> dict[str, dict[str, CommitRef]]:
-        """checked commit -> path -> the newest commit of checked..head that changed it,
-        for each move's old and new path: git reads, made before any claim."""
-        paths: dict[str, set[str]] = defaultdict(set)
-        for m in moves:
-            paths[m.row["checked_commit"]].add(m.row["checked_path"] or m.row["path"])
-            if m.link is not None:
-                paths[m.row["checked_commit"]].add(m.link.path)
-        return {
-            base: await self.files.last_commits(base, head, sorted(p - {""}))
-            for base, p in paths.items()
-        }
-
     async def _moved(
         self,
         r: AnchorRow,
         link: Link,
-        commits: dict[str, dict[str, CommitRef]],
+        ref: CommitRef | None,
         head: str,
         at: datetime,
     ) -> Edit:
         """The rows a move writes (the memory subject's arithmetic) and the part its new
-        state raises. A docstring-only or members-only change is never `changed`: its
-        baselines advance quietly and the row reads `fresh`, or `moved` when the
-        definition left its anchored place, which raises as any move."""
+        state raises, which names `ref`. A docstring-only or members-only change is never
+        `changed`: its baselines advance quietly and the row reads `fresh`, or `moved`
+        when the definition left its anchored place, which raises as any move."""
         quiet = link.state == "changed" and await self._quiet_change(r, link)
         relinked = (link.path, link.qualified_name) != (r["path"], r["qualified_name"])
         fields: dict[str, Any] = {
@@ -359,8 +345,6 @@ class DocumentAnchors:
                 "changed_since": "",
             }
         new = anchor_row(r, version=version_after(r["version"], at), **fields)
-        found = commits.get(r["checked_commit"], {})
-        ref = found.get(link.path) or found.get(r["checked_path"] or r["path"])
         writes = (tombstones([r], at, actor=marks.WORKER_ACTOR) if relinked else []) + [new]
         return Edit(r, writes, self.part_change(r, new, ref))
 
@@ -517,7 +501,3 @@ def _place(r: AnchorRow) -> Place:
     return Place(
         path=r["path"], name=r["qualified_name"], start_line=r["start_line"], end_line=r["end_line"]
     )
-
-
-def _ranks(commits: Mapping[str, Mapping[str, CommitRef]]) -> dict[str, int]:
-    return {ref.sha: ref.rank for refs in commits.values() for ref in refs.values()}

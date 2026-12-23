@@ -20,8 +20,13 @@ from server.code.app.anchor_reads import MirrorLimits, RepoReads, Turnover
 from server.code.domain.anchor import Definition
 from server.code.domain.anchor_rows import FileRead, FollowRow, Former, Move
 from server.code.domain.declaration import fingerprint_version
+from server.knowledge.app.anchor_pass import AnchorPassResult
+from server.knowledge.app.anchor_subject import DocumentAnchors
 from tests.unit.clock_fake import ManualClock
 from tests.unit.git_repo import git
+from tests.unit.test_anchor_subject import DOC
+from tests.unit.test_anchor_subject import _row as _document_row
+from tests.unit.test_anchor_subject import world as world  # the document stores
 
 CNS = "code-a"
 NAMESPACE = "test_anchors"
@@ -139,9 +144,12 @@ class _Repo:
         cfg = SimpleNamespace(git_dir=str(root / ".git"))
         monkeypatch.setattr(memory_links, "repo_for_namespace", lambda org, ns: cfg)
 
-    def commit(self, files: dict[str, str]) -> str:
-        """Write `files`, commit them, and return the commit."""
+    def commit(self, files: dict[str, str | None]) -> str:
+        """Write `files`, delete those of no text, commit them, and return the commit."""
         for name, text in files.items():
+            if text is None:
+                (self.root / name).unlink()
+                continue
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
         git(self.root, "add", "-A")
@@ -254,6 +262,27 @@ async def test_an_edit_reads_changed_with_the_head_as_changed_since(
     assert await _follow(subject, c0, c1) == [("changed", "pkg/a.py", row["qualified_name"])]
     (now,) = subject.rows
     assert (now["changed_since"], now["checked_commit"]) == (c1, c1)
+
+
+@pytest.mark.asyncio
+async def test_document_notes_name_the_same_commit(monkeypatch, tmp_path, state, world) -> None:
+    """A pass over two commits, the first of which edits the code: the document's note
+    names it as the link does, not the last commit on the file."""
+    repo = _Repo(tmp_path, monkeypatch)
+    c0 = repo.commit({"src/billing.py": _ROWS})
+    c1 = repo.commit({"src/billing.py": _ROWS_EDITED})
+    c2 = repo.commit({"src/billing.py": _ROWS_EDITED + "\n\n" + _KEEP})
+    anchor = await _anchor(c0, "src/billing.py", "fetch_rows")
+    row = _document_row(**{k: v for k, v in anchor.items() if k not in ("org", "version")})
+    subject = _Anchors(row)
+    await _follow(subject, c0, c2)
+    ((_, link),) = [(m.row, m.link) for m in subject.written]
+    result, org = AnchorPassResult(), row["org"]
+    documents = DocumentAnchors(org, CNS, _files(), result, head=c2, repo_id=row["repo_id"])
+    world["stored"][DOC] = [row]
+    await documents.write_moves(org, CNS, [Move(row, link)], c2)
+    ((part,),) = [t.after.parts for t in world["waves"][0].marks.transitions]
+    assert (link.changed_since, part["first_commit"]) == (c1, c1)
 
 
 @pytest.mark.asyncio

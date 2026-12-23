@@ -758,6 +758,22 @@ follows them as soon as its ingest pass ends:
 | `unresolved` | Its name is gone and a new definition in its place may be it, but none certainly is. Served, with a review signal. |
 | `missing`    | The code is gone: nothing new took its place. The link keeps its place, so a revert finds it again.                |
 
+`changed_since` is the commit on the indexed branch that changed or removed the code; for
+merged work, the merge. When a pass covers several commits, the worker reads the versions
+of the file between them, under each name the file had. Code changed more than once names
+the first change after the last version that held the text the link was last read with, so
+a change reverted and made again names the second one. The worker reads at most 32 versions
+for a link and 256 in a pass. Past either bound, or when a version does not parse,
+`changed_since` is the newest commit that changed the file. When git cannot read the
+history it is the indexed head.
+
+What a name became is looked for among definitions of its own kind: a constant or a class
+added to the file leaves no doubt about a function, while a function and a method, or a
+class and an interface, may become each other. A link whose only doubt is what else the
+file now holds is settled by the commit that removed its code. When that commit added
+nothing there that could be its new form, the link reads `missing`, whatever later commits
+added.
+
 A link to a file follows the lines of that file that hold a name the memory cites: the
 last part of each name above, of four or more characters, as a whole word. A name on
 more than eight lines of the file (`None`, `self`) is a word of that file and is not
@@ -849,8 +865,10 @@ that has the mirror takes both up. The pass outcome names what it left alone und
 of a pass.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
-files its own pass followed, not those a `code.refresh` call followed first. A `missing`
-link comes back only when its own name does. A definition moved to another file under its
+files its own pass followed, not those a `code.refresh` call followed first. It counts in
+`since_walks` the changes whose versions it read to find `changed_since`, and in
+`since_capped` those it gave their file's newest commit because they had more versions than
+it may read. A `missing` link comes back only when its own name does. A definition moved to another file under its
 own name with an edit is followed there when its text is close to the one the link last
 read. A new definition left where it was stops that search only when it may be the old
 one under a new name: an export list or an unrelated function added beside it does not. A

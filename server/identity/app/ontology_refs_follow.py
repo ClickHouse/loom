@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Final
 from server.code.app import anchor_follow
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import MirrorLimits, RepoReads
+from server.code.app.anchor_since import told_commits
 from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Definition, Link, bare_name, language
 from server.code.domain.anchor_rows import FileRead, Move
@@ -183,13 +184,13 @@ class OntologyRefs:
         moved = [m for m in moves if m.link is not None]
         if not moved:
             return
-        commits = await self._commits(moved, head)
+        told = await told_commits(self.files, moved, head)
         signatures = await self._signatures(moved)
         at = naive_utc_now_ms()
         writes: list[RefRow] = []
-        for m in moved:
+        for m, ref in zip(moved, told, strict=True):
             assert m.link is not None
-            writes += await self._moved(m.row, m.link, commits, signatures, head, at)
+            writes += await self._moved(m.row, m.link, ref, signatures, head, at)
         await store.insert(writes)
 
     async def write_covered(self, org: str, cns: str, rows: Sequence[RefRow], head: str) -> None:
@@ -213,21 +214,6 @@ class OntologyRefs:
                 if (*store.key_of(r), r["version"]) in live
             ]
         )
-
-    async def _commits(
-        self, moves: Sequence[Move[RefRow]], head: str
-    ) -> dict[str, dict[str, CommitRef]]:
-        """checked commit -> path -> the newest commit of checked..head that changed it,
-        for each move's old and new path."""
-        paths: dict[str, set[str]] = defaultdict(set)
-        for m in moves:
-            assert m.link is not None
-            paths[m.row["checked_commit"]] |= {m.row["checked_path"] or m.row["path"], m.link.path}
-        return {
-            base: await self.files.last_commits(base, head, sorted(p - {""}))
-            for base, p in paths.items()
-            if base
-        }
 
     async def _signatures(self, moves: Sequence[Move[RefRow]]) -> dict[tuple[str, str], str]:
         """(path, qualified name) -> the index's declaration head of each symbol the moves
@@ -352,7 +338,7 @@ class OntologyRefs:
         self,
         r: RefRow,
         link: Link,
-        commits: dict[str, dict[str, CommitRef]],
+        ref: CommitRef | None,
         signatures: dict[tuple[str, str], str],
         head: str,
         at: datetime,
@@ -467,8 +453,6 @@ class OntologyRefs:
                 or not r["last_change_commit"]
                 or (changed and not quiet and await self._changed_again(r, now))
             ):
-                found = commits.get(r["checked_commit"], {})
-                ref = found.get(link.path) or found.get(r["checked_path"] or r["path"])
                 fields["last_change_commit"] = ref.sha if ref else head
             if shown != r["shown_state"]:
                 self.result.flagged += 1

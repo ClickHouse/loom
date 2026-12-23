@@ -313,6 +313,16 @@ anchor, and when, are those
 reads no anchor table and no setting: it reads and writes anchors through a subject, and
 it reads the repository through the `RepoReads` the subject's pass makes.
 
+An anchor that enters `changed`, `unresolved` or `missing` takes as `changed_since` the
+commit that changed or removed its code, which `server/code/app/anchor_since.py` finds in
+the first-parent history of the range (`change_commits`; a removed definition's comes from
+`anchor_follow._last_in_place`). The same module settles an anchor whose only doubt is new
+definitions in its file that are not close to it: `removed_plainly` asks whether the
+removing commit left anything there that could be its new form. A document's part and a
+vocabulary ref's `last_change_commit` name that commit too (`told_commits`). A part or ref
+that enters no such state (a move, a return, a further edit) names the newest commit since
+its last check that changed its file.
+
 ### The subject
 
 A subject is an `AnchorSubject`: one table of anchors, whose rows carry the follow
@@ -411,9 +421,11 @@ and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
 successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
-once. A pass makes its own, so no cache crosses passes or subjects. The cache of the
-commit at which a name left its file is shared: it holds facts of the repository's
-history alone.
+once. It also holds how many versions of files the pass may still parse to find the commit
+of a change (256; one change takes 32 at most, and a change of one commit none). A pass
+makes its own, so no cache crosses passes or subjects. The caches of the commit at which a
+name left its file, and of whether that commit left anything it may have become, are
+shared: they hold facts of the repository's history alone.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for

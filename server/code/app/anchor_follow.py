@@ -10,13 +10,23 @@ import bisect
 import math
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from typing import Any, Protocol, cast
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import Cursor, Range, RepoReads, link_of
+from server.code.app.anchor_since import (
+    Asked,
+    Found,
+    change_commits,
+    file_names,
+    removed_plainly,
+    side,
+)
+from server.code.app.index.gitrepo import GitError
 from server.code.domain.anchor import (
     Definition,
     Link,
@@ -120,6 +130,21 @@ class _Read[R: FollowRow]:
     lost: bool  # not found in its file: what other files hold may be it
 
 
+@dataclass
+class _Answer[R: FollowRow]:
+    """What a link read becomes at the head."""
+
+    read: _Read[R]
+    again: partial[Link]  # the recheck that gave `link`, for its commit to be added
+    link: Link
+    doubt: bool  # unresolved, only for new definitions in its file that are not close to it
+
+    @property
+    def went_stale(self) -> bool:
+        """It enters `changed`, `unresolved` or `missing`."""
+        return bool(self.link.changed_since) and self.link.state != self.read.before.state
+
+
 # a link not found keeps the commit it was last read at
 LOST_STATES = ("unresolved", "missing")
 
@@ -208,10 +233,10 @@ _MAX_ELSEWHERE = 32
 _MAX_EDITS = 32
 
 
-# (org, repository, start, path, name) -> (the commit that removed its code from its
-# file, the last one it was in), the last 4,096 used. A key names a definition, so it
-# lives no longer than the server caches' erasure bound.
-_anchors: TtlCache[tuple[str, ...], tuple[str, str]] = TtlCache(
+# (org, repository, start, path, name) -> the commit that removed its code from its file,
+# the last one it was in and its file's path there, the last 4,096 used. A key names a
+# definition, so it lives no longer than the server caches' erasure bound.
+_anchors: TtlCache[tuple[str, ...], Found] = TtlCache(
     ENTRY_LIFE_MAX_S, name="memory.code_link_anchors", maxsize=4096
 )
 
@@ -482,7 +507,8 @@ async def _recheck[R: FollowRow](
     files: RepoReads,
 ) -> list[Move[R]]:
     """The moves of these links rechecked at `head`, each followed over `changed` or
-    from its own commit."""
+    from its own commit. What a link becomes is read twice: first to learn which links go
+    stale, then, for those, with the commit that changed or removed their code."""
     found: list[_Read[R]] = []
     lost: dict[str, str] = {}  # qualified name -> the path it was lost from
     for a in rows:
@@ -510,6 +536,7 @@ async def _recheck[R: FollowRow](
     elsewhere = await _elsewhere(org, cns, lost)
     in_files = await subject.file_reads(org, cns, [(r.row, r.now) for r in found], head, files)
     moves: list[Move[R]] = []
+    answers: list[_Answer[R]] = []
     for r, file in zip(found, in_files, strict=True):
         if file and file.replaced:
             # the file now defines what the subject names: the finer links replace it
@@ -533,7 +560,8 @@ async def _recheck[R: FollowRow](
                 renamed = Successor(None, uncertain=True)  # cannot tell: a live link is unsure
             far = new or []
         renamed = await _moved(files, r, renamed, far, mirror_unsure, head)
-        after = recheck(
+        again = partial(
+            recheck,
             r.before,
             path_now=r.now,
             here=r.defs,
@@ -545,9 +573,98 @@ async def _recheck[R: FollowRow](
             cited=file.cited if file else "",
             head=head,
         )
-        if after != r.before:
-            moves.append(Move(r.row, after))
-    return moves
+        after = again()
+        doubt = after.state == "unresolved" and renamed.unmatched
+        answers.append(_Answer(r, again, after, doubt))
+    stale = [x for x in answers if x.doubt or x.went_stale]
+    for x, at in zip(stale, await _found_at(subject, org, cns, stale, head, files), strict=True):
+        x.link = x.again(since=at.commit)
+        if x.doubt and await removed_plainly(files, _local(x.read.before), at):
+            x.link = x.again(since=at.commit, uncertain=False)
+    return moves + [Move(x.read.row, x.link) for x in answers if x.link != x.read.before]
+
+
+async def _found_at[R: FollowRow](
+    subject: AnchorSubject[R],
+    org: str,
+    cns: str,
+    stale: Sequence[_Answer[R]],
+    head: str,
+    files: RepoReads,
+) -> list[Found]:
+    """For each of `stale`, the commit that changed or removed its code since it was last
+    read, `head` where the history cannot tell."""
+    gone = [a.link.qualified_name and a.link.state in LOST_STATES for a in stale]
+    edited = [a for a, lost in zip(stale, gone, strict=True) if not lost]
+    ends = [
+        (_searched_from(r.before, r.row, r.range), r.before.read_path, r.now)
+        for r in (a.read for a in edited)
+    ]
+    asked = []
+    names = await file_names(files, ends, head)
+    for a, (base, _, _), over in zip(edited, ends, names, strict=True):
+        # a definition now in another file may have been edited there after its move
+        paths = tuple(dict.fromkeys((*over, a.link.path)))
+        asked.append(Asked(paths, base, _holds(subject, org, cns, a, paths, files)))
+    changed = iter(await change_commits(files, asked, head))
+    return [
+        await _removed_at(files, a.read, head) if lost else next(changed)
+        for a, lost in zip(stale, gone, strict=True)
+    ]
+
+
+def _holds[R: FollowRow](
+    subject: AnchorSubject[R],
+    org: str,
+    cns: str,
+    a: _Answer[R],
+    paths: Sequence[str],
+    files: RepoReads,
+) -> Callable[[str], Awaitable[bool | None]]:
+    """Whether a commit has the link's code as last read, in its file under one of
+    `paths`: the definition's text, the lines a file link's subject cites, or the file
+    itself where the head has none. For a link lost before and found again, a commit
+    without its code counts too: it is asked where the code came back. None when a file
+    there does not parse."""
+    r, before = a.read, a.read.before
+    known = {before.body_hash, before.checked_hash}
+    names = {_local(before), local_name(a.link.qualified_name, a.link.path)}
+
+    async def texts(commit: str, path: str) -> set[str]:
+        """The fingerprints of the link's code there, none when the file has none of it."""
+        if before.qualified_name:
+            file = await files.at(commit, path)
+            defs = file.defs if file else []
+            return {d.body_hash for d in defs if local_name(d.qualified_name, path) in names}
+        if r.now:
+            (read,) = await subject.file_reads(org, cns, [(r.row, path)], commit, files)
+            return {read.cited} if read else set()
+        return known if await files.at(commit, path) else set()
+
+    async def holds(commit: str) -> bool | None:
+        there = False
+        try:
+            for path in paths:
+                found = await texts(commit, path)
+                if found & known:
+                    return True
+                there = there or bool(found)
+        except code.ParseFailed:
+            return None
+        return before.state in LOST_STATES and not there
+
+    return holds
+
+
+async def _removed_at[R: FollowRow](files: RepoReads, r: _Read[R], head: str) -> Found:
+    """Where the lost link's definition left its file (`_last_in_place`), `head` when that
+    cannot be told."""
+    start = _searched_from(r.before, r.row, r.range)
+    try:
+        at = await _last_in_place(files, r.before, start, head, _local(r.before))
+    except (code.ParseFailed, GitError):
+        at = None
+    return at or Found(head, "")
 
 
 async def _moved[R: FollowRow](
@@ -566,7 +683,8 @@ async def _moved[R: FollowRow](
     definition outweighs its tokens. Then edited, unless the same-file search left it
     unsure for more than new definitions there that were each compared with it, none
     close: in another module under its name (`far`), or under another name. Not found
-    there either, it is as unsure as any of the searches left it."""
+    there either, it is as unsure as any of the searches left it, and `unmatched` when
+    those new definitions are the only doubt."""
     if (
         not r.lost
         or renamed.definition is not None
@@ -574,8 +692,8 @@ async def _moved[R: FollowRow](
         or locate(r.before, r.now, r.defs, elsewhere=far) is not None
     ):
         return renamed
-    unsure, whole = renamed.uncertain, Successor(None)
-    edits = not unsure or renamed.unmatched
+    first, whole = renamed, Successor(None)
+    edits = not first.uncertain or first.unmatched
     # its tokens alone, where the edited search does not look for them first: before a
     # namesake with an edit (`far`), and where the edited rules are withheld
     if not mirror_unsure and (far or not edits):
@@ -590,7 +708,12 @@ async def _moved[R: FollowRow](
                 renamed = await _renamed_elsewhere(files, r, head, edited=True)
     if renamed.definition is not None:
         return renamed
-    return replace(renamed, uncertain=unsure or whole.uncertain or renamed.uncertain)
+    unsure = whole.uncertain or renamed.uncertain
+    return replace(
+        renamed,
+        uncertain=first.uncertain or unsure,
+        unmatched=first.unmatched and not (mirror_unsure or unsure),
+    )
 
 
 async def _in_mirror[R: FollowRow](
@@ -655,11 +778,11 @@ async def _new_namesakes(
     changed: Range | None,
     head: str,
 ) -> list[Definition] | None:
-    start = _searched_from(before, a, changed)
-    local = local_name(before.qualified_name, before.read_path)
-    anchor = await _last_in_place(files, before, start, head, local)
+    start, local = _searched_from(before, a, changed), _local(before)
+    last = await _last_in_place(files, before, start, head, local)
+    anchor = last.parent if last else ""
     touched = await files.touched(anchor, head) if anchor else None
-    if anchor is None or touched is None:
+    if touched is None:
         return None
     paths = {c.path for c in candidates if c.path in touched}
     if len(paths) > _MAX_ELSEWHERE:
@@ -678,22 +801,31 @@ async def _new_namesakes(
     return new
 
 
+def _local(before: Link) -> str:
+    """The link's name inside its module, as last read."""
+    return local_name(before.qualified_name, before.read_path)
+
+
 async def _last_in_place(
     files: RepoReads, before: Link, start: str, head: str, local: str
-) -> str | None:
-    """The last commit after `start` whose version of the link's file (followed through
-    renames) still defines `local`: `head` when it still does; None when the history
-    cannot tell."""
+) -> Found | None:
+    """The commit after `start` that removed `local` from the link's file (followed through
+    renames), with its parent, the last one whose version still defines it; no commit and
+    `head` when that one still does; None when the history cannot tell."""
     key = (files.org, files.cns, start, before.read_path, local)
-    if (known := _anchors.get(key)) is not None and await files.is_ancestor(known[0], head):
-        return known[1]  # the commit that removed it is still in this history
+    if (known := _anchors.get(key)) is not None and await files.is_ancestor(known.commit, head):
+        return known  # the commit that removed it is still in this history
     path, since = before.read_path, start
     while True:
         edits = await files.edits_of(since, head, path, local)
         if edits is None or len(edits) > _MAX_EDITS:
             return None  # too many versions to read: unsure
+        gone: Found | None = None
         for commit, parent in edits:
             if await _defines(files, commit, path, local):
+                gone = None  # there, or put back
+                continue
+            if gone is not None:
                 continue
             renamed = await files.range(parent, commit)
             moved_to = renamed.paths.get(path, "") if renamed else ""
@@ -702,11 +834,13 @@ async def _last_in_place(
                 break
             if not await _defines(files, parent, path, local):
                 return None  # it went at a commit the filter missed: unsure
-            _anchors.put(key, (commit, parent))
-            return parent
+            gone = Found(commit, parent, path)
         else:
+            if gone is not None:
+                _anchors.put(key, gone)
+                return gone
             # no commit read lost it: it is there, or it went in a way the filter missed
-            return head if await _defines(files, head, path, local) else None
+            return Found("", head) if await _defines(files, head, path, local) else None
 
 
 async def _defines(files: RepoReads, commit: str, path: str, local: str) -> bool:
@@ -813,13 +947,11 @@ async def _renamed(files: RepoReads, before: Link, a: FollowRow, now: str, head:
         return known
     if checked and not await files.has(checked):
         return Successor(None, uncertain=True)  # its last-read code went with a rewrite
-    old = await files.at(checked, before.read_path)
-    here = await files.at(head, now) if now else None
-    was = [d for d in old.defs if d.qualified_name == before.qualified_name] if old else []
-    if old is None or here is None or not was:
+    then, at_head = await side(files, checked, before.read_path), await side(files, head, now)
+    was = [d for d in then.defs if d.qualified_name == before.qualified_name] if then else []
+    if then is None or at_head is None or not was:
         return Successor(None)
     # comparing texts is CPU work: off the loop, once per definition and pass
-    then, at_head = Side(before.read_path, old.defs, old.lines), Side(now, here.defs, here.lines)
     found = await asyncio.to_thread(successor, was[0], then, at_head)
     files.successors[key] = found
     return found

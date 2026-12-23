@@ -854,6 +854,23 @@ async def test_a_class_moved_to_another_file_reads_current_at_its_new_path(
     )
 
 
+async def test_a_change_names_its_commit_in_a_pass_over_several(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    edited = ACCOUNT.replace("def close(self)", "def close(self, now)")
+    c1 = repo.commit({"a.py": edited})
+    c2 = repo.commit({"a.py": edited + "\n\nLIMIT = 3\n"})
+    row, _ = await _followed(table, c0, c2)
+    assert (row["shown_state"], row["last_change_commit"]) == ("changed", c1)
+    # deleted, then its file edited again
+    c3 = repo.commit({"a.py": "LIMIT = 3\n"})
+    c4 = repo.commit({"a.py": "LIMIT = 4\n"})
+    row, _ = await _followed(table, c2, c4)
+    assert (row["shown_state"], row["last_change_commit"]) == ("missing", c3)
+
+
 async def test_a_file_ref_never_reads_changed_and_reads_missing_once_removed(
     table: RefsTable, repo: _Repo
 ) -> None:
