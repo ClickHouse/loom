@@ -70,9 +70,10 @@ def _audience(
 ) -> reach.Reach:
     caller = principal("viewer", bot_flags=flags, **token)
     payload = SimpleNamespace(org=ORG, audience=field)
-    return asyncio.run(
+    resolved, _ = asyncio.run(
         gates.audience(OPERATIONS_BY_NAME[op], caller, payload, header, transport="http")
     )
+    return resolved
 
 
 @pytest.mark.parametrize("op", CONTENT_OPS)

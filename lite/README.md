@@ -10,8 +10,8 @@ Docker, no database to run, and no API key needed to start.
 ## Run it
 
 Both the Python and npm commands install the embedded engine (`chdb-core`)
-automatically. Loom publishes both packages once the required engine release
-is on PyPI.
+automatically. Publication of both packages waits for the pinned chdb-core and
+Pillow releases on PyPI.
 
 With Node.js 22.15 or later in the 22 series, or 23.11 or later, run
 

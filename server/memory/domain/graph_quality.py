@@ -109,6 +109,18 @@ _SINGLE_VALUED_RELATIONS = {
 CODE_EDGE_RELATIONS = frozenset(
     {"imports", "modifies", "fixes", "causes", "blocked_by", "references", "touches"}
 )
+# The verbs that read as a fix: fix, resolve and patch, whose other forms share their
+# stem, and each form of null-check, since stemming changes only its head `null`
+# (`null checks` is stored as `null_checks`).
+_FIX_VERBS = (
+    "fix",
+    "resolve",
+    "patch",
+    "null_check",
+    "null_checks",
+    "null_checked",
+    "null_checking",
+)
 
 # Code entity-node kinds. A facet string is tagged with one of these when
 # emitted as a graph node so traversal can scope by kind ("only file nodes
@@ -159,11 +171,11 @@ def classify_code_concept(concept: str) -> str:
 def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
     """Pick the code edge relation for a (subject -> facet-node) edge.
 
-    `fact_verbs` are the canonical relation verbs the extractor already
-    emitted for the parent fact (e.g. "fixed", "broke"). When a fact verb
-    is itself a code relation we honor it; otherwise we fall back to the
-    kind's natural verb so the edge is still typed and traversable:
-      error -> 'fixes' if the fact reads as a fix, else 'causes'
+    `fact_verbs` are the parent fact's relation verbs as written, before
+    stemming (e.g. "fixes", "broke"). When a fact verb is itself a code
+    relation we honor it; otherwise we fall back to the kind's natural verb
+    so the edge is still typed and traversable:
+      error -> 'fixes' if a verb's stem reads as a fix, else 'causes'
       file  -> 'modifies'
       commit -> 'references'
       function/library -> 'references'
@@ -187,23 +199,21 @@ def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
         return "modifies"
     if kind == "error":
         # Heuristic: a fact whose verbs read like a resolution gets 'fixes',
-        # otherwise the error is something the work 'causes'/encountered.
-        _fix_verbs = {
-            "fix",
-            "fixed",
-            "resolve",
-            "resolved",
-            "patch",
-            "patched",
-            "null_check",
-            "null_checked",
-        }
-        if verbs & _fix_verbs:
+        # otherwise the error is something the work 'causes'/encountered. A verb
+        # compares as its stem, so each of its forms counts (`fixing`, `patches`).
+        if any(lemma_relation(v) in _fix_stems() for v in verbs):
             return "fixes"
         return "causes"
     if kind == "commit":
         return "references"
     return "references"
+
+
+@cache
+def _fix_stems() -> frozenset[str]:
+    """The stems of `_FIX_VERBS`, built on first use: `lemma_relation` imports the
+    stemmer's module, which imports this one."""
+    return frozenset(lemma_relation(v) for v in _FIX_VERBS)
 
 
 @dataclass(frozen=True)
@@ -763,6 +773,20 @@ def lemma_relation(raw: str) -> str:
     from server.memory.domain.search_text import canonicalize_verb
 
     return canonical_relation(canonicalize_verb(raw)).verb
+
+
+def triple_kept(subject: str, verb: str, obj: str) -> bool:
+    """Whether the triple writer keeps a triple, given in its stored form: a subject and a
+    verb of two characters or more (a copula stores as no verb) and an object."""
+    return len(subject) >= 2 and len(verb) >= 2 and bool(obj)
+
+
+def stored_triple(subject: str, verb: str, obj: str) -> tuple[str, str, str] | None:
+    """A (subject, verb, object) triple as the triple writer stores it, or None where it
+    drops it (`triple_kept`): the subject and object canonical (`the x` is `x`, `I` is
+    `user`), the verb stemmed once (`lemma_relation`)."""
+    triple = canonical_entity_text(subject), lemma_relation(verb), canonical_entity_text(obj)
+    return triple if triple_kept(*triple) else None
 
 
 CARDINALITY_ONE = "one"
