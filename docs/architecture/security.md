@@ -2174,15 +2174,13 @@ there, by whom and when; each call that tests guesses writes a row of its own, w
 names that admin as its actor and counts the guesses in `asked`. An admin of another
 namespace gets other values from their own calls, so the same address asked on two
 namespaces gives two values. A rotated root secret parts rows written before it from rows
-written after. The ledger row of the same call (`loom.agent_events`) is not keyed: it
-keeps an unkeyed digest of the call's arguments (`args._sha256`), which leaves out the org
-and the namespace, so one call gives one digest on every namespace and in every org.
-`erasure.export` returns those ledger rows with their `args`, the digest included, to an
-admin of the namespace (scope `namespace`) and to an org admin (scopes `user_id` and
-`namespace_list`), as a ClickHouse grant on the table does. Such a reader can test a
-guessed call against it offline, such as a call of one guessed address, with no
-`grants.resolve` call and no audit row but the export's own. `grants.list`, open to a
-viewer, shows a member's alias address in `also` when a grant row is stored under it.
+written after. The ledger row of the same call (`loom.agent_events`), which
+`erasure.export` returns with its `args` to an admin of the namespace and to an org admin,
+keeps nothing of the spellings: `subjects` is marked `LEDGER_HIDDEN`, so the row's `args`
+and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)), and no
+ledger row holds a value a guessed address can be tested against offline. `grants.list`,
+open to a viewer, shows a member's alias address in `also` when a grant row is stored
+under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -4650,7 +4648,15 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   the fields the op marks as carrying a credential, without every argument that an op
   which takes a credential does not declare, and without an undeclared argument whose
   name marks a credential, so they are the same whatever such an argument holds. The
-  identity keys are columns of the row, never part of the map. A key the transports read
+  digest is unkeyed and names no org or namespace, so the same rule leaves out every
+  field an op marks `LEDGER_HIDDEN`, whose value its other records hold only as a hash
+  keyed by the root secret, and every argument such an op does not declare: the
+  addresses of a `grants.resolve` call, the cases of `knowledge.suites.publish` and
+  `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
+  `knowledge.source.update`. A reader of the row, such as an admin given it by
+  `erasure.export`, tests no guess of such a value against it. A call left with no
+  argument to digest has no `_sha256`. The identity keys are columns of the row, never
+  part of the map. A key the transports read
   or the mark of a restricted namespace stays, whether the op declares it or not, with
   text, a number, a switch or nothing (the mark as the server writes it), and is left out
   with an object or a list. The row of a `policy.check` call reads the call it judges the
