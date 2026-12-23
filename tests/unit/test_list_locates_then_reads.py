@@ -241,7 +241,7 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
         admitted.append((org, namespaces, kw.get("owed")))
         return False
 
-    async def _listed(input: Any) -> Any:
+    async def _listed(input: Any, *, code_states: bool) -> Any:
         read.append("today")
         return mq.MemoryListOutput(entries=[], truncated=False)
 

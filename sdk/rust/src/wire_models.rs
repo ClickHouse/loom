@@ -10391,6 +10391,49 @@ pub enum MemoryGetOutputOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetOutputCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryGetOutputCodeState {
+    Variant0(MemoryGetOutputCodeState0),
+    Variant1(MemoryGetOutputCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryGetOutputCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<MemoryGetOutputCodeState0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MemoryGetOutputCodeState1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryGetOutputCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -10850,6 +10893,18 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_state: Option<MemoryGetOutputCodeState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -85408,6 +85463,53 @@ pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryBulkGetOutputMemoryGetOutputCodeState {
+    Variant0(MemoryBulkGetOutputMemoryGetOutputCodeState0),
+    Variant1(MemoryBulkGetOutputMemoryGetOutputCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryBulkGetOutputMemoryGetOutputCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<MemoryBulkGetOutputMemoryGetOutputCodeState0>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<MemoryBulkGetOutputMemoryGetOutputCodeState1>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryBulkGetOutputMemoryGetOutputCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryBulkGetOutputMemoryGetOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -85537,6 +85639,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_state: Option<MemoryBulkGetOutputMemoryGetOutputCodeState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -91644,6 +91758,49 @@ pub enum MemoryGetByIdOutputOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetByIdOutputCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryGetByIdOutputCodeState {
+    Variant0(MemoryGetByIdOutputCodeState0),
+    Variant1(MemoryGetByIdOutputCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryGetByIdOutputCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<MemoryGetByIdOutputCodeState0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MemoryGetByIdOutputCodeState1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryGetByIdOutputCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetByIdOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -91716,6 +91873,10 @@ pub struct MemoryGetByIdOutput {
     pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_get_by_id_output_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
+    #[serde(default = "default_memory_get_by_id_output_code_state")]
+    pub code_state: MemoryGetByIdOutputCodeState,
+    #[serde(default = "default_memory_get_by_id_output_changed_since")]
+    pub changed_since: String,
     #[serde(default = "default_memory_get_by_id_output_verdict")]
     pub verdict: Option<MemoryGetByIdOutputVerdict>,
     #[serde(default = "default_memory_get_by_id_output_recorded_at")]
@@ -95145,6 +95306,49 @@ pub enum MemoryListEntryOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryListEntryCodeState0 {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListEntryCodeState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MemoryListEntryCodeState {
+    Variant0(MemoryListEntryCodeState0),
+    Variant1(MemoryListEntryCodeState1),
+}
+impl<'de> Deserialize<'de> for MemoryListEntryCodeState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<MemoryListEntryCodeState0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<MemoryListEntryCodeState1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryListEntryCodeState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryListEntryVerdict {
     #[serde(rename = "value")]
     Value,
@@ -95255,6 +95459,18 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_state: Option<MemoryListEntryCodeState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_since: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -95576,6 +95792,8 @@ pub struct MemoryListOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_memory_list_output_degraded")]
+    pub degraded: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155823,6 +156041,12 @@ fn default_memory_get_by_id_output_confirmation() -> Option<Confirmation> {
 fn default_memory_get_by_id_output_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_code_state() -> MemoryGetByIdOutputCodeState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_get_by_id_output_changed_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -156639,6 +156863,9 @@ fn default_memory_list_output_coverage() -> Option<Coverage> {
 }
 fn default_memory_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_list_output_degraded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_lock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

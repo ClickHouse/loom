@@ -177,7 +177,7 @@ other changes (`radius`). Advisory: Loom never locks a file. See
 [intents and overlaps](features/runs.md#intents-and-overlaps).
 
 **Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
-is rejected with `409 PINNED_CONFLICT`.
+is rejected with `409 PINNED_CONFLICT`, whatever agent sends it.
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.

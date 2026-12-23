@@ -21,13 +21,14 @@ from typing import Any, NamedTuple, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import label_scope
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
 from server.core.nesting import nests_past
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A memory's key: (org, namespace, agent, user_id, session_id, memory_key).
 IdentityKey = tuple[str, str, str, str, str, str]
@@ -276,6 +277,18 @@ class MemoryRow(BaseModel):
             lineage = uuid_or_none(data["cross_promoted_from_memory_id"])
             data["cross_promoted_from_memory_id"] = lineage or ""
         return cls(**data)
+
+
+def served_now(row: MemoryRow | Mapping[str, Any]) -> bool:
+    """Whether reads serve `row` now, a stored row or a version about to be written: not
+    deleted, a served status, not ended."""
+    deleted = row_field(row, "tombstoned_at") is not None
+    if deleted or row_field(row, "status") not in SERVED_STATUSES:
+        return False
+    now = naive_utc_now()
+    # A stored time is naive UTC; a version not yet written may carry its zone.
+    ends = (to_naive_utc(row_field(row, "expires_at")), to_naive_utc(row_field(row, "valid_to")))
+    return all(end is None or end > now for end in ends)
 
 
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:

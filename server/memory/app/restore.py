@@ -28,15 +28,15 @@ from server.memory.api.models_crud import (
     MemoryRestoreInput,
     MemoryRestoreOutput,
 )
-from server.memory.app import blacklist_guard, graph_write_marks, webhooks
+from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.rows import (
     build_memory_version_row,
     identity_key,
     next_version,
+    served_now,
     version_over,
     version_time,
 )
@@ -391,6 +391,7 @@ async def _write_restore(
         superseded_by="",
         invalid_at=None,
     )
+    await pin_guard.refuse_beside_pin(restore_row, ch=ch)
     policy = await blacklist_guard.enforce_rows([restore_row])
     # The conflict resolver honours the Undo by this record, so it is written first,
     # under the lock, and its failure fails the Undo: no restore it would not see. A
@@ -490,14 +491,6 @@ async def _reopen_facts(
         restored_at=version_time(version),
         restore_id=uuid.uuid5(uuid.NAMESPACE_OID, restore).hex,
     )
-
-
-def served_now(row: MemoryRow) -> bool:
-    """Whether reads serve `row` now: not deleted, a served status, not ended."""
-    if row.tombstoned_at is not None or row.status not in SERVED_STATUSES:
-        return False
-    now = naive_utc_now()
-    return all(end is None or end > now for end in (row.expires_at, row.valid_to))
 
 
 async def _status_before_retirement(row: MemoryRow, *, ch: Any) -> str:
@@ -789,6 +782,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
                 else ""
             ),
         )
+        await pin_guard.refuse_beside_pin(restore_row, ch=ch)
         # Its search document mirrors the delete's logic, for every memory type.
         mirror = functools.partial(
             _restore_embedding_mirror,

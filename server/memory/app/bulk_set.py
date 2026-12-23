@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, org_quota, pg, pg_lease
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -103,8 +104,14 @@ from server.memory.domain.conflicts import (
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
+from server.memory.store import (
+    conflict_candidates,
+    identity_key,
+    pg_memory,
+    pg_publish,
+    review_gate,
+)
 from server.memory.store import conflicts as conflicts_store
-from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -148,27 +155,42 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
 
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
-    id, content hash, pin, creation time and the carried columns per key — into `state`,
-    and whether the rows store the evidence class each entry states (`evidence_stored`),
-    read once a pass. Fails closed: without the live rows a batch would overwrite a
-    read-only key, unpin a pinned one and announce revisions as new writes, so a failed
-    read refuses the batch before anything is written, retryably: a coded store error
-    passes as it is (503 `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`),
-    any other failure is a 503 `BACKEND_UNAVAILABLE`."""
+    id, content hash, pin, creation time and the carried columns per key — and one of the
+    pinned rows that hold those keys under any identity, into `state`, and whether the rows
+    store the evidence class each entry states (`evidence_stored`), read once a pass. Fails
+    closed: without the live rows a batch would overwrite a read-only key, unpin a pinned
+    one or write beside it, and announce revisions as new writes, so a failed read refuses
+    the batch before anything is written, retryably: a coded store error passes as it is
+    (503 `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure
+    is a 503 `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
         # Postgres a deleted head comes in the same read: a write goes above it too.
-        held = await memory_repo.memory_rows_by_identity_keys(
-            [
-                (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
-                for k in (entry.memory_key for entry in input.entries)
-            ],
-            ch=ch,
-            sequential=True,
-            include_tombstoned=pg.enabled(),
+        reads: list[Any] = await gather_or_cancel(
+            memory_repo.memory_rows_by_identity_keys(
+                [
+                    (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
+                    for k in (entry.memory_key for entry in input.entries)
+                ],
+                ch=ch,
+                sequential=True,
+                include_tombstoned=pg.enabled(),
+            ),
+            conflict_candidates.pinned_key_holders(
+                ch,
+                memory_repo.Identity(
+                    org=input.org,
+                    namespace=input.namespace,
+                    agent=input.agent,
+                    user_id=input.user_id,
+                    session_id=input.session_id,
+                ),
+                {entry.memory_key for entry in input.entries if not entry.pinned},
+                {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
+            ),
         )
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
@@ -178,6 +200,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         raise BackendUnavailableError(
             f"{op} could not read its keys' live rows; nothing was written"
         ) from e
+    held, state.pinned_holders = reads
     rows = {key[5]: r for key, r in held.items() if r.tombstoned_at is None}
     state.existing_rows = rows
     # Every key with no live head is a new one: the batch is refused whole at the org's
@@ -512,9 +535,9 @@ async def _bulk_verdicts(
 def _apply_verdicts(
     state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, ConflictResult]
 ) -> BulkVerdictPlan:
-    """Replay the batch now that the verdicts are known (a row an earlier entry's landed
-    pin or a lock refuses, or one its key already holds, is dropped), fold the verdicts into the
-    rows that land or that a verdict keeps out, then write every entry's result."""
+    """Replay the batch now that the verdicts are known (a row a pin or a lock refuses over
+    what its key holds by then, or one its key already holds, is dropped), fold the verdicts
+    into the rows that land or that a verdict keeps out, then write every entry's result."""
     built = [s for s in state.steps if s.repeats is None]  # one per row, in row order
     for i, step in enumerate(built):
         step.verdict = verdicts.get(i)
