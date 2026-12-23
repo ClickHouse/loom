@@ -1159,6 +1159,7 @@ class Transport:
         request_id: str | None = None,
         retry: RetryPolicy | dict[str, Any] | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        as_given: bool = False,
     ) -> CallResult:
         """POST to /v1/{op} with retries on 5xx/429; return body and metadata.
 
@@ -1189,6 +1190,10 @@ class Transport:
                 at either end, in `str` or in `bytes`. No name is one the HTTP
                 library keeps for itself (`Host`, `Connection`, `Content-Length`
                 and the rest of `_LIBRARY_HEADERS`), in any letter case.
+            as_given: Send `payload` as it is, as `request` sends a body: no
+                consumer stamped, no `namespace` of "" dropped, and no `before_post`
+                hook or run label (`call_headers`), so no ambient run begins. The
+                retries, the audience and the answer's checks hold.
 
         Returns:
             A `CallResult`: the decoded JSON body plus the request id, the
@@ -1218,10 +1223,11 @@ class Transport:
             headers["Idempotency-Key"] = idempotency_key
         check_headers(op_path, headers, "extra_headers")
         headers["X-Request-Id"] = _request_id_to_send(op_path, request_id)
-        payload = self.without_empty_namespace(self.with_consumer(payload))
-        # A header the caller passed for this call wins over the hook's and the scope's.
-        for _k, _v in (await self.call_headers(op_path, payload)).items():
-            headers.setdefault(_k, _v)
+        if not as_given:
+            payload = self.without_empty_namespace(self.with_consumer(payload))
+            # A header the caller passed for this call wins over the hook's and the scope's.
+            for _k, _v in (await self.call_headers(op_path, payload)).items():
+                headers.setdefault(_k, _v)
         self._scope_audience(headers)
 
         if self._pacing:

@@ -193,8 +193,13 @@ or JSON are refused before any request (exit 2); a field this SDK does not know 
 in `--data`.
 
 A path starting with `/` is sent as given: GET without a body, POST with one. Its
-`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read
-from a file or checked.
+`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed or read
+from a file. A POST to `/v1/<op>` of an op the installed SDK knows is sent as
+`loom call <op>` sends it, but with the body as given and outside the ambient run
+LOOM_AUTO_RUN=1 binds: it carries the audience, and its answer is checked as below.
+Under an audience, `--audience` or LOOM_AUDIENCE, a POST to `/v1/<name>` of an op the
+installed SDK lacks is refused before any request (exit 2), since no answer of it can
+be checked against the audience; `--audience ''` calls it without one.
 
 A field the server served the call without is named on standard error after the
 answer: `not applied by the server: <field>`.
@@ -270,10 +275,11 @@ from loom import (
     ops,
 )
 from loom._not_applied import AUDIENCE_HEADER
+from loom.audience import configured_audience
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
-from loom.errors import AuthInsufficient, BackendUnavailable, LoomError, NotAppliedError
+from loom.errors import AuthInsufficient, BackendUnavailable, NotAppliedError
 from loom.ops import OPS, TOOLSET_MAX_CHARS
 from loom.run import run_header
 from loom.transport import HEADER_VALUE_RULE, is_header_value
@@ -517,22 +523,17 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
                 answer = await agent.call_with_meta(args.target, body or {})
                 return answer.data, answer.request_id
             return await agent.call(args.target, body or {}), ""
-        method = args.method or ("POST" if body is not None else "GET")
+        method = _path_method(args)
         if op := _person_only.op_of_path(method, args.target):  # the op, by its route
             tokenless = agent.transport.token_claims() is None
             body = await _person_only.checked(agent, op, body, tokenless=tokenless)
             if op in OPS:
-                # Sent as `loom call <op>` sends it, the body aside: the audience goes with
-                # it and an answer that does not show a field applied raises.
-                answer = await agent.transport.post_with_meta(f"/v1/{op}", body or {})
-                return answer.data, answer.request_id
-            if "/" not in op and agent.transport.audience:
-                # An op this SDK lacks: no answer of it can be checked against the
-                # audience, and one sent without it would read for the caller alone.
-                raise LoomError(
-                    f"/v1/{op} is no op this SDK knows, so its answer cannot be checked "
-                    "against the audience: upgrade the SDK, or call it with --audience ''"
+                # Sent as `loom call <op>` sends it, the body as given: the audience goes
+                # with it and an answer that does not show a field applied raises.
+                answer = await agent.transport.post_with_meta(
+                    f"/v1/{op}", body or {}, as_given=True
                 )
+                return answer.data, answer.request_id
         resp = await agent.transport.request(method, args.target, json=body)
         request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):
@@ -1061,10 +1062,35 @@ def _offline_help(op: str) -> str:
     return "\n".join(out)
 
 
-def _unknown_operation(name: str, session: Sequence[str]) -> str:
+def _path_method(args: argparse.Namespace) -> str:
+    """The method a `loom call /path` sends: `--method`, else POST with a body and GET
+    without one."""
+    return str(args.method or ("POST" if args.body is not None else "GET"))
+
+
+def _audience(args: argparse.Namespace) -> str:
+    """The audience the run's calls carry: `--audience`, else LOOM_AUDIENCE; '' for
+    none."""
+    return configured_audience(getattr(args, "audience", None))
+
+
+def _unchecked_route_op(args: argparse.Namespace) -> str:
+    """The op a POST to `/v1/<name>` calls when the installed table lacks it, so no
+    answer of it can be checked; '' for any other target, a route with a further path
+    segment (`/v1/me/...`) among them."""
+    op = _person_only.op_of_path(_path_method(args), args.target)
+    return op if op and op not in OPS and "/" not in op else ""
+
+
+# Why an op the installed table lacks is not called by its route under an audience.
+_NOT_UNDER_AUDIENCE = "cannot be called by its route under an audience until the SDK knows it"
+
+
+def _unknown_operation(name: str, session: Sequence[str], *, audience: bool = False) -> str:
     """The refusal of a name the installed table lacks, with the command that lists the
-    server's operations and the route that calls the name. `session` is the run's
-    `--server` and `--profile`: neither command sends an org."""
+    server's operations and the route that calls the name, or, under an `audience`, why
+    the route does not. `session` is the run's `--server` and `--profile`: neither
+    command sends an org."""
     listing = cli_output.printed_command(["loom", "call", "--list"], session)
     # A misspelled op: its route serves nothing, so the refusal names the op it meant.
     # 0.9 takes a name one character off; two ops of one family score up to 0.89
@@ -1074,6 +1100,11 @@ def _unknown_operation(name: str, session: Sequence[str]) -> str:
         return (
             f"loom call: unknown operation {name!r}; did you mean {near[0]!r}? "
             f"`{listing}` lists the server's operations"
+        )
+    if audience:
+        return (
+            f"loom call: unknown operation {name!r}: `{listing}` lists the server's "
+            f"operations; one this SDK lacks {_NOT_UNDER_AUDIENCE}"
         )
     route = cli_output.printed_command(["loom", "call", f"/v1/{name}"], session)
     return (
@@ -1122,7 +1153,8 @@ def _op_help(args: argparse.Namespace) -> int:
     if not reference.absent:
         # The server did not say whether it knows the name.
         print(unread, file=sys.stderr)
-    print(_unknown_operation(op, cli_output.server_words(args)), file=sys.stderr)
+    session = cli_output.server_words(args)
+    print(_unknown_operation(op, session, audience=bool(_audience(args))), file=sys.stderr)
     return 2
 
 
@@ -1184,9 +1216,13 @@ def _list_ops(args: argparse.Namespace) -> int:
         )
         roles = {name: spec.role for name, spec in OPS.items()}
     names = sorted(name for name in roles if name.startswith(prefix))
+    under_audience = bool(_audience(args))
     for name in names:
         shown = cli_docs.line(name)
-        lacks = "" if name in OPS else f"  not in this SDK: call it as /v1/{shown}"
+        lacks = ""
+        if name not in OPS:
+            how = _NOT_UNDER_AUDIENCE if under_audience else f"call it as /v1/{shown}"
+            lacks = f"  not in this SDK: {how}"
         print(f"{shown:<40} {cli_docs.line(roles[name])}{lacks}".rstrip())
     if not names:
         notes.append(f"loom call: no operation starts with {prefix!r}")
@@ -1277,8 +1313,18 @@ def _run_call(args: argparse.Namespace) -> int:
         listing = cli_output.printed_command(["loom", "call", "--list"], session)
         print(f"loom call: name an op or a /path (`{listing}` lists the ops)", file=sys.stderr)
         return 2
+    under_audience = bool(_audience(args))
     if not (target.startswith("/") or target in OPS):
-        print(_unknown_operation(target, session), file=sys.stderr)
+        print(_unknown_operation(target, session, audience=under_audience), file=sys.stderr)
+        return 2
+    if under_audience and (op := _unchecked_route_op(args)):
+        # An op this SDK lacks: no answer of it can be checked against the audience, and
+        # one sent without it would read for the caller alone.
+        print(
+            f"loom call: /v1/{op} is no op this SDK knows, so its answer cannot be checked "
+            "against the audience: upgrade the SDK, or call it with --audience ''",
+            file=sys.stderr,
+        )
         return 2
     result, request_id = asyncio.run(_call(args))
     if result is not None:

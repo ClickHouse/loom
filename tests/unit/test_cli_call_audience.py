@@ -26,9 +26,11 @@ class _Heard(ScriptedServer):
     def __init__(self, **replies: Any) -> None:
         super().__init__(**replies)
         self.audiences: list[str | None] = []
+        self.requests: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.audiences.append(request.headers.get("X-Loom-Audience"))
+        self.requests.append(request)
         return super().__call__(request)
 
 
@@ -80,21 +82,69 @@ def test_loom_call_by_the_op_route_sends_the_audience_and_requires_its_echo(
     assert server.sent("search.query") == [{"org": "acme", "namespace": "team", "query": "q"}] * 2
 
 
+REFUSED_ROUTE = (
+    "loom call: /v1/memory.frobnicate is no op this SDK knows, so its answer cannot be "
+    "checked against the audience: upgrade the SDK, or call it with --audience ''\n"
+)
+
+
+@pytest.mark.parametrize("by", ["flag", "env"])
 def test_loom_call_refuses_an_audience_for_an_op_route_the_sdk_does_not_know(
-    wired: Wire, capsys: pytest.CaptureFixture[str]
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, by: str
 ) -> None:
-    """Fails when an audience goes, or is dropped, on a call of an op the installed SDK
-    lacks: the CLI cannot check that answer against the audience, so nothing is sent. A
+    """Fails when an audience, from `--audience` or from `LOOM_AUDIENCE` alone, goes or is
+    dropped on a call of an op the installed SDK lacks: no answer of it can be checked
+    against the audience, so the line is refused before any request, as a usage error. A
     route outside the op endpoint is still called, with no audience."""
     server = wired(_Heard())
-    assert cli.main(["call", "/v1/memory.frobnicate", *ROUTE_WORDS]) == 1
-    assert capsys.readouterr().err == (
-        "loom call: /v1/memory.frobnicate is no op this SDK knows, so its answer cannot be "
-        "checked against the audience: upgrade the SDK, or call it with --audience ''\n"
-    )
+    words = ROUTE_WORDS if by == "flag" else ROUTE_WORDS[:-2]
+    if by == "env":
+        monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    assert cli.main(["call", "/v1/memory.frobnicate", *words]) == 2
+    assert capsys.readouterr() == ("", REFUSED_ROUTE)
     assert server.audiences == []
-    assert cli.main(["call", "/v1/me/service_accounts", *ROUTE_WORDS]) == 1  # the 404 here
+    assert cli.main(["call", "/v1/me/service_accounts", *words]) == 1  # the 404 here
     assert server.audiences == [None]
+
+
+def test_an_empty_audience_calls_an_op_route_the_sdk_does_not_know(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `--audience ''`, which names none over `LOOM_AUDIENCE`, does not let the
+    route of an op the installed SDK lacks be called, or sends an audience with it."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    server = wired(_Heard())
+    assert cli.main(["call", "/v1/memory.frobnicate", *ROUTE_WORDS[:-2], "--audience", ""]) == 1
+    assert "loom call: [RESOURCE_NOT_FOUND]" in capsys.readouterr().err  # the 404 here
+    assert server.audiences == [None]
+    assert server.sent("memory.frobnicate") == [{"org": "acme", "namespace": "team", "query": "q"}]
+
+
+def test_loom_call_by_the_op_route_without_an_audience_sends_the_body_as_given(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom call /v1/<op>` with no audience sends the header, changes the body,
+    or does not print the answer."""
+    server = wired(_Heard(search_query=[{"results": []}]))
+    assert cli.main(["call", "/v1/search.query", *ROUTE_WORDS[:-2]]) == 0
+    assert json.loads(capsys.readouterr().out) == {"results": []}
+    assert server.audiences == [None]
+    assert server.sent("search.query") == [{"org": "acme", "namespace": "team", "query": "q"}]
+
+
+def test_loom_call_by_the_op_route_begins_no_ambient_run(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `LOOM_AUTO_RUN=1` changes what `loom call /v1/<op>` sends: a run begun
+    or completed around it, a `run_id` stamped into the body or an `X-Loom-Run-Id` label,
+    or a `namespace` of "" taken off the body."""
+    monkeypatch.setenv("LOOM_AUTO_RUN", "1")
+    server = wired(_Heard(memory_set=[{"written": True}]))
+    words = ["memory_key=k", "value=v", "namespace="]
+    assert cli.main(["call", "/v1/memory.set", *words]) == 0
+    assert json.loads(capsys.readouterr().out) == {"written": True}
+    assert server.bodies == {"memory.set": [{"memory_key": "k", "value": "v", "namespace": ""}]}
+    assert [r.headers.get("X-Loom-Run-Id") for r in server.requests] == [None]
 
 
 class _Download(_Heard):
