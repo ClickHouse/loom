@@ -771,7 +771,7 @@ Raising `FACTS_VERSION` reads every file again. The facts also follow from the C
 extractor stamp leaves them as they are, so a change of any of those raises `FACTS_VERSION`
 too. A larger version than a build's own counts as read, so two builds that serve side by
 side do not rewrite each other's rows
-([rolling upgrades](rolling-upgrades.md), rule 717).
+([rolling upgrades](rolling-upgrades.md), rule 718).
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not
 carry them, and this deployment has no mirror to read them from.
