@@ -100,7 +100,7 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 the index holds nothing to print ([CLI reference](../../reference/cli.md#commands)). The
 places are those of the indexed commit: `loom lookup` sends no edited files. To include your
 edits, call the op [with your edited files](freshness.md#ask-with-your-edited-files).
-`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+`loom call <op>` reaches every search and read op and prints its answer as JSON.
 `loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
