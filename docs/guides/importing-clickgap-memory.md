@@ -99,9 +99,10 @@ analytics.
 
 The importer mirrors `recall_count` onto `memory_embeddings.reinforcement_count` and
 `last_recalled_at` onto `last_reinforced_at`. In every `search_mode` of `memory.search` but
-`semantic`, the default, that count feeds the decayed-reinforcement rank term: `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` sizes it
-(0 disables), `LOOM_MEMORY_SEARCH_REINFORCEMENT_HALF_LIFE_DAYS` sets its decay, and a
-request can override both with `reinforcement_weight` / `reinforcement_half_life_days`
+`semantic`, the default, that count feeds the decayed-reinforcement rank term:
+`LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` sizes it (0 disables),
+`LOOM_MEMORY_SEARCH_REINFORCEMENT_HALF_LIFE_DAYS` sets its decay, and a request can override
+both with `reinforcement_weight` / `reinforcement_half_life_days`
 ([configuration](../reference/configuration.md#memorysearch)).
 
 The term is capped below relevance, so Loom does **not** reproduce ClickGap's

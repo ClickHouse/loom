@@ -1773,11 +1773,14 @@ and shared duplicate selection by phrase completion.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,
-   soft tags, categories) and the correctness tail (demotions, reinforcement,
-   provenance trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic
-   orders by reciprocal rank instead. Reinforcement is read from `memory_reinforcement`
-   after the fetch, beside the rows' pins, locks and attestations, and is not read at all
-   for a query that takes no priors (`personalization="none"`, or `semantic` mode). A configured reranker reorders the pool and fails open:
+   soft tags, categories) and the correctness tail (demotions, reinforcement, provenance
+   trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic orders by
+   reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
+   fetch, and is not read at all for a query that takes no priors
+   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and
+   attestations are read beside it when the pool has a free slot, for at most 0.25 s;
+   without them every row is boosted and decays, and `degraded` names
+   `reinforcement_unread`. A configured reranker reorders the pool and fails open:
    identifier-pinned rows keep their slots and are not sent to it, and a changed order
    hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit

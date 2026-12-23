@@ -1135,10 +1135,11 @@ Two lists travel on `run.complete`:
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
 
-A row that was returned but ignored earns nothing, and a recall credit ranks no row; crediting every search hit would reward whatever ranks first.
-The `usage_fold` worker folds the events into the reinforcement term that
-[memory search](memory/search-and-ask.md) ranks by. A `harm` event takes back earned boost, floored at the row's
-write-time base, so one bad run never pushes a row below its relevance and never deletes it.
+A row that was returned but ignored earns nothing, and a recall credit ranks no row;
+crediting every search hit would reward whatever ranks first. The `usage_fold` worker folds
+the events into the reinforcement term that [memory search](memory/search-and-ask.md) ranks
+by. A `harm` event takes back earned boost, floored at the row's write-time base, so one bad
+run never pushes a row below its relevance and never deletes it.
 
 On a `memory.get` request ledger row, `out_memory_id` and `out_version` in `args`,
 when present, identify the revision the server answered with. An `if_version` poll

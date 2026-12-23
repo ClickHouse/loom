@@ -408,7 +408,7 @@ class MemoryGetOutput(
     # Server-enforced char cap on `value` (NULL = no cap).
     char_limit: int | None = None
     # Recall credits: reads by a credited reader (memory.search with auto_touch, from a
-    # client that posts outcomes), folded from loom.memory_usage_* into the ranking signal.
+    # client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it.
     # A context pack, a memory.ask or an uncredited search adds none: see served_count.
     recall_count: int = 0
     # When a credited read last returned the row; None = no credit yet.

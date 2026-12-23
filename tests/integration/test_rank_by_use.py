@@ -1,6 +1,7 @@
 """Ranking by use on the stores under test, under either authority: a memory shown fifty
 times and used by nobody is ahead of one used once until the fold counts both again, and
-behind it after, in `memory.search`, the stack's recent section and `memory.list` by score."""
+behind it after, in `memory.search`, the stack's recent section and `memory.list` by score.
+A pin then takes the boost of its use away."""
 
 from __future__ import annotations
 
@@ -66,17 +67,21 @@ async def test_a_memory_used_once_ranks_above_one_shown_fifty_times(
             assert r.status_code == 200, r.text
             return r.json()
 
-        async def orders() -> dict[str, list[str]]:
+        async def search() -> list[dict[str, Any]]:
             found = await call(
                 "memory.search",
                 query="when does the deploy window open",
                 search_mode="bm25_hybrid",
                 auto_touch=False,
+                explain=True,
             )
+            return found["results"]
+
+        async def orders() -> dict[str, list[str]]:
             stack = await call("memory.stack")
             listed = await call("memory.list", sort_by="score")
             return {
-                "search": [h["memory_key"] for h in found["results"]],
+                "search": [h["memory_key"] for h in await search()],
                 "stack": [
                     e["memory_key"] for e in stack["entries"] if e["section"] == "recent_recall"
                 ],
@@ -84,10 +89,16 @@ async def test_a_memory_used_once_ranks_above_one_shown_fifty_times(
             }
 
         ids = {}
-        for key, day in ((USED, "Tuesday"), (SHOWN, "Monday")):
-            text = f"The deploy window for region {day} opens at nine"
-            wrote = await call("memory.set", memory_key=key, value=text, memory_type="semantic")
-            ids[key] = uuid.UUID(wrote["memory_id"])
+        rows = {
+            key: {
+                "memory_key": key,
+                "value": f"The deploy window for region {day} opens at nine",
+                "memory_type": "semantic",
+            }
+            for key, day in ((USED, "Tuesday"), (SHOWN, "Monday"))
+        }
+        for key, row in rows.items():
+            ids[key] = uuid.UUID((await call("memory.set", **row))["memory_id"])
             await asyncio.sleep(1.1)  # the stack and the list order by whole seconds
         ch_client.insert(
             "loom.memory_usage_events",
@@ -123,3 +134,15 @@ async def test_a_memory_used_once_ranks_above_one_shown_fifty_times(
         # The recalls are still counted and served.
         listed = await call("memory.list", sort_by="score")
         assert [e["recall_count"] for e in listed["entries"]] == [0, 50]
+
+        async def boost_of_used() -> float | None:
+            (hit,) = (h for h in await search() if h["memory_key"] == USED)
+            return hit["score_components"].get("reinforcement")
+
+        assert (await boost_of_used() or 0.0) > 0.0
+        await call("memory.pin", **rows[USED])
+
+        async def unboosted() -> bool:
+            return await boost_of_used() is None
+
+        await eventually(unboosted, description="the pinned memory without a boost")

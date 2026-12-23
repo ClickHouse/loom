@@ -70,12 +70,15 @@ async def test_the_identity_read_returns_only_the_memories_of_the_batch(tmp_path
 
 
 async def test_cancelled_harm_is_a_retraction(tmp_path: Path) -> None:
-    """Harm, and a guess that a memory was used, are no credit, so they move no clock; a
-    compensation of either still marks the memory retracted."""
+    """Only a use, a citation or evidence moves the clock; a compensation of any label still
+    marks the memory retracted."""
     kept = KeptCH(tmp_path, ddl("memory"), *EVENTS)
     await _memory(kept, ("o", "a", "k1", MID), ("o", "a", "k2", MID2))
     used, later = "2026-01-05 10:00:00", "2026-01-08 10:00:00"
-    values = [(MID2, "used", 1, used), (MID2, "misled", 1, later), (MID2, "likely_used", 1, later)]
+    values = [(MID2, "used", 1, used)]
+    values += [
+        (MID2, kind, 1, later) for kind in ("misled", "likely_used", "acted", "contradicted")
+    ]
     for mid in (MID, MID2):
         values.append((mid, "harm", 1, later))
     values.append((MID, "harm", -1, later))

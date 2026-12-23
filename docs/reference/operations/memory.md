@@ -1391,7 +1391,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `entities` | `list[str]` | Entity names stored on the row (lowercased), internal sentinels left out. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 for a no-clobber update against the value THIS read saw. |
 | `char_limit` | `int \| None` | Server-enforced char cap on `value` (NULL = no cap). |
-| `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_* into the ranking signal. |
+| `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it. |
 | `last_recalled_at` | `datetime \| None` | When a credited read last returned the row; None = no credit yet. |
 | `served_count` | `int \| None` | Agent reads that recalled the key, credited or not, never below recall_count; only with include_recall_breakdown=True, else None. |
 | `last_served_at` | `datetime \| None` | When an agent read last returned the key; None = none recorded, or not asked for. |

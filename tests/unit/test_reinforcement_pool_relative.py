@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from server.memory.app.reinforcement import apply_folded_reinforcement
+from server.memory.app.reinforcement import Folded, apply_folded_reinforcement
 from server.memory.store.reads import Hold, hold_key
 
 
@@ -47,7 +47,10 @@ def _rows():
 
 def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
     rows, now = _rows()
-    folded = {("a", "-", "generic"): (1000, now), ("a", "-", "specific"): (30, now)}
+    folded = {
+        ("a", "-", "generic"): Folded(1000, now, ""),
+        ("a", "-", "specific"): Folded(30, now, ""),
+    }
     changed = apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90, now=now)
     assert changed == 3
     g, s, f = (r["reinforcement_sql"] for r in rows)

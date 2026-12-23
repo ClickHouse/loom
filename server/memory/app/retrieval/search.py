@@ -14,6 +14,7 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import tenant_slots
 from server.core.background import gather_or_cancel
+from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -56,6 +57,9 @@ from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
+# not a setting: what the holds, an optional correction of the boost, may add to a search
+HOLDS_WAIT_S = 0.25
+
 
 def speaker_from_tags(tags: Any) -> str:
     """The `speaker:<name>` tag as a speaker name, "" when
@@ -89,12 +93,17 @@ def _split_gathered(
 async def _read_holds(
     ch: _CHClient, q: SearchQuery, rows: Sequence[dict[str, Any]]
 ) -> dict[HoldKey, Hold]:
-    """The rows' holds; none when the read fails, so every row is boosted and decays."""
+    """The rows' holds; none when the ClickHouse pool has no slot free for the read, or it
+    fails or takes longer than `HOLDS_WAIT_S`, so every row is boosted and decays."""
+    if not pool_has_room(1):
+        degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
+        return {}
     try:
-        return await fetch_holds(q.org, label_of(q), map(hold_key, rows), ch=ch)
+        with stops_when_cut():
+            async with asyncio.timeout(HOLDS_WAIT_S):
+                return await fetch_holds(q.org, label_of(q), map(hold_key, rows), ch=ch)
     except Exception as e:  # noqa: BLE001 — a hold shapes the boost, never the leg
         degradations.partial("memory.search", "reinforcement_unread", e)
-        log.warning("memory.search: the holds of the candidates were not read: %s", e)
         return {}
 
 
@@ -110,12 +119,12 @@ async def _fold_reinforcement_into_rows(
     from server.memory.app.reinforcement import apply_folded_reinforcement, fetch_reinforcement
 
     keys = [str(r.get("memory_key") or "") for r in rows]
-    folding = asyncio.ensure_future(
-        fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys)
+    reads: tuple[Awaitable[Any], ...] = (
+        fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys),
+        _read_holds(ch, q, rows),
     )
-    holding = asyncio.ensure_future(_read_holds(ch, q, rows))
     try:
-        await gather_or_cancel(folding, holding)
+        folded, holds = await gather_or_cancel(*reads)
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
         degradations.partial("memory.search", "reinforcement_unread", e)
         _reinforcement_read_failures += 1
@@ -128,11 +137,11 @@ async def _fold_reinforcement_into_rows(
         return 0
     return apply_folded_reinforcement(
         rows,
-        folding.result(),
+        folded,
         weight=float(q.reinforcement_weight or 0.0),
         half_life_days=float(q.reinforcement_half_life_days or 90.0),
         use_scale=float(q.reinforcement_half_life_use_scale),
-        holds=holding.result(),
+        holds=holds,
     )
 
 

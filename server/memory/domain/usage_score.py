@@ -18,7 +18,7 @@ USAGE_FORMULA_MIGRATION: Final = 366
 # What the fold's saved cursor ends with once that recompute started.
 FORMULA_MARK: Final = "helped-1"
 
-_UINT32_MAX: Final = 2**32 - 1
+_UINT32_MAX: Final = 2**32 - 1  # not a setting: the most the UInt32 column holds
 
 
 def used_weight() -> int:
@@ -48,8 +48,8 @@ def helped(used: int, cited: int, evidence: int, harm: int, base: int) -> int:
     return min(max(base, base + gain), _UINT32_MAX)
 
 
-def helped_sql(table: str = "memory") -> str:
-    """The score as last folded, of a statement that joins `usage_counters.folded_join` to
-    `table`'s rows. A pinned row reads at its base: use moves it neither up nor down."""
-    base = f"{table}.reinforcement_count"
-    return f"if({table}.pinned, {base}, greatest({base}, ifNull(usage_helped, 0)))"
+def helped_sql() -> str:
+    """The score as last folded, in a statement that joins `usage_counters.folded_join`. A
+    pinned row reads at its base: use moves it neither up nor down."""
+    base = "memory.reinforcement_count"
+    return f"if(memory.pinned, {base}, greatest({base}, ifNull(usage_helped, 0)))"

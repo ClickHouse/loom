@@ -29,9 +29,9 @@ crashes/restarts/overlapping passes converge instead of double-counting:
     was shown is shown again. `used_cited` (memory.ask's own credit for a key
     its answer cited) is read from the events table beside the identity row,
     since the totals view maps only `used`.
-  - last_reinforced_at := the newest credit that still counts, a recall and a
-    harm being none; for a memory with a compensation, its own last write too.
-    An absolute value, so a retraction moves it back.
+  - last_reinforced_at := the newest use, citation or evidence that still
+    counts; for a memory with a compensation, its own last write too. An
+    absolute value, so a retraction moves it back.
   - a memory with nothing left to count goes back to its base and its own last
     write, if a row was folded for it: one that was only ever recalled gets none.
   - the Postgres counters := evidence 1 + evidence_total, recall
@@ -344,12 +344,13 @@ def _identity(t: _Target) -> tuple[str, str, str, str, str]:
 
 
 async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
-    """Drop each reset whose identity another target of the batch folds with reinforcing
-    activity, or whose row was folded for another memory, or that has none. A key written
-    in two sessions is two memories under one identity: the one with nothing to count must
-    not take the other's boost away. A row that names no memory (`ZERO_UUID`, as builds
-    before the column folded it) may be this one's, so the reset replaces it; when it was
-    the other's, that memory's own fold writes its boost again."""
+    """Drop a reset in three cases: another target of the batch folds the same identity with
+    reinforcing activity, the identity's folded row names another memory, or the identity
+    has no folded row. A key written in two sessions is two memories under one identity: the
+    one with nothing to count must not take the other's boost away. A row that names no
+    memory (`ZERO_UUID`, as builds before the column folded it) may be this one's, so the
+    reset replaces it; when it was the other's, that memory's own fold writes its boost
+    again."""
     # The table does not hold the boosts this batch is about to write.
     folding = {_identity(t) for t in targets if t.reinforcement is not None and not t.resets}
     for t in targets:
@@ -447,9 +448,9 @@ IDENTITY_STATEMENT = f"""
             SELECT org, namespace, memory_id,
                    sumIf(net, event_type = 'used_cited') AS used_cited_total,
                    sum(cancels) AS retractions,
-                   -- Harm, and a guess that the memory was used, move no clock; a cancelled
-                   -- one is a retraction all the same.
-                   maxIf(newest, net > 0 AND event_type NOT IN ('harm', 'misled', 'likely_used'))
+                   -- Only what raises the score moves its clock; any cancelled label is a
+                   -- retraction all the same.
+                   maxIf(newest, net > 0 AND event_type IN ('used', 'used_cited', 'evidence'))
                        AS last_credited
             FROM (
                 SELECT org, namespace, memory_id, event_type,

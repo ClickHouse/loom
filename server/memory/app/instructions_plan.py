@@ -5,11 +5,11 @@ The client sends the repository's instruction files (the plugins redact them fir
 names the target. The plan reads the memories tagged for the repository in up to four
 namespaces, keeps the decided rules a person stated (`_judge`), ranks them by how much they
 helped (`usage_score`), then recency, and drops the ones a file the client loads at session
-start already states. It rewrites a line Loom wrote
-earlier whose memory changed, removes one whose memory went away or is out of date (a PR
-or issue its text calls unfinished merged or closed since), and marks a line that already
-states a rule with that rule's marker. Rules close in meaning to a file line are listed,
-not added: an embedding cannot tell a paraphrase from a contradiction.
+start already states. It rewrites a line Loom wrote earlier whose memory changed, removes
+one whose memory went away or is out of date (a PR or issue its text calls unfinished merged
+or closed since), and marks a line that already states a rule with that rule's marker. Rules
+close in meaning to a file line are listed, not added: an embedding cannot tell a paraphrase
+from a contradiction.
 
 It writes nothing. The answer is line edits of the target as received, the new text and a
 diff; the client applies them to its own file while that file still hashes to
@@ -549,7 +549,8 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded (`usage_score.helped_sql`)."""
+        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
+        row folded for another memory of the key, in another session, is not its own."""
         helped = {m.key: m.reinforcement for m in memories}
         by_ns: dict[str, list[_Memory]] = defaultdict(list)
         for m in memories:
@@ -566,8 +567,9 @@ class _Planner:
         )
         for folded, of in zip(found, by_ns.values(), strict=True):
             for m in of:
-                if hit := folded.get((m.agent, m.user_id, m.memory_key)):
-                    helped[m.key] = max(m.reinforcement, hit[0])
+                hit = folded.get((m.agent, m.user_id, m.memory_key))
+                if hit is not None and hit.memory_id == m.memory_id:
+                    helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
     # -- 3. the lines Loom wrote earlier

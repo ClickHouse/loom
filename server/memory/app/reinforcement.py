@@ -77,6 +77,18 @@ async def insert_reinforcement_rows(rows: list[dict[str, Any]], *, ch: Any) -> N
     await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
 
 
+# (agent, user_id, memory_key): what the fold writes one row per, in a namespace.
+FoldKey = tuple[str, str, str]
+
+
+class Folded(NamedTuple):
+    """The newest folded row of a `FoldKey`."""
+
+    score: int  # `usage_score.helped`
+    last: datetime  # when its newest credit was recorded
+    memory_id: str  # the memory it was folded for: a key held in two sessions is two
+
+
 def reinforcement_lookup_sql() -> str:
     """The keyed post-fetch read: the newest folded values for the candidates'
     keys in one (org, namespace). A primary-key read (org, namespace lead the
@@ -85,7 +97,8 @@ def reinforcement_lookup_sql() -> str:
     return f"""
         SELECT agent, user_id, memory_key,
                argMax(reinforcement_count, version) AS reinforcement_count,
-               argMax(last_reinforced_at, version) AS last_reinforced_at
+               argMax(last_reinforced_at, version) AS last_reinforced_at,
+               toString(argMax(memory_id, version)) AS mid
         FROM {TABLE}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
@@ -95,15 +108,15 @@ def reinforcement_lookup_sql() -> str:
 
 async def fetch_reinforcement(
     ch: Any, *, org: str, namespace: str, memory_keys: list[str]
-) -> dict[tuple[str, str, str], tuple[int, datetime]]:
-    """`ch` is any client with `query_all(sql, params)` (the repo protocols differ
-    only in parameter spelling, so this is structural by hand)."""
-    # {(agent, user_id, memory_key): (count, last_reinforced_at)} for the keys.
+) -> dict[FoldKey, Folded]:
+    """The newest folded row of each identity that holds one of `memory_keys`. `ch` is any
+    client with `query_all(sql, params)` (the repo protocols differ only in parameter
+    spelling, so this is structural by hand)."""
     keys = sorted({str(k) for k in memory_keys if k})
     rows = await query_all_sliced(
         ch, reinforcement_lookup_sql(), {"org": org, "ns": namespace, "keys": keys}, "keys"
     )
-    out: dict[tuple[str, str, str], tuple[int, datetime]] = {}
+    out: dict[FoldKey, Folded] = {}
     for r in rows:
         last = r.get("last_reinforced_at")
         if not isinstance(last, datetime):
@@ -113,7 +126,7 @@ async def fetch_reinforcement(
             str(r.get("user_id") or ""),
             str(r.get("memory_key") or ""),
         )
-        out[ident] = (int(r.get("reinforcement_count") or 1), last)
+        out[ident] = Folded(int(r.get("reinforcement_count") or 1), last, str(r.get("mid") or ""))
     return out
 
 
@@ -162,24 +175,22 @@ def _row_plane(r: dict[str, Any]) -> str:
     return str(r.get("plane") or PLANE_FACT)
 
 
-def _folded_by_key(
-    folded: dict[tuple[str, str, str], tuple[int, datetime]],
-) -> dict[str, tuple[int, datetime]]:
+def _folded_by_key(folded: Mapping[FoldKey, Folded]) -> dict[str, Folded]:
     """The fold keyed by memory_key alone — the newest, largest count over
     the (agent, user_id) rows of a key. A chunk row joins its parent's
     reinforcement through this: the chunk table has
     no user_id column, so the triple lookup cannot apply."""
-    out: dict[str, tuple[int, datetime]] = {}
-    for (_agent, _user, key), (count, last) in folded.items():
+    out: dict[str, Folded] = {}
+    for (_agent, _user, key), hit in folded.items():
         cur = out.get(key)
-        if cur is None or count > cur[0] or (count == cur[0] and _naive(last) > _naive(cur[1])):
-            out[key] = (count, last)
+        if cur is None or (hit.score, _naive(hit.last)) > (cur.score, _naive(cur.last)):
+            out[key] = hit
     return out
 
 
 def _plan_rows(
     rows: list[dict[str, Any]],
-    folded: dict[tuple[str, str, str], tuple[int, datetime]],
+    folded: Mapping[FoldKey, Folded],
     holds: Mapping[HoldKey, Hold],
 ) -> list[_Plan]:
     """Every row's count, clock and hold: a row with no folded entry keeps its
@@ -199,8 +210,8 @@ def _plan_rows(
         last: datetime | None = base_last if isinstance(base_last, datetime) else None
         count = base_count
         if hit is not None:
-            count = max(hit[0], base_count)
-            last = hit[1]
+            count = max(hit.score, base_count)
+            last = hit.last
             if isinstance(base_last, datetime) and _naive(base_last) > _naive(last):
                 last = base_last
         created = _parse_created(r.get("created_at"))
@@ -222,7 +233,7 @@ def _pool_boosts(raws: list[float], *, weight: float) -> list[float]:
 
 def apply_folded_reinforcement(
     rows: list[dict[str, Any]],
-    folded: dict[tuple[str, str, str], tuple[int, datetime]],
+    folded: Mapping[FoldKey, Folded],
     *,
     weight: float,
     half_life_days: float,
@@ -286,6 +297,8 @@ __all__ = [
     "PLANE_FACT",
     "REINFORCEMENT_PERSISTED_COLS",
     "TABLE",
+    "FoldKey",
+    "Folded",
     "apply_folded_reinforcement",
     "build_reinforcement_row",
     "fetch_reinforcement",

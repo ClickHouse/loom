@@ -20,6 +20,8 @@ from server.settings import settings
 from tests.unit.schema_ddl import column_names
 from tests.unit.test_memory_search_service import StubCH, _q
 
+MID = "6b47c9b7-0000-0000-0000-000000000001"
+
 
 def _ddl_columns() -> list[str]:
     return column_names("memory_reinforcement", materialized=False)
@@ -49,6 +51,7 @@ def test_lookup_statement_is_a_keyed_group_by_over_one_namespace() -> None:
         "memory_key IN {keys:Array(String)}",
         "argMax(reinforcement_count, version)",
         "argMax(last_reinforced_at, version)",
+        "argMax(memory_id, version)",
         "GROUP BY agent, user_id, memory_key",
     ):
         assert fragment in sql
@@ -67,6 +70,7 @@ async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
                 "memory_key": "k",
                 "reinforcement_count": 9,
                 "last_reinforced_at": t,
+                "mid": MID,
             },
             {
                 "agent": "bot",
@@ -78,7 +82,7 @@ async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
         ]
     )
     out = await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=["k", "k", "", "z"])
-    assert out == {("bot", "-", "k"): (9, t)}
+    assert out == {("bot", "-", "k"): R.Folded(9, t, MID)}
     _, params = ch.query_all_calls[0]
     assert params == {"org": "o", "ns": "n", "keys": ["k", "z"]}
     assert await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=[]) == {}
@@ -103,9 +107,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     now = datetime(2026, 9, 14)
     rows = [_row("a", base=1), _row("b", base=1), _row("c", base=50, sql_boost=0.2)]
     folded = {
-        ("bot", "-", "a"): (6, datetime(2026, 9, 10)),
-        ("bot", "-", "c"): (3, datetime(2026, 8, 1)),  # below the write-time base: base wins
-        ("other", "-", "b"): (9, now),  # a different agent's row: not this one
+        ("bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
+        # below the write-time base: base wins
+        ("bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
+        ("other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
     }
     n = R.apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90.0, now=now)
     # c (count 50) leads, a (count 6) next, b (count 1, never reinforced) is the pool's zero

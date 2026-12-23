@@ -10,9 +10,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.memory.app.retrieval import SearchQuery, vector_search
+from server.memory.app.retrieval import SearchQuery, search, vector_search
 from server.memory.app.retrieval.side_legs import _fetch_unmatched_candidates
+from server.memory.store.reads import Hold, HoldKey
 from server.settings import settings
+
+UNREAD = ("memory.search", "reinforcement_unread")
 
 
 class StubCH:
@@ -44,6 +47,7 @@ def _row(**kw) -> dict[str, Any]:
         tag_boost_sql=0.0,
         category_boost_sql=0.0,
         prior_group_sql=0.25,
+        hold=(0, 0),
     )
     base.update(kw)
     return base
@@ -133,13 +137,24 @@ def _use_statements(ch: StubCH) -> list[str]:
     ]
 
 
-def test_none_reads_no_reinforcement_after_the_fetch():
+@pytest.fixture
+def degraded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The degradations a search names, as (op, what)."""
+    named: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        search.degradations, "partial", lambda op, what, reason="": named.append((op, what))
+    )
+    return named
+
+
+def test_none_reads_no_reinforcement_after_the_fetch(degraded):
     for mode in ("rrf", "hybrid", "bm25_hybrid", "lexical", "graph"):
         full, none = StubCH([_row()]), StubCH([_row()])
         asyncio.run(vector_search(_q(search_mode=mode), ch=full))
         asyncio.run(vector_search(_q(search_mode=mode, personalization="none"), ch=none))
         assert len(_use_statements(full)) == 2, mode  # the folded scores and the holds
         assert _use_statements(none) == [], mode
+    assert UNREAD not in degraded
 
 
 def test_semantic_mode_reads_no_reinforcement():
@@ -159,21 +174,34 @@ def test_none_orders_the_unmatched_rows_without_use():
         assert hit.rank_score == pytest.approx(0.05 * 0.4 + use)
 
 
-def test_an_unread_hold_leaves_every_row_boosted(monkeypatch):
-    """The holds shape the boost, so a failed read degrades it and never the leg."""
-    from server.memory.app.retrieval import search
+async def _failing(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
+    raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
 
-    async def failing(*_: Any, **__: Any) -> None:
-        raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
 
-    named: list[tuple[str, ...]] = []
-    monkeypatch.setattr(search, "fetch_holds", failing)
-    monkeypatch.setattr(
-        search.degradations, "partial", lambda op, what, e: named.append((op, what))
-    )
+async def _never_answering(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
+    await asyncio.Event().wait()
+    raise AssertionError("unreachable")
+
+
+@pytest.mark.parametrize("read", [_failing, _never_answering])
+def test_an_unread_hold_leaves_every_row_boosted(monkeypatch, degraded, read):
+    """The holds shape the boost, so a read that fails or outlasts its bound degrades it
+    and never the leg."""
+    monkeypatch.setattr(search, "fetch_holds", read)
+    monkeypatch.setattr(search, "HOLDS_WAIT_S", 0.01)
     hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=StubCH([_row()])))
     assert [h.memory_key for h in hits] == ["k1"]
-    assert ("memory.search", "reinforcement_unread") in named
+    assert UNREAD in degraded
+
+
+def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded):
+    """An optional read takes no place in the pool's queue ahead of the search's own."""
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: False)
+    ch = StubCH([_row()])
+    hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=ch))
+    assert [h.memory_key for h in hits] == ["k1"]
+    assert [sql for sql in _use_statements(ch) if "memory_reinforcement" not in sql] == []
+    assert UNREAD in degraded
 
 
 def test_eligibility_gates_priors_on_provenance(monkeypatch):

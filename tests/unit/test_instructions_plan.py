@@ -32,12 +32,13 @@ from server.memory.app import event_ref_reads, instructions, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
 from server.memory.app.event_ref_reads import Marked
+from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12, marker_for
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store.instructions import Located, LocateTooBroad, RefRow
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import ZERO_UUID, MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -89,8 +90,9 @@ class World:
     calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
     served_reads: list[list[str]] = field(default_factory=list)
-    # memory_key -> its folded score, and the keys each read of the scores asked for
-    folded: dict[str, int] = field(default_factory=dict)
+    # memory_key -> its folded score and the memory it was folded for, and the keys each
+    # read of the scores asked for
+    folded: dict[str, tuple[int, str]] = field(default_factory=dict)
     folded_reads: list[list[str]] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     # The repository the refs belong to.
@@ -114,6 +116,7 @@ class World:
         tags: tuple[str, ...] = USER,
         status: str = "active",
         user_id: str = "-",
+        session_id: str = "-",
         key: str = "",
         memory_id: str = "",
         located: bool = True,
@@ -130,7 +133,7 @@ class World:
             namespace=ns,
             agent="a",
             user_id=user_id,
-            session_id="-",
+            session_id=session_id,
             memory_key=key,
             memory_type=head.pop("memory_type", "preference"),
             value=value,
@@ -144,14 +147,14 @@ class World:
             content_sha256=sha(value) if isinstance(value, str) else "",
             **head,
         )
-        self.heads[(ORG, ns, "a", user_id, "-", key)] = row
+        self.heads[(ORG, ns, "a", user_id, session_id, key)] = row
         if located:
             self.located.append(
                 Located(
                     namespace=ns,
                     agent="a",
                     user_id=user_id,
-                    session_id="-",
+                    session_id=session_id,
                     memory_key=key,
                     memory_id=memory_id,
                     tags=tags,
@@ -258,10 +261,14 @@ class World:
 
     async def fetch_reinforcement(
         self, ch: Any, *, org: str, namespace: str, memory_keys: list[str]
-    ) -> dict[tuple[str, str, str], tuple[int, datetime]]:
+    ) -> dict[FoldKey, Folded]:
         self.folded_reads.append(memory_keys)
         clock = datetime(2026, 12, 9)
-        return {("a", "-", k): (self.folded[k], clock) for k in memory_keys if k in self.folded}
+        return {
+            ("a", "-", k): Folded(score, clock, memory_id)
+            for k, (score, memory_id) in self.folded.items()
+            if k in memory_keys
+        }
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.embedded.append(list(texts))
@@ -680,7 +687,7 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.folded = {"rules/k4": 10}
+    world.folded = {"rules/k4": (10, mid(4))}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
 
@@ -698,10 +705,22 @@ async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
     world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
     world.memory(2, "Rule two is here.", reinforcement=1)
     world.memory(3, "Rule three is here.", reinforcement=1)
-    world.folded = {"rules/k1": 50, "rules/k2": 4, "rules/k3": 2}
+    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
     out = await plan()
     assert added_ids(out) == [mid(2), mid(1), mid(3)]
     assert world.folded_reads == [["rules/k2", "rules/k3"]]
+
+
+async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
+    """A key written in two sessions is two memories and one folded row, and a row of an
+    older release names none."""
+    world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
+    world.memory(3, "Rule three is here.", updated_days_ago=3)
+    world.memory(4, "Rule four is here.", updated_days_ago=4)
+    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    out = await plan()
+    assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
 
 
 async def test_pre_rank_bounds_the_folded_scores_read(
