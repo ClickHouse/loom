@@ -141,10 +141,16 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
+from server.core.llm_provider import provider_of
+from server.llm.local import is_free_local_server
 from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import _source_role_tags
-from server.observability.cost_accumulator import is_priced_for, turn_cost_usd
+from server.observability.cost_accumulator import (
+    LOCAL_MODEL_PRICE,
+    is_priced_for,
+    turn_cost_usd,
+)
 
 BENCH_DIR = Path(__file__).resolve().parent
 FIXTURE = BENCH_DIR / "fixtures" / "capture_precision.json"
@@ -1835,6 +1841,16 @@ async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
     return health
 
 
+def billed_as(model: str, health: Mapping[str, Any]) -> str:
+    """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0),
+    whatever the model's name, when the server runs it on its `local` provider and that is
+    the operator's own free server (`server.llm.local.is_free_local_server`, read from
+    LOOM_ENV_FILE's settings); else the model's own name."""
+    main = str(health.get("llm_model") or "")
+    provider = provider_of(model, main, str(health.get("llm_provider") or ""))
+    return LOCAL_MODEL_PRICE if provider == "local" and is_free_local_server() else model
+
+
 def check_server(
     url: str, health: Mapping[str, Any], read_settings: ReadSettings
 ) -> dict[str, Any]:
@@ -1893,9 +1909,9 @@ def server_line(
     )
 
 
-def _make_post(client: httpx.AsyncClient, url: str, token: str) -> Post:
+def _make_post(client: httpx.AsyncClient, url: str, token: str, timeout_s: float) -> Post:
     async def post(path: str, body: dict[str, Any]) -> Any:
-        return await apost_json(client, url + path, body, token=token, timeout_s=CAPTURE_TIMEOUT_S)
+        return await apost_json(client, url + path, body, token=token, timeout_s=timeout_s)
 
     return post
 
@@ -1916,9 +1932,9 @@ async def run_live(
         health = await _health(client, url)
         settings = check_server(url, health, read_settings)
         model = str(health.get("llm_model") or "")
-        if not is_priced_for(model, embedding=False):
+        if not is_priced_for(billed_as(model, health), embedding=False):
             raise SetupError(MSG_UNPRICED.format(model=model))
-        post = _make_post(client, url, args.token)
+        post = _make_post(client, url, args.token, args.capture_timeout_s)
         preflight_scope = {
             "org": args.org,
             "namespace": f"bench-capprec-preflight-{uuid.uuid4().hex[:8]}",
@@ -1945,7 +1961,7 @@ async def run_live(
             # The extraction may run on a model of its own: one the table cannot price would
             # count at $0 against the cap.
             extraction = str(preflight.get("llm_model") or "")
-            if extraction and not is_priced_for(extraction, embedding=False):
+            if extraction and not is_priced_for(billed_as(extraction, health), embedding=False):
                 raise SetupError(MSG_UNPRICED.format(model=extraction))
             meter.record(preflight, case_capture=False)
             runs = [
@@ -2018,6 +2034,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--concurrency", type=int, default=8, help="cases run at once")
     p.add_argument("--deferred", action="store_true", help="post defer=true and poll each batch")
+    p.add_argument(
+        "--capture-timeout-s",
+        type=float,
+        default=CAPTURE_TIMEOUT_S,
+        help="seconds an inline capture's reply may take; a model on a CPU needs more",
+    )
     p.add_argument("--max-usd", type=float, default=6.0, help="stop before the spend passes this")
     p.add_argument(
         "--keep-namespaces", action="store_true", help="leave the case namespaces in place"

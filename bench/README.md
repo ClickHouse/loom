@@ -885,6 +885,10 @@ the model the reply names, and `--max-usd` (default 6) stops before the spend pa
 counting the captures in flight at the mean cost so far. Captures are posted past the
 exact-prompt cache, so every repeat runs the model again, and inline, so each reply
 carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
+A model the server runs on its `local` provider, while that is the operator's own server
+(`server.llm.local.is_free_local_server`), is priced as the server bills it: `local`, $0.
+An inline capture's reply may take `--capture-timeout-s` (default 300); a model on a CPU
+can need far more.
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged

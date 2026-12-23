@@ -1613,6 +1613,61 @@ async def test_preflight_unpriced_extraction_model_exits_2(
     _only_preflight_wrote(server)
 
 
+@pytest.mark.parametrize("free", [True, False], ids=["own-server", "metered"])
+async def test_a_local_model_is_priced_as_the_server_bills_it(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    free: bool,
+) -> None:
+    """A model the server runs on its `local` provider bills as LOCAL_MODEL_PRICE ($0),
+    whatever its name, while that server is the operator's own, so the run goes ahead at $0.
+    One that names a customer for a gateway to meter has no price under its name, and the
+    run refuses before a write. Fails when the check reads a free server's model under its
+    own name, which no table lists, or prices a metered one at $0."""
+    from server.settings import settings as server_settings
+
+    monkeypatch.setattr(server_settings, "local_llm_base_url", "http://localhost:11434/v1")
+    monkeypatch.setattr(server_settings, "inference_customer_header", "" if free else "x-customer")
+    model = "qwen-local:3b"
+    server = StubServer(llm_provider="local", llm_model=model)
+    server.capture = lambda body: httpx.Response(
+        200, json={"tokens_in": 1000, "tokens_out": 100, "llm_model": model}
+    )
+    settings = {**SETTINGS, "llm_provider": "local", "llm_model": model}
+    flags = ("--repeats", "1", "--concurrency", "1")
+    code = await run_live(tmp_path, server, *flags, settings=settings)
+    out = capsys.readouterr().out
+    if not free:
+        assert code == cp.EXIT_SETUP
+        assert out.strip() == cp.MSG_UNPRICED.format(model=model)
+        assert server.calls == []
+        return
+    assert code != cp.EXIT_SETUP
+    cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
+    assert "~$0.00 of $6.00" in cost
+
+
+async def test_capture_timeout_s_bounds_every_post(
+    tmp_path: Path, env_file: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--capture-timeout-s is the timeout of each request the run sends, for a model on a CPU
+    that answers after the default: fails when a request keeps the default."""
+    seen: list[float] = []
+    real = cp.apost_json
+
+    async def recording(*args: Any, timeout_s: float, **kwargs: Any) -> Any:
+        seen.append(timeout_s)
+        return await real(*args, timeout_s=timeout_s, **kwargs)
+
+    monkeypatch.setattr(cp, "apost_json", recording)
+    flags = ("--repeats", "1", "--concurrency", "1", "--capture-timeout-s", "1800")
+    await run_live(tmp_path, StubServer(), *flags)
+    assert seen and set(seen) == {1800.0}
+    assert cp.parse_args([]).capture_timeout_s == cp.CAPTURE_TIMEOUT_S
+
+
 async def test_preflight_resolver_off_exits_2(
     tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
