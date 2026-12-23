@@ -11,6 +11,7 @@
         "title": "Checkout times out on large carts",
         "kind": "document",
         "namespace": "pub",
+        "source_class": "asserted",
         "state": "live",
         "hop": 0,
         "degree": 2
@@ -20,6 +21,7 @@
         "title": "Raise the checkout timeout",
         "kind": "document",
         "namespace": "pub",
+        "source_class": "asserted",
         "state": "live",
         "hop": 1,
         "degree": 1
@@ -29,6 +31,7 @@
         "title": "Batch cart price lookups",
         "kind": "document",
         "namespace": "pub",
+        "source_class": "asserted",
         "state": "live",
         "hop": 1,
         "degree": 3
@@ -38,6 +41,7 @@
         "title": "Batch cart price lookups for release 2.3",
         "kind": "document",
         "namespace": "pub",
+        "source_class": "asserted",
         "state": "live",
         "hop": 2
       },
@@ -46,6 +50,7 @@
         "title": "Batch cart price lookups for release 2.2",
         "kind": "document",
         "namespace": "pub",
+        "source_class": "asserted",
         "state": "live",
         "hop": 2
       }

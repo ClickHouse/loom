@@ -35,6 +35,7 @@ import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -53,6 +54,7 @@ from server.transport import lean_results
 from server.transport.next_render import Listing, continuation_places, render_nexts
 from tests.integration import _speakers, fixtures_live
 from tests.integration._in_process import run
+from tests.integration._links import insert_links
 from tests.integration._live_targets import LiveTargets
 from tests.integration._resources import (
     ch_client_from_env,
@@ -441,19 +443,19 @@ def linked(control_plane_url: str, ch_client: Any, mint_test_token: Any) -> Pari
         r = _post(control_plane_url, writer, "knowledge.add", body)
         assert r.status_code == 200, f"{uri}: {r.text[:300]}"
     by = Writer(actor="human:links-writer", source_class="derived")
+    # A minute ago: a read serves the links asserted by the time it starts.
+    at = naive_utc_now_ms() - timedelta(minutes=1)
     rows = [
         link_row(
             ItemRef(org, ns, uri, 1),
             LinkAssertion(relation, uri, to, Basis.DECLARED, Authority.STRONG, f"field:{relation}"),
             by,
-            asserted_at=naive_utc_now_ms(),
+            asserted_at=at,
             version=1,
         )
         for uri, (ns, _, relation, to) in LINKED.items()
     ]
-    ch_client.insert(
-        "loom.item_links", [list(r.values()) for r in rows], column_names=list(rows[0])
-    )
+    insert_links(ch_client, rows)
     viewer = token("viewer", [PUB])
     session = _session(control_plane_url, viewer)
     listed = _mcp(control_plane_url, viewer, "tools/list", {}, session).json()["result"]["tools"]
