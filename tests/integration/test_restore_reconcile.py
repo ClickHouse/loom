@@ -2595,6 +2595,61 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert await d.unchanged()
 
 
+def _chunks_without_a_document(ch_sync: Any, org: str, ns: str, of: str, uri: str) -> int:
+    """Chunks stored at `uri`, which holds no document: those of the source `of`, under a
+    version old enough for a delete to retire them. How many."""
+    stored = ch_sync.query(
+        "SELECT * FROM loom.chunks WHERE org = {o:String} AND namespace = {n:String} "
+        "AND source_uri = {u:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns, "u": of},
+    )
+    names = list(stored.column_names)
+    at, version = names.index("source_uri"), names.index("doc_version")
+    old = time.time_ns() - 30 * 86_400 * 1_000_000_000
+    copies = [
+        [uri if i == at else old if i == version else value for i, value in enumerate(row)]
+        for row in stored.result_rows
+    ]
+    ch_sync.insert("loom.chunks", copies, column_names=names)
+    return len(copies)
+
+
+async def test_a_list_delete_before_the_reconcile_retires_no_chunk_beside_a_head_over_an_older_live_row(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A document written again after the point ClickHouse is restored to, over one that
+    was live at the point, named in a list with a source that holds chunks and no
+    document. Before the reconcile the list delete answers 409, retires no chunk of the
+    other source, writes no removal record of either and leaves the head and the org's
+    document count. Fails when the delete reads the heads of the sources it found no
+    live document of alone: the chunks are then retired and a record written before the
+    commit of the tombstones is refused."""
+    from server.knowledge.store import chunks
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    d = await _restored_before_a_write(
+        control_plane_url, mint_test_token, ch_client, "restorechlist", row_before="live"
+    )
+    api, late = d.api, d.late
+    bare = f"doc://bare-{uuid.uuid4().hex[:6]}.md"
+    stored = _chunks_without_a_document(ch_client, d.org, d.ns, d.early, bare)
+    assert stored > 0 and api.live(late)
+
+    async def live_chunks() -> int:
+        counted = await chunks.count_active_by_uri(d.org, d.ns, [bare], ch=stores)
+        return counted.get(bare, 0)
+
+    assert await live_chunks() == stored
+    records = _rows(ch_client, "loom.document_removals", d.org, d.ns, late)
+    refused = api.call("knowledge.bulk_delete", source_uris=[late, bare])
+    assert refused.status_code == 409, refused.text[:400]
+    assert await live_chunks() == stored
+    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, late) == records
+    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, bare) == 0
+    assert await d.unchanged()
+
+
 async def _purged(org: str, ns: str, uri: str, tag: str, *, then: Any = None) -> None:
     """The document at `uri` removed for privacy and purged: no head, no row in
     ClickHouse, and its removal record `purged`. `then` runs between the removal and the
@@ -2675,18 +2730,34 @@ async def _source_rows(org: str, ns: str, uri: str) -> dict[str, int]:
     return counts | {"content_keys": int(keys)}
 
 
+def _purged_heads_said(out: str, verb: str) -> int:
+    """How many heads of purged documents a reconcile printed that it found, `verb` being
+    `to delete` for a dry run and `deleted` for an applied one: those of every org."""
+    start = f"  heads of documents whose privacy removal is purged, {verb}: "
+    (line,) = [line for line in out.splitlines() if line.startswith(start)]
+    return int(line.removeprefix(start))
+
+
+def _by_time_line(org: str, ns: str, uri: str) -> str:
+    """The line a reconcile prints for a head its commit time alone matched."""
+    return f"    matched by its commit time alone: org {org}, namespace {ns}, source_uri {uri}"
+
+
 @pytest.mark.parametrize("text_written_again", [False, True])
 async def test_the_postgres_reconcile_deletes_the_head_of_a_document_whose_removal_reads_purged(
     control_plane_url: str,
     mint_test_token: Any,
     stores: Any,
     ch_client: Any,
+    capsys: pytest.CaptureFixture[str],
     text_written_again: bool,
 ) -> None:
     """A document removed for privacy and purged after the point Postgres is restored to,
     with its text as the point held it or written again between the point and the
     removal. A full read answers as for a missing document and leaves the head and the
-    org's document count, and so does the reconcile without `--apply`. With `--apply` the
+    org's document count, and so does the reconcile without `--apply`, which prints how
+    many such heads it would delete and names the head whose text was written again,
+    which its commit time alone matches. With `--apply` the
     reconcile deletes the head, its deliveries and the source's content key, takes the
     document from the count and keeps its id as deletion evidence; the record still
     reads `purged`. Fails when the reconcile leaves the head: one that carries the id of
@@ -2713,7 +2784,11 @@ async def test_the_postgres_reconcile_deletes_the_head_of_a_document_whose_remov
 
     assert not api.ok("knowledge.get", source_uri=uri)["found"]
     assert await _head_and_count(org, ns, uri) == before
+    capsys.readouterr()
     assert await reconciled_live("postgres", point, apply=False, ch=stores) == 0
+    said = capsys.readouterr().out
+    assert _purged_heads_said(said, "to delete") >= 1
+    assert (_by_time_line(org, ns, uri) in said.splitlines()) == text_written_again
     assert await _head_and_count(org, ns, uri) == before
     assert await _source_rows(org, ns, uri) == held
 
@@ -2814,6 +2889,75 @@ async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_it
     assert await restore_reconcile.purged_heads(stores, [(org, ns, uri)]) == set()
     got = api.ok("knowledge.get", source_uri=uri)
     assert got["found"] and got["content"] == written["content"]
+
+
+async def test_the_postgres_reconcile_deletes_the_head_written_before_a_purge_whose_delivery_clickhouse_has_not_taken(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A document written at an address after the privacy removal of the document there
+    and before its purge, with a delivery ClickHouse has not taken: its head carries
+    another id than the `purged` record names, it was committed before the record
+    entered that state, and ClickHouse holds no row of the address. The reconcile of a
+    Postgres restore matches it by its commit time alone and names it on a line of its
+    own. Without `--apply` it leaves the head, the delivery, the source's content key
+    and the org's document count; with `--apply` it deletes the head, the delivery and
+    the key, takes the document from the count and prints the same line."""
+    from server.core import pg
+    from tests.integration.test_erasure_legal_holds import _admin, _rows
+
+    org, tag = unique_org("restorepgbetween"), uuid.uuid4().hex[:6]
+    ns, uri = f"rr-{tag}", "doc://made-up/one"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(uri)
+    first = api.ok("knowledge.get", source_uri=uri)["doc_id"]
+    await _purged(org, ns, uri, tag, then=lambda: api.add(uri))
+    point = datetime.now(UTC)
+    written = api.ok("knowledge.get", source_uri=uri)
+    assert written["found"] and written["doc_id"] != first
+    # The delivery of the second document as ClickHouse has not taken it: owed, held
+    # parked, and no row of the address in ClickHouse.
+    owed = await pg.execute(
+        "UPDATE loom.knowledge_deliveries d SET settled = false, lease_until = 'infinity' "
+        "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
+        "AND (d.org, d.namespace, d.source_uri, d.version) "
+        "= (h.org, h.namespace, h.source_uri, h.version)",
+        org,
+        ns,
+        uri,
+    )
+    assert owed == "UPDATE 1"
+    ch_client.command(
+        "DELETE FROM loom.documents WHERE org = {o:String} AND namespace = {n:String} "
+        "AND source_uri = {u:String}",
+        parameters={"o": org, "n": ns, "u": uri},
+    )
+    assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
+    before = await _head_and_count(org, ns, uri)
+    held = await _source_rows(org, ns, uri)
+    assert before[0] is not None and before[1] == 1
+    assert held["knowledge_deliveries"] >= 1 and held["content_keys"] == 1
+    line = _by_time_line(org, ns, uri)
+
+    capsys.readouterr()
+    assert await reconciled_live("postgres", point, apply=False, ch=stores) == 0
+    said = capsys.readouterr().out
+    assert _purged_heads_said(said, "to delete") >= 1 and line in said.splitlines()
+    assert await _head_and_count(org, ns, uri) == before
+    assert await _source_rows(org, ns, uri) == held
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    said = capsys.readouterr().out
+    assert _purged_heads_said(said, "deleted") >= 1 and line in said.splitlines()
+    assert await _head_and_count(org, ns, uri) == (None, 0)
+    assert await _source_rows(org, ns, uri) == {
+        "knowledge_heads": 0,
+        "knowledge_deliveries": 0,
+        "content_keys": 0,
+    }
 
 
 def _bucket(monkeypatch: pytest.MonkeyPatch) -> Any:

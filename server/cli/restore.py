@@ -33,7 +33,7 @@ import shlex
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -72,7 +72,9 @@ def _add_reconcile_parser(sub: Any) -> None:
         "reconcile",
         help="After a restore of ClickHouse or Postgres, run again in the restored store "
         "the erasures and redactions the other records past the restore point, and (after "
-        "a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. "
+        "a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack, "
+        "or (after a Postgres restore) delete the head of each document whose privacy "
+        "removal is purged. "
         "Every document vector index is then built again, and searches scan until each is "
         "ready. Stop every server and worker first. Dry run by default.",
     )
@@ -497,9 +499,10 @@ async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
     reads `purged` deleted with its deliveries and its source's content key, and taken
     from its org's document count (`restore_reconcile.delete_purged_heads`): the record is
     in ClickHouse, which the restore left as it was. The applied run then rewrites every
-    key partition that owes a rewrite; the dry run counts the heads. False, with the
-    failure printed, when the heads were not all deleted or counted, or when a key
-    partition was not rewritten, which fails a run that found no such head too; then
+    key partition that owes a rewrite; the dry run counts the heads. Either names, after
+    the count, each head its commit time alone matched (`_time_matched_lines`). False,
+    with the failure printed, when the heads were not all deleted or counted, or when a
+    key partition was not rewritten, which fails a run that found no such head too; then
     nothing else runs."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -517,10 +520,28 @@ async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
                 file=sys.stderr,
             )
             return False
-        step.rows = found
+        step.rows = found.heads
     verb = "deleted" if apply else "to delete"
-    print(f"  heads of documents whose privacy removal is purged, {verb}: {found}")
+    print(f"  heads of documents whose privacy removal is purged, {verb}: {found.heads}")
+    for line in _time_matched_lines(found.by_time, found.more_by_time):
+        print(line)
     return True
+
+
+def _time_matched_lines(heads: Sequence[tuple[str, str, str]], more: int) -> list[str]:
+    """One line for each of `heads` (org, namespace, source address), the heads of the
+    count above them that no purged record names by the document id they carry: each was
+    committed before the record at its address entered `purged`, and ClickHouse holds no
+    row of the address at or above its version. A document written at such an address
+    between the removal and the purge, whose delivery ClickHouse has not taken, is among
+    them. Then how many `more` there are."""
+    lines = [
+        f"    matched by its commit time alone: org {org}, namespace {ns}, source_uri {uri}"
+        for org, ns, uri in heads
+    ]
+    if more:
+        lines.append(f"    and {more} more matched by their commit time alone")
+    return lines
 
 
 async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:

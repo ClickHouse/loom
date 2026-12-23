@@ -785,7 +785,8 @@ in ClickHouse as before.
     `loom reconcile --restored clickhouse --point <time> --apply` publishes it again. With
     no store restored the point is the current time: no erasure completed after it, so
     the command runs none again, and it publishes every head ClickHouse holds at an
-    older version or not at all. The applied command also ends every connected account
+    older version or not at all, except the head of a document whose privacy removal is
+    purged. The applied command also ends every connected account
     and crawl source of the deployment, as it does after a restore: each owner connects
     again and an administrator registers each crawl source again
     ([connected-account authority after a restore](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).

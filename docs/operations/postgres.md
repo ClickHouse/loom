@@ -22,7 +22,8 @@ ClickHouse.
   deleted keys: a user, namespace or org erasure rewrites the table of answer keys, and an
   erasure, a decision purge or a document purge rewrites the org's content key partition.
   Document purges run in the privacy purge worker, a source's sync and governance, held-item
-  and opt-out purges and a speaker's erasure. Each fails at that rewrite until `pg_repack`
+  and opt-out purges and a speaker's erasure, and `loom reconcile --restored postgres --apply`
+  rewrites each key partition that owes a rewrite. Each fails at that rewrite until `pg_repack`
   can run ([content keys](../architecture/storage-authority.md#content-keys)). A role that
   is not a superuser runs it once the administrator grants it
   `USAGE, CREATE ON SCHEMA repack` and `SELECT ON ALL TABLES IN SCHEMA repack`. Loom's image

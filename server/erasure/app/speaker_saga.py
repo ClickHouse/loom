@@ -1331,6 +1331,8 @@ async def _rewrite_page(
             wait_turns[uri] = len(p.m.turn_ids)
             continue
         plans.append((d, p))
+    # The row the page read may be an older one under a head ClickHouse does not hold.
+    await _refuse_unpublished(run, ns, sorted(left))
     await _record_gone(run, ns, left, deleted=False)
     await run.record(titles)
     await _hold_waits(run, ns, waits, wait_turns, {u: loaded[u].source_name for u in waits})
@@ -1402,10 +1404,14 @@ async def _late_quoting(run: SpeakerRun, ns: str, plans: Sequence[tuple[LoadedDo
 
 
 async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> None:
-    """Fail the step while a document of `uris`, listed and not read live, has a head the
-    full read leaves out (`speaker_documents.unpublished_heads`): the person's turns are
-    in that head, so the address is not recorded as gone, and an older deleted row
-    ClickHouse holds under it is not recorded for removal."""
+    """Fail the step while a document of `uris`, listed and about to be recorded as gone
+    or for removal, has a head the full read leaves out
+    (`speaker_documents.unpublished_heads`): the person's turns are in that head, so the
+    address is not recorded as gone, whether the read answers no row of it or an older
+    live row without those turns, and an older deleted row ClickHouse holds under it is
+    not recorded for removal. No read for no address."""
+    if not uris:
+        return
     waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
     if waiting:
         raise SpeakerHeadsUnpublished(

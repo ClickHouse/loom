@@ -881,8 +881,9 @@ def render_journalled_removals() -> str:
     rows = []
     for path, rule in sorted(REMOVAL_PATHS.items(), key=lambda kv: (kv[1].cls, kv[0])):
         kind = _code(rule.kind) or (f"through `{rule.through}`" if rule.through else "")
+        run_by = rule.via if isinstance(rule.via, str) else ", ".join(rule.via)
         rows.append(
-            f"| `{path}` | {rule.cls} | {rule.via} | {kind} | {_cell(tables(rule))} "
+            f"| `{path}` | {rule.cls} | {run_by} | {kind} | {_cell(tables(rule))} "
             f"| {_cell(rule.reason)} |"
         )
     return "\n".join(

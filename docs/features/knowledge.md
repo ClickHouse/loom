@@ -7338,8 +7338,9 @@ identifier read and a text read, and four under the
 [Postgres authority](../architecture/storage-authority.md), where each read also reads
 the namespace's document heads. The text read is the one `knowledge.get` uses: under the
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
-confirms that with one more read and removes the head, as it does for every caller.
-Beyond that, a call leaves only its ledger row and the audit rows above. It leaves no
+confirms that with one more read and leaves the document out of its answer, as it does
+for every caller; it writes nothing to Postgres. A call leaves only its ledger row and
+the audit rows above. It leaves no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document.
 

@@ -178,7 +178,7 @@ class PathRule:
 
     cls: DeleteClass
     tables: frozenset[str]  # census names ("loom.memory", "pg:loom.memory_current") or {ALL}
-    via: Via  # what runs it, named in the reference page's table
+    via: Via | tuple[Via, ...]  # what runs it, named in the reference page's table
     kind: str = ""
     through: str = ""
     reason: str = ""
@@ -679,7 +679,9 @@ _PATHS: dict[str, PathRule] = {
             "loom.item_derivations",
             "loom.decision_proposals",
         },
-        "worker",
+        # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
+        # the head of a document whose removal is purged.
+        ("worker", "cli"),
         reason="purges rows and originals a recorded removal already took out of service",
     ),
     # The `document_blob_gc` sweep, apart from the purge: most of what it deletes no

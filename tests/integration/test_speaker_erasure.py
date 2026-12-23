@@ -344,7 +344,10 @@ def test_a_held_meeting_keeps_the_persons_turns_until_its_hold_is_released(
     assert run(lambda: hold_waits.run_released(org, ns)).finished == 0
 
 
-@pytest.mark.parametrize("clickhouse_holds", ["no row", "an older deleted row"])
+_OLDER_LIVE = "an older live row without the person's turns"
+
+
+@pytest.mark.parametrize("clickhouse_holds", ["no row", "an older deleted row", _OLDER_LIVE])
 def test_a_listed_meeting_whose_head_clickhouse_does_not_hold_fails_the_erasure_until_published(
     control_plane_url: str,
     mint_test_token: Callable[..., str],
@@ -352,13 +355,14 @@ def test_a_listed_meeting_whose_head_clickhouse_does_not_hold_fails_the_erasure_
     clickhouse_holds: str,
 ) -> None:
     """Under the Postgres authority, a meeting the preview listed whose head owes nothing
-    while ClickHouse holds no row of it, or only the deleted row of the meeting as it was
-    before it was written again: the erasure fails at its `speaker.rewrite` step, records
-    no removal and leaves the head, which holds the person's turns, and the org's document
-    count. Once the head is published the erasure runs again and completes, and no row
-    of the meeting holds the person's turn. Fails when the erasure records the meeting as
-    gone, or judges it by the older deleted row: it then completes with the person's turn
-    in the head, which a publication serves."""
+    while ClickHouse holds no row of it, or only an older row: the deleted row of the
+    meeting as it was before it was written again, or the live row of the meeting as it
+    was before the person spoke in it. The erasure fails at its `speaker.rewrite` step,
+    records no removal and no document as gone, and leaves the head, which holds the
+    person's turns, and the org's document count. Once the head is published the erasure
+    runs again and completes, and no row of the meeting holds the person's turn. Fails
+    when the erasure records the meeting as gone, or judges it by the older row: it then
+    completes with the person's turn in the head, which a publication serves."""
     from server.core import org_quota, pg
     from server.erasure.workers import recovery
     from server.knowledge.app import restore_reconcile
@@ -371,38 +375,48 @@ def test_a_listed_meeting_whose_head_clickhouse_does_not_hold_fails_the_erasure_
     meeting_id = uuid.uuid4().hex[:10]
     lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
     at = {"org": org, "ns": ns}
-    older: Any = None  # the meeting's rows as ClickHouse held them once it was deleted
+    # The meeting's rows as ClickHouse held them before its newest write: once it was
+    # deleted, or while only the other speaker had spoken in it.
+    older: Any = None
 
-    async def written(modified: datetime | None = None) -> str:
+    async def written(modified: datetime | None = None, *, with_ana: bool = True) -> str:
         return await _speakers.meeting(
             weekly,
             "Planning 2026-11-03",
-            lines,
-            [ANA, BEN],
+            lines if with_ana else lines[1:],
+            [ANA, BEN] if with_ana else [BEN],
             meeting_id=meeting_id,
             modified=modified,
         )
 
     async def seed() -> str:
         await sources_store.insert_source(weekly)
-        return await written()
+        return await written(with_ana=clickhouse_holds != _OLDER_LIVE)
 
-    planning = run(seed)
-    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
-    if clickhouse_holds == "an older deleted row":
-        deleted = _post(
-            control_plane_url, admin, "knowledge.delete", {"namespace": ns, "source_uri": planning}
-        )
-        assert deleted["deleted"], deleted
-        older = ch_client.query(
+    def stored() -> tuple[Any, dict[str, Any]]:
+        """The meeting's ClickHouse rows, and the newest of them."""
+        rows = ch_client.query(
             "SELECT * FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri = {uri:String}",
             parameters=at | {"uri": planning},
             settings={"select_sequential_consistency": 1},
         )
-        newest = max(older.named_results(), key=lambda r: r["version"])
+        return rows, max(rows.named_results(), key=lambda r: r["version"])
+
+    planning = run(seed)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    again = _speakers.START + timedelta(hours=1)
+    if clickhouse_holds == "an older deleted row":
+        deleted = _post(
+            control_plane_url, admin, "knowledge.delete", {"namespace": ns, "source_uri": planning}
+        )
+        assert deleted["deleted"], deleted
+        older, newest = stored()
         assert newest["superseded_at"] is not None, newest
-        again = _speakers.START + timedelta(hours=1)
+        assert run(lambda: written(again)) == planning
+    elif clickhouse_holds == _OLDER_LIVE:
+        older, newest = stored()
+        assert newest["superseded_at"] is None and SHIP not in newest["content"], newest
         assert run(lambda: written(again)) == planning
 
     async def head_and_count() -> tuple[Any, int, int]:
@@ -446,6 +460,13 @@ def test_a_listed_meeting_whose_head_clickhouse_does_not_hold_fails_the_erasure_
     assert status["failure_reason"] == "speaker.rewrite: SpeakerHeadsUnpublished", status
     assert run(head_and_count) == before
     assert ch_client.query(records, parameters=at).result_rows[0][0] == removals
+    gone = ch_client.query(
+        "SELECT count() FROM loom.speaker_erasure_items WHERE org = {org:String} "
+        "AND erasure_id = {id:UUID} AND kind IN ('deleted', 'erased', 'already_removed')",
+        parameters=at | {"id": erasure_id},
+        settings={"select_sequential_consistency": 1},
+    )
+    assert gone.result_rows[0][0] == 0
 
     async def published() -> int:
         await pg_documents.hold_heads([(org, ns, planning)])

@@ -182,6 +182,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def zero(*args, **kwargs):
         return 0
 
+    async def no_purged_head(*args, **kwargs):
+        return knowledge_restore.PurgedHeads(0, (), 0)
+
     async def readable(*args, **kwargs):
         return True
 
@@ -233,7 +236,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(source_states_boot, "copy_at_boot", zero)
     monkeypatch.setattr(sources_boot, "copy_after_restore", zero)
     monkeypatch.setattr(knowledge_restore, "request_full_listings", zero)
-    monkeypatch.setattr(knowledge_restore, "delete_purged_heads", zero)
+    monkeypatch.setattr(knowledge_restore, "delete_purged_heads", no_purged_head)
 
 
 @pytest.mark.parametrize("restored", ("clickhouse", "postgres"))

@@ -289,13 +289,14 @@ async def _retire_orphans(
 
 async def _unpublished_head(org: str, namespace: str, read: dict[str, int]) -> str | None:
     """Under the Postgres authority, the first source of `read` whose head, live or
-    deleted, is above the version the full read answered. `read` holds each source the
-    full read found no live document of, with the version of the deleted row it
-    answered, 0 with no row. Such a head is one ClickHouse does not hold at its version,
-    which the full read leaves out until the reconcile after a ClickHouse restore
-    publishes it. A delete of such a source commits no tombstone that would refuse it,
-    so it is refused here (`HeadMoved`, 409) before any record or retirement. One read
-    of the heads for the list."""
+    deleted, is above the version the full read answered. `read` holds each source with
+    the version of the row the full read answered, 0 with no row: the source a single
+    delete found no live document of, and every source of a list. Such a head is one
+    ClickHouse does not hold at its version, which the full read leaves out until the
+    reconcile after a ClickHouse restore publishes it. A delete of a source with no live
+    row commits no tombstone that would refuse it, and a list retires chunks and writes
+    its record before its tombstones commit, so the delete is refused here (`HeadMoved`,
+    409) before any record or retirement. One read of the heads for the list."""
     if not read or not pg.enabled():
         return None
     heads = await documents_repo.document_heads(
@@ -3962,10 +3963,10 @@ async def _bulk_delete(
         input.org, input.namespace, uris, include_superseded=True
     )
     existing_docs = [d for d in latest if d.superseded_at is None]
-    deleted = {d.source_uri: d.version for d in latest if d.superseded_at is not None}
-    live = {d.source_uri for d in existing_docs}
-    not_live = {u: deleted.get(u, 0) for u in uris if u not in live}
-    if kept := await _unpublished_head(input.org, input.namespace, not_live):
+    # Every source of the call, live ones too: a head over an older live row would
+    # refuse the tombstones only after the retirements and the record below.
+    read = dict.fromkeys(uris, 0) | {d.source_uri: d.version for d in latest}
+    if kept := await _unpublished_head(input.org, input.namespace, read):
         # A head the full read leaves out: the call deletes and records nothing.
         raise HeadMoved(kept)
     await document_rules.judge_all(

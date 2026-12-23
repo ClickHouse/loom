@@ -85,6 +85,10 @@ async def _zero_knowledge(*a: Any, **k: Any) -> int:
     return 0
 
 
+async def _no_purged_head(*a: Any, **k: Any) -> knowledge_reconcile.PurgedHeads:
+    return knowledge_reconcile.PurgedHeads(0, (), 0)
+
+
 @pytest.fixture(autouse=True)
 def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """No knowledge source held or dataset lost, no restored ClickHouse row and no write
@@ -137,7 +141,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
     # Nor the head of any purged document.
-    monkeypatch.setattr(knowledge_reconcile, "delete_purged_heads", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "delete_purged_heads", _no_purged_head)
 
     # Nor any legal hold the restored store is behind on.
     async def no_holds(*a: Any, **k: Any) -> legal_holds_boot.Brought:
@@ -5367,7 +5371,8 @@ def test_the_heads_of_purged_documents_are_counted_or_deleted_a_page_at_a_time(
     calls: list[Any] = []
     stores, paged = _purged_heads_world(monkeypatch, calls)
     paged()
-    assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == 3
+    found = knowledge_reconcile.PurgedHeads(3, (("o", "n", "kb://e"),), 0)
+    assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == found
     assert calls == [
         ("found", "o", "n", [("kb://a", "d-a")]),
         ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
@@ -5375,7 +5380,7 @@ def test_the_heads_of_purged_documents_are_counted_or_deleted_a_page_at_a_time(
     ]
     calls.clear()
     paged()
-    assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == 3
+    assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == found
     assert calls == [
         ("found", "o", "n", [("kb://a", "d-a")]),
         ("dropped", "o", "n", [("kb://a", 8)]),
@@ -5422,10 +5427,11 @@ def test_a_run_after_one_whose_rewrite_failed_rewrites_the_partitions_it_left_ow
     calls.clear()
     monkeypatch.setattr(pg_documents, "head_page", no_head)
     monkeypatch.setattr(key_rewrite, "rewrite_owed", rewrite_owed)
-    assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == 0
+    none = knowledge_reconcile.PurgedHeads(0, (), 0)
+    assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == none
     assert calls == [] and rewritten == ["owed"]
     # The dry run rewrites nothing.
-    assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == 0
+    assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == none
     assert rewritten == ["owed"]
 
 
@@ -5457,6 +5463,47 @@ def test_a_purged_heads_step_that_fails_says_what_the_run_may_have_left(
         f"loom reconcile: the heads of purged documents were {left}; run again",
     ]
     assert [(step.step, step.rows) for step in steps] == [("purged_heads", None)]
+
+
+@pytest.mark.parametrize("apply, verb", [(False, "to delete"), (True, "deleted")])
+def test_the_purged_heads_step_names_each_head_its_commit_time_alone_matched(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool, verb: str
+) -> None:
+    """After its count line the step prints one line for each head of a purged document
+    that no record names by the document id it carries, with its org, its namespace and
+    its source address, then one line with how many more there are, in the dry run and
+    in the applied run alike. The step's rows are the heads."""
+    one = "doc://made-up/one"
+
+    async def found(ch: Any, *, apply: bool) -> knowledge_reconcile.PurgedHeads:
+        return knowledge_reconcile.PurgedHeads(25, (("org-a", "a", one), ("org-b", "b", one)), 3)
+
+    monkeypatch.setattr(knowledge_reconcile, "delete_purged_heads", found)
+    steps: list[cli_restore.StepTime] = []
+    assert asyncio.run(cli_restore._purged_heads(_CH(), apply=apply, steps=steps)) is True
+    printed = capsys.readouterr()
+    assert printed.err == "" and printed.out.splitlines() == [
+        f"  heads of documents whose privacy removal is purged, {verb}: 25",
+        f"    matched by its commit time alone: org org-a, namespace a, source_uri {one}",
+        f"    matched by its commit time alone: org org-b, namespace b, source_uri {one}",
+        "    and 3 more matched by their commit time alone",
+    ]
+    assert [(step.step, step.rows) for step in steps] == [("purged_heads", 25)]
+
+
+def test_the_heads_matched_by_commit_time_alone_past_the_bound_are_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`delete_purged_heads` answers the heads their commit time alone matched up to
+    `BY_TIME_NAMED`, and counts the rest: with a bound of none, the head at kb://e, which
+    carries another id than its record names and of which ClickHouse holds no row, is
+    counted and not answered. A head a record names by id, and one ClickHouse holds, is
+    neither."""
+    stores, paged = _purged_heads_world(monkeypatch, [])
+    monkeypatch.setattr(knowledge_reconcile, "BY_TIME_NAMED", 0)
+    paged()
+    found = asyncio.run(_delete_purged_heads(stores, apply=False, page=2))
+    assert found == knowledge_reconcile.PurgedHeads(3, (), 1)
 
 
 def test_a_replay_s_audit_row_names_no_mirror_of_its_list_scope(
