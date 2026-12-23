@@ -50,9 +50,16 @@ from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
 from server.memory.store.rows import identity_key
-from server.memory.store.usage import rejection_count
+from server.memory.store.usage import (
+    EVIDENCE_EVENT,
+    HARM_EVENT,
+    MISLED_EVENT,
+    USED_EVENT,
+    rejection_count,
+)
 from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
+from server.observability.consumer import UI_CONSUMER, current_consumer
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -61,9 +68,10 @@ log = logging.getLogger(__name__)
 async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutput:
     """Record an outcome callback against a memory row.
 
-    Positive appends an evidence usage event (feeds ranking + promote gate).
-    Negative is audit-logged and counted; once the negative count crosses
-    LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD (>0) the memory is auto-quarantined
+    Positive appends an evidence usage event (feeds ranking + promote gate), and from the
+    dashboard a `used` one too: a person confirms what they relied on.
+    Negative is audit-logged and counted as harm and as misleading; once the negative
+    count crosses LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD (>0) the memory is auto-quarantined
     (status -> 'rejected') unless it is locked or a definition's namespace-wide row. The
     evidence count is read back from the totals table and is eventually consistent.
     """
@@ -101,20 +109,27 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     # the caller's principal: `run.retract_credit` cancels it by either.
     run_id, actor = current_ledger_run(), label_actor()
 
+    async def label(event_type: str, count: int) -> None:
+        await memory_repo.record_usage_event(
+            memory_id=memory_id,
+            org=input.org,
+            namespace=input.namespace,
+            event_type=event_type,
+            event_count=count,
+            run_id=run_id,
+            actor=actor,
+            ch=ch,
+        )
+
+    weight = int(input.weight)
     if input.outcome in ("positive", "used"):
         try:
-            await memory_repo.record_usage_event(
-                memory_id=memory_id,
-                org=input.org,
-                namespace=input.namespace,
-                # `used` = relied on (search-side reinforcement); `evidence` =
-                # positive outcome (promote gate + reinforcement).
-                event_type="evidence" if input.outcome == "positive" else "used",
-                event_count=int(input.weight),
-                run_id=run_id,
-                actor=actor,
-                ch=ch,
-            )
+            # `used` = relied on (search-side reinforcement); `evidence` = positive
+            # outcome (promote gate + reinforcement).
+            if input.outcome == "positive":
+                await label(EVIDENCE_EVENT, weight)
+            if input.outcome == "used" or current_consumer() == UI_CONSUMER:
+                await label(USED_EVENT, weight)
         except Exception:  # noqa: BLE001 — a failed usage write reports recorded=False
             return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
 
@@ -126,18 +141,11 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
         # is counted in the totals (memory.health) and subtracted from the
         # search-side reinforcement at LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT,
         # floored at the write-time base. Distinct from the `rejection` counter below, which
-        # is the quarantine gate.
+        # is the quarantine gate. `misled` names the memory itself as what sent the caller
+        # wrong, which a `harm` from a failed run does not.
         try:
-            await memory_repo.record_usage_event(
-                memory_id=memory_id,
-                org=input.org,
-                namespace=input.namespace,
-                event_type="harm",
-                event_count=int(input.weight),
-                run_id=run_id,
-                actor=actor,
-                ch=ch,
-            )
+            await label(HARM_EVENT, weight)
+            await label(MISLED_EVENT, 1)
         except Exception as e:  # noqa: BLE001 — best effort, the audit row stands
             log.warning("memory.outcome harm event failed for %s: %s", memory_id, e)
 

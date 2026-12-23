@@ -592,11 +592,19 @@ commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 every `code_ingest` pass while reconciliation is off. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
-the same caps. Before each write it records those files' symbols in their own
-`code_index_state` row (`dependents_owed`), which no queue writer rewrites, adding to any
-record already there. The step reads the change from the rows against that record, then
-drops the files it ran over from it; a worker that dies between the writes and the step,
-or a step that fails, leaves them for the next reconciliation.
+the same caps. Before each write, a commit's round of files and a reconciliation's batch
+record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
+no queue writer rewrites, adding to any record already there. The step reads the change
+from the rows against that record, then drops the files it ran over from it. A worker that
+dies between the writes and the step, a commit sliced across passes, or a step that fails
+leaves them for the next commit's step or the next reconciliation; the watermark moves
+with the commit's last file whether or not its step ran. A commit, and
+`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
+at the revision whose writes the record holds, which the record keeps (the commit whose
+rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
+reconciliation's), sibling texts included, and fails until
+that step has run, so a file it changes again never keeps an older record that misses a
+name added and removed in between.
 
 ### Contract facets
 

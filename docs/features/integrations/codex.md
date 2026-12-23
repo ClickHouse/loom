@@ -259,7 +259,8 @@ install option, so the variables decide
 [what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK` is `auto`
 when unset, which adds the code index's pointers to each prompt where the Loom the
 session talks to holds the checkout's own repository and sends no prompt text to the code
-index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
+index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall, with `topic`
+for one more [at each change of topic](claude-code.md#recall-when-the-topic-changes), and
 `LOOM_PROMPT_CONTEXT=off` stops both and the
 [team vocabulary](../team-vocabulary.md#in-a-coding-session), which `LOOM_VOCABULARY=off`,
 or `"vocabulary": false` in `~/.loom/config.json`, stops alone. `LOOM_RECALL_HOLDOUT=10`,

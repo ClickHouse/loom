@@ -285,8 +285,10 @@ async def installation(app: github_feed.Application) -> Installation:
             # Refused whatever its level, since what it grants is unknown; never echoed.
             beyond.add(UNRECOGNISED_PERMISSION)
         elif v != "read":
-            # The level is the answer's text: named only in the shape of one.
-            level = v if _LEVEL_WORD.fullmatch(v) else UNRECOGNISED_LEVEL
+            # The level is the answer's text: named only where it states a string in the
+            # shape of one, since the text of any other value is a word it did not state.
+            shaped = isinstance(stated[k], str) and _LEVEL_WORD.fullmatch(v)
+            level = v if shaped else UNRECOGNISED_LEVEL
             beyond.add(f"{k}:{level}")
     if beyond:
         raise PermissionRefused(tuple(sorted(beyond)))

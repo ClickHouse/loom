@@ -21,7 +21,14 @@ from server.knowledge.domain import failures, kinds
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
-from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, at, credential, pem
+from tests.unit.github_issues_fake import (
+    INSTALLATION,
+    MARKED_LEVELS,
+    FakeGitHub,
+    at,
+    credential,
+    pem,
+)
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -342,11 +349,7 @@ def test_a_turn_s_failure_names_no_permission_or_level_of_another_shape(
     assert _detail(world)["error"] == "write permission: " + named
 
 
-@pytest.mark.parametrize(
-    "level",
-    ["Write marker", "<b>marker</b>", "marker\nwrite", "marker" * 3, ["marker"], {"marker": 7}],
-    ids=["upper_case_and_space", "markup", "line_break", "eighteen_letters", "list", "object"],
-)
+@pytest.mark.parametrize("level", list(MARKED_LEVELS.values()), ids=list(MARKED_LEVELS))
 def test_a_turn_s_failure_holds_nothing_of_a_level_of_another_shape(
     world: _World, hub: FakeGitHub, level: Any
 ) -> None:
