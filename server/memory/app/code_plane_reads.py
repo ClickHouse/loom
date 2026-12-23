@@ -159,12 +159,7 @@ async def lessons_for_symbol(
         changed=[mid for mid, state in states.items() if state == "changed"],
     )
     served, _dropped = await current_file_rows(org, served)
-    # A lesson's receipt takes the version read here. The statement selects no redaction
-    # time, so no hash is noted: a redacted row's stored hash is the removed text's.
-    for lesson_row in served:
-        key = str(lesson_row.get("memory_key") or "")
-        version = int(lesson_row.get("version") or 0)
-        note_memory(str(lesson_row.get("namespace") or ""), key, version=version)
+    _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
@@ -208,6 +203,16 @@ async def lessons_for_symbol(
     return [
         lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
     ]
+
+
+def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:
+    """Note the read receipt of each served lesson row, at the version read here. The
+    statement selects no redaction time, so no hash is noted: a redacted row's stored hash
+    is the removed text's."""
+    for lesson_row in served:
+        key = str(lesson_row.get("memory_key") or "")
+        version = int(lesson_row.get("version") or 0)
+        note_memory(str(lesson_row.get("namespace") or ""), key, version=version)
 
 
 def _on_branch(a: LinkRow, state: str) -> dict[str, Any]:
