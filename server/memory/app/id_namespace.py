@@ -71,13 +71,14 @@ async def namespaces_for_ids(
     return out
 
 
-async def heads_by_ids(
+async def heads_with_admission(
     org: str, namespace: str, memory_ids: Sequence[str]
 ) -> dict[str, tuple[MemoryRow, bool]]:
     """Each live id's head in `namespace`, keyed by the id as given and read current from
     the memory authority, with whether the request's label scope admits it
-    (`label_scope.admits`, as a read by id asks it): a check of a head's text it never
-    shows reads one the caller may not be served. An id no head carries now is absent."""
+    (`label_scope.admits`, as a read by id asks it): a person erasure's listing tells a
+    head the caller may not be served, which it leaves out, from one deleted since, which
+    it lists as gone. An id no head carries now is absent."""
     from server.core import label_scope
     from server.memory.store.reads import written_heads_by_ids
 

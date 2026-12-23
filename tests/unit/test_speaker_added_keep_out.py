@@ -61,7 +61,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return {}  # every added row deleted since: the confirmation refuses none
 
     monkeypatch.setattr(speaker_documents, "derived_heads", nothing)
-    monkeypatch.setattr(id_namespace, "heads_by_ids", nothing)
+    monkeypatch.setattr(id_namespace, "heads_with_admission", nothing)
     return w
 
 

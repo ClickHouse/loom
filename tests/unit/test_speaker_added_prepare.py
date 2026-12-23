@@ -1,18 +1,18 @@
 """A person erasure's confirmation of the rows its requester added from the identifier
-search, before anything is written: the preview's hash covers the record's added rows,
-a row the erasure changes refuses `preview_stale` only when a line the preview showed is
+search, before anything is written: the preview's hash covers the record's added rows, a
+row the erasure changes refuses `preview_stale` only when a line the preview showed is
 no longer in its current text (a reply or an edit elsewhere, a row deleted since, or a
-repository's document refuses nothing), and a row a read withholds from the confirming
-caller refuses unnamed; a namespace the preview did not search that needs an entry
-counts toward `erasure_keep_out_max_entries`, a kept row there is erased only for a
-confirming caller who may erase it, and the confirmation waits for every replica to run
+repository's document refuses nothing), and a row the confirming caller is not shown
+refuses unnamed; a namespace the preview did not search that needs an entry counts
+toward `erasure_keep_out_max_entries`, a kept row there is erased only for a confirming
+caller who may erase it, and the confirmation waits for every replica to run
 `speaker.added`.
 
 A defect these fail on: an added row erased without the hash covering it, a stale line
-accepted, a stale row the confirming caller may not read accepted or named, a reply
-refused, a leave-out of no recorded row accepted, a full namespace taking one more
-entry, an org admin's preview confirmed by a caller who does not reach its rows, or a
-build before the step resuming the saga."""
+accepted, a row the confirming caller is not shown accepted or named, a reply refused, a
+leave-out of no recorded row accepted, a full namespace taking one more entry, an org
+admin's preview confirmed by a caller who does not reach its rows, or a build before the
+step resuming the saga."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if (ns, u) in texts
         }
 
-    async def heads_by_ids(org: str, ns: str, ids: Sequence[str]) -> dict[str, Any]:
+    async def heads_with_admission(org: str, ns: str, ids: Sequence[str]) -> dict[str, Any]:
         return {}
 
     async def fleet_at(ch: Any, migration: int) -> bool:
@@ -93,7 +93,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(speaker_entries, "active_count", active_count)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
-    monkeypatch.setattr(id_namespace, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(id_namespace, "heads_with_admission", heads_with_admission)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(speaker_added.ch, "get_client", lambda: None)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
@@ -122,6 +122,7 @@ def _added(
     lines: Sequence[str] = (LINE,),
     synced: bool = False,
     kind: str = "document",
+    reach_removed: Sequence[str] = (),
 ) -> None:
     value = {
         "kind": kind,
@@ -132,6 +133,7 @@ def _added(
         "held": False,
         "repo_file": label == "head_kept",
         "searched": ns == NS,
+        "reach_removed": list(reach_removed),
     }
     world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_ADDED, ns, key)] = speaker_items.dumps(
         value
@@ -174,7 +176,7 @@ async def test_a_deleted_row_a_repository_change_or_a_left_out_row_refuses_nothi
     _texts(world)[(NS, "repo-doc:r1:README.md")] = "rewritten"
     _texts(world)[(NS, "drive://acme/left")] = "rewritten"
     plan = await speaker_added.plan(ORG, _scope([f"{NS}/drive://acme/left"]))
-    assert plan.stale == [] and plan.kept == 2
+    assert (plan.stale, plan.withheld, plan.kept) == ([], 0, 2)
 
 
 async def test_a_leave_out_of_no_recorded_row_is_a_mismatch(world: World) -> None:
@@ -270,30 +272,45 @@ async def test_a_stale_added_row_refuses_with_the_row_named(previewed: World) ->
     assert e.value.extra["added_rows"] == [{"namespace": "ops", "key": "drive://ops/synced"}]
 
 
-async def test_a_stale_row_the_confirming_caller_may_not_read_refuses_unnamed(
+async def test_a_kept_row_the_confirming_caller_is_not_shown_refuses_unnamed(
     previewed: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A kept row a read withholds from the confirming caller, here one carrying a removal
-    the caller does not hold, is still checked against its stored text, which the check
-    never shows: a changed line refuses the confirmation without naming the row."""
+    """A kept row the confirming caller's listing leaves out, here one carrying a removal
+    the caller does not hold, refuses the confirmation without being named, changed or
+    not: a confirmation erases no row its caller cannot see. One deleted since is judged
+    by the removals the record kept; one the erasure leaves refuses nothing."""
 
     async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={"ops": (REMOVAL,)})
 
+    async def withheld() -> int:
+        plan = await speaker_added.plan(ORG, _scope())
+        assert plan.stale == []
+        return plan.withheld
+
+    # Recorded before its head carried the removal: the head read now withholds it.
     _added(previewed, "ops", REMOVED)
     _texts(previewed)[("ops", REMOVED)] = LINE
     monkeypatch.setattr(label_scope, "_loader", unheld)
-    assert (await speaker_added.plan(ORG, _scope())).stale_withheld == 0
-    _texts(previewed)[("ops", REMOVED)] = "owner: someone else"
-    plan = await speaker_added.plan(ORG, _scope())
-    assert (plan.stale, plan.stale_withheld) == ([], 1)
+    assert await withheld() == 1
     with pytest.raises(PreconditionFailedError) as e:
         await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
     assert (e.value.extra["reason"], e.value.extra["added_rows"]) == ("preview_stale", [])
     assert REMOVED not in str(e.value) + json.dumps(e.value.extra)
+    _texts(previewed)[("ops", REMOVED)] = "owner: someone else"
+    assert await withheld() == 1
+    # Deleted since, its recorded removal unheld; and the same row left by the erasure.
+    del _texts(previewed)[("ops", REMOVED)]
+    _added(previewed, "ops", REMOVED, reach_removed=[REMOVAL])
+    assert await withheld() == 1
+    _added(previewed, "ops", REMOVED, label="not_erased_outside", reach_removed=[REMOVAL])
+    assert await withheld() == 0
     # A caller who holds the removal is told which row changed.
+    _added(previewed, "ops", REMOVED, reach_removed=[REMOVAL])
+    _texts(previewed)[("ops", REMOVED)] = "owner: someone else"
     monkeypatch.setattr(label_scope, "_loader", None)
-    assert (await speaker_added.plan(ORG, _scope())).stale == [{"namespace": "ops", "key": REMOVED}]
+    plan = await speaker_added.plan(ORG, _scope())
+    assert (plan.stale, plan.withheld) == ([{"namespace": "ops", "key": REMOVED}], 0)
 
 
 def test_the_gate_is_the_comment_only_migration_of_its_number() -> None:

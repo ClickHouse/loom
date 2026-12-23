@@ -470,9 +470,9 @@ async def prepare(
     once, and its selected documents loaded, before the last three checks answer in that
     order. The record's added rows are checked with them (`speaker_added.plan`): a kept
     one waits for the rollout of their step, and one in a namespace the preview did not
-    search needs this caller's own reach there, before the stale check. `report`: the
-    (namespace, report id) of the removal request the erasure answers, kept in the stored
-    scope."""
+    search needs this caller's own reach there, before the stale check, which also
+    refuses, unnamed, a kept one this caller is not shown. `report`: the (namespace,
+    report id) of the removal request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -509,10 +509,11 @@ async def prepare(
             reason="preview_mismatch",
         )
     await speaker_added.check_reach(org, added.namespaces, decisions_reach)
-    if stale or added.stale or added.stale_withheld:
+    if stale or added.stale or added.withheld:
         raise PreconditionFailedError(
             "This person's words in a selected document or an added row changed since the "
-            "preview. Preview again; your choices are kept.",
+            "preview, or the preview holds an added row you may not read. Preview again; "
+            "your choices are kept.",
             reason="preview_stale",
             documents=stale,
             added_rows=added.stale,

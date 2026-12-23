@@ -14,18 +14,19 @@ every answer lists the record's added rows a page at a time, each one the curren
 reads, with its current text read again (`listing`).
 
 **Confirmation.** `plan` checks the record's added rows for `prepare` in one pass: the
-leave-outs name recorded rows, a row the erasure changes still writes each line the
-preview showed, and each namespace the preview did not search that needs an entry has
-room for one; the hash of the rows the erasure changes is kept in the stored scope. The
-confirming caller must itself be allowed to erase there (`check_reach`): a preview's
-labels are its previewer's. `speaker.suppress` copies the record's added rows once, while
-the rows it changes still hash as confirmed (`copy_rows`): a call with `preview_id` may
-add rows after the confirmation. It writes the entries' added addresses, forms and units
-(`entry_parts`). `step` (`speaker.added`, after `speaker.derived`) erases each kept row
-by its label and kind, each recorded as an `added` item before its write, and a resume
-keeps each recorded outcome: a memory with every version, an upload or synced document
-whole, a repository document's versions below its head, the person's item in a namespace
-the preview did not search by the rewrite of their units. A document a hold covers is
+leave-outs name recorded rows, the confirming caller is shown every row the erasure
+changes, each one still writes each line the preview showed, and each namespace the
+preview did not search that needs an entry has room for one; the hash of the rows the
+erasure changes is kept in the stored scope. The confirming caller must itself be
+allowed to erase there (`check_reach`): a preview's labels are its previewer's.
+`speaker.suppress` copies the record's added rows once, while the rows it changes still
+hash as confirmed (`copy_rows`): a call with `preview_id` may add rows after the
+confirmation. It writes the entries' added addresses, forms and units (`entry_parts`).
+`step` (`speaker.added`, after `speaker.derived`) erases each kept row by its label and
+kind, each recorded as an `added` item before its write, and a resume keeps each
+recorded outcome: a memory with every version, an upload or synced document whole, a
+repository document's versions below its head, the person's item in a namespace the
+preview did not search by the rewrite of their units. A document a hold covers is
 recorded `held` with what its release does (`released`) and waits for its hold: the
 person's item through the rewrite's own wait row, a repository's document through a
 `speaker_added_below` wait row and any other one through a `speaker_added` wait row, run
@@ -217,6 +218,34 @@ async def _reads(org: str, namespaces: Iterable[str]) -> dict[str, bool]:
     return {ns: await _readable(org, ns) for ns in sorted(set(namespaces))}
 
 
+Row = tuple[str, str, Mapping[str, Any]]  # a recorded row: namespace, key, value
+
+
+async def _named(org: str, rows: Sequence[Row]) -> set[tuple[str, str]]:
+    """Of recorded rows in namespaces the caller reads, those the caller's label scope
+    admits by the removals each row's head carried when it was recorded
+    (`label_scope.admits`, as a read of the row asks it): a row deleted since is judged
+    as it was added, and a row a read withholds from the caller is not named, as a key it
+    sends to a preview answers `missing`."""
+    if not rows:
+        return set()
+    label = await label_scope.scope(org, {ns for ns, _key, _v in rows})
+    return {
+        (ns, key)
+        for ns, key, v in rows
+        if label_scope.admits({"namespace": ns, "reach_removed": v.get("reach_removed")}, label)
+    }
+
+
+async def _shown(org: str, rows: Sequence[Row]) -> list[Row]:
+    """Of recorded rows, those the caller may be shown: in a namespace it reads
+    (`_reads`), carrying no removal its label scope leaves out (`_named`). What the
+    listing, the confirmation and the receipt name."""
+    readable = await _reads(org, (ns for ns, _key, _v in rows))
+    named = await _named(org, [r for r in rows if readable[r[0]]])
+    return [r for r in rows if (r[0], r[1]) in named]
+
+
 def _match(person: sm.HashedPerson, d: docs.LoadedDoc | None) -> Literal["item", "name_only", ""]:
     """How the person's matching takes a discussion document: their item by a strong key,
     by a name alone, or not at all (no turn map: not a discussion)."""
@@ -238,17 +267,18 @@ class _Memory:
     withheld: bool  # the caller's label scope leaves it out: no text is served
 
     def served(self) -> str:
-        """The text a read serves the caller: '' for a withheld head."""
-        return "" if self.withheld else self.text
+        """The text a read serves the caller: the one it is matched by, since a memory
+        hides no passage."""
+        return self.text
 
 
 async def _memory_heads(
     org: str, pairs: Iterable[tuple[str, str]]
 ) -> dict[tuple[str, str], _Memory]:
     """(namespace, memory id) -> the live head of each pair's id in its namespace, read
-    current from the memory authority (`id_namespace.heads_by_ids`), `withheld` when the
-    request's label scope leaves it out; a pair whose id no head carries now, deleted or
-    redacted, is absent."""
+    current from the memory authority (`id_namespace.heads_with_admission`), `withheld`
+    when the request's label scope leaves it out; a pair whose id no head carries now,
+    deleted or redacted, is absent."""
     by_ns: dict[str, list[str]] = defaultdict(list)
     for ns, memory_id in pairs:
         by_ns[ns].append(memory_id)
@@ -256,7 +286,7 @@ async def _memory_heads(
     n = ar.ADDED_PAGE_KEYS
     for ns, ids in sorted(by_ns.items()):
         for i in range(0, len(ids), n):
-            heads = await id_namespace.heads_by_ids(org, ns, ids[i : i + n])
+            heads = await id_namespace.heads_with_admission(org, ns, ids[i : i + n])
             for given, (h, admitted) in heads.items():
                 if h.redacted_at is not None or h.status == "tombstoned":
                     continue
@@ -606,9 +636,10 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     holds, as a read serves that text to the caller (numbered as `knowledge.get` numbers
     them, never from a passage the original hid), and how many it holds that are no
     longer there. Whoever added it, a continuation answers only what its own caller may
-    read: a row whose namespace the caller no longer reads is left out, its text never
-    read, and so is one a read withholds from the caller (a copy whose source is
-    unverified, or one the caller's label scope leaves out), as a key sent now would
+    read: a row `_shown` leaves out (its namespace no longer read, or a removal recorded
+    with it that the caller does not hold, a row deleted since too) is left out, its text
+    never read, and so is one a read withholds from the caller now (a copy whose source
+    is unverified, or one the caller's label scope leaves out), as a key sent now would
     answer `missing`. The hash still covers every recorded row."""
     after: speaker_items.After = None
     if cursor:
@@ -619,12 +650,11 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     )
     more = len(page) > ar.ADDED_LISTED
     page = page[: ar.ADDED_LISTED]
-    readable = await _reads(org, (ns for _t, ns, _k, _v in page))
-    rows = [(ns, key, json.loads(v or "{}")) for _t, ns, key, v in page if readable[ns]]
+    rows = await _shown(org, [(ns, key, json.loads(v or "{}")) for _t, ns, key, v in page])
     current: dict[tuple[str, str], _Current] = {}
     withheld: set[tuple[str, str]] = set()
     async for ns, key, v, h in _heads(org, rows):
-        if h.withheld:
+        if h.served is None:
             withheld.add((ns, key))
         else:
             current[(ns, key)] = _still(org, v, h.stored, h.served(), record.forms)
@@ -691,18 +721,17 @@ def _still(
 
 @dataclass(frozen=True, slots=True)
 class _Head:
-    """A recorded row's live head: the text the person is matched in, whether a read
-    withholds it from the caller (a copy whose source is unverified, or a row the
-    caller's label scope leaves out), and the text a read serves the caller, built only
-    when called ('' for a withheld head)."""
+    """A recorded row's live head: the text the person is matched in, and the text a read
+    serves the caller, built only when called; None when a read withholds the head from
+    the caller (a copy whose source is unverified, or a row the caller's label scope
+    leaves out)."""
 
     stored: str
-    withheld: bool
-    served: Callable[[], str]
+    served: Callable[[], str] | None
 
 
 async def _heads(
-    org: str, rows: Sequence[tuple[str, str, Mapping[str, Any]]]
+    org: str, rows: Sequence[Row]
 ) -> AsyncIterator[tuple[str, str, Mapping[str, Any], _Head]]:
     """Each recorded row of `rows` that has a live head, (namespace, key, value, head):
     a document's head as a read serves it to the caller
@@ -722,9 +751,9 @@ async def _heads(
     for ns, uris in sorted(by_ns.items()):
         for i in range(0, len(uris), PAGE):
             for u, h in (await docs.served_heads(org, ns, uris[i : i + PAGE])).items():
-                yield ns, u, values[(ns, u)], _Head(h.row.content, h.withheld, h.served)
+                yield ns, u, values[(ns, u)], _Head(h.row.content, None if h.withheld else h.served)
     for (ns, key), m in (await _memory_heads(org, pairs)).items():
-        yield ns, key, values[(ns, key)], _Head(m.text, m.withheld, m.served)
+        yield ns, key, values[(ns, key)], _Head(m.text, None if m.withheld else m.served)
 
 
 # ============================================================
@@ -742,19 +771,21 @@ class AddedPlan:
     namespaces: set[str] = field(default_factory=set)  # unsearched ones with a kept row
     entries: set[str] = field(default_factory=set)  # those of them that need an entry
     stale: list[dict[str, str]] = field(default_factory=list)  # named in the refusal
-    # Stale rows a read withholds from the confirming caller: they refuse, never named.
-    stale_withheld: int = 0
+    # Kept rows the confirming caller's listing leaves out: they refuse, never named.
+    withheld: int = 0
 
 
 async def plan(org: str, scope: SpeakerScope) -> AddedPlan:
     """The record's added rows checked for a confirmation, in one read of the record:
     the hash part; how many rows the erasure changes, and their hash; each namespace the
     preview did not search where a kept row is erased, and those of them that need a
-    keep-out entry; and each kept row the erasure would erase whose lines the preview
-    showed are no longer all in its stored text: named in `stale`, or counted unnamed in
-    `stale_withheld` when a read withholds it from the confirming caller, since the check
-    reads the stored text and shows none of it. A row gone since refuses nothing.
-    ValidationError `preview_mismatch` for a leave-out of no recorded row."""
+    keep-out entry; each kept row the confirming caller is not shown, as `listing` leaves
+    it out (`_shown`, or a head a read withholds from the caller now), counted unnamed in
+    `withheld`: a confirmation erases no row its caller cannot see, and the caller
+    previews again from its own view; and each other kept row the erasure would erase
+    whose lines the preview showed are no longer all in its stored text, named in
+    `stale`. A shown row gone since refuses nothing. ValidationError `preview_mismatch`
+    for a leave-out of no recorded row."""
     out = AddedPlan()
     left = set(scope.added_left_out)
     if await person_record(org, scope.preview_id) is None:
@@ -765,7 +796,7 @@ async def plan(org: str, scope: SpeakerScope) -> AddedPlan:
     kept: list[list[Any]] = []
     seen: set[str] = set()
     async for rows in _added_pages(org, scope.preview_id):
-        checked: list[tuple[str, str, dict[str, Any]]] = []
+        changed: list[Row] = []
         for ns, key, v in rows:
             hashed = _hashed(ns, key, v)
             entries.append(hashed)
@@ -773,19 +804,18 @@ async def plan(org: str, scope: SpeakerScope) -> AddedPlan:
             if not _changes(ns, key, v, left):
                 continue
             kept.append(hashed)
-            label = str(v["label"])
+            changed.append((ns, key, v))
             if not v.get("searched"):
                 out.namespaces.add(ns)
-                if ar.needs_entry(label, synced=bool(v.get("synced"))):
+                if ar.needs_entry(str(v["label"]), synced=bool(v.get("synced"))):
                     out.entries.add(ns)
-            if label in _STALE_CHECKED:
-                checked.append((ns, key, v))
-        async for ns, key, row, head in _heads(org, checked):
-            if _recorded(row) <= ar.line_hashes(org, head.stored):
-                continue
-            if head.withheld:
-                out.stale_withheld += 1
-            else:
+        shown = await _shown(org, changed)
+        out.withheld += len(changed) - len(shown)
+        async for ns, key, row, head in _heads(org, shown):
+            checked = row["label"] in _STALE_CHECKED
+            if head.served is None:
+                out.withheld += 1
+            elif checked and not _recorded(row) <= ar.line_hashes(org, head.stored):
                 out.stale.append({"namespace": ns, "key": key})
     if left - seen:
         raise _unknown_left_out()
@@ -1290,14 +1320,14 @@ class AddedFields:
 
 
 async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) -> AddedFields:
-    """The receipt's added rows: each one the step recorded that the caller reads
-    (`_named`; ADDED_LISTED at most) with its outcome's fixed words (`outcome_words`), a
-    held one with the outcome its hold's release applied once it ran; and the rows erased
-    by kind, a released one counted when its release erased it."""
+    """The receipt's added rows: each one the step recorded that the caller is shown
+    (`_shown`, by the removals the preview recorded; ADDED_LISTED at most) with its
+    outcome's fixed words (`outcome_words`), a held one with the outcome its hold's
+    release applied once it ran; and the rows erased by kind, a released one counted when
+    its release erased it."""
     erased = {k: int(counts.get(f"added_erased_{k}", 0)) for k in ("document", "memory")}
     rows: list[dict[str, Any]] = []
     total = 0
-    readable: dict[str, bool] = {}
     after: speaker_items.After = None
     while page := await speaker_items.items_page(org, erasure_id, ITEM, after, BATCH):
         after = (page[-1][1], page[-1][2])
@@ -1306,9 +1336,8 @@ async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) ->
         released = await _released(
             org, erasure_id, [(ns, key) for ns, key, v in items if v.get("outcome") == "held"]
         )
-        readable |= await _reads(org, {ns for ns, _key, _v in items} - readable.keys())
         named = (
-            await _named(org, [(ns, key, v) for ns, key, v in items if readable[ns]])
+            {(ns, key) for ns, key, _v in await _shown(org, items)}
             if len(rows) < ar.ADDED_LISTED
             else set()
         )
@@ -1337,23 +1366,6 @@ async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) ->
         if len(page) < BATCH:
             break
     return AddedFields(rows=rows, total=total, erased=erased)
-
-
-async def _named(
-    org: str, items: Sequence[tuple[str, str, Mapping[str, Any]]]
-) -> set[tuple[str, str]]:
-    """Of the receipt's rows in namespaces its reader reads, those the reader's label
-    scope admits by the removals each row's head carried when the preview added it
-    (`label_scope.admits`, as a read of the row asks it): a row a read withholds from the
-    reader is not named, as a key it sends to a preview answers `missing`."""
-    if not items:
-        return set()
-    label = await label_scope.scope(org, {ns for ns, _key, _v in items})
-    return {
-        (ns, key)
-        for ns, key, v in items
-        if label_scope.admits({"namespace": ns, "reach_removed": v.get("reach_removed")}, label)
-    }
 
 
 async def _released(

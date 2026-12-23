@@ -643,26 +643,28 @@ while its source's connection is unverified (`copy_freshness`), and a row the ca
 label scope leaves out, such as one carrying a removal the caller does not hold
 (`label_scope.admits`, [labels](labels.md)), are read as missing. A memory's head is read
 current from the memory authority under the caller's label scope
-(`id_namespace.heads_by_ids`), the Postgres head under the Postgres memory authority. A
-key the caller cannot read and one that does not exist get the same answer, `missing`, so
-the call confirms no id. Each line of the row's current text is matched against the
-hashes of the person's forms (`keep_out.form_hashes`: an email or a mention in any case,
-a login as written); a row with no matching line is `no_match`. A line's kind is that of
-the person's form it holds (`keep_out.form_kinds`): `@` and a login or a chat member id
-is an identifier, not a display name. A high-sensitivity memory is matched by its key
-alone and listed without its value. The answer lists the record's added rows 500 at a
-time (`added_next` reads the next page), each one the current caller reads, with the
-lines that name the person read from its current text now, each with how it writes the
-person (`kind`: `identifier`, `display_name` or `name`, which a repository's kept head
-shows), and the count of recorded lines no longer in it. The lines
-come from the text a read serves the caller, numbered as `knowledge.get` numbers them: a
-line inside a passage the original file hid is matched and erased with the row, but never
-listed, and is not counted as gone. Rows are read 20 documents at a time, each text
-reduced to the lines shown and the line hashes before the next page is read. A row whose
-namespace the caller no longer reads, or never did, is left out of the list, its text
-unread, whoever added it, and so is a recorded row a read withholds from the caller now,
-a copy or a row its label scope leaves out: a key sent now would answer `missing`, so
-the list names it no more than a read would. The hash still covers every recorded row.
+(`id_namespace.heads_with_admission`), the Postgres head under the Postgres memory
+authority. A key the caller cannot read and one that does not exist get the same answer,
+`missing`, so the call confirms no id. Each line of the row's current text is matched
+against the hashes of the person's forms (`keep_out.form_hashes`: an email or a mention
+in any case, a login as written); a row with no matching line is `no_match`. A line's
+kind is that of the person's form it holds (`keep_out.form_kinds`): `@` and a login or a
+chat member id is an identifier, not a display name. A high-sensitivity memory is matched
+by its key alone and listed without its value. The answer lists the record's added rows
+500 at a time (`added_next` reads the next page), each one the current caller reads, with
+the lines that name the person read from its current text now, each with how it writes
+the person (`kind`: `identifier`, `display_name` or `name`, which a repository's kept
+head shows), and the count of recorded lines no longer in it. The lines come from the
+text a read serves the caller, numbered as `knowledge.get` numbers them: a line inside a
+passage the original file hid is matched and erased with the row, but never listed, and
+is not counted as gone. Rows are read 20 documents at a time, each text reduced to the
+lines shown and the line hashes before the next page is read. A row whose namespace the
+caller no longer reads, or never did, is left out of the list, its text unread, whoever
+added it. So is a row carrying a removal the caller's label scope does not hold, by the
+removals the record kept, a row deleted since included (`speaker_added._shown`), and a
+row a read withholds from the caller now, a copy or a row its label scope leaves out: a
+key sent now would answer `missing`, so the list names it no more than a read would. The
+hash still covers every recorded row.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from
@@ -715,9 +717,12 @@ recorded row is changed as its label says. A leave-out only narrows, so it is no
 one that names no recorded row is refused 422 `preview_mismatch`. `prepare` reads each
 kept `erased_whole` or `matched_item` row's current text again and refuses 409
 `preview_stale`, naming it in `added_rows`, when a line the preview showed is no longer
-in it; a row deleted since refuses nothing. A row a read withholds from the confirming
-caller, a copy or one its label scope leaves out, is checked against its stored text all
-the same, since the check shows none of it, and refuses without being named. A namespace
+in it; a row deleted since is not stale. A kept row the list leaves out for the
+confirming caller, such as one another admin added through `preview_id` that carries a
+removal this caller does not hold, refuses `preview_stale` without being named, changed
+or not: a confirmation erases no row its caller cannot see, and that caller could not
+leave the row out, since `added_left_out` names a row by a key it is never given. The
+caller previews again, and its own preview records only rows it reads. A namespace
 the preview did not search where a kept row needs an entry (the person's item, or a
 synced document erased whole) counts toward `erasure_keep_out_max_entries`, and at the
 limit `prepare` refuses 409 `suppressions_full` naming it; an erased memory or upload

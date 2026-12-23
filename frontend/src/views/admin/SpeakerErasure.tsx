@@ -79,7 +79,7 @@ const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
 const STALE =
-  "This person's words in a selected document or an added row changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.";
+  "This person's words in a selected document or an added row changed since the preview, the preview holds an added row you may not read, or Loom no longer holds the preview. Preview again; your choices are kept.";
 /** An older server answers `from_erasure` in `ignored_args`. */
 export const UNCARRIED = "This server cannot carry this erasure's added rows and leave-outs yet; nothing is listed.";
 /** An older server previews again instead of adding to the record. */

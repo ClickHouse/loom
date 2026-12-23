@@ -10,12 +10,12 @@ keys its caller sent: a carried row the caller does not read is never named.
 A defect these fail on: a forged or stale line listed, a line of a passage the original
 hid listed or numbered otherwise than knowledge.get numbers it, a withheld copy read or
 listed, a document or memory carrying a removal the caller does not hold read or listed,
-a matched head read twice, an unreadable key told apart from a missing one, a carried key
-of a namespace the caller does not read named, a memory id of a mirror or code store left
-unanswered, a continuation with other identifiers or namespaces accepted, a row listed to
-a caller who no longer reads its namespace, a first call's added row labelled before the
-call's own rows are written, an added row the hash does not cover, or a page that cannot
-be followed."""
+deleted since or not, a matched head read twice, an unreadable key told apart from a
+missing one, a carried key of a namespace the caller does not read named, a memory id of
+a mirror or code store left unanswered, a continuation with other identifiers or
+namespaces accepted, a row listed to a caller who no longer reads its namespace, a first
+call's added row labelled before the call's own rows are written, an added row the hash
+does not cover, or a page that cannot be followed."""
 
 from __future__ import annotations
 
@@ -88,6 +88,7 @@ TEXTS[(NS, "drive://eng/hidden")] = HIDDEN_TEXT
 COPY = "source-doc:0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e21/plan"
 TEXTS[(NS, COPY)] = f"owner: {EMAIL}"
 WITHHELD: set[str] = set()
+GONE: set[str] = set()  # documents and memories deleted since they were recorded
 # A row of the namespace carrying a removal (labels.md): served only to a caller who holds
 # it, as knowledge.get serves it.
 REMOVED = "drive://eng/removed"
@@ -118,7 +119,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 reach_removed=[ENTRY] if u == REMOVED else [],
             )
             for u in uris
-            if (ns, u) in TEXTS
+            if (ns, u) in TEXTS and u not in GONE
         }
 
     async def served(org: str, ns: str, uris: Sequence[str], **kw: Any) -> list[str]:
@@ -154,7 +155,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 label_set_id=0,
             )
 
-        return {i: head(i) for i in ids if ns == NS and i in (MEMORY, REMOVED_MEMORY)}
+        live = {MEMORY, REMOVED_MEMORY} - GONE
+        return {i: head(i) for i in ids if ns == NS and i in live}
 
     async def loaded(org: str, ns: str, rows: Sequence[Any]) -> dict[str, Any]:
         return {}
@@ -302,7 +304,8 @@ async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_mis
     left out of every read the caller makes, as knowledge.get and memory.get_by_id leave
     it out: it answers as a missing one, so the call tells nothing of it, and once
     recorded by a caller who held the removal it is left out of this one's list, its
-    address never named, while the hash still covers it."""
+    address never named, while the hash still covers it. Deleted since, it is judged by
+    the removals the record kept, never listed as gone."""
 
     async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={NS: (ENTRY,)})
@@ -333,6 +336,17 @@ async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_mis
         if (pid, kind) == (PREVIEW_ID, speaker_items.PREVIEW_ADDED)
     }
     assert recorded == {REMOVED: [ENTRY], REMOVED_MEMORY: [ENTRY]}
+    # Deleted since: no live head is read, and the recorded removals still leave it out.
+    monkeypatch.setattr(sys.modules[__name__], "GONE", {REMOVED, REMOVED_MEMORY})
+    out = await speaker_preview.speaker_preview(_input(), caller=None)
+    assert (out.added_rows, out.added_rows_total) == ([], 2)
+    # A caller who holds the removal is shown each one gone.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    out = await speaker_preview.speaker_preview(_input(), caller=None)
+    assert [(r.key, r.lines, r.lines_gone) for r in out.added_rows] == [
+        (REMOVED_MEMORY, [], 1),
+        (REMOVED, [], 1),
+    ]
 
 
 async def test_the_added_rows_are_listed_a_page_at_a_time(

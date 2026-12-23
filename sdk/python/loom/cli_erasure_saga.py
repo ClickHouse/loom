@@ -57,8 +57,9 @@ _SECTIONS: Final = (
 _SEP: Final = "  "
 _DOT: Final = " · "
 _STALE: Final = (
-    "This person's words in a selected document changed since the preview, or Loom no "
-    "longer holds the preview (it is more than 89 days old)."
+    "This person's words in a selected document or an added row changed since the preview, "
+    "the preview holds an added row you may not read, or Loom no longer holds the preview "
+    "(it is more than 89 days old)."
 )
 
 

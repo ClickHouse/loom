@@ -1091,10 +1091,8 @@ class ServedHead:
     withheld: bool = False
 
     def served(self) -> str:
-        """The text the preview's listing serves: the stored one without the passages its
-        original hid (`hidden_reads.served`); '' for a withheld head."""
-        if self.withheld:
-            return ""
+        """The text the preview's listing serves a head not withheld: the stored one
+        without the passages its original hid (`hidden_reads.served`)."""
         r = self.row
         return hidden_reads.served(r.content, r.hidden_json, r.hidden_visible, op=_LISTING_OP).text
 

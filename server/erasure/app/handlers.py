@@ -1131,10 +1131,10 @@ async def _set_added_fields(
     shown: Callable[[str], bool],
     counts: Mapping[str, int],
 ) -> None:
-    """A person receipt's rows added from the identifier search, each one in a namespace
-    the caller reads, and the namespaces reached only for them (`names`) under their
-    label, as the caller's view shows them (`shown`); the rows are left out, noted in
-    `degraded`, when they cannot be read."""
+    """A person receipt's rows added from the identifier search, each one the caller
+    reads (`speaker_added.status_fields`), and the namespaces reached only for them
+    (`names`) under their label, as the caller's view shows them (`shown`); the rows are
+    left out, noted in `degraded`, when they cannot be read."""
     out.added_namespaces = [ns for ns in names if shown(ns)]
     out.added_namespaces_label = ADDED_NAMESPACES_LABEL
     try:

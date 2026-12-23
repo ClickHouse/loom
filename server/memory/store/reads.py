@@ -663,9 +663,11 @@ async def written_heads_by_ids(
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids` for a write path, which rewrites every head it names whatever the
-    request may read: each carries its label columns into the version written. On
-    ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
-    reads those keys' heads under FINAL, instead of two per id."""
+    request may read: each carries its label columns into the version written. A person
+    erasure's added rows read through it too (`id_namespace.heads_with_admission`), which
+    judges each head's admission itself. On ClickHouse, a statement per slice of ids
+    locates their keys and one per slice of keys reads those keys' heads under FINAL,
+    instead of two per id."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:

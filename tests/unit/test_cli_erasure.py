@@ -1000,8 +1000,9 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
     again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
-        "This person's words in a selected document changed since the preview, or Loom no "
-        "longer holds the preview (it is more than 89 days old). Preview again: "
+        "This person's words in a selected document or an added row changed since the "
+        "preview, the preview holds an added row you may not read, or Loom no longer holds "
+        "the preview (it is more than 89 days old). Preview again: "
         + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()

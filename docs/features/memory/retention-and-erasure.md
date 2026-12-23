@@ -1446,10 +1446,13 @@ carrying a removal you do not hold are left out, as each is answered as not foun
 sent, and the receipt names none in a namespace you do not read or carrying a removal
 you do not hold. Each line is shown as `knowledge.get` serves it: a line inside a passage
 the original file hid is erased with the row but not shown. A row changed since the
-preview refuses the erasure `preview_stale`, naming it when you read it, and a namespace
-it needs a keep-out entry in counts toward `erasure_keep_out_max_entries`. An erasure
-stops with `preview_stale` before it erases anything when a row it would change was added
-to its preview, or changed there, after the confirmation.
+preview refuses the erasure `preview_stale`, naming it, and so does, unnamed, a row the
+erasure would change that the list leaves out for you, such as one another admin added
+that carries a removal you do not hold: preview again, and your own preview lists only
+rows you read. A namespace a row needs a keep-out entry in counts toward
+`erasure_keep_out_max_entries`. An erasure stops with `preview_stale` before it erases
+anything when a row it would change was added to its preview, or changed there, after
+the confirmation.
 
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those
