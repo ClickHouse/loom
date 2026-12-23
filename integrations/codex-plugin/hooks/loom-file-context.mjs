@@ -195,11 +195,11 @@ const INTENT = planeEnabled("ledger") && runLedgerEnabled();
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 const DOCS = docSettings();
-// A read's result is held for its lookups: stdin, git, the renewal of a
-// lapsed repository entry and the request each have a bound of their own,
-// which together can pass this. Started as a hook of its own, the script ends
-// its process by this whatever hangs; in the launcher its answer is waited
-// for no longer (its row in WAITED, loom-record.mjs).
+// A read's result is held for its lookups: stdin, git and the renewal of a
+// lapsed repository entry each have a bound of their own, which together can
+// pass this, and the request gets what they leave. Started as a hook of its
+// own, the script ends its process by this whatever hangs; in the launcher its
+// answer is waited for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const NO_DOCUMENTS = { documents: [], edits: "", notice: [], systemMessage: "" };
 // What a read leaves of READ_EXIT_MS after its request and its last checkout git
@@ -514,7 +514,11 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     // Over before the process ends, so that a miss is noted and counts towards the
     // pause; above 0, which postBoundedResult reads as no bound given.
     const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
-    const timeoutMs = Math.max(1, Math.min(READ_LOOKUP_TIMEOUT_MS, deadline - Date.now()));
+    const leftMs = deadline - Date.now();
+    // Local git, or a renewal the server did answer, used the time up: nothing
+    // is asked, so no miss of the server's is counted.
+    if (leftMs <= 0 && emptyCounts) return;
+    const timeoutMs = Math.max(1, Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs));
     const bound = { token, serverUrl: resolveServerUrl(), timeoutMs };
     const answers = await Promise.all(
       unseen.map(({ rel }) => {

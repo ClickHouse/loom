@@ -322,6 +322,28 @@ test("a read that renews the repository entry first still notes its miss in time
   }
 });
 
+test("a read whose time local git used up asks nothing and is no miss of the server's", async () => {
+  const box = sandbox();
+  const srv = await loom();
+  // Each call ends within its own bound; together they pass what a read leaves its request.
+  const bin = path.join(box.tmp, "bin");
+  fs.mkdirSync(bin);
+  const slow = 'case "$*" in *--show-toplevel) sleep 1.2 ;; remote) sleep 0.6 ;; esac';
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n${slow}\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
+  const slowGit = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
+  try {
+    for (const f of ["src/a.py", "src/b.py"]) {
+      assert.equal((await hook(box, srv.url, "PostToolUse", read(box, f), HOOK, slowGit)).context, "");
+    }
+    assert.deepEqual([srv.asked, counts(box).calls, counts(box).pauses], [[], 0, []]);
+    const next = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
+    assert.ok(next.context.includes(RENDERED), "the file stays unseen: its next read asks");
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
 test("three files in one read are one call", async () => {
   const box = sandbox();
   const down = await loom("hang");
