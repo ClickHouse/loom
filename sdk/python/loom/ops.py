@@ -33333,6 +33333,8 @@ class MemoryImportEvidenceOutput(TypedDict, total=False):
     edited: NotRequired[list[str]]
     skipped: NotRequired[int]
     unchecked: NotRequired[int]
+    forgotten_chunks: NotRequired[list[str]]
+    forgotten_digests: NotRequired[list[str]]
 
 
 class MemoryInspectInput(TypedDict, total=False):

@@ -53,6 +53,8 @@ class ChunkRecord:
     line_end: int = 0
     created_at: str = ""
     source_url: str = ""
+    # The bundle file the record was read from; empty for one an export builds.
+    file: str = field(default="", compare=False)
 
     @property
     def path(self) -> str:
@@ -69,6 +71,8 @@ class DigestRecord:
     derived_from: list[str] = field(default_factory=list)
     valid_at: str = ""
     created_at: str = ""
+    # The bundle file the record was read from; empty for one an export builds.
+    file: str = field(default="", compare=False)
 
     @property
     def path(self) -> str:
@@ -247,6 +251,7 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
             line_end=int(loom.get("line_end") or 0),
             created_at=str(loom.get("created_at") or ""),
             source_url=str(loom.get("source_url") or ""),
+            file=rel_path,
         )
     if kind == "digest":
         return DigestRecord(
@@ -258,6 +263,7 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
             derived_from=[str(k) for k in (loom.get("derived_from") or []) if str(k)],
             valid_at=str(loom.get("valid_at") or ""),
             created_at=str(loom.get("created_at") or ""),
+            file=rel_path,
         )
     return None
 

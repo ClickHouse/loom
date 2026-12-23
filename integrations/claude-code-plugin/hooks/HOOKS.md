@@ -996,9 +996,10 @@ in.
   team vocabulary terms that may no longer match the code (the startup
   pack's `section_meta.vocabulary.stale_count`), with a link to Structure's
   possibly stale filter and a notice that names `loom ontology stale`; and
-  an operator gap the `GET /v1/health` answer reports, an `unavailable:` line naming the server
-  setting: `extraction_queue_enabled: false` (session search over extracted
-  turns), else `fake_embedding: true` (session search by meaning), each also
+  an operator gap the `GET /v1/health` answer reports, an `unavailable:` line
+  with the operator's fix: `extraction_queue_enabled: false` (session search
+  over extracted turns), else `fake_embedding: true` (session search by
+  meaning, whose cause and fix `loom doctor` names), each also
   a `session search` line of the client check; and, with
   capture review, the memories waiting for review (one `memory.proposals`
   with `count_only`), or, once per token, why capture review is unavailable

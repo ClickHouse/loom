@@ -705,6 +705,52 @@ async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
     assert f"loom code ship: {why}" in capsys.readouterr().err
 
 
+async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`loom code ship` sends the rows stored under the served model's label and embeds
+    nothing, so it runs where building that embedder refuses for a missing key. Fails
+    while the run's model comes from `get_embedder()`."""
+    from server.code.app.index import mirrors
+    from server.embedding import embedder
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    async def connect(ch: Any, args: Any) -> None:
+        return None
+
+    async def on_disk(cfg: Any) -> str:
+        return str(tmp_path)
+
+    async def serving_org(serving: Any) -> str:
+        return "acme"
+
+    shipped: list[Run] = []
+
+    async def ship(run: Run) -> int:
+        shipped.append(run)
+        return 0
+
+    cfg = SimpleNamespace(label="acme/repo")
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: cfg)
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(mirrors, "dir_on_disk", on_disk)
+    monkeypatch.setattr(code_ship, "serving_org", serving_org)
+    monkeypatch.setattr(Spool, "of", lambda *_: None)
+    monkeypatch.setattr(code_ship, "_ship", ship)
+    args = SimpleNamespace(
+        to="https://serving.example", paths_file="", spool=str(tmp_path), complete=False
+    )
+    assert await code_ship._ship_command(args) == 0
+    assert [run.model for run in shipped] == ["text-embedding-3-large"]
+
+
 @pytest.mark.parametrize(
     ("answer", "retryable"),
     [
