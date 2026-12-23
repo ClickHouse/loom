@@ -9,7 +9,9 @@ target path and injects the rendered block as additional context. Memories
 reach a file through the `files[]` facet the extractor fills, when an entry is
 the file's path, a tail of it (a bare file name, `search/handler.py`) or an
 absolute path that ends in it, never by the file's name alone under another
-directory; or through a link to code in it (`server.memory.app.code_links`).
+directory; or through a link to code in it (`server.memory.app.code_links`). The links
+are those of the repository an `extra_namespaces` entry names, else the first `repo:` tag;
+with neither, a code `namespace` reads its own.
 
 Read-only, VIEWER. Rows tagged `constraint` sort first, then pinned, then
 confidence; a row the conflict check linked to an older one of its namespace is
@@ -86,8 +88,9 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # path with no directory is the root's file of that name.
     path: str = Field(min_length=1, max_length=1024)
     # Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send
-    # for a checkout with a remote. Empty = no tag filter. With no `extra_namespaces`,
-    # the first "repo:" tag names the repository whose code links are read.
+    # for a checkout with a remote. Empty = no tag filter. When no `extra_namespaces` entry
+    # is a code namespace, the first "repo:" tag names the repository whose code links are
+    # read; with neither, a code `namespace` reads its own.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # At most this many rows, across every namespace read but the taken-up ones.
     top_k: int = Field(default=8, ge=1, le=50)

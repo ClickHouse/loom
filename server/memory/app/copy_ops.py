@@ -28,7 +28,7 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteInput,
     MemoryCrossPromoteOutput,
 )
-from server.memory.app import after_write
+from server.memory.app import after_write, pin_guard
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
@@ -173,10 +173,13 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
 async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
     """Store a copy a person asked for with its search document (`_search_document`), so a
     search finds it as soon as the call answers, as one memory.set wrote; a copy that has
-    none is stored alone. Whether it reached ClickHouse: False while its publication is
-    pending under the Postgres authority, which the caller answers after its audit."""
+    none is stored alone. A pinned row that holds its key refuses it (`pin_guard`), one of
+    the copy's own identity too: the copy would replace that row unpinned. Whether it
+    reached ClickHouse: False while its publication is pending under the Postgres authority,
+    which the caller answers after its audit."""
     import server.memory.store as memory_repo
 
+    await pin_guard.refuse_beside_pin(row, ch=ch)
     document = await _search_document(row, value)
     if document is None:
         try:

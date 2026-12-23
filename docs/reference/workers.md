@@ -214,6 +214,10 @@ Each worker's row carries `state`, the first of these that holds:
 The row also carries `description`, the worker's sentence in the [table](#workers), and,
 when its freshest report is a stored pass, what that pass counted: `items_planned`,
 `items_done`, `rows_written`, `llm_calls`, `spent_usd` and `partial_failures`.
+`llm_calls` and `spent_usd` hold only what no other ledger row of the pass took, so they
+read 0 for a worker that books its spend to the memories or requests it worked on, such as
+`embedding_worker` and `observe_extract`
+([worker spend](../features/observability/cost-and-usage.md#where-the-numbers-come-from)).
 `loom workers status` prints the state, the counts that are not zero and the numbers of
 the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
@@ -232,8 +236,8 @@ operator with database access
 ([worker status](../operations/monitoring.md#worker-status)).
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
-A pass that spent LLM or embedder money, or failed, also writes one
-`loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
+A pass that failed, or spent LLM or embedder money that no other row of the pass took, also
+writes one `loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
 spend appears in the same ledger as request spend. The runbook for a worker
 that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 
@@ -372,6 +376,7 @@ adding its row.
 | `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 2 |
 | `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
+| `patch_fold` | Patch fold worker: keeps every table's lightweight-update patch parts folded into their parts within one backup interval. | always on |  | fixed | 60 |
 | `pg_delivery` | Postgres delivery worker: publishes the audit outbox, runs the publish loop over the Postgres heads with a ClickHouse projection (`server.workers.pg_publish_jobs`, `PUBLISHERS`) until half a delivery… | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `pg_journal_partitions` | pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`) 48 hours ahead of the Postgres clock and drops those past the journal's horizon (storage-authority.md… | always on under the Postgres memory authority |  | fixed | 10 |
 | `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, settled deliveries past the insert bound… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |

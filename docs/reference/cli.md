@@ -547,9 +547,16 @@ call in an org other than the one the route answers, a server that answers the r
 or a token the route refuses 403 (an end user's) sends no namespace, and the command says
 on standard error to pass `--namespace`; any other refusal of the route fails the command.
 A name the installed SDK's op table lacks is refused (exit 2) with a line that names
-`loom call --list` and `loom call /v1/<name>`. A target that starts with `/` is sent as
+`loom call --list` and `loom call /v1/<name>`, or, under an audience, says that route is
+refused until the SDK knows the op. A target that starts with `/` is sent as
 given, as a GET without a body and a POST with one: its `name=text` is sent as text and
-its `name:=json` as a JSON value, and nothing is typed, read from a file or checked.
+its `name:=json` as a JSON value, and nothing is typed or read from a file. A POST to
+`/v1/<op>` of an op the installed SDK knows is sent as `loom call <op>` sends it, but
+with the body as given and outside the ambient run `LOOM_AUTO_RUN=1` binds: it carries
+the audience, and its answer is checked as below. Under an
+audience, `--audience` or `LOOM_AUDIENCE`, a POST to `/v1/<name>` of an op the installed
+SDK lacks is refused before any request (exit 2), since no answer of it can be checked
+against the audience; `--audience ''` calls it without one.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
@@ -602,7 +609,8 @@ serve that section, the command prints the fields the installed SDK knows (how e
 written, its type, `required`, its values) with the role the op needs and its maturity, or
 `contract <n> (<maturity>)` once the op's schema is pinned, and the reason on standard
 error. `loom call --list [PREFIX]` prints the server's operations with the role each needs
-and marks one the installed SDK lacks with the route to call it by; when the server's list
+and marks one the installed SDK lacks with the route to call it by, or, under an audience,
+as not callable by its route; when the server's list
 cannot be read it prints the installed table, with one line on standard error. Neither
 exits 1: a server that cannot be asked gives the installed table, exit 0.
 `loom call <name> --help` for a name the installed SDK lacks, where the server serves no
@@ -1081,6 +1089,10 @@ python scripts/codegen/docs_reference.py
 | `loom restore-carry apply` | Issue again in the restored copy every removal of the record it lacks, and every erasure completed from the backup's time on. | `--file`, `--point`, `--backup-end`, `--other-deployment`, `--past-erasure-window`, `--checkpoints-after-point`, `--apply`, `--dry-run` |
 | `loom governance-journal` | Read the governance journal: the signed, append-only record of every governance change, on the document bucket or in Postgres. |  |
 | `loom governance-journal export` | Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard… | `--out` |
+| `loom backup` | Take native ClickHouse backups of Loom's table groups to backup_destination, record each one in loom.backup_points, and restore them into a fresh database. |  |
+| `loom backup prepare` | Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. | `--group` |
+| `loom backup run` | Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. | `--group`, `--full`, `--json` |
+| `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |

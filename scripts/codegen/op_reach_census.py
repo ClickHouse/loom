@@ -100,20 +100,47 @@ def _files(root: Path, rel: str, suffixes: tuple[str, ...]) -> list[Path]:
     )
 
 
+def _route_names(trees: list[ast.Module]) -> dict[str, set[str]]:
+    """The ops of the `/v1/<op>` route each module-level name of the SDK is bound to
+    (`DOWNLOAD_ROUTE = "/v1/knowledge.download"`), for a method that sends the route by
+    that name. A name is matched in every module, since a method may import it; a name
+    two modules bind holds both routes, which can add a send but never hide one."""
+    routes: dict[str, set[str]] = {}
+    for tree in trees:
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            else:
+                continue
+            if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                continue
+            ops = {m.group(1) for m in _V1.finditer(node.value.value)}
+            for target in targets:
+                if ops and isinstance(target, ast.Name):
+                    routes.setdefault(target.id, set()).update(ops)
+    return routes
+
+
 def _sdk_index(root: Path) -> tuple[dict[str, dict[str, set[str]]], dict[str, str]]:
     """(class → method → ops posted) and (Agent attribute → class name).
 
-    An attribute `Agent` assigns names its client over any other class's
-    attribute of that name (`agent.context` is the ContextClient, not the
+    A method posts the op of each `/v1/<op>` literal it holds and of each route name
+    it reads (`_route_names`). An attribute `Agent` assigns names its client over any
+    other class's attribute of that name (`agent.context` is the ContextClient, not the
     generated `agent.client.context`)."""
     classes: dict[str, dict[str, set[str]]] = {}
     attrs: dict[str, str] = {}
     agent_attrs: dict[str, str] = {}
+    trees = []
     for path in _files(root, _SDK_DIR, (".py",)):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            trees.append(ast.parse(path.read_text(encoding="utf-8")))
         except SyntaxError:
             continue
+    routes = _route_names(trees)
+    for tree in trees:
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
             for node in ast.walk(cls):
                 if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -142,6 +169,12 @@ def _sdk_index(root: Path) -> tuple[dict[str, dict[str, set[str]]], dict[str, st
                             if isinstance(c, ast.Constant) and isinstance(c.value, str)
                             for m in _V1.finditer(c.value)
                         }
+                        ops.update(
+                            op
+                            for c in ast.walk(fn)
+                            if isinstance(c, ast.Name)
+                            for op in routes.get(c.id, ())
+                        )
                         if ops:
                             methods[fn.name] = ops
     return classes, {**attrs, **agent_attrs}

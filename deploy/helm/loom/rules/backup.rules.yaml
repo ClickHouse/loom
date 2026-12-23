@@ -1,0 +1,35 @@
+# Native backups of the three table groups (loom backup run) and the patch parts a backup
+# does not copy. The lease holder reads loom.backup_points: a group's age runs from its
+# newest backup at the newest migration head every group has one at. It passes the
+# recovery point when one 30-minute governance or memory backup fails (1 h), when a daily
+# content backup fails (24 h), or after a migration until the content backup at the new
+# head completes. A deployment with no backup row has no series. The fold worker reports
+# the patch rows no fold covers yet, per table.
+groups:
+  - name: loom-backup
+    rules:
+      - alert: LoomBackupOld
+        expr: |
+          max by (table_group) (loom_backup_point_age_seconds{job="__JOB__"})
+            > on (table_group) max by (table_group) (loom_backup_recovery_point_seconds{job="__JOB__"})
+        for: 1m
+        labels:
+          severity: critical
+          job: __JOB__
+        annotations:
+          summary: "{{ $labels.table_group }}: the last restorable backup is older than its recovery point"
+          description: "The newest restorable backup of the {{ $labels.table_group }} tables was taken {{ $value | humanizeDuration }} ago. loom doctor names the migration head of the restorable set and any group behind it: after a migration, run loom backup run --group content. Otherwise read the failed rows of loom.backup_points for the error, and run loom backup run --group {{ $labels.table_group }}."
+          runbook_url: __RUNBOOK_URL__#loombackupold
+      # A backup copies no patch part: a row a patch changed restores with its value from
+      # before the patch until a fold writes the patch into its part.
+      - alert: LoomPatchFoldBehind
+        expr: |
+          max by (table) (loom_patch_oldest_unfolded_age_seconds{job="__JOB__"}) > 1800
+        for: 5m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $labels.table }}: patch rows unfolded for more than one backup interval"
+          description: "A lightweight-update patch part of {{ $labels.table }} has not been folded for {{ $value | humanizeDuration }}. A backup taken now copies no patch part. Look for a failing APPLY PATCHES in system.mutations."
+          runbook_url: __RUNBOOK_URL__#loompatchfoldbehind

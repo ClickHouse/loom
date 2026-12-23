@@ -544,10 +544,13 @@ there. The gate reads the rule from the org's classification snapshot, read befo
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names
-it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
+it, which the gate's refusal answers (`namespace_membership.kept_from`): a near name or a
 branch spelling resolves past it. A missing name's suggestions leave a closed or
 restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`). A code call that names no namespace,
+`code.repos` (`namespace_resolve.suggestable`). Only a code read of a missing name that is
+near no suggestion is offered such a namespace: the repository of its own connection
+(`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
+(`source.resolve_code_source`). A code call that names no namespace,
 where the deployment sets no default one, is refused naming the code namespaces the
 caller reads in the org the call acts in: the entries `code.repos` lists to it as
 readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
@@ -1428,8 +1431,10 @@ exist:
   `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
   `audit.summary` naming no namespace do not ask for it.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
-  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
-  name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
+  for a code read an answer that is no error), and a code read that names no namespace
+  from a checkout of it is answered as one from a checkout Loom does not index. The near
+  name resolves past it (`namespace_membership.kept_from`), as a `<repository>@<branch>`
   spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
   `code.repos` keeps it: unless its directory row is active and its rule resolves to
   approval or the caller holds a grant or a request there. The screen reads the directory
@@ -1439,11 +1444,14 @@ exist:
   ran, and a branch spelling reads for it only where another repository could take the
   name. So while the gate's check or one of these reads fails, a name or branch spelling
   that another configured repository could take, readable or not, is refused and counted
-  as the server's, instead of answered as it would be without the hidden namespace.
+  as the server's, instead of answered as it would be without the hidden namespace. A code
+  read that names no namespace keeps the answer of a checkout Loom does not index, and is
+  counted as the server's.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
-  namespace the refusal may suggest.
+  namespace the refusal may suggest. A code read's answer, which is no refusal, may also
+  offer the connection's own repository to a caller who is told of it.
 - `memory.provenance` serves the namespace, id and key a copy was made from only to a
   caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
   source) and `knowledge.citations.check` answer a reference into a namespace the caller
@@ -2143,9 +2151,13 @@ namespace list names what the gate admits, and `grants.list`, its member count a
 - Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
   proof, a removal, in the write's own transaction under Postgres), and so does a user
   erasure's deletion of a person's aliases. A deactivation or registration of an account
-  and a link or unlink of an email, which can end an alias's admission, move it as every
-  such registry and link write does. So no cached grant map outlives one of these changes
-  past `acl_watermark_poll_seconds`, as none outlives a revoked grant.
+  and a link or unlink of an email, which can end an alias's admission, move it too. So
+  no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
+  none outlives a revoked grant. A registry row whose write moves no grants watermark (a
+  first write's registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) still ends the alias's admission when its owner is the
+  address, as another account's login name does: a cached map outlives that row by up to
+  `grant_cache_ttl_seconds`, the bound of a change whose watermark row was never written.
 - A grant read that fails, the aliases' part included, refuses as any failed grant read
   does: a cached map stands in only while it is younger than
   `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
@@ -2162,11 +2174,19 @@ keyed by the root secret (`server.observability.audit.keyed`, which the SCIM aud
 too), never a spelling and nothing of the answer
 (`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
 of spellings answered tells them whether one is a member's. Without the secret a reader
-confirms a guessed address only by making the server hash it under the same scope: an
-admin of the namespace can, by calling `grants.resolve` there and reading their own row,
-but that admin can already ask the question. An admin of another namespace gets other
-values from their own calls, so the same address asked on two namespaces gives two values.
-A rotated root secret parts rows written before it from rows written after. `grants.list`,
+of the row confirms a guessed address only by making the server hash it under the same
+scope, which takes a `grants.resolve` call there and so the admin role on the namespace.
+Such an admin, calling it with guesses and matching the values in their own row against
+the namespace's other rows, tells which of the addresses they guess were asked about
+there, by whom and when; each call that tests guesses writes a row of its own, which
+names that admin as its actor and counts the guesses in `asked`. An admin of another
+namespace gets other values from their own calls, so the same address asked on two
+namespaces gives two values. A rotated root secret parts rows written before it from rows
+written after. The ledger row of the same call (`loom.agent_events`), which
+`erasure.export` returns with its `args` to an admin of the namespace and to an org admin,
+keeps nothing of the spellings: `subjects` is marked `LEDGER_HIDDEN`, so the row's `args`
+and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)), and no
+ledger row holds a value a guessed address can be tested against offline. `grants.list`,
 open to a viewer, shows a member's alias address in `also` when a grant row is stored
 under it.
 
@@ -4626,7 +4646,22 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   client for the source: a process that holds none answers its namespaces as unavailable,
   and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  `tracker.source.rotate` enters the credential again. Every op that writes a source's row
+  holds the source's claim and writes two versions or more past the newest stored; a
+  change of a registered source carries the row as read under the claim: a row holds the
+  credential of the newest rotation, and a change that began before a removal ended writes
+  nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
+  `GRANT_BUSY`). A registration is told from the next by its `created_at`, in whole
+  seconds: a name removed and registered again within the second it was first registered
+  reads as the same registration, and a change in flight is refused there only when the
+  namespaces differ or, for a mapping change or a rotation, the endpoint, credential or
+  mapping. `loom secrets reseal` takes no claim: it writes its copy of a row one version
+  past the one it read, so a change written meanwhile stays the newer row. A mapping
+  change or a rotation whose probe ran before another change replaced the source's
+  endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
+  credential and mapping are stored together that no probe read through
+  ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).
+  A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the
   session is refused at its next refresh and its owner signs in again, whether single
   sign-on is on or off, and a sign-in in flight starts again.
@@ -4636,7 +4671,15 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   the fields the op marks as carrying a credential, without every argument that an op
   which takes a credential does not declare, and without an undeclared argument whose
   name marks a credential, so they are the same whatever such an argument holds. The
-  identity keys are columns of the row, never part of the map. A key the transports read
+  digest is unkeyed and names no org or namespace, so the same rule leaves out every
+  field an op marks `LEDGER_HIDDEN`, whose value its other records hold only as a hash
+  keyed by the root secret, and every argument such an op does not declare: the
+  addresses of a `grants.resolve` call, the cases of `knowledge.suites.publish` and
+  `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
+  `knowledge.source.update`. A reader of the row, such as an admin given it by
+  `erasure.export`, tests no guess of such a value against it. A call left with no
+  argument to digest has no `_sha256`. The identity keys are columns of the row, never
+  part of the map. A key the transports read
   or the mark of a restricted namespace stays, whether the op declares it or not, with
   text, a number, a switch or nothing (the mark as the server writes it), and is left out
   with an object or a list. The row of a `policy.check` call reads the call it judges the

@@ -1568,6 +1568,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data."
     ),
     "loom.instances": "one heartbeat row per Loom process: build, fingerprints, host; no content.",
+    "loom.backup_points": (
+        "One row per native backup attempt of a table group: its point, status, migration "
+        "head, table names, sizes and the hash of its path; no org, namespace or content."
+    ),
     "loom.upstream_budgets_km": (
         "one upstream budget per org, credential id, upstream and method class (KeeperMap): "
         "rates, times, a fencing token, and each drawing principal as a pseudonymous digest, "

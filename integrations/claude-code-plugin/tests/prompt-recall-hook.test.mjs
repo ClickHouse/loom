@@ -14,9 +14,11 @@ import { repoIdentity } from "../lib/loom-client.mjs";
 import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { writeVocabularyStub } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
 
@@ -79,6 +81,11 @@ async function fixture(t, response, mode = "first", switches = {}) {
 
 /** The records the session's `agentId` was shown, from the state in `tmp`. */
 const shownIn = (tmp, agentId) => withTmpdir(tmp, () => shown("session", agentId));
+/** What the session's recall did, from the state in `tmp`. */
+const countsIn = (tmp) => withTmpdir(tmp, () => recallCounts("session"));
+/** Two unanswered calls of the session, noted in `tmp`: its recall is paused. */
+const pauseIn = (tmp) =>
+  withTmpdir(tmp, () => [1, 2].forEach(() => noteCall("session", { kind: "file", answered: false })));
 
 for (const [name, response] of [
   ["an abstaining answer", { blocks: [], section_meta: { memories: { abstain: true } } }],
@@ -803,6 +810,29 @@ test("a subagent asks for nothing with no pending call of its type, off the reco
   }
 });
 
+test("a memory-free subagent sends nothing", async (t) => {
+  const lines = [agentCall("t1", "Review the diff", "code-reviewer"), agentCall("t2", "Fix the parser", "worker")];
+  const switches = { CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS: "code-reviewer, verifier" };
+  // With the recall off the task still goes out to match the session's team vocabulary.
+  for (const [mode, op] of [
+    ["first", "/v1/context.pack"],
+    ["off", "/v1/namespace.try_ontology"],
+  ]) {
+    const { requests, start, tmp } = await fixture(t, PACK, mode, switches);
+    withTmpdir(tmp, () => writeVocabularyStub("session"));
+    const transcript_path = parentTranscript(tmp, lines);
+    const started = (agent_type) =>
+      start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, agent_type, agent_id: agent_type });
+    assert.deepEqual(await started("code-reviewer"), SILENT, mode);
+    assert.deepEqual(requests, [], mode);
+    await started("worker");
+    assert.deepEqual(
+      requests.map((r) => r.url),
+      [op],
+    );
+  }
+});
+
 test("decisions an abstaining search printed alone reach neither the prompt nor a subagent", async (t) => {
   const cite = "decision:n/store";
   const decided = "- [n/store] pick a store → decided: ClickHouse";
@@ -906,5 +936,81 @@ test("an answer after the launcher's stop is not a shown record", async (t) => {
   assert.match(err, /no answer within 50 ms/);
   assert.equal(answered, 1, "the pack came while the hook still ran");
   assert.deepEqual(shownIn(tmp), []);
+  const { notes, silent } = countsIn(tmp);
+  assert.deepEqual({ notes, silent }, { notes: 0, silent: { no_answer: 1 } });
   assert.match(recalled(await run("which test should I run?")), /use the unit suite/);
+});
+
+test("a paused first prompt keeps its recall", async (t) => {
+  const { requests, run, start, tmp } = await fixture(t, PACK);
+  withTmpdir(tmp, () => writeVocabularyStub("session"));
+  pauseIn(tmp);
+  assert.deepEqual(await run(QUESTIONS[0]), SILENT);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  assert.deepEqual(await subagentStart(start, transcript_path, { agent_id: "a1" }), SILENT);
+  assert.equal(requests.length, 0, "no recall and no vocabulary request");
+  assert.deepEqual(countsIn(tmp).silent, { paused: 1 });
+  // The pause is over: the next prompt is still the first.
+  fs.rmSync(sessionStatePath("recall-gate", "session", { ext: ".jsonl", tmp }));
+  assert.match(recalled(await run(QUESTIONS[0])), /use the unit suite/);
+  assert.deepEqual(
+    requests.map((r) => [r.url, r.headers["x-loom-recall-trigger"]]),
+    [
+      ["/v1/context.pack", "first_prompt"],
+      ["/v1/namespace.try_ontology", undefined],
+    ],
+  );
+});
+
+test("each prompt's outcome is counted once, and a prompt that was due no recall is not", async (t) => {
+  let answer = PACK;
+  const on = await fixture(t, () => answer, "on");
+  await on.run(QUESTIONS[0]); // adds the one record
+  await on.run(QUESTIONS[1]); // the record again
+  answer = { blocks: [] };
+  await on.run(QUESTIONS[1]);
+  await on.run("yes");
+  await on.run("loom: no-recall\nwhy did this test fail?");
+  const { notes, calls, silent } = countsIn(on.tmp);
+  assert.deepEqual(
+    { notes, calls, silent },
+    { notes: 1, calls: 3, silent: { nothing_new: 1, not_confident: 1, no_task: 1 } },
+  );
+  assert.deepEqual(
+    on.requests.map((r) => r.headers["x-loom-recall-trigger"]),
+    ["prompt", "prompt", "prompt"],
+  );
+  // After the first recall of mode `first` only a question about past sessions is due one.
+  const first = await fixture(t, PACK);
+  for (const prompt of [QUESTIONS[0], QUESTIONS[1], "yes", "why did we drop Redis"]) await first.run(prompt);
+  assert.deepEqual(countsIn(first.tmp).silent, { nothing_new: 1 });
+  assert.deepEqual(
+    first.requests.map((r) => r.headers["x-loom-recall-trigger"]),
+    ["first_prompt", "prompt"],
+  );
+});
+
+test("a checkout with a fork and an upstream remote sends both ids", async (t) => {
+  const remotes = ["https://git.example/me/app.git", "https://git.example/acme/app.git"];
+  const { requests, run, start, tmp } = await checkoutFixture(t, { remote: remotes[0] });
+  execFileSync("git", ["remote", "add", "upstream", remotes[1]], { cwd: tmp });
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  await run(QUESTIONS[0]);
+  await subagentStart(start, transcript_path, { agent_id: "a1" });
+  const sent = requests.map((r) => [
+    r.headers["x-loom-recall-trigger"],
+    r.headers["x-loom-repo-ids"].split(",").sort(),
+  ]);
+  const ids = remotes.map((url) => `repo:${repoIdentity(url).id}`).sort();
+  assert.deepEqual(sent, [
+    ["first_prompt", ids],
+    ["subagent", ids],
+  ]);
+  // A folder outside a checkout names none.
+  const outside = await fixture(t, PACK, "first", { GIT_CEILING_DIRECTORIES: os.tmpdir() });
+  await outside.run(QUESTIONS[0]);
+  assert.deepEqual(
+    outside.requests.map((r) => r.headers["x-loom-repo-ids"]),
+    [undefined],
+  );
 });

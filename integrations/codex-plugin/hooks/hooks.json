@@ -129,6 +129,17 @@
         ]
       },
       {
+        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__loom_code_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "statusMessage": "Loom: Compare with your files",
+            "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-code-note.mjs\" PostToolUse codex",
+            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-code-note.mjs\" PostToolUse codex"
+          }
+        ]
+      },
+      {
         "matcher": "apply_patch|Edit|Write|MultiEdit",
         "hooks": [
           {
@@ -205,6 +216,12 @@
             "statusMessage": "Loom: Reset file context",
             "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-file-context.mjs\" PreCompact codex",
             "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-file-context.mjs\" PreCompact codex"
+          },
+          {
+            "type": "command",
+            "statusMessage": "Loom: Reset the code notes",
+            "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-code-note.mjs\" PreCompact codex",
+            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-code-note.mjs\" PreCompact codex"
           }
         ]
       }

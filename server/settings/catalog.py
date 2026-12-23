@@ -3216,6 +3216,9 @@ RECHECK_CEILING: Final = 50
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
+# The most linked items one search hit may ever carry: the wire bound of
+# `expand.links.limit` and knowledge_links_expand_max's ceiling.
+LINKS_EXPAND_CEILING: Final = 100
 
 
 class KnowledgeSettings(BaseModel):
@@ -4014,6 +4017,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
     )
+    # The most linked items one search hit carries under `expand.links`, 0 to 100; a larger
+    # request `limit` is served at this value and named in `applied`, and 0 turns expansion
+    # off.
+    knowledge_links_expand_max: Annotated[int, LIVE] = Field(
+        default=10, ge=0, le=LINKS_EXPAND_CEILING
+    )
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
@@ -4417,18 +4426,18 @@ class MemorySettings(BaseModel):
     # (status 'rejected', excluded from search). 0 = off: negatives stay
     # audit-only.
     memory_negative_demote_threshold: int = 0
-    # Recall-equivalents one `used` event (run.complete memories_used,
-    # memory.outcome "used") adds to search-side reinforcement; the boost
-    # follows use, not exposure. 0 = recorded, not reinforcing.
+    # What one `used` event (run.complete memories_used, memory.outcome "used")
+    # adds to a memory's reinforcement count, where a positive memory.outcome
+    # adds 1 and being returned adds nothing. 0 = recorded, not reinforcing.
     memory_used_reinforcement_weight: int = 2
-    # Recall-equivalents one `harm` event (a relied-on row in a run that ended
-    # badly) subtracts. Floored at the write-time base: harm cancels earned
+    # What one `harm` event (a relied-on row in a run that ended badly)
+    # subtracts. Floored at the write-time base: harm cancels earned
     # reinforcement, never ranks below cosine and never deletes. None = the
     # `used` weight; 0 = counted in memory.health, not charged.
     memory_harm_reinforcement_weight: int | None = None
-    # Recall-equivalents one `used_cited` event (memory.ask crediting the keys
-    # its answer cited) adds; `used` stays for labels an agent wrote. None =
-    # the `used` weight; 0 = recorded, not ranking.
+    # What one `used_cited` event (memory.ask crediting the keys its answer
+    # cited) adds; `used` stays for labels an agent wrote. None = the `used`
+    # weight; 0 = recorded, not ranking.
     memory_used_cited_reinforcement_weight: int | None = None
     # Days a consumer's closer keeps its run-less reads credited.
     memory_reinforcement_closer_window_days: int = 14
@@ -5641,9 +5650,10 @@ class MemorySearchSettings(BaseModel):
         CaseFolded,
         LIVE,
     ] = "semantic"
-    # Weight of the decayed-reinforcement rank term (recalls and positive
-    # memory.outcome signals, fading with time since last reinforcement).
-    # 0 disables; the term is capped below relevance.
+    # Weight of the decayed-reinforcement rank term (reported use, citations and
+    # positive memory.outcome signals, fading with time since the last one), in
+    # every search mode but semantic. 0 disables; the term is capped below
+    # relevance.
     memory_search_reinforcement_weight: Annotated[float, LIVE] = 0.15
     # Additive penalty on rows tagged `sensitivity:medium|high` unless the
     # query has contact intent. 0.0 disables.
@@ -5693,11 +5703,13 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
-    # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+    # Per-attempt bound (seconds) on every embed a memory search makes, on a knowledge
+    # search's query and rewrite embeds and on the query embed of `loom_search`'s catalogue
+    # section. After the retries a query embed answers 503 EMBED_TIMEOUT
     # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
     # phrase, date-difference operand) drops its leg, and an entity's embed drops that
-    # entity's boost. 0 = unbounded.
+    # entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference,
+    # and its vector, for the retry for one bound. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
     # Retries of a search's embed after a timed-out first attempt, each bounded by
     # `memory_search_embed_bound_s`.
@@ -5975,12 +5987,15 @@ class MemoryWebhookSettings(BaseModel):
 
 # ===== Model ==================================================================
 
-# `local:<alias>` embedding models: alias -> (Hugging Face id, the width it emits).
-# `local` alone is DEFAULT_LOCAL_EMBEDDING_MODEL.
+# `local:<alias>` embedding models: alias -> (fastembed's name for the model, the width it
+# emits). The name is the one fastembed lists or registers it under, not always a Hugging
+# Face repository id. `local` alone is DEFAULT_LOCAL_EMBEDDING_MODEL.
 LOCAL_EMBEDDING_MODELS: dict[str, tuple[str, int]] = {
     "bge-small": ("BAAI/bge-small-en-v1.5", 384),
     "bge-base": ("BAAI/bge-base-en-v1.5", 768),
     "minilm": ("sentence-transformers/all-MiniLM-L6-v2", 384),
+    "qwen3-0.6b": ("Qwen/Qwen3-Embedding-0.6B-Q", 1024),
+    "arctic-m-v2": ("loom/arctic-m-v2", 768),
 }
 DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-small"
 
@@ -6048,7 +6063,9 @@ class ModelSettings(BaseModel):
     local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
-    # `loom code backfill --embed` embeds one text per inference whatever this says.
+    # A model with a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it.
+    # `loom code backfill --embed` embeds one text per inference whatever this says, except
+    # with such a model.
     local_embedding_batch_size: int = Field(default=16, ge=1)
 
     @field_validator("local_rerankers")
@@ -8286,6 +8303,11 @@ class StorageSettings(BaseModel):
     # the longest backup retention. Read at startup.
     governance_journal_object_lock_days: int = Field(default=400, ge=1, le=36_500)
 
+    # ---- native backups ----
+    # Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket)
+    # or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup.
+    backup_destination: str = ""
+
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
     # rows older than that many days, at the first TTL merge of their partition after
@@ -8360,9 +8382,6 @@ class StorageSettings(BaseModel):
     # Lengthened namespaces of one org a table's hold list carries at once; a
     # lengthening past it answers 503 with a Retry-After until the next hold restamp.
     retention_hold_pairs_per_org: Annotated[int, LIVE] = Field(default=500, ge=1, le=2_000)
-    # Seconds a lightweight update's patch part may stay unfolded before the restamp
-    # worker recalculates its partition, which folds it into the parts.
-    retention_patch_fold_age_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -8624,6 +8643,17 @@ class StorageSettings(BaseModel):
                 "LOOM_DOCUMENT_S3_PREFIX must be non-empty, with no leading or trailing '/'"
             )
         return self
+
+    @field_validator("backup_destination")
+    @classmethod
+    def _check_backup_destination(cls, v: str) -> str:
+        from server.core.backup_groups import DESTINATION_RE
+
+        if v and not DESTINATION_RE.fullmatch(v):
+            raise ValueError(
+                "LOOM_BACKUP_DESTINATION must be s3:<named collection> or disk:<backup disk>"
+            )
+        return v
 
     @model_validator(mode="after")
     def _check_governance_journal_store(self) -> StorageSettings:
@@ -10698,7 +10728,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},
-    "memory.bulk_get": {"audited": 130},
+    # "code_links": a served row names an indexed repository, so the code links of the rows
+    # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
+    # the op's largest shape it can follow: "audited" here, the base budget for memory.list,
+    # "audited_decision" for memory.get_by_id, rounded up. Not measured.
+    "memory.bulk_get": {"audited": 130, "code_links": 380},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
     # "documents": the covering sections were read beside the memory reads, within their
@@ -10789,11 +10823,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "decision": 105,
         "audited_decision": 155,
         "decision_reviews": 150,
+        "code_links": 410,
     },
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
-    # tests/integration/test_past_time_list_scale.py).
-    "memory.list": {"past_time": 1500},
+    # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
+    # a page at another time reads no link.
+    "memory.list": {"past_time": 1500, "code_links": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at
@@ -10833,8 +10869,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # check, its review records, the record insert and the attestation write. 200 repeats
     # by one person against a local server, after 20 warm-up calls, measured p99 309 ms,
     # where 100 verifies of a semantic row on the same server measured p99 231 ms: the
-    # decision's share is about a third over the base budget's work.
-    "memory.verify": {"decision": 180},
+    # decision's share is about a third over the base budget's work. "code_links": the
+    # memory names an indexed repository, so its code links were read before the write, for
+    # `marks_cleared`: memory.bulk_get's wait on top of "decision". Not measured.
+    "memory.verify": {"decision": 180, "code_links": 430},
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},

@@ -105,6 +105,9 @@ class LinkWorld:
     pages: list[Page] = field(default_factory=list)
     head_reads: list[tuple[str, list[str]]] = field(default_factory=list)
     kind_reads: list[tuple[list[tuple[str, str]], list[str]]] = field(default_factory=list)
+    alias_reads: int = 0
+    # Each namespace's relation registry; one not named here reads the seed's.
+    registries: dict[str, relations.RelationIndex] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -230,15 +233,15 @@ class LinkWorld:
         return [a for a in self.aliases if a["alias_key"] in set(keys) and a["namespace"] in owners]
 
     async def owned_alias_addresses(
-        self, org: str, namespace: str, owner_uri: str, names: Sequence[str], **_: Any
-    ) -> list[str]:
-        return [
-            a["alias_address"]
-            for a in self.aliases
-            if a["namespace"] == namespace
-            and a["owner_uri"] == owner_uri
-            and a["canonical_address"] in names
-        ]
+        self, org: str, owners: Mapping[tuple[str, str], Sequence[str]], **_: Any
+    ) -> dict[tuple[str, str], list[str]]:
+        self.alias_reads += 1
+        out: dict[tuple[str, str], list[str]] = {}
+        for a in self.aliases:
+            owner = (a["namespace"], a["owner_uri"])
+            if a["canonical_address"] in owners.get(owner, ()):
+                out.setdefault(owner, []).append(a["alias_address"])
+        return out
 
     async def head_columns(
         self, org: str, namespace: str, uris: Sequence[str], columns: Any, *, deleted: bool
@@ -274,6 +277,14 @@ class LinkWorld:
             current_evidence=lambda _evidence: True,
         )
 
+    async def load_relations(self, org: str, namespace: str) -> relations.RelationIndex:
+        return self.registries.get(namespace) or relations.index(())
+
+    async def load_relations_of(
+        self, org: str, namespaces: Iterable[str]
+    ) -> dict[str, relations.RelationIndex]:
+        return {ns: await self.load_relations(org, ns) for ns in namespaces}
+
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach), list(self.skipped))
 
@@ -287,11 +298,8 @@ class LinkWorld:
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
-        async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
-            return relations.index(())
-
         monkeypatch.setattr(read, "fleet_at_cached", every_replica)
-        monkeypatch.setattr(read, "load_relations", load_relations)
+        monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
         monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)

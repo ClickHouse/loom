@@ -520,8 +520,9 @@ def check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
     order by date (its page reads today's rows), live sources, the glossary (it reads
     today's definitions), a filter by source or by creation date, which its legs do not
-    apply, and a recheck of access (it asks the source now). `search.query` runs it
-    before any of its sections reads, so a refusal answers the whole request."""
+    apply, a recheck of access (it asks the source now) and linked items (they read
+    today's links). `search.query` runs it before any of its sections reads, so a refusal
+    answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -539,6 +540,8 @@ def check_search(input: KnowledgeSearchInput) -> None:
         refused = 'date "created"'
     elif input.recheck_permissions:
         refused = "recheck_permissions"
+    elif input.expand is not None and input.expand.links is not None:
+        refused = "expand"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "

@@ -173,16 +173,16 @@ head serves its stored text. A history row's `value` is the stored text, so for 
 object under ClickHouse `content_sha256` is not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
-`memory.reject` was called with, or the one stored for a rejected proposal, which is
-the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
-none, or `owner policy:` and the policy for a proposal the namespace's
-`proposal_policy` rejected. Whoever can read the key's history can read it. It is null
-on a version that is not rejected, on one `memory.reject` rejected with no reason, on
-one `memory.update_by_id` wrote with a `value`, changed or not, and on one
-`loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason can
-quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
-the stored reason of each version it scrubs, and the history returns a reason only where
-it returns the version's text: a redacted or anonymized version and one with
+`memory.reject` was called with (at most 512 characters), or the one stored for a
+rejected proposal, which is the reason `memory.proposal_decide` was given,
+`proposal rejected` when it was given none, or `owner policy:` and the policy for a
+proposal the namespace's `proposal_policy` rejected. Whoever can read the key's history
+can read it. It is null on a version that is not rejected, on one `memory.reject` rejected
+with no reason, on one `memory.update_by_id` wrote with a `value`, changed or not, and on
+one `loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason
+can quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact)
+clears the stored reason of each version it scrubs, and the history returns a reason only
+where it returns the version's text: a redacted or anonymized version and one with
 `withheld: "refused"` carry null.
 
 ```python
@@ -536,8 +536,7 @@ with who verified each and when
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
-  actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
-  names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+  actor on an unchanged row too.
 - A row whose `expires_at` has passed answers `found=false`, as `memory.get` reads its
   key: it takes no attestation and no revoke.
 - Without sign-in, a call with no `actor` attests as `human:you` only when it is the
@@ -550,6 +549,35 @@ with who verified each and when
   ([the one user](../../architecture/security.md#the-one-user)).
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
+
+### Still true
+
+An attestation also says that the memory is still true, so it clears the marks that call
+the memory out of date and were made up to that moment. No read shows them any more,
+ranks the memory down or leaves it out for them:
+
+- its [linked code](../../concepts/memory.md#memories-linked-to-code) changed, was not found
+  again or is gone;
+- [a PR or issue](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) it calls
+  unfinished merged or closed;
+- [a memory it rests on](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
+  changed.
+
+A later change marks the memory again, and a code mark then names the later commit. A new
+text ends the confirmation with the text it was of. A revoke brings back the marks that
+still stand, and so does a review that leaves nobody standing behind a decision.
+`marks_cleared` in the answer says whether the memory's code showed a mark before the call.
+`memory.get` keeps the state the last check left each link in under `code`, with
+`confirmed: true` on a link whose mark is cleared; every other read counts that link as
+`fresh`.
+
+A person's attestation is renewed only by a person's own call: one with their own token
+over HTTP, which the dashboard, the CLI and the SDKs make. When an agent or a service
+account passes on that a memory is still true, and a person's attestation binds its text,
+the call clears the marks, leaves `verified_by` and `verified_at` as they were, and answers
+`attestation_kept: true`; the audit row carries the same field. Without sign-in every call
+counts as the owner's own, but an agent's on a single-user server. A decision's attestation
+follows its review records instead.
 
 ### A decision's review records
 

@@ -11,9 +11,11 @@ once, as signed notes (`server/core/governance_journal_store.py`):
    a hold back: the longest a write may draw its time before it commits, or the outbox's
    most delayed replica. A row that shows up older than that (a straggler) is found by a
    count of the window behind the hold.
-4. An outbox day leaves once it ended OUTBOX_KEEP ago, behind the watermark, and the
-   journal holds each of its rows: a whole ClickHouse partition, or one fenced Postgres
-   delete. A store outage freezes the watermark, so no undrained row ever leaves.
+4. An outbox day leaves once it ended the longest backup interval plus 7 days ago, so a
+   restore of a recent backup still finds every row it may have to journal again, behind
+   the watermark, and the journal holds each of its rows: a whole ClickHouse partition, or
+   one fenced Postgres delete. A store outage freezes the watermark, so no undrained row
+   ever leaves.
 
 A pass stops reading new pages once PASS_BUDGET_S has gone, and then leaves the straggler
 and day checks to a later pass. Changes are served while the store is down: their rows wait
@@ -34,7 +36,7 @@ from datetime import time as clock
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import audit_keys, leases, pg, replica_shape
+from server.core import audit_keys, backup_groups, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.ch import get_client
@@ -65,9 +67,6 @@ APPEND_BATCH: Final = 500
 DROP_CHECKS_PER_PASS: Final = 2_000
 # not a setting: past it a pass reads no new page
 PASS_BUDGET_S: Final = 20.0  # a pass with work left past this is marked behind
-# not a setting: how long an outbox day stays after it ended, so a restore of a recent
-# backup still finds every row it may have to journal again
-OUTBOX_KEEP: Final = timedelta(days=8)
 # The watermark before any record: before every outbox row.
 START: Final = datetime(1970, 1, 1, tzinfo=UTC)
 # How many hold-backs of committed rows the straggler check and `seen` cover.
@@ -551,7 +550,8 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
     if day is None:
         return
     day_end = datetime.combine(day + timedelta(days=1), clock.min, UTC)
-    if not (day_end < datetime.now(UTC) - OUTBOX_KEEP and day_end < _STATE.watermark - hold):
+    keep = backup_groups.LONGEST_INTERVAL + timedelta(days=7)
+    if not (day_end < datetime.now(UTC) - keep and day_end < _STATE.watermark - hold):
         _STATE.drop_day = None  # read again next pass: a new oldest day may be older
         return
     ids = await outbox.day_ids(day, _STATE.drop_after, DROP_CHECKS_PER_PASS, in_pg=_in_pg(), ch=ch)

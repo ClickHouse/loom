@@ -192,13 +192,13 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 ) -> None:
     from server.cli import restore_carry
     from server.core import instances
+    from server.core.replicas import REPLICA_SKEW_S
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
     from server.erasure.store import ledger as erasure_ledger
     from server.knowledge.store import connected_accounts
     from server.memory.app import handlers
     from server.memory.domain.provenance import cli_actor, pipeline_actor
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     async def no_worker_ran(ch: Any = None) -> int:
         return 0
@@ -318,7 +318,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         column_names=["org", "namespace", "agent", "thread_id", "msg_id", "role", "content", "ts"],
     )
     # Before the point less the bound and the clocks' skew.
-    await asyncio.sleep(CLOCK_MARGIN_S + 2.1)
+    await asyncio.sleep(REPLICA_SKEW_S + 2.1)
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # every later write is after the point's second
     await o.set("u2", "k4", "written after the point, never deleted")
@@ -700,6 +700,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     from server.cli import restore_carry
     from server.core import instances
     from server.core.errors import BackendUnavailableError
+    from server.core.replicas import REPLICA_SKEW_S
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.erasure.store import ledger as erasure_ledger
@@ -708,7 +709,6 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     from server.memory.app import webhooks
     from server.memory.domain.provenance import cli_actor, pipeline_actor
     from server.observability import audit
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     async def no_worker_ran(ch: Any = None) -> int:
         return 0
@@ -731,7 +731,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
 
     async def paused(*args: Any, **kwargs: Any) -> Any:
         turn("m-after")
-        await asyncio.sleep(CLOCK_MARGIN_S + 1.1)
+        await asyncio.sleep(REPLICA_SKEW_S + 1.1)
         taken["point"] = datetime.now(UTC).replace(microsecond=0)
         await asyncio.sleep(1.1)  # the backup starts after the point's second
         taken["backup"] = {t: _rows(ch_client, o.org, t) for t in _TABLES}
@@ -767,7 +767,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
     assert datetime.fromisoformat(carried["at"]) > point, carried
     census = datetime.fromisoformat(carried["verified_at"])
-    assert census < point - timedelta(seconds=CLOCK_MARGIN_S), carried
+    assert census < point - timedelta(seconds=REPLICA_SKEW_S), carried
 
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
@@ -855,11 +855,11 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     backup that ran until it, the apply runs no step and exits 3 while the copy holds it."""
     from server.cli import restore_carry
     from server.core import instances
+    from server.core.replicas import REPLICA_SKEW_S
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.knowledge.store import connected_accounts
     from server.memory.domain.provenance import cli_actor, pipeline_actor
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     async def no_worker_ran(ch: Any = None) -> int:
         return 0
@@ -910,7 +910,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
     ended = datetime.now(UTC)
-    await asyncio.sleep(CLOCK_MARGIN_S + 1.1)  # the run's census is past the backup's skew
+    await asyncio.sleep(REPLICA_SKEW_S + 1.1)  # the run's census is past the backup's skew
     await run(started=False)
     assert turns() == []
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
@@ -920,7 +920,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
     census = datetime.fromisoformat(carried["verified_at"])
     # Past the skew after the backup's end, to the second.
-    assert census >= ended.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S + 1), carried
+    assert census >= ended.replace(microsecond=0) + timedelta(seconds=REPLICA_SKEW_S + 1), carried
 
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)

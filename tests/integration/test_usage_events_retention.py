@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core.replicas import REPLICA_SKEW_S
 from server.erasure.workers import retention_recalc
 from server.memory.app.search import payload
 from server.memory.store import usage_credit
@@ -215,7 +216,7 @@ async def test_the_first_window_recalculates_every_partition(
         " AND command LIKE {cmd:String} AND create_time >= {since:DateTime}",
         parameters={
             "cmd": f"%MATERIALIZE TTL IN PARTITION ID '{at:%Y%m}'%",
-            "since": state.default_lowered_at - timedelta(seconds=retention_state.CLOCK_MARGIN_S),
+            "since": state.default_lowered_at - timedelta(seconds=REPLICA_SKEW_S),
         },
     ).result_rows[0][0]
     assert done == 1

@@ -349,6 +349,7 @@ async def test_an_insert_through_the_client_into_a_mirror_raises_outside_publish
         "EXPLAIN SELECT * FROM loom.test_grants",
         "CHECK TABLE loom.test_grants",
         "/* tag */ SYSTEM SYNC REPLICA loom.test_grants LIGHTWEIGHT",
+        "BACKUP TABLE loom.test_grants TO Disk('backups', 'governance/1/') ASYNC",
         "INSERT INTO loom.test_grants_staging SELECT * FROM loom.memory",
     ],
 )

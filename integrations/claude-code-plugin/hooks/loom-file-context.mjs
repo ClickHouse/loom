@@ -42,9 +42,8 @@
 //   - After a read (Read, a Grep of one file, a shell read or one-file grep of
 //     files in the checkout): a file seen is not asked about again. At most
 //     READ_FILES_PER_CALL files per call, asked side by side under one
-//     READ_LOOKUP_TIMEOUT_MS bound, and READ_LOOKUPS_PER_SESSION lookups per
-//     session; READ_UNANSWERED_PER_SESSION lookups the server did not answer
-//     end them for the session. An unanswered file stays unseen.
+//     READ_LOOKUP_TIMEOUT_MS bound, and READ_LOOKUPS_PER_SESSION answered
+//     lookups per session. An unanswered file stays unseen.
 //   - An empty answer counts as the file's answer, except while the checkout's
 //     last repository lookup is one the server did not answer: the request
 //     then lacks the id of a fork's parent that only the server names, so the
@@ -53,10 +52,13 @@
 //     READ_FILES_PER_CALL, asked side by side) is looked up unless it was
 //     seen within LOOM_FILE_CONTEXT_TTL_MIN (default 30), so the tenth edit
 //     costs nothing and a rule written mid-session still arrives; the
-//     request has the hooks' bound. A lookup the server did not answer holds
-//     off the file's next edit lookup for as long, and leaves the file unseen
-//     for a read. A line or a whole record handed within the same window is
-//     not printed again; one handed longer ago is, with its file's block.
+//     request has the hooks' bound. A lookup the server did not answer leaves
+//     the file unseen for its next edit or read. A line or a whole record
+//     handed within the same window is not printed again; one handed longer
+//     ago is, with its file's block.
+//   - Two calls in a row that the server did not answer, this hook's or another
+//     recall's, pause every lookup of the session (lib/recall-gate.mjs). One
+//     call counts once, however many files it asks about.
 // Before the first edit of a file in the session's run the hook also asks
 // run.intent with the file's path (lib/run-intent.mjs), beside the memory
 // lookup and waiting at most 800 ms for it, and puts the warning of any other
@@ -109,9 +111,11 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   hookCheckout,
+  hookLine,
+  okBody,
   pathUnder,
   planeEnabled,
-  postBounded,
+  postBoundedResult,
   readStdinJson,
   realPath,
   resolveServerUrl,
@@ -158,7 +162,6 @@ import {
   relativeForLookup,
   releaseLookup,
   repoLookupUnanswered,
-  runLabelHeaders,
   seenKey,
   targetPaths,
   teamRulesNamespace,
@@ -166,11 +169,12 @@ import {
   withoutHeld,
 } from "../lib/file-context.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
+import { answeredCall, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { firstEditIntent } from "../lib/run-intent.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { clearShown } from "../lib/shown-records.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import {
@@ -193,30 +197,32 @@ const INTENT = planeEnabled("ledger") && runLedgerEnabled();
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 const DOCS = docSettings();
-// A read's result is held for its lookups: stdin, git, the renewal of a
-// lapsed repository entry and the request each have a bound of their own,
-// which together can pass this. Started as a hook of its own, the script ends
-// its process by this whatever hangs; in the launcher its answer is waited
-// for no longer (its row in WAITED, loom-record.mjs).
+// A read's result is held for its lookups. Counted from when its payload is
+// read, git and the renewal of a lapsed repository entry each have a bound of
+// their own, which together can pass this, and the request gets what they
+// leave. Started as a hook of its own, the script ends its process by this
+// whatever hangs; in the launcher its answer is waited for no longer (its row
+// in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const NO_DOCUMENTS = { documents: [], edits: "", notice: [], systemMessage: "" };
-// What a read leaves of READ_EXIT_MS after its last checkout git call, to print
-// and keep the answer; and the time an edit's checkout comparison has.
-const CHECKOUT_MARGIN_MS = 250;
+// What a read leaves of READ_EXIT_MS after its request and its last checkout git
+// call, to note, print and keep the answer; and the time an edit's checkout
+// comparison has.
+const READ_MARGIN_MS = 250;
 const CHECKOUT_EDIT_MS = 1000;
+// A read with less than this left for its request asks nothing: a server that
+// is up may need longer to answer.
+const READ_LEAST_MS = 250;
 
-/** Mark `keys` seen and `records` (unheld's) held, and add to the session's counts, on
+/** Mark `keys` seen and `records` (unheld's) held, and add to the session's `reads`, on
  *  the state as it is now: another hook of the session may have written it
  *  during the lookup. */
-function remember(sessionId, keys, { reads = 0, unanswered = 0, records = [] } = {}) {
+function remember(sessionId, keys, { reads = 0, records = [] } = {}) {
   let state = readSessionState(STATE, sessionId);
   const now = Date.now();
   for (const key of keys) state = decideInject(state, key, now, 0).cache;
   if (records.length) state = withHeld(state, records, now);
-  if (reads) {
-    state.reads = Number(state.reads || 0) + reads;
-    state.unanswered = Number(state.unanswered || 0) + unanswered;
-  }
+  if (reads) state.reads = Number(state.reads || 0) + reads;
   writeSessionState(STATE, sessionId, state);
 }
 
@@ -253,10 +259,11 @@ function releaseOnce(sessionId, keys, wait) {
 
 /** What `answers` (lookupFileContext's, in the call's order) add for the agent
  *  context `agentId`: each one's text without the rows the context holds, ""
- *  for one with nothing new, and what the lines they hand are held under
- *  (heldLine). A row is held when the state as it is now says so within
- *  `ttlMs`, of its record whole or of this line of it, or an earlier answer of
- *  the call prints the line. A binding row is never held. */
+ *  for one with nothing new, what the lines they hand are held under
+ *  (heldLine), and how many rows they print (`notes`). A row is held when the
+ *  state as it is now says so within `ttlMs`, of its record whole or of this
+ *  line of it, or an earlier answer of the call prints the line. A binding row
+ *  is never held. */
 function unheld(sessionId, agentId, answers, ttlMs) {
   const state = readSessionState(STATE, sessionId);
   const now = Date.now();
@@ -266,12 +273,14 @@ function unheld(sessionId, agentId, answers, ttlMs) {
   const held = (row) =>
     !row.binding &&
     (handed.has(line(row)) || holdsRecord(state, record(row), now, ttlMs) || holdsRecord(state, line(row), now, ttlMs));
+  let notes = 0;
   const blocks = answers.map((answer) => {
     const block = withoutHeld(answer, held);
     for (const row of block.rows) if (!row.binding) handed.add(line(row));
+    notes += block.rows.length;
     return block.rendered;
   });
-  return { blocks, records: [...handed] };
+  return { blocks, records: [...handed], notes };
 }
 
 function isFile(abs) {
@@ -299,14 +308,42 @@ function diskPath(abs) {
  *  runs the code index it comes from. Under Claude Code only a shell read,
  *  search or issue search the code hook judges looks the checkout up before a
  *  shell command, so a session that works through other shell commands lets
- *  the shared entry lapse, and with it the team namespace of this request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
- *  what is left of it, half a second at least, for its second, ahead of the
- *  request's own bound: a read whose lookup and request together pass
- *  READ_EXIT_MS leaves its file unseen, and the next read asks with the
- *  renewed entry. */
-async function renewRepoEntry(root) {
-  if (!CODE || !root || readCache(root)) return;
-  await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS });
+ *  the shared entry lapse, and with it the team namespace of this request. The
+ *  lookup has READ_LOOKUP_TIMEOUT_MS for its first request and what is left of
+ *  it, half a second at least, for its second, ahead of the request's own
+ *  bound. A read has until `deadline` (epoch ms) for both: each request of the
+ *  lookup gets no more than what is left as it is sent, since the lookup asks
+ *  git and waits for another process's lookup before it, and none is sent with
+ *  less than READ_LEAST_MS left. A file the lookup leaves no time for stays
+ *  unseen for its next read or edit. A lookup whose `code.repos` was not sent
+ *  keeps no entry, so that read or edit makes it again; a hit whose
+ *  `code.index_status` was not sent is kept without its status. True when the
+ *  server left this lookup unanswered: an HTTP error is an answer, though the
+ *  entry is unresolved after it too. */
+async function renewRepoEntry(root, deadline = Infinity) {
+  const leftMs = () => deadline - Date.now();
+  if (!CODE || !root || leftMs() < READ_LEAST_MS || readCache(root)) return false;
+  const ends = [];
+  const notSent = new Error("no time left for the repository lookup");
+  const post = async (op, body, bound) => {
+    const left = leftMs();
+    if (left < READ_LEAST_MS) {
+      // A null status leaves the hit as it is; a null listing is cached as a server that did not answer.
+      if (op === "code.index_status") return null;
+      throw notSent;
+    }
+    const res = await postBoundedResult(op, body, { ...bound, timeoutMs: Math.min(bound.timeoutMs, left) });
+    ends.push(res);
+    return okBody(res);
+  };
+  const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs());
+  try {
+    const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
+    return Boolean(unresolved) && answeredCall(...ends) === false;
+  } catch (e) {
+    if (e !== notSent) throw e;
+    return false;
+  }
 }
 
 /** The documents fields of the session's `memory.for_file` requests: none,
@@ -497,7 +534,11 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
 
   try {
     const scope = checkout.scope();
-    await renewRepoEntry(root);
+    // The requests' line headers ask git: asked here, so that their time counts.
+    hookLine(payload);
+    // Over before the process ends, so that a miss is noted and counts towards the pause.
+    const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
+    const renewalMissed = await renewRepoEntry(root, deadline);
     // An empty answer is also an answer for this session, unless the request
     // may have lacked a repository id (repoLookupUnanswered). Read where the
     // request's ids are: another hook's repository lookup can be answered while
@@ -506,17 +547,22 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     const entry = readCache(root);
     const repoIds = checkoutRepoIds(scope, cwd);
     const documents = documentsAsked(sessionId);
-    const bound = {
-      token,
-      serverUrl: resolveServerUrl(),
-      timeoutMs: READ_LOOKUP_TIMEOUT_MS,
-      headers: runLabelHeaders(sessionId),
-    };
+    const ends = [];
+    const ask = { scope, tokenBudget: TOKENS, entry, repoIds, documents, post: postBoundedResult, ends };
+    const leftMs = deadline - Date.now();
+    if (leftMs < READ_LEAST_MS) {
+      // Time that local git, or a renewal the server did answer, used up is no miss of the server's.
+      if (renewalMissed) noteCall(sessionId, { kind: "file", answered: false });
+      return;
+    }
+    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs) };
     const answers = await Promise.all(
-      unseen.map(({ rel }) =>
-        lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, documents, post: postBounded, bound }),
-      ),
+      unseen.map(({ rel }) => {
+        const headers = recallHeaders(payload, { trigger: "file", cause: rel });
+        return lookupFileContext({ ...ask, rel, bound: { ...bound, headers } });
+      }),
     );
+    noteCall(sessionId, { kind: "file", answered: answeredCall(...ends) });
     // An unanswered file stays unseen: its next read, or its edit, asks again.
     // So does one whose answer does not count, which may still bring the notice.
     const counts = (f) => printsAny(f.answer) || emptyCounts;
@@ -525,13 +571,13 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
       .filter((f) => f.answer && (counts(f) || f.answer.repositoryDocuments));
     const probe = await documentsProbe(payload, root, replied, Infinity, {
       own: ownRepository(scope, repoIds),
-      deadline: started + READ_EXIT_MS - CHECKOUT_MARGIN_MS,
+      deadline,
     });
     // A file of an answer the launcher no longer waits for stays unseen too: the
     // session is not shown it. Nothing waits after this check, so what is
     // marked shown below is what the answer shows.
     const answered = wait?.aborted ? [] : probe.answered;
-    const { blocks, records } = unheld(
+    const { blocks, records, notes } = unheld(
       sessionId,
       payload.agent_id,
       answered.map((f) => f.answer),
@@ -540,8 +586,9 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     remember(
       sessionId,
       answered.filter(counts).map((f) => key(f.abs)),
-      { reads: unseen.length, unanswered: answers.filter((a) => a === null).length, records },
+      { reads: ends.filter((end) => answeredCall(end)).length, records },
     );
+    noteAdded(sessionId, { kind: "file", notes });
     const docs = documentsPart(payload, root, answered, Infinity, probe);
     const files = answered.map(({ rel }, i) => ({ rel, rendered: blocks[i] }));
     return answerOf("PostToolUse", files, teamRulesNamespace(entry, scope), docs);
@@ -555,9 +602,8 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
  *  bound: {answered, teamNamespace, own}, `answered` being {abs, rel, answer,
  *  rendered} for each file the server answered, `rendered` its memory part
  *  without what the agent context holds, and `own` whether the request named
- *  the checkout's own repository. An unanswered file holds off its next edit
- *  lookup (`unansweredKey`). */
-async function editLookups(payload, token, checkout, lookups, { key, unansweredKey }) {
+ *  the checkout's own repository. An answered file is seen under its `key`. */
+async function editLookups(payload, token, checkout, lookups, key) {
   if (!lookups.length) return { answered: [], teamNamespace: "", own: false };
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
@@ -570,26 +616,25 @@ async function editLookups(payload, token, checkout, lookups, { key, unansweredK
   // namespace; its team file rules ride the same one request.
   const entry = root ? readCache(root) : null;
   const repoIds = checkoutRepoIds(scope, cwd);
-  const ask = {
-    scope,
-    tokenBudget: TOKENS,
-    entry,
-    repoIds,
-    documents: documentsAsked(sessionId),
-    post: postBounded,
-    bound: { token, serverUrl: resolveServerUrl(), headers: runLabelHeaders(sessionId) },
-  };
+  const ends = [];
+  const documentFields = documentsAsked(sessionId);
+  const ask = { scope, tokenBudget: TOKENS, entry, repoIds, post: postBoundedResult, ends };
+  const bound = { token, serverUrl: resolveServerUrl() };
   const asked = await Promise.all(
     lookups.map(async (t) => {
       const rel = relativeForLookup(root, t.path, cwd);
       // A file outside the checkout is asked by its bare name, which the
-      // documents read as the repository root's file: it asks for memory only.
-      const documents = pathUnder(root, t.abs) ? ask.documents : {};
-      return { ...t, rel, answer: await lookupFileContext({ ...ask, rel, documents }) };
+      // documents read as the repository root's file: it asks for memory only,
+      // and no cause names it.
+      const inside = pathUnder(root, t.abs);
+      const documents = inside ? documentFields : {};
+      const headers = recallHeaders(payload, { trigger: "file", cause: inside ? rel : "" });
+      return { ...t, rel, answer: await lookupFileContext({ ...ask, rel, documents, bound: { ...bound, headers } }) };
     }),
   );
+  noteCall(sessionId, { kind: "file", answered: answeredCall(...ends) });
   const answered = asked.filter((f) => f.answer);
-  const { blocks, records } = unheld(
+  const { blocks, records, notes } = unheld(
     sessionId,
     payload.agent_id,
     answered.map((f) => f.answer),
@@ -598,7 +643,8 @@ async function editLookups(payload, token, checkout, lookups, { key, unansweredK
   // An empty answer is also an answer for this session, unless the request
   // may have lacked a repository id: the file's next edit or read asks again.
   const counted = answered.filter((f) => printsAny(f.answer) || emptyCounts).map(key);
-  remember(sessionId, [...counted, ...asked.filter((f) => !f.answer).map(unansweredKey)], { records });
+  remember(sessionId, counted, { records });
+  noteAdded(sessionId, { kind: "file", notes });
   return {
     answered: answered.map((f, i) => ({ ...f, rendered: blocks[i] })),
     teamNamespace: teamRulesNamespace(entry, scope),
@@ -631,14 +677,9 @@ async function memoryBeforeEdit(payload, token, checkout, targets) {
   if (!targets.length) return;
   const sessionId = payload.session_id;
   const key = (t) => seenKey(payload.agent_id, t.abs);
-  // An edit lookup the server did not answer is kept under its own key: it
-  // holds off the file's next edit lookup, and the file stays unseen for a read.
-  const unansweredKey = (t) => `unanswered-edit\n${key(t)}`;
   const state = readSessionState(STATE, sessionId);
   const now = Date.now();
-  const due = targets.filter(
-    (t) => decideInject(state, key(t), now, TTL_MS).inject && decideInject(state, unansweredKey(t), now, TTL_MS).inject,
-  );
+  const due = targets.filter((t) => decideInject(state, key(t), now, TTL_MS).inject);
   const docState = DOCS.on ? readDocState(sessionId) : {};
   const mayPrint = (t) =>
     editMayPrint(t.abs, docState, { agentId: payload.agent_id, now, ttlMs: TTL_MS, settings: DOCS });
@@ -649,10 +690,7 @@ async function memoryBeforeEdit(payload, token, checkout, targets) {
   try {
     const root = checkout.root();
     const lookups = due.filter((t) => taken.has(key(t)));
-    const { answered, teamNamespace, own } = await editLookups(payload, token, checkout, lookups, {
-      key,
-      unansweredKey,
-    });
+    const { answered, teamNamespace, own } = await editLookups(payload, token, checkout, lookups, key);
     const edit = { targets, toolName: payload.tool_name, toolInput: payload.tool_input };
     const probe = await documentsProbe(payload, root, answered, TTL_MS, {
       own,
@@ -705,11 +743,11 @@ async function answer(wait) {
   const payload = await readStdinJson();
   // Off the record too: records shown before the switch leave the context as well.
   if (EVENT === "PreCompact") clearShown(payload.session_id);
-  // Off the record: nothing else. A tool call of a `loom: no-recall` prompt: no
-  // lookup, while the run still records what it edits.
+  // Off the record: nothing else. A call that may read no memory (lib/recall-gate.mjs):
+  // no lookup, while the run still records what it edits.
   const view = offView(payload);
   if (view.off) return undefined;
-  const recall = ENABLED && (EVENT === "PreCompact" || !noRecallNow(payload, view, EVENT));
+  const recall = ENABLED && (EVENT === "PreCompact" || mayRecall({ payload, kind: "file", view }).ok);
   if (EVENT === "PostToolUse") return recall ? afterRead(payload, token, wait) : undefined;
   if (EVENT !== "PreCompact") return beforeEdit(payload, token, { intent: firstEdit, recall });
   // Every agent context is told the team vocabulary terms again.
@@ -717,7 +755,7 @@ async function answer(wait) {
   if (!ENABLED) return undefined;
   // The blocks and the prompt's records go with the compacted context: every
   // file is unseen again and no record is held, nor any section or edit line,
-  // and the files' anchored symbols go too. The session's counts stay.
+  // and the files' anchored symbols go too. The session's count of reads stays.
   const { held, ...state } = readSessionState(STATE, payload.session_id);
   if (held || Object.keys(state.seen || {}).length)
     writeSessionState(STATE, payload.session_id, { ...state, seen: {} });

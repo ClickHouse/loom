@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.app import anchor_follow, anchor_reads
+from server.code.app import anchor_follow, anchor_reads, anchor_since
 from server.code.domain import anchor_rows
 from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
@@ -36,6 +36,7 @@ from server.memory.app import (
     code_link_recheck,
     code_link_rehash,
     code_links,
+    code_state,
 )
 from server.memory.app.code_link_recheck import MEMORY_LINKS
 from server.memory.domain import code_change
@@ -56,9 +57,13 @@ _REAL_GREP_LINES = code_links.code.grep_lines
 
 @pytest.fixture(autouse=True)
 def _no_remembered_anchors():
-    anchor_follow._anchors.clear()  # tests reuse the commit names c0, c1, …
+    # tests reuse the commit names c0, c1, …
+    remembered = (anchor_follow._anchors, anchor_since._plain)
+    for cache in remembered:
+        cache.clear()
     yield
-    anchor_follow._anchors.clear()
+    for cache in remembered:
+        cache.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1138,36 +1143,6 @@ async def test_an_empty_queue_moves_the_cursor_to_the_reads_cutoff(monkeypatch) 
     monkeypatch.setattr(code_links.store, "queued_memories", queued)
     old = (1, 1, "o", "n", "a", "-", "-", "k")
     assert await code_links.link_queued(old, 100, code_link_pass.PassResult(), refused=[]) == cutoff
-
-
-@pytest.mark.asyncio
-async def test_links_name_only_repositories_the_caller_may_read(monkeypatch) -> None:
-    rows = [
-        _full(
-            {
-                "memory_id": "m",
-                "code_namespace": cns,
-                "path": f"{cns}.py",
-                "qualified_name": "f",
-                "state": "fresh",
-                "inputs_hash": _inputs(_row("m")),
-            }
-        )
-        for cns in ("code-open", "code-secret")
-    ]
-
-    async def for_memories(org, ids):
-        return rows
-
-    async def readable(org, nss):
-        return nss - {"code-secret"}
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    links = await code_link_reads.links_of("o", _row("m"))
-    assert [x.code_namespace for x in links] == ["code-open"]
 
 
 def test_a_memory_naming_more_than_the_cap_is_marked_incomplete() -> None:
@@ -2322,27 +2297,6 @@ async def test_stale_links_read_served_heads_and_only_the_columns_they_need() ->
 
 
 @pytest.mark.asyncio
-async def test_a_memory_get_reads_no_links_where_no_repository_is_configured(monkeypatch) -> None:
-    async def for_memories(org, ids):
-        raise AssertionError("no link is read")
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: [])
-    assert await code_link_reads.links_of("o", _row("m")) == []
-
-
-@pytest.mark.asyncio
-async def test_a_memory_get_reads_no_links_of_a_memory_naming_no_repository(monkeypatch) -> None:
-    async def for_memories(org, ids):
-        raise AssertionError("no link is read")
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "")
-    assert await code_link_reads.links_of("o", _row("m")) == []
-
-
-@pytest.mark.asyncio
 async def test_a_change_only_new_rules_see_reads_changed(monkeypatch) -> None:
     from server.code.domain.anchor import Definition
 
@@ -3486,8 +3440,8 @@ _TWO_CLOSE = (
             "fresh",
             [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")],
         ),
-        # deleted beside an added export list, its name nowhere else: unsure, not removed
-        (_EXPORTS, {}, "fresh", [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]),
+        # deleted beside an added export list, its name nowhere else: removed
+        (_EXPORTS, {}, "fresh", [("missing", "pkg/a.py", "pkg.a::fetch_rows")]),
         # its name is new in another module over an unrelated text: unsure
         (
             _EXPORTS,
@@ -5298,15 +5252,17 @@ async def test_a_remembered_anchor_counts_only_in_the_history_it_came_from(monke
     kept = _ROWS.replace("append(i)", "append(i + 1)")
     gone_at_c2 = {("c0", "pkg/a.py"): _ROWS, ("c1", "pkg/a.py"): _ROWS, ("c2", "pkg/a.py"): ""}
     first = files_over(gone_at_c2, {"c0", "c1", "c2"})
-    assert await anchor_follow._last_in_place(first, link, "c0", "c2", "fetch_rows") == "c1"
+    removed = anchor_since.Found("c2", "c1", "pkg/a.py")
+    assert await anchor_follow._last_in_place(first, link, "c0", "c2", "fetch_rows") == removed
 
-    # the same history again: the remembered answer, without reading git
-    async def unread(*args):
-        raise AssertionError("read again")
+    # the same history again: the remembered answer, once nothing since put the name back
+    async def edits_since(base, head, path, name):
+        assert base == "c2", "the whole range read again"
+        return []
 
     again = files_over(gone_at_c2, {"c0", "c1", "c2"})
-    monkeypatch.setattr(again, "edits_of", unread)
-    assert await anchor_follow._last_in_place(again, link, "c0", "c2", "fetch_rows") == "c1"
+    monkeypatch.setattr(again, "edits_of", edits_since)
+    assert await anchor_follow._last_in_place(again, link, "c0", "c2", "fetch_rows") == removed
     # a force-push kept c1 but replaced c2: c3 edits the code, c4 removes it
     rewritten = {
         ("c0", "pkg/a.py"): _ROWS,
@@ -5315,7 +5271,9 @@ async def test_a_remembered_anchor_counts_only_in_the_history_it_came_from(monke
         ("c4", "pkg/a.py"): "",
     }
     second = files_over(rewritten, {"c0", "c1", "c3", "c4"})
-    assert await anchor_follow._last_in_place(second, link, "c0", "c4", "fetch_rows") == "c3"
+    assert await anchor_follow._last_in_place(
+        second, link, "c0", "c4", "fetch_rows"
+    ) == anchor_since.Found("c4", "c3", "pkg/a.py")
 
 
 @pytest.mark.asyncio
@@ -5813,9 +5771,10 @@ async def test_a_move_of_a_memory_gone_since_it_was_read_is_dropped(monkeypatch,
     inputs = code_link_reads.inputs_now("o", head)
     row = _full({"memory_id": "m1", "code_namespace": "code-a", "inputs_hash": inputs})
     move = anchor_rows.Move(row, anchor_reads.link_of(row))
-    assert await code_link_recheck._current_moves("o", [move]) == []
+    unhashed = anchor_rows.Move(row | {"inputs_hash": ""}, move.link)
+    assert await code_link_recheck._current_moves("o", [move, unhashed]) == []
     head = _row("m1")
-    assert await code_link_recheck._current_moves("o", [move]) == [move]
+    assert await code_link_recheck._current_moves("o", [move, unhashed]) == [move]
 
 
 @pytest.mark.asyncio
@@ -7261,9 +7220,11 @@ async def test_a_close_namesake_the_changed_files_kept_leaves_the_link_unresolve
 
 
 @pytest.mark.asyncio
-async def test_the_recheck_reports_the_ranges_it_did_not_search(monkeypatch) -> None:
+async def test_the_recheck_reports_the_ranges_and_changes_it_did_not_read_whole(
+    monkeypatch,
+) -> None:
     files = code_link_pass.repo_reads("o", "code-a")
-    files.wide_ranges = 2
+    files.wide_ranges, files.since_walks, files.since_capped = 2, 3, 1
 
     async def nothing(*a, **k):
         return None
@@ -7283,7 +7244,8 @@ async def test_the_recheck_reports_the_ranges_it_did_not_search(monkeypatch) -> 
     await code_link_recheck._recheck_repository(
         "o", "code-a", code_link_pass.Budget(judgements=0), result
     )
-    assert result.as_dict()["wide_ranges"] == 2
+    counted = result.as_dict()
+    assert [counted[k] for k in ("wide_ranges", "since_walks", "since_capped")] == [2, 3, 1]
 
 
 # ---- a memory whose code moved is served with where the code is now -----------------
@@ -7475,9 +7437,11 @@ async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkey
 
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
     monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    gone, moved = await code_link_reads.links_of("o", head)
+    monkeypatch.setattr(code_state, "readable_namespaces", readable)
+    monkeypatch.setattr(code_state, "code_namespace_for", lambda org, ns, tags: "code-a")
+    row = head | {"memory_id": head["mid"], "content_sha256": head["sha"]}
+    (state,) = (await code_state.page_states("o", [row], within_s=None)).values()
+    gone, moved = (code_link_reads.served_link(a) for a in state.links)
     assert (moved.path, moved.symbol, moved.start_line, moved.end_line) == (
         "src/reader.py",
         "reader::load_rows",
@@ -8070,9 +8034,11 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
     await code_link_recheck._write_covered("o", links, "h1")  # type: ignore[arg-type]
     covered = {"covered": 1, "version": 6}
+    # a mark with no stored time keeps the check it reads as
+    marked = covered | {"changed_at": lost_at}
     assert written == [
-        missing | covered,
-        unresolved | covered,
+        missing | marked,
+        unresolved | marked,
         fresh | covered | {"checked_commit": "h1", "checked_at": now},
     ]
 

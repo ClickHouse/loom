@@ -34,6 +34,7 @@ import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
 import { captureReviewCheck, entryKey } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
+import { sessionProject } from "../lib/mcp-project.mjs";
 import {
   captureReviewEnv,
   entryIsFixed,
@@ -43,6 +44,7 @@ import {
   installContext,
   installMode,
   installNative,
+  installNoRecallAgents,
   installPointers,
   installPrDecisions,
   installRecall,
@@ -58,6 +60,7 @@ import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
 import { outOfDateCheck } from "../lib/out-of-date.mjs";
+import { noRecallAgents, recallCounts, recallLine } from "../lib/recall-gate.mjs";
 import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
@@ -108,9 +111,14 @@ export async function clientStatus({
   // What the `pointers` check reads (`pointersStatus`): the setting, the
   // checkout and the hooks' server. Unset, the check is left out.
   pointers,
+  // What automatic recall did in this session (`recallLine`); "" where no session is
+  // found or it did nothing.
+  recall = "",
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
+  // The subagent types the hooks give no memory (`noRecallAgents`); none, no line.
+  memoryFreeAgents = [],
   // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
   // the memory plane runs; unset elsewhere.
   instructionsSync,
@@ -276,6 +284,7 @@ export async function clientStatus({
     for (const line of codeCheckLines(await codeCheck(codeHook)))
       add(`code hook: ${line.name}`, line.grade, line.detail);
   }
+  if (recall) add("recall", "PASS", recall);
   if (unknownRecall) {
     add(
       "prompt recall",
@@ -284,6 +293,7 @@ export async function clientStatus({
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }
+  if (memoryFreeAgents.length) add("memory-free subagents", "PASS", memoryFreeAgents.join(", "));
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
   if (native) add("native memory", "PASS", native);
@@ -332,6 +342,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     const asked = { serverUrl: hooksServerUrl() };
     const scope = resolveScope(process.cwd());
     const memory = planeEnabled("memory", { LOOM_MODE: mode });
+    const session = memory ? (await sessionProject({ waitMs: 0 }))?.session : "";
     result = await clientStatus({
       serverUrl,
       token,
@@ -368,6 +379,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
             wiring: JSON.parse(readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")),
           })
         : null,
+      recall: session ? recallLine(recallCounts(session)) : "",
       // The option reaches hooks alone: the one the last SessionStart saved
       // stands in for it, below the variable as for the hooks. Code mode has
       // no recall for the setting to turn off.
@@ -378,6 +390,17 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
+      // In every mode, as the list also stops a pull request's offer. Codex names no
+      // subagent in a tool event, so the list has no effect there.
+      memoryFreeAgents: fixed
+        ? []
+        : [
+            ...noRecallAgents({
+              LOOM_NO_RECALL_AGENTS: process.env.LOOM_NO_RECALL_AGENTS,
+              CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS:
+                process.env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || installNoRecallAgents(),
+            }),
+          ],
       // The state file the SessionStart sync wrote: useHooksServer above made
       // this process name the hooks' server, which keys it.
       instructionsSync: memory && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,

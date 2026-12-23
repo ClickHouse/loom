@@ -257,6 +257,57 @@ test("(5) through the hook: a server that cannot tell answers no file", async (t
   });
 });
 
+test("(5) offline, a base only the server can compare makes no request and keeps nothing, and a kept answer is used", async (t) => {
+  const { dir } = repository(t);
+  const entry = { org: "o", namespace: "code-x", branch: "main", asOf: SERVER_ONLY };
+  const tmp = temp("loom-local-tmp-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const asked = [];
+  const post = async (op) => {
+    asked.push(op);
+    return { status: 200, body: { known: true, paths: ["c.py"], reason: "" } };
+  };
+  const offline = await localChanges(dir, entry, { offline: true, post, tmp });
+  assert.deepEqual([offline.mode, offline.cause, offline.mine], ["unknown", "not_asked", []]);
+  assert.deepEqual([asked, fs.readdirSync(tmp)], [[], []], "no request, and nothing in the way of the next caller");
+  assert.equal((await localChanges(dir, entry, { post, tmp })).mode, "server");
+  const kept = await localChanges(dir, entry, { offline: true, post, tmp });
+  assert.deepEqual([kept.mode, kept.committed, asked.length], ["server", ["c.py"], 1]);
+});
+
+test("`mine` holds the files the checkout's side changed, not those only the index's side did", async (t) => {
+  const { dir } = repository(t);
+  const tmp = temp("loom-local-tmp-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  git(dir, "checkout", "-q", "-b", "feature");
+  commit(dir, { "a.py": `${BIG}# mine\n` });
+  git(dir, "checkout", "-q", "main");
+  const asOf = commit(dir, { "b.py": `${BIG}# theirs\n` });
+  git(dir, "checkout", "-q", "feature");
+  // The checkout holds both histories.
+  const local = await localChanges(dir, { asOf }, { tmp });
+  assert.deepEqual([local.mode, local.committed, local.mine], ["local", ["a.py", "b.py"], ["a.py"]]);
+  // It holds its own alone, and the server lists the other side.
+  const post = async () => ({ status: 200, body: { known: true, paths: ["c.py"], reason: "" } });
+  git(dir, "update-ref", "refs/remotes/origin/main", "main~1");
+  const entry = { org: "o", namespace: "code-x", branch: "main", remoteName: "origin", asOf: SERVER_ONLY };
+  const server = await localChanges(dir, entry, { post, tmp });
+  assert.deepEqual([server.mode, server.committed, server.mine], ["server", ["a.py", "c.py"], ["a.py"]]);
+});
+
+test("`mine` is null in a shallow clone without the commit where the two sides parted", async (t) => {
+  const { dir } = repository(t);
+  const tmp = temp("loom-local-tmp-");
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  git(dir, "checkout", "-q", "-b", "feature");
+  commit(dir, { "a.py": `${BIG}# mine\n` });
+  git(dir, "checkout", "-q", "main");
+  const asOf = commit(dir, { "b.py": `${BIG}# theirs\n` });
+  const shallow = clone(t, dir, "--depth", "1", "--no-single-branch", "--branch", "feature");
+  const state = await localChanges(shallow, { asOf }, { tmp });
+  assert.deepEqual([state.mode, state.committed, state.mine], ["local", ["a.py", "b.py"], null]);
+});
+
 test("(6) a list the server caps, or a local diff over the cap, answers nothing in the checkout", async (t) => {
   const { dir, sha } = repository(t);
   const answers = {

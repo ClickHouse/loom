@@ -587,7 +587,7 @@ writes the receipt and the completed row only and keeps the turns, and one that 
 completed row of the apply writes nothing. A build from migration
 `205_session_erasure.sql` to 363 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `364_erasure_receipts.sql`
+holds erasures from the last time any build before migration `368_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1073,7 +1073,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`364_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`368_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1626,6 +1626,17 @@ are not held: those that quote the person go at once, even from a held document.
    person's user id, an org admin erases the user id (`scope_type` `user_id`); what the
    person wrote under their own account stays
    ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
+
+Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
+purge leaves a `knowledge.document.purged` audit row naming the document by
+`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the
+erasure id; a row with `older_versions: true` purged the versions below a head that
+stays. Read them with `audit.list` naming each namespace, `event_type` set to
+`knowledge.document.purged`, and match the addresses you hold by their sha256. The
+documents of an included mirror line live only in the mirror, so the namespace's rows do
+not name them: a platform admin adds `mirror_purges: true`, which answers the mirror's
+purge rows under the namespace with `mirror: true`
+([reading the trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, the message that the erasure started offers an org admin **Also erase
 what is filed under this email…**, which opens the user erasure with the first email

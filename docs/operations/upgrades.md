@@ -1145,11 +1145,18 @@ Upgrading to the first release after 1.4 does not roll: it is
    `loom migrate --dry-run --strict`. It lists what the boot will apply and stops on
    ledger problems ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)).
    If the release declares a table rebuild, run `scripts/ops/table_rebuild.py` for that
-   table now. A deployment of the Postgres authority moving to a build that keeps
-   knowledge document heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by
-   hand: the newer build refuses to boot with it set, and under that authority no
-   retention TTL reaches `loom.documents`, and a namespace's `retention_days` does not
-   reach `loom.chunks` either
+   table now. When the dry run lists a migration and the deployment takes
+   [native backups](./backup-and-recovery.md#native-backups), run
+   `loom backup run --group content --full` now: a governance or memory backup at the new
+   head restores only with a content backup at that head, and the full makes the one after
+   the deploy (step 4) an incremental of what the migration rewrote. Until that backup
+   completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
+   for governance and memory once they pass an hour; a migration that rewrites content
+   tables makes that window as long as the content backup. A deployment of the Postgres
+   authority moving to a build that keeps knowledge document heads in Postgres unsets
+   `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build refuses to boot with it
+   set, and under that authority no retention TTL reaches `loom.documents`, and a
+   namespace's `retention_days` does not reach `loom.chunks` either
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
    [cell](../architecture/cells.md) moving to a build that marks its sessions and
    carries the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at
@@ -1225,10 +1232,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    wait for it and then find nothing pending.
 
 4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before routing
-   traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
-   to 4 for you except the by-hand actions in steps 2 and 3 that apply to your deployment,
-   which you do before `./redeploy.sh`. Its preflight runs only the strict dry run, and it
-   swaps only after the new colour is ready.
+   traffic to it. A deployment that takes native backups then runs
+   `loom backup run --group content` (on Kubernetes, starts its content CronJob once:
+   [schedules](./backup-and-recovery.md#schedules-on-kubernetes)). The
+   [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2 to 4 for you
+   except the by-hand actions in steps 2 and 3 that apply to your deployment, which you do
+   before `./redeploy.sh`. Its preflight runs only the strict dry run, and it swaps only
+   after the new colour is ready.
 
    Across a [memory writer fence cutover](#memory-writer-fence-cutover) the old colour may
    not serve while the new one starts, so nothing serves until the new colour is ready.
@@ -1293,7 +1303,22 @@ Upgrading to the first release after 1.4 does not roll: it is
    build refuses to start on one, and one already running stops applying model changes
    (rule 177). Wait until then, too, to save a `compatible` embedder without a key when
    the previous build requires one: its processes apply the configuration and serve the
-   fake n-gram embedder for it (rule 703).
+   fake n-gram embedder for it (rule 703). Wait as well before choosing
+   `local:arctic-m-v2` or `local:qwen3-0.6b`, which a build before them does not list:
+   that build refuses to start on a saved one, and with `LOOM_EMBEDDING_MODEL` naming one
+   it starts and refuses every embed (rule 709).
+   Under native Bedrock, the code summary cards, code descriptions and namespace
+   categories that a build before these aliases embedded through `embed` (the summary
+   worker, `loom code describe`, category registration) keep Cohere's `search_query`
+   vectors beside the `search_document` vectors a build with them writes, until each row
+   is written again. Search still compares them: both requests name the same model and
+   width, so both kinds are in one space, compared at a slightly different similarity
+   (rule 709). To re-embed them as documents, save the same model in Settings › Models &
+   keys under another ID that names it, at the same width: with or without the `bedrock:`
+   routing prefix, or as its inference profile. The saved model is the embedding's
+   identity, so that save queues a rebuild, which re-embeds every stored vector through
+   Bedrock. A save of the same settings queues none, and `loom reembed` rewrites only
+   rows of another model.
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -2334,6 +2359,13 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build whose Python tier indexes every delta over the whole
+tree, stop every process of the newer build and delete from each Python tier checkout a
+`scip-pyrightconfig.json` whose first line is
+`// written by run_python_delta.sh for one window and removed when the pass ends`: a
+pass killed by its timeout leaves one, and the older build reads it and indexes only
+that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rule 715).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
@@ -2379,7 +2411,11 @@ environment already names the saved local model and its width (the standalone st
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
 to the environment's embedder, and the rollback waits for it to finish. The reset drops
 the keys saved with the configuration, so the environment's LLM keys apply. Until it
-commits, a process of the previous build refuses to start (rule 177). A rollback to a
+commits, a process of the previous build refuses to start (rule 177). The same holds
+before rolling back to a build that does not list `local:arctic-m-v2` or
+`local:qwen3-0.6b` while one is saved, and where `LOOM_EMBEDDING_MODEL` names one, change
+it to a model the previous build lists and rebuild first: that build refuses every embed
+with an alias it does not know (rule 709). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first

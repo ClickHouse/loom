@@ -1895,7 +1895,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
 `bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
 per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
 plan and its check run offline and spend nothing; the synthetic inputs under
-`bench/fixtures/read_surface/` show the shape of each input file:
+`bench/fixtures/read_surface/` show the shape of each input file, but for a cohort's
+optional `arm_text`, a text that ends one arm's system prompt
+([method](./methodology.md#read-surface-against-per-system-tools)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
@@ -2100,22 +2102,21 @@ stops the run.
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
 in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
-its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
-`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
-text; the op's own default folds a copy into another hit's `alternates`, which carry no
-text. A search at a past time runs no literal
-passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
-document counts as present when Loom holds it now, and `--as-of` is refused. It still
-sends one search per namespace with `namespace_scope: "this"`, each with
-`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
-`source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and so is a query with no word: `search.query` refuses it (422
-`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
-(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
-failed, was cut off or was skipped stops the run, and so does one whose literal passes
-failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
-as the default's ranking. The identifier classes of such a run measure the default
-ranking against the baseline's identifier hits.
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`,
+the `knowledge.search` default, so each copy of a passage is a hit at its own rank with
+its own text; the op's own default folds a copy into another hit's `alternates`, which
+carry no text. A search at a past time runs no literal passes, so this replay reads at the
+present time: neither phase sends `known_as_of`, a document counts as present when Loom
+holds it now, and `--as-of` is refused. It still sends one search per namespace with
+`namespace_scope: "this"`, each with `coverage: "full"`, which keeps the knowledge leg's
+`literal`. It sends the recorded filters a `knowledge.search` replay sends, which
+`search.query` passes to its knowledge section. A query with no word is not comparable:
+`search.query` refuses it (422 `ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter,
+lists its documents newest first (`applied` names `order` served `recent`), which is no
+ranking. A knowledge section that failed, was cut off or was skipped stops the run, and so
+does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`), so
+no report scores a failed pass as the default's ranking. The identifier classes of such a
+run measure the default ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -2410,7 +2411,7 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
-| `bench/fixtures/capture_precision.json`                                          | 70 cases in 7 classes, 90 sessions, 102 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
+| `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |

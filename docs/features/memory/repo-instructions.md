@@ -42,8 +42,10 @@ when all of these hold:
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
 | Not [out of date](#out-of-date-memories): no PR or issue it waits on merged or closed since            | `out_of_date`                                            |
 
-The plan ranks the rules by the days they were served in the last two weeks, then by
-reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+The plan ranks the rules by how much they helped (reported use, citations and evidence, less
+harm; a pinned one by the count it was written with), then by recency, and adds at most
+`limit` of them (5 by default, 20 at most). Being served ranks no rule higher: `served_days`
+says on how many of the last 14 days a listed one was.
 `memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
 first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
 its reason.

@@ -579,6 +579,16 @@ _PATHS: dict[str, PathRule] = {
             "them; the import's receipt is their record"
         ),
     ),
+    "backup.restore": PathRule(
+        "housekeeping",
+        _EVERY,
+        "cli",
+        reason=(
+            "empties the tables of a fresh database of what its own migration wrote, then "
+            "restores a backup into them before any server starts; `loom reconcile` runs "
+            "the removals after the backup's point again"
+        ),
+    ),
     "pg.boot_copy": PathRule(
         "replace",
         frozenset({"pg:loom.knowledge_schema_checks"}),
@@ -723,6 +733,20 @@ _PATHS: dict[str, PathRule] = {
             "deleted from those tables on a path of their own; and deletes the build row "
             "of a namespace with no method row, which a build wrote behind an erasure "
             "that deleted the namespace's index state"
+        ),
+    ),
+    # The deletes of a document namespace's `ivf` build
+    # (`server/knowledge/app/vector_ivf_build.py`): its rewrite's, and its prune's.
+    "vector_index.ivf_build": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
+            "cluster, which serve in their place, and the centroid generations below the one "
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "vectors loom.chunks holds, and a removal of chunk rows deletes their copy rows "
+            "on its own path"
         ),
     ),
     "conflict.unallow": PathRule(

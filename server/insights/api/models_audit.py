@@ -82,6 +82,11 @@ class AuditListInput(ReplyResume):
             " default every term of term_kind."
         ),
     )
+    mirror_purges: bool = Field(
+        False,
+        description="Also the `knowledge.document.purged` rows of the namespace's mirrors,"
+        " under it with `mirror: true`; needs `namespace` and a platform admin; default false.",
+    )
 
 
 class AuditListRow(ProjectedRow):
@@ -95,10 +100,14 @@ class AuditListRow(ProjectedRow):
     # cut to the step and the error's kind. A `memory.copy_rule.run` row's counts of
     # the rule's source namespace are withheld from a caller who does not read that
     # source, and the subject then carries `source_counts: "withheld"`. `row_hash`
-    # covers the stored subject, not the returned one.
+    # covers the stored row, not the returned one: the stored subject, and for a
+    # `mirror` row the mirror's own name, which no answer carries.
     subject: str
     request_id: str
     row_hash: str
+    # True for a row `mirror_purges` added: a purge in one of the namespace's mirrors,
+    # answered under `namespace`, the namespace that mirror holds documents of.
+    mirror: bool = False
 
 
 class AuditListOutput(BaseModel):

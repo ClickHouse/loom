@@ -151,7 +151,7 @@ SELECT
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
     source_resource_id, source_trace, source_class, requires_review,
-    verified_by, verified_sha256, verified_at, content_sha256, redacted_at,
+    verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -303,7 +303,7 @@ def _is_whole(hit: dict[str, Any]) -> bool:
 
 def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
     """The first `_FIX_PLACES` definitions, in the file's order, that one of `names` names
-    and a link of the row is at (`code_change.LOCATED`): each once, by its name in the
+    and a link of the row is at (`code_change.located`): each once, by its name in the
     file, alone and with the lines the index has it at. A link without lines is last."""
     at = sorted(
         (
@@ -313,7 +313,7 @@ def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, 
                 local_name(str(a["qualified_name"]), str(a.get("path") or "")),
             )
             for a in hit.get("links") or []
-            if a.get("state") in code_change.LOCATED
+            if code_change.located(a)
             and a.get("qualified_name")
             and any(names_symbol(n, a["qualified_name"], str(a.get("path") or "")) for n in names)
         ),
@@ -1127,13 +1127,21 @@ def _links_for_served_row(
 def _request_trunks(input: MemoryForFileInput) -> list[str]:
     """The trunk code namespaces of the repository the request is about: those of its
     `extra_namespaces`, else that of its first `repo:` tag (a checkout's own; the tags
-    after it are its other remotes). [] when it names none: a path alone is in every
-    repository."""
+    after it are its other remotes), else that of its own `namespace` when that is a code
+    namespace. [] when it names none: a path alone is in every repository. A `repo:` tag of
+    a repository that is not indexed answers [], never another repository's links."""
     from server.code.app.memory_links import namespace_for_tags, trunk_namespace
 
     trunks = [t for ns in input.extra_namespaces if (t := trunk_namespace(input.org, ns))]
+    if trunks:
+        return trunks
     scope_tag = [t for t in input.tags if t.startswith("repo:")][:1]
-    return trunks or [t for t in [namespace_for_tags(input.org, scope_tag)] if t]
+    trunk = (
+        namespace_for_tags(input.org, scope_tag)
+        if scope_tag
+        else trunk_namespace(input.org, input.namespace)
+    )
+    return [trunk] if trunk else []
 
 
 async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocuments | None:
@@ -1681,8 +1689,7 @@ def _located_names(links: list[LinkRow]) -> list[str]:
     """The qualified name of each link, '' for one that is cut by the caps, a file link,
     or code that was not found: what a reader matches against the symbols it serves."""
     return [
-        a["qualified_name"] if a.get("complete") and a["state"] in code_change.LOCATED else ""
-        for a in links
+        a["qualified_name"] if a.get("complete") and code_change.located(a) else "" for a in links
     ]
 
 

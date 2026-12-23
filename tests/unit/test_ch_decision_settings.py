@@ -52,7 +52,7 @@ from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
-from server.core import ch, control_state, grant_cache, idempotency, lease_writes
+from server.core import backup_points, ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.core.store import governance_outbox
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -1415,6 +1415,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
+    ),
+    # The oldest replay start of a restorable backup decides which journal keys go.
+    "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
+        730,
+        ch=c,  # type: ignore[arg-type]
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(

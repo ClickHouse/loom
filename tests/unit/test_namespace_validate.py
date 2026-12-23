@@ -505,7 +505,7 @@ def test_the_event_cue_classes_are_pinned_to_their_rule_version() -> None:
     # Adding or dropping a cue class without raising the check's version fails here.
     from server.memory.domain.event_refs import CUE_CLASSES
 
-    assert nv._CONTRACT["event_stale"].version == 2
+    assert nv._CONTRACT["event_stale"].version == 3
     assert CUE_CLASSES == {"until", "in_progress", "not_merged", "draft"}
 
 

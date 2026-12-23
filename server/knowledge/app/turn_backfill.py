@@ -172,9 +172,16 @@ def _cursor_of(src: KnowledgeSource) -> str:
 def _backfilled(src: KnowledgeSource) -> bool:
     """Whether the backfill maps `src`: a source whose transcripts get turn maps
     (`turn_mapped`, the predicate inspect counts by) that this build serves or, for Drive,
-    writes into its namespace's mirror. A Slack conversation gets its map only from the
-    sync's write of it: one whose map write failed waits for its next write."""
-    return src.kind != "slack" and turn_mapped(src) and (served(src) or mirror_synced(src))
+    writes into its namespace's mirror, while its admin has not paused it: a paused
+    source's backfill keeps its state and goes on once it is resumed. A Slack conversation
+    gets its map only from the sync's write of it: one whose map write failed waits for its
+    next write."""
+    return (
+        src.kind != "slack"
+        and not src.paused
+        and turn_mapped(src)
+        and (served(src) or mirror_synced(src))
+    )
 
 
 async def run_backfill(*, deadline_s: float) -> BackfillResult:
