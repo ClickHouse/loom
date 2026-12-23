@@ -397,6 +397,31 @@ def export_entries(data: dict[str, Any]) -> list[tuple[str, Any]]:
     return [(".", exports)]
 
 
+def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None) -> list[Path]:
+    """The package's own path as a file, for `.`, and that path joined with the subpath of
+    each other entry of `keys` (`export_entries`, each without), a pattern's aside, as a
+    file and then as a directory: through a link in node_modules the compiler tries them
+    before the package's fields, a module suffix after the name, where it reads no
+    `exports` (tsc 5.9.3). For `.` it does so under Node10, and where the package has no
+    `exports` under `bundler`, and under `node16` and `nodenext` from a file of CommonJS
+    format; the name is all extension in the package's directory, which takes `native.ts`
+    there under `/native` (`_suffixed` in `scip_ts_projects.py`). For a subpath, which
+    only an entry of `exports` names, it does so under Node10, which reads none:
+    `feature.ts`, then `feature/index.ts`, for `./feature`, and `feature.ts` and
+    `feature.js.ts`, then `feature.js/index.ts`, for `./feature.js`, or the same forms of
+    the path a `typesVersions` pattern that matches the subpath sends it to, which it
+    reads instead; both count."""
+    files = [pkg_dir / ext for ext in RESOLVED_EXTS] if keys is None or "." in keys else []
+    for key, _target in export_entries(data):
+        if key == "." or "*" in key or (keys is not None and key not in keys):
+            continue
+        for rel in _redirected(key, data):
+            for name in dict.fromkeys((_MODULE_EXT.sub("", rel), rel)):
+                files += [pkg_dir / f"{name}{ext}" for ext in RESOLVED_EXTS]
+            files += [pkg_dir / rel / f"index{ext}" for ext in RESOLVED_EXTS]
+    return files
+
+
 def resolution_candidates(
     pkg_dir: Path,
     data: dict[str, Any],
@@ -428,13 +453,10 @@ def resolution_candidates(
     it through a link in node_modules; for a config the rewrite patches, a source of
     another form moves the alias it writes instead (`_source_for`). Without `keys`, the
     forms the rewrite maps a target to count as well: more than the compiler takes
-    through a link, so a window rebuilds more, never less. Where `own_path`, for `.`, the
-    package's own path as a file counts too, which the compiler tries through a link
-    before its directory, a module suffix after it, under Node10, and under `bundler`,
-    `node16` and `nodenext` where the package has no `exports` (tsc 5.9.3): a name that
-    is all extension in the package's directory, which takes `native.ts` there under
-    `/native` (`_suffixed` in `scip_ts_projects.py`), the configs' resolution unknown
-    here, so under each, `exports` or not."""
+    through a link, so a window rebuilds more, never less. Where `own_path`, the
+    package's own path counts too, alone and joined with each entry's subpath
+    (`_own_paths`), which the compiler tries through a link where it reads no `exports`,
+    the configs' resolution unknown here, so under each, `exports` or not."""
     named = [
         leaf
         for key, target in export_entries(data)
@@ -446,9 +468,7 @@ def resolution_candidates(
         named += [
             v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
         ]
-    files: list[Path] = []
-    if own_path and (keys is None or "." in keys):
-        files += [pkg_dir / ext for ext in RESOLVED_EXTS]
+    files = _own_paths(pkg_dir, data, keys) if own_path else []
     heads: dict[str, None] = {}  # a pattern target's part before its `*`, once each
     for rel in (r for target in named for r in _redirected(target, data)):
         head, star, _ = rel.partition("*")

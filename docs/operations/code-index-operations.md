@@ -1243,15 +1243,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   of another extension the declaration the compiler tries for it, `src/index.d.css.ts`
   for `src/index.css` and `src/data.d.json.ts` for `src/data.json`, the package's own
   path as a file, which the compiler tries before its directory, a suffix after it
-  (`native.ts` under `/native`; under Node10, and where the package has no `exports`), or
-  any module below the source root a pattern target's entries lie in. A link the window
-  changes at such a root or on the way to it counts whether either end shows a directory
-  there: for `./*` exported through `./current/*.js`, then `./fallback/*.js`, a window
-  that deletes the link `current` or leads it nowhere moves the import to `fallback/`,
-  though neither end lists `current/` as a directory. A subpath import of a package
-  with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
-  cannot follow as it is, and patches no project a config references unless it patches
-  that project's config too, while the indexer builds such a project under its own
+  (`native.ts` under `/native`; under Node10, and where the package has no `exports`
+  under `bundler`, and under `node16` and `nodenext` from a file of CommonJS format),
+  that path joined with each subpath an entry of `exports` names, as a file and then as
+  a directory, which Node10, reading no `exports`, tries (`feature.ts`, then
+  `feature/index.ts`, for `./feature`), both counted under every resolution, or any
+  module below the source root a pattern target's entries lie in. A link the window changes at such a
+  root or on the way to it counts whether either end shows a directory there: for `./*`
+  exported through `./current/*.js`, then `./fallback/*.js`, a window that deletes the
+  link `current` or leads it nowhere moves the import to `fallback/`, though neither end
+  lists `current/` as a directory. A subpath import of a package with no `exports` names
+  no entry, and one a pattern entry takes counts by the entry's target alone, not by the
+  package's own path. The rewrite leaves a config whose `extends` chain it cannot follow
+  as it is, and patches no project a config references unless it patches that project's
+  config too, while the indexer builds such a project under its own
   options, so a package such a config or project reaches through a link from a file's
   directory counts as it does without the rewrite. So does a package a config the rewrite
   patches reaches through a link, for an entry the compiler can resolve through that link:

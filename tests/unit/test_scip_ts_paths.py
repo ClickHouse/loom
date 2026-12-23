@@ -668,6 +668,31 @@ def test_a_pattern_s_star_takes_no_entry_named_its_prefix_alone(tmp_path: Path) 
     }
 
 
+@pytest.mark.parametrize("keys", [None, {"./feature.js"}], ids=["every-entry", "through-a-link"])
+def test_a_subpath_s_own_path_is_a_candidate_as_a_file_and_as_a_directory(
+    tmp_path: Path, keys: set[str] | None
+) -> None:
+    """`./feature.js` exports `./source/feature.js`. Under Node10, which reads no
+    `exports`, the compiler resolves `@x/lib/feature.js` through a link to the package's
+    own path joined with the subpath, `feature.ts` or `feature.js.ts`, then the directory
+    `feature.js/` by `feature.js/index.ts`, and where `typesVersions` sends the subpath,
+    to `types/feature.ts` for `*` sent to `./types/*` (tsc 5.9.3): the candidates hold
+    each, and not `feature/index.ts`, which it does not try, and without `own_path` none
+    of them."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    data = {"name": "@x/lib", "exports": {"./feature.js": "./source/feature.js"}}
+    own = {lib / "feature.ts", lib / "feature.js.ts", lib / "feature.js" / "index.ts"}
+    files, _roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, keys)
+    assert own <= set(files)
+    assert lib / "feature" / "index.ts" not in files
+    files, _roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, keys, own_path=False)
+    assert not own & set(files)
+    versions = {**data, "typesVersions": {"*": {"*": ["./types/*"]}}}
+    files, _roots = rewrite.resolution_candidates(lib, versions, rewrite._ON_DISK, keys)
+    assert lib / "types" / "feature.ts" in files
+
+
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(
     tmp_path: Path,
 ) -> None:

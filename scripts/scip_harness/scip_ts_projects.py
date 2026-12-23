@@ -2589,8 +2589,8 @@ def _named_moved(
         return False
     stems: set[str] = set()
     for (_name, pkg_dir, data), keys in entries:
-        # not the package's own path as a file, which the compiler tries through a link
-        # alone, where any module below the package counts (`linked`)
+        # not the package's own path, alone or joined with a subpath, which the compiler
+        # tries through a link alone, where any module below the package counts (`linked`)
         files, _roots = rewrite.resolution_candidates(
             pkg_dir, data, at_base, keys, roots=False, own_path=False
         )

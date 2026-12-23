@@ -5578,6 +5578,49 @@ def test_an_import_through_a_link_reads_the_package_s_path_as_a_file_under_a_suf
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize(
+    ("key", "added"),
+    [
+        ("./feature", "feature.ts"),
+        ("./feature", "feature/index.ts"),
+        ("./feature.js", "feature.js.ts"),
+        ("./feature.js", "feature.js/index.ts"),
+    ],
+    ids=["file", "directory", "file-with-extension", "directory-with-extension"],
+)
+def test_a_subpath_import_through_a_link_reads_the_package_s_path_joined_with_it(
+    tmp_path: Path, key: str, added: str
+) -> None:
+    """`@x/lib`, in `packages/lib`, exports `.` from `./index.js` and `key` from
+    `./source/feature.js`, holds `index.ts` and `source/feature.ts`, and a
+    `node_modules/@x/lib` leads to it. `app`'s config sets Node10, which reads no
+    `exports`, and its `src/use.ts` imports the subpath `key` names through the link: the
+    compiler tries the package's own path joined with the subpath as a file, then as a
+    directory, so the import takes no file at the base and, at the head, the `added` the
+    window adds in the package (tsc 5.9.3), which moves it."""
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    manifest = {"name": "@x/lib", "exports": {".": "./index.js", key: "./source/feature.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/source/feature.ts", "export const g = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    use = f'import {{ g }} from "@x/lib{key[1:]}";\nexport {{ g }};\n'
+    _write(tmp_path, "packages/app/src/use.ts", use)
+    base = _commit(tmp_path, "base")
+    added = f"packages/lib/{added}"
+    _write(tmp_path, added, "export const g = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
     "link",
