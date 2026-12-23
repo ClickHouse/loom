@@ -303,6 +303,65 @@ async def stored_distances(
     return out
 
 
+def shared_stored_vectors(
+    org: str, namespace: str, model: str, vector: list[float], pairs: Sequence[tuple[str, int]]
+) -> tuple[str, dict[str, Any]]:
+    """The shared vector leg's statement for the served copies `pairs` alone, each a shared
+    key with its version at the bound: the distance of each whose text still has its
+    stored vector. The copies' identity, model and keys narrow the read in `PREWHERE`, a
+    prefix of the table's order; the version is tested after `FINAL`, as the leg tests
+    it. A served copy passed the search's type filter already."""
+    agent, user_id, session_id = SHARED_IDENTITY
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "user": user_id,
+        "session": session_id,
+        "scope": "shared",
+        "model": model,
+        "q": vector,
+        "keys": [key for key, _version in pairs],
+        "pairs": [(key, int(version)) for key, version in pairs],
+        "leg_limit": len(pairs),
+    }
+    sql = """
+        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
+               e.memory_key AS memory_key, '' AS sha,
+               cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE e.org = {org:String} AND e.namespace = {ns:String}
+             AND e.agent = {agent:String} AND e.user_id = {user:String}
+             AND e.session_id = {session:String} AND e.scope = {scope:String}
+             AND e.embedding_model = {model:String} AND e.memory_key IN {keys:Array(String)}
+        WHERE e.embedding_dim > 0 AND e.tombstoned_at IS NULL
+          AND (e.memory_key, e.version) IN {pairs:Array(Tuple(String, UInt64))}
+        LIMIT {leg_limit:UInt32}
+        """
+    return sql, params
+
+
+async def shared_stored_distances(
+    org: str,
+    namespace: str,
+    model: str,
+    vector: list[float],
+    pairs: Sequence[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[Candidate]:
+    """`shared_stored_vectors` of the copies `pairs`, bound a form field's worth at a time,
+    a copy's version with its key."""
+    ch = ch or _default_client()
+    out: list[Candidate] = []
+    for part in chunks_multi(
+        list(pairs), widths=lambda pair: (rendered_width(pair[0]), rendered_width(pair))
+    ):
+        sql, params = shared_stored_vectors(org, namespace, model, vector, part)
+        out += await candidates(sql, params, "value_distance", ch=ch)
+    return out
+
+
 async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     """The `SETTINGS` fragment of a vector leg of `limit` rows, as the fact leg of a
     search with no time field carries it: the concurrent-read threshold, and the

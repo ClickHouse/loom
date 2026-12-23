@@ -77,7 +77,9 @@ def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[
     _stub(monkeypatch, "none", served=True)
     sent: list[str] = []
 
-    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
         sent.append(measure)
         return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
 
@@ -475,24 +477,71 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
 
 
 async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time() -> None:
-    """500 served hits (`SEARCH_TOP_K_MAX`), each a key of 100 characters under a user
-    and a session id, with its hash: about 135 KB rendered, past the 128 KiB a ClickHouse
-    form field carries. Each statement's two lists fit one field, its versions those of
-    its keys, and together they name every version once. Fails when the read binds the
-    whole page in one parameter: ClickHouse refuses it and the search fails."""
+    """500 served hits (`SEARCH_TOP_K_MAX`), each a key of 120 characters under a user
+    and a session id, with its hash: about 140 KB rendered, past the 128 KiB a ClickHouse
+    form field carries. Each statement's two lists fit one field (`ch_params.FIELD_BYTES`),
+    its versions those of its keys, and together they name every version once; so for
+    shared copies with their versions. Fails when a read binds the whole page in one
+    parameter: ClickHouse refuses it and the search fails."""
     from server.core import ch_params
     from tests.unit.ch_fake import RecordingCH
 
     user, session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "6fa459ea-ee8a-3ca4-894e-db77e160355e"
-    held = [(("a", user, session, f"{i:04d}-" + "k" * 95), f"{i:064x}") for i in range(500)]
-    assert not ch_params.fits([(*key, sha) for key, sha in held])
+    held = [(("a", user, session, f"{i:04d}-" + "k" * 115), f"{i:064x}") for i in range(500)]
+    versions = [(*key, sha) for key, sha in held]
+    assert len(ch_params.format_bind_value(versions).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
     await store.stored_distances("o", "n", "m", [0.1], held, ch=ch)
     bound = [(s.params["keys"], s.params["held"]) for s in ch.calls]
     assert len(bound) > 1
-    assert all(ch_params.fits(keys) and ch_params.fits(versions) for keys, versions in bound)
-    assert all(keys == [v[:4] for v in versions] for keys, versions in bound)
-    assert [v for _keys, versions in bound for v in versions] == [(*k, sha) for k, sha in held]
+    assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in bound)
+    assert all(keys == [v[:4] for v in part] for keys, part in bound)
+    assert [v for _keys, part in bound for v in part] == versions
+
+    pairs = [(f"{i:04d}-" + "k" * 300, i) for i in range(500)]
+    assert not ch_params.fits(pairs)
+    ch = RecordingCH(strict=False)
+    await store.shared_stored_distances("o", "n", "m", [0.1], pairs, ch=ch)
+    shared = [(s.params["keys"], s.params["pairs"]) for s in ch.calls]
+    assert len(shared) > 1
+    assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in shared)
+    assert all(keys == [key for key, _ in part] for keys, part in shared)
+    assert [pair for _keys, part in shared for pair in part] == pairs
+
+
+def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_since() -> None:
+    """On clickhouse-local against `loom.memory_embeddings`: of the shared copies asked for
+    at their versions, the read answers each whose search row is still at that version. A
+    copy written again since, a private row of the same key, another model and a copy not
+    asked for answer nothing."""
+
+    def put(key: str, version: int, scope: str = "shared", model: str = "m") -> str:
+        agent = store.SHARED_IDENTITY[0] if scope == "shared" else "a"
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+            " embedding_model, embedding_dim, version, valid_at, created_at,"
+            " last_reinforced_at, content_sha256)"
+            f" SELECT 'o', 'n', '{agent}', '-', '-', '{key}', 'semantic', '{scope}', 'text',"
+            " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), 'sha'"
+        )
+
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        put("same", 300),
+        put("again", 300),
+        put("again", 400),
+        put("private", 300, scope="private"),
+        put("other", 300, model="m2"),
+        put("unasked", 300),
+    ]
+    pairs = [("same", 300), ("again", 300), ("private", 300), ("other", 300)]
+    sql, params = store.shared_stored_vectors("o", "n", "m", [0.1] * 3072, pairs)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [(r["memory_key"], round(float(r["value_distance"]), 2)) for r in rows] == [
+        ("same", 0.0)
+    ]
 
 
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
@@ -1003,20 +1052,21 @@ async def test_a_copy_only_the_words_leg_returned_takes_its_texts_stored_vector(
     text has one is served at its similarity, scored by its `vector`; with none it stays
     a `words` hit of similarity 0."""
     _copies_held(monkeypatch, 5)
-    words_leg = store.shared_candidates
+    legs = store.candidates
     asked: list[list[tuple[str, int]]] = []
 
-    async def _shared_candidates(
-        sql: str, params: dict[str, Any], pairs: Any, measure: str
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
     ) -> list[Candidate]:
-        if measure == "value_distance" and params["leg_limit"] < 60:
-            asked.append(list(pairs))
+        if "{keys:Array(String)}" in sql:
+            asked.append(list(params["pairs"]))
             if stored is None:
                 return []
+            pairs = params["pairs"]
             return [Candidate((*store.SHARED_IDENTITY, key), "", stored) for key, _ in pairs]
-        return await words_leg(sql, params, pairs, measure)
+        return await legs(sql, params, measure)
 
-    monkeypatch.setattr(store, "shared_candidates", _shared_candidates)
+    monkeypatch.setattr(store, "candidates", _candidates)
     with degradations.unit():
         out = await past_time.search_at(_asked(scope="shared", top_k=2), INSTANTS)
     assert asked == [[("s00", 300), ("s01", 300)]]

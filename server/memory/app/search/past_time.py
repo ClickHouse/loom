@@ -712,7 +712,6 @@ async def _shared_hits(
 
 async def _stored_vectors(
     input: MemorySearchInput,
-    search: SearchSet,
     hits: Sequence[_MemorySearchHit],
     vector: list[float] | None,
     model: str,
@@ -739,9 +738,7 @@ async def _stored_vectors(
         if held:
             found += await store.stored_distances(org, namespace, model, vector, held)
         if pairs:
-            types = (search.memory_type, search.excluded_types)
-            sql, params = store.shared_vector_leg(org, namespace, model, vector, len(pairs), *types)
-            found += await store.shared_candidates(sql, params, pairs, "value_distance")
+            found += await store.shared_stored_distances(org, namespace, model, vector, pairs)
     distances = {c.key: c.measure for c in found}
     for h in words:
         distance = distances.get((*(h._row_identity or ()), h.memory_key))
@@ -794,7 +791,7 @@ async def search_at(
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
-    await _stored_vectors(input, search, hits, vector, model)
+    await _stored_vectors(input, hits, vector, model)
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text
