@@ -6,7 +6,8 @@ config refusal, 3 when the store cannot be reached, 4 when `serve` stopped becau
 platform's event stream ended rather than on a stop signal; any other error that ends
 `serve` is raised. A refusal never prints a value from the config file. `serve` first
 runs the checks only Loom can answer (`app.live_checks`), refusing as a static error
-does, then runs one replica until a stop signal; its log lines are JSON either way, so
+does, then runs one replica until a stop signal, with `delegation.enabled` serving the
+consent callback beside it (`callback`); its log lines are JSON either way, so
 `--json` changes only how a refusal at start prints. `preview` prints a platform payload,
 which is JSON either way; `--json` prints it on one line. `check-config` loads the config
 file as every command does and reaches nothing else: `ok`, or the refusal.
@@ -36,7 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("turn_id", nargs="?", help="the dead turn to replay")
     which.add_argument("--list", action="store_true", help="list dead turns, newest first")
     replay.add_argument("--limit", type=_limit, default=50, help="dead turns listed (1-1000)")
-    forget = commands.add_parser("forget", help="delete a person's turns and feedback rows")
+    forget = commands.add_parser(
+        "forget", help="delete a person's turns, feedback rows, grants and prompts"
+    )
     forget.add_argument("--person", required=True, help="the person's platform member id")
     forget.add_argument("--workspace", help="only this workspace (default: every one)")
     preview = commands.add_parser(
@@ -112,11 +115,14 @@ async def _replay(turns: Store, args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
-async def _forget(turns: Store, platform: str, args: argparse.Namespace, out: _Out) -> int:
-    n, m = await turns.forget(platform, args.person, args.workspace)
+async def _forget(store: Store, platform: str, args: argparse.Namespace, out: _Out) -> int:
+    turns, feedback, grants, prompts = await store.forget(platform, args.person, args.workspace)
     out.say(
-        f"forgot {_plural(n, 'turn', 'turns')} and {_plural(m, 'feedback row', 'feedback rows')}",
-        {"turns": n, "feedback": m},
+        f"forgot {_plural(turns, 'turn', 'turns')}, "
+        f"{_plural(feedback, 'feedback row', 'feedback rows')}, "
+        f"{_plural(grants, 'grant row', 'grant rows')} and "
+        f"{_plural(prompts, 'prompt row', 'prompt rows')}",
+        {"turns": turns, "feedback": feedback, "grants": grants, "prompts": prompts},
     )
     return 0
 

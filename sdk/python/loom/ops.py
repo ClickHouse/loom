@@ -8435,6 +8435,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
     "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
+    "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": "", "audience": "audience"},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
@@ -9035,7 +9036,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_code_recent_commits": "code.recent_commits",
     "loom_code_rename_plan": "code.rename_plan",
     "loom_code_repo_group_list": "code.repo_group.list",
-    "loom_code_repo_remove": "code.repo.remove",
     "loom_code_repo_set_documents": "code.repo.set_documents",
     "loom_code_repo_set_pr_decisions": "code.repo.set_pr_decisions",
     "loom_code_repo_set_source": "code.repo.set_source",
@@ -9056,7 +9056,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_code_why": "code.why",
     "loom_collection_budget_set": "collection.budget_set",
     "loom_collection_create": "collection.create",
-    "loom_collection_delete": "collection.delete",
     "loom_collection_list": "collection.list",
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
@@ -18610,6 +18609,7 @@ class DelegationConsentLinkInput(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkBody(TypedDict, total=False):
@@ -18620,11 +18620,13 @@ class DelegationConsentLinkBody(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkOutput(TypedDict, total=False):
     url: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
+    audiences: NotRequired[list[str]]
 
 
 class DelegationGrantInput(TypedDict, total=False):
@@ -18692,6 +18694,8 @@ class DelegationRow(TypedDict, total=False):
     group: NotRequired[str]
     opted_out: NotRequired[bool]
     namespaces: Required[list[str]]
+    audiences: NotRequired[list[str]]
+    audience_names: NotRequired[list[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     last_used_at: Required[Optional[str]]
@@ -19065,6 +19069,8 @@ class WaitingOnHold(TypedDict, total=False):
 
 
 class ErasureRequestInput(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: Required[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
@@ -19078,6 +19084,8 @@ class ErasureRequestInput(TypedDict, total=False):
 
 
 class ErasureRequestBody(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: NotRequired[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]

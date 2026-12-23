@@ -473,7 +473,7 @@ when its view reaches every one of them, a cut view included, since a namespace 
 view admits is admitted. When that key is no non-empty array of strings, none empty or
 `*`, both ops show the scope to an org-wide admin only through a whole view. A later
 build that changes what a scope holds below those parts bumps `v`
-([rolling upgrades](rolling-upgrades.md), rule 683); the rest of a scope Loom writes
+([rolling upgrades](rolling-upgrades.md), rule 685); the rest of a scope Loom writes
 through the parser. The list reads the scope once for its checks, namespaces and
 identifier counts, and for the emails a `person_email` list matches. An org-wide admin's
 list lists no saga at all while the restricted namespaces or the repository registry

@@ -1375,9 +1375,38 @@ the bot for a new link. The person must be the one the link was made for: their 
 email, an alias of theirs or their login name. A person whose sign-in Loom has revoked,
 outright or by a cutoff after the sign-in, gets 403 with `reason: revoked`, and nothing is
 recorded. A link's state is at most 2048 characters, which a sign-in at an identity provider
-can carry, and the `platform_user_hint`, the return URL and the `client_state` share it:
-`delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
-longer.
+can carry, and the `platform_user_hint`, the return URL, the `client_state` and the
+audiences share it: `delegation.consent_link` answers 422 with `reason: link_too_long` when
+they make it longer, with `field: audiences` when the link fits without the audiences.
+
+### A consent bound to audiences
+
+A bot whose answers for the person reach others too (a team channel, a public thread) asks
+for those audiences in the link: `audiences`, at most 8, each `group:<id>` of the org,
+`everyone` or `public`. A person (`user:...`) answers 422 `consent_audience_kind`, and a
+group the org does not have or that has no member yet, or another spelling,
+`audience_unresolved`, as a read under such a group is. The page tells the person who may
+see what the bot reads for them, a group by its display name, and the approval binds every
+token of the consent to one of the audiences (the `aud_principal` claim): each content read
+with it is answered for that audience, and a request naming another is refused 403
+`audience_bound`. A consent of several audiences needs the bot to name one in the
+`aud_principal` form field of the redemption or exchange, which the answer echoes:
+
+```bash
+loom call delegation.consent_link platform_user_hint=ada@example.com \
+  return_url=https://helpdesk.example.com/loom/callback code_challenge=<S256 challenge> \
+  'audiences:=["group:support", "everyone"]'
+# later, for a reply in the support channel
+curl -s https://loom.example.com/oauth/token ... -d aud_principal=group:support
+```
+
+Without the field, a consent of several answers `invalid_request` with `reason:
+audience_ambiguous`; an audience the consent does not name, or any audience for a consent
+that names none, answers `invalid_target` with `reason: audience_not_permitted`, and a code
+sent with it stays unspent. A consent that names no audience binds none: its tokens read as
+the person, and each request may name an audience of its own. Until every replica binds
+such tokens, a link that asks for audiences answers 503 `rollout_incomplete` and an
+exchange that would bind one 503 `temporarily_unavailable` with `Retry-After: 30`.
 
 ### Tokens that read as the person
 
@@ -1446,14 +1475,15 @@ expiry, answers 400 with `reason` beside the OAuth error:
 }
 ```
 
-`consent_link` is a fresh consent link for the same person. The server cannot make up the
-PKCE challenge or the return URL a link needs, so it signs one only when the exchange sends
-them: `consent_code_challenge` (the S256 challenge of a verifier the bot keeps for the
-person), `consent_return_url` (one of the bot's registered redirect URIs) and optionally
-`consent_client_state`. Without them the refusal carries `reason` alone, and the bot asks
-`delegation.consent_link` itself. A malformed challenge, an unregistered return URL or a
-state over 512 characters answers `invalid_request` naming the field. The SDK helper below
-always sends them.
+`consent_link` is a fresh consent link for the same person, asking for the audiences the
+lapsed consent bound. The server cannot make up the PKCE challenge or the return URL a link
+needs, so it signs one only when the exchange sends them: `consent_code_challenge` (the
+S256 challenge of a verifier the bot keeps for the person), `consent_return_url` (one of
+the bot's registered redirect URIs) and optionally `consent_client_state`. Without them the
+refusal carries `reason` alone, and the bot asks `delegation.consent_link` itself, as it
+does when those audiences would make the link longer than a sign-in carries. A malformed
+challenge, an unregistered return URL or a state over 512 characters answers
+`invalid_request` naming the field. The SDK helper below always sends them.
 
 The exchange also answers `invalid_grant`, with no `reason`, for a code that is spent,
 expired, another bot's or sent with another verifier or return URL, and for a refresh grant
@@ -1510,16 +1540,20 @@ loom call delegation.list scope=org bot=helpdesk
 loom call delegation.list scope=org person=ada@example.com
 ```
 
-Each row names the consent's `consent_id`, the bot, the person, the namespaces,
-`granted_at`, `expires_at`, `last_used_at` (when a token was last issued under it, or null
-for none in 30 days) and `renewable` (it ends within the renewal notice; the bot asks the
-person again first). A page holds `limit` rows (50 by default, at most 200); pass the
-answer's `next_cursor` as `cursor` for the next. The namespaces are cut to the caller's own
-view of the org: one the person can no longer read, or a restricted namespace an org admin
-holds no grant on, is not named, a row cut this way answers `last_used_at` null, and a
-consent the caller's view reaches none of is not listed. When the last uses cannot be read
-within 150 ms, which an org with millions of exchanges in 30 days can take,
-`last_use_unread` is true and every row answers null.
+Each row names the consent's `consent_id`, the bot, the person, the namespaces, the
+`audiences` (each token of the consent is bound to one of them; empty binds none, so its
+tokens read as the person and each request may name an audience), `audience_names` (each of
+them in words, a group by its display name), `granted_at`, `expires_at`, `last_used_at`
+(when a token was last issued under it, or null for none in 30 days) and `renewable` (it
+ends within the renewal notice; the bot asks the person again first). A page holds `limit`
+rows (50 by default, at most 200); pass the answer's `next_cursor` as `cursor` for the
+next. The namespaces are cut to the caller's own view of the org: one the person can no
+longer read, or a restricted namespace an org admin holds no grant on, is not named, a row
+cut this way answers `last_used_at` null, and a consent the caller's view reaches none of
+is not listed. When the last uses cannot be read within 150 ms, which an org with millions
+of exchanges in 30 days can take, `last_use_unread` is true and every row answers null.
+When the group names cannot be read, each group is named `a group whose name could not be
+read`, and the rows are still listed.
 
 Both ops answer only a sign-in session of the person, an MCP client's included, or an org
 admin; a token a bot holds to read as the person gets 403 `AUTH_INSUFFICIENT`.
@@ -1587,7 +1621,12 @@ by default). An address that names no person, a person no live group consent of 
 covers, and a member who opted out all get the same answer, 400 `invalid_grant` with
 `reason: delegation_required` and, when the exchange sent the consent fields, a
 `consent_link` for that address: the bot cannot tell them apart. A personal consent of the
-same person and bot is served through its refresh grant first, so it outranks the group.
+same person and bot is served through its refresh grant first, so it outranks the group. An
+org admin's group consent names no audience, so the exchange refuses any `aud_principal`
+with 400 `invalid_target` and `reason: audience_not_permitted`, before it spends the
+assertion or reads the person, and answers every person alike. A person whose own live
+consent to the bot names audiences gets the `delegation_required` answer, with a link that
+asks for those audiences: a group consent's token would read wider than they consented to.
 No renewal link is answered for a group consent: its org admin renews it. Until every
 replica runs the release that checks the group on each request, the exchange answers 503
 `temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.

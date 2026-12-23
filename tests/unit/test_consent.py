@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -71,11 +71,17 @@ def _link(now: datetime | None = None, *, hint: str = "ada@example.com") -> str:
 
 
 async def _grant(
-    org: str, bot: str, person: str, *, roles: list[tuple[str, str]], days: int
+    org: str,
+    bot: str,
+    person: str,
+    *,
+    roles: list[tuple[str, str]],
+    days: int,
+    audiences: Sequence[str] = (),
 ) -> consent.Consent:
     """What an approval writes: the consent under the pair's claim, then its audit row."""
     seen = consent.Seen()
-    await consent.record(org, bot, person, roles=roles, days=days, seen=seen)
+    await consent.record(org, bot, person, roles=roles, days=days, seen=seen, audiences=audiences)
     assert seen.landed and seen.consent is not None
     await consent.announce(seen.consent, renewed=seen.renewed)
     return seen.consent
@@ -508,7 +514,15 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
     assert record.kind == "delegation_consents" and record.org == "acme"
     audited = store.log[2][1]["subject"]
     assert audited["consent_id"] == c.consent_id and audited["renewed"] is False
+    assert audited["audiences"] == []
     assert c.expires_at - c.granted_at == timedelta(days=90)
+
+
+async def test_a_grant_bound_to_audiences_audits_them(store: Store) -> None:
+    bound = ["everyone", "group:eng"]
+    await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, audiences=bound)
+    assert store.log[-1][0] == "auth.delegation_granted"
+    assert store.log[-1][1]["subject"]["audiences"] == bound
 
 
 async def test_a_second_grant_keeps_the_consent_id_at_a_higher_version(store: Store) -> None:
@@ -1428,7 +1442,9 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
         with pytest.raises(ValidationError) as raised:
             await delegation.handle_consent_link(asked)
         assert raised.value.extra == {"field": "return_url", "reason": "link_too_long"}
-        assert raised.value.message.startswith("return_url, client_state, platform_user_hint:")
+        assert raised.value.message.startswith(
+            "return_url, client_state, platform_user_hint, audiences:"
+        )
         with pytest.raises(AuthInsufficientError, match="in its own org"):
             await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))
 
@@ -1533,6 +1549,48 @@ async def test_delegation_grant_records_nothing_until_every_replica_runs_the_mig
     # Nothing was spent: once every replica runs the migration, the same link approves.
     monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
     with acting_as(ada):
+        answer = await delegation.handle_grant(DelegationGrantInput(state=state))
+    assert answer.ns_roles and len(store.rows) == 1
+
+
+async def test_delegation_grant_refuses_a_person_of_another_org(
+    store: Store,
+    directory: dict[str, Any],
+    gate: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `delegation.grant` lets a person signed in to another org approve a link.
+    Its input names no org for the transport to check, so the handler is the org boundary.
+    The caller has the subject the link's hint names and an org admin's role in their own
+    org: only the org differs."""
+    from server.auth import oauth
+    from server.identity.app import delegation
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(settings, "auth_required", True)
+    state = _link()
+
+    def ada(role: str, org: str) -> AuthInfo:
+        return principal(
+            role,
+            subject="ada",
+            org=org,
+            service_account=False,
+            first_party=True,
+            session_id="s-1",
+            issued_at=_iat(),
+        )
+
+    with acting_as(ada("org_admin", "rival")):
+        with pytest.raises(AuthInsufficientError) as raised:
+            await delegation.handle_grant(DelegationGrantInput(state=state))
+    assert raised.value.status_code == 403
+    assert raised.value.message == "this approval link was made for another account"
+    assert store.rows == []
+    # Nothing was spent: the person of the link's org approves the same link.
+    with acting_as(ada("writer", "acme")):
         answer = await delegation.handle_grant(DelegationGrantInput(state=state))
     assert answer.ns_roles and len(store.rows) == 1
 
