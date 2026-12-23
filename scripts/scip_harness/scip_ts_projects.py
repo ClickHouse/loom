@@ -2354,7 +2354,8 @@ def sources_moved_for(
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
     # each moved own-name resolution, then those of packages a source of which names them
-    moving = _named_moving(root, rewrite, named, (at_base, added | deleted, relinked))
+    window = (at_base, added | deleted, relinked)
+    moving = _named_moving(root, rewrite, named, window, linked_back)
     moved_packages = [pkg for pkg, _reaching in moving]
     every_scope = [*scoped, *dots.walked_scopes()]
     naming = _naming_themselves(root, rewrite, moved_packages, every_scope, linked_back)
@@ -2526,14 +2527,16 @@ def _named_moving(
     rewrite: Any,
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]],
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
+    linked: Collection[Path] = (),
 ) -> list[tuple[tuple[str, Path, dict[str, Any]], set[str]]]:
     """Each package of `named`, with the projects of the configs that reach it by its own
-    name under one `_Tries`, whose import of it the `window` moves (`_named_moved`). For
-    configs that read an output path as their source (`_emitted`) the check reads what it
-    reads for those that do not, and more: where it finds no move for the first, there
-    is none for the second under the same suffixes and the same reach, so the first are
-    read first. A package every config of a project may reach, where its `include` is
-    unknown (`_included_elsewhere`), then costs one check where nothing moves."""
+    name under one `_Tries`, whose import of it the `window` moves (`_named_moved`), a
+    link leading back to it where it is one of `linked`. For configs that read an output
+    path as their source (`_emitted`) the check reads what it reads for those that do not,
+    and more: where it finds no move for the first, there is none for the second under the
+    same suffixes and the same reach, so the first are read first. A package every config
+    of a project may reach, where its `include` is unknown (`_included_elsewhere`), then
+    costs one check where nothing moves."""
     moving = []
     for pkg, tries in named.values():
         still: set[tuple[frozenset[str] | None, bool]] = set()
@@ -2541,7 +2544,7 @@ def _named_moving(
             tried, emitted, by_link = how
             if (tried, by_link) in still:
                 continue
-            if _named_moved(root, rewrite, pkg, how, window):
+            if _named_moved(root, rewrite, pkg, how, window, pkg[1] in linked):
                 moving.append((pkg, tries[how]))
             elif emitted:
                 still.add((tried, by_link))
@@ -2554,6 +2557,7 @@ def _named_moved(
     package: tuple[str, Path, dict[str, Any]],
     how: _Tries,
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
+    linked: bool = False,
 ) -> bool:
     """Whether a `window`, the base it reads (`_FilesAtBase`), the paths it adds or deletes
     and those it relinks, moves an import the files of `package` make by its own name, or
@@ -2564,7 +2568,12 @@ def _named_moved(
     unknown (None), a module whose name starts with an entry's file name less its
     extension counts too, as the compiler puts a suffix between the two (`_suffixed`), and
     an entry whose file name is all extension, or `.` before one, as for a `main` `.`,
-    which names the package's own directory, takes any module of its directory."""
+    which names the package's own directory, takes any module of its directory. Where a
+    link leads back to the package (`linked`), any module below it counts too, and a
+    link the window changes below it or on the way to it: through the link the compiler
+    tries the package's own path as a file before its directory, a suffix after it, so
+    `/native` takes `native.ts` in the package and `/x/native` `x/native.ts`, whatever
+    its fields name."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
     # a config whose options are unknown may read no `exports`, as Node10 through a link
@@ -2577,6 +2586,10 @@ def _named_moved(
     if tried is not None:
         return False
     stems: set[str] = set()
+    if linked:
+        if relinked and _reads_through(root, relinked, [package[1]]):
+            return True
+        stems |= {_prefix(n) for n in _reported_names(package[1], root, root)}
     for (_name, pkg_dir, data), keys in entries:
         for path in rewrite.resolution_candidates(pkg_dir, data, at_base, keys, roots=False)[0]:
             ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""

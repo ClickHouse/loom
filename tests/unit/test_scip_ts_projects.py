@@ -4916,7 +4916,7 @@ def test_the_own_name_check_reads_a_config_that_emits_first_and_skips_its_match(
     Each check runs once, in whatever order."""
     calls: list[Any] = []
 
-    def moved(_root: Path, _rewrite: Any, _pkg: Any, how: Any, _window: Any) -> bool:
+    def moved(_root: Path, _rewrite: Any, _pkg: Any, how: Any, _window: Any, _link: bool) -> bool:
         calls.append(how)
         return emitted_moves and how[1]
 
@@ -5409,6 +5409,91 @@ def test_a_main_naming_the_package_s_own_directory_counts_under_suffixes_unknown
     flags = projects or ["--discovered"]
     out = _run("has-config", tmp_path, added, "--base", base, *flags)
     assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize(
+    ("suffix", "window"),
+    [("/native", "native.ts"), ("/x/native", "x/native.ts"), ("/x/native", "x")],
+    ids=["in-the-directory", "below-it", "relinked-below-it"],
+)
+@pytest.mark.parametrize("where", ["packages/lib", "."], ids=["nested", "root"])
+def test_an_import_through_a_link_back_takes_any_module_of_the_package_under_suffixes_unknown(
+    tmp_path: Path, where: str, suffix: str, window: str
+) -> None:
+    """`@x/lib`, in `packages/lib` or at the checkout's root, names no entry, and a
+    `node_modules/@x/lib` leads back to it. Its config extends `@x/settings/base`, under
+    `[suffix, ""]` the check cannot read, and through the link the compiler tries the
+    package's own path as a file before its directory, each suffix after it, so
+    `src/use.ts`'s import of `@x/lib` takes no file at the base and, at the head, the
+    `native.ts` the window adds in the package under `/native`, or under `/x/native` the
+    `x/native.ts` it adds, or that the directory link `x` leads to once the window
+    retargets it from `v1` to `v2` (tsc 5.9.3): under unknown suffixes the window moves
+    the import of the package's project for any module it adds below the package, or a
+    link it changes there."""
+    _ranged_settings(tmp_path, [suffix, ""])
+    top = "" if where == "." else f"{where}/"
+    to = os.path.relpath(tmp_path / where, tmp_path / "node_modules/@x")
+    (tmp_path / "node_modules/@x/lib").symlink_to(to)
+    _write(tmp_path, f"{top}package.json", json.dumps({"name": "@x/lib"}))
+    config = {"extends": "@x/settings/base", "include": ["src"]}
+    _write(tmp_path, f"{top}tsconfig.json", json.dumps(config))
+    _write(tmp_path, f"{top}src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    changed = f"{top}{window}"
+    if window == "x":
+        _write(tmp_path, f"{top}v1/other.ts", "export const g = 1;\n")
+        _write(tmp_path, f"{top}v2/native.ts", "export const f = 2;\n")
+        (tmp_path / changed).symlink_to("v1")
+    base = _commit(tmp_path, "base")
+    if window == "x":
+        (tmp_path / changed).unlink()
+        (tmp_path / changed).symlink_to("v2")
+    else:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    projects = [] if where == "." else [where]
+    moved = _MOD.sources_moved_for(tmp_path, base, [changed], [], projects, paths=False)
+    assert moved == (False, frozenset({"" if where == "." else where}))
+    flags = projects or ["--discovered"]
+    out = _run("has-config", tmp_path, changed, "--base", base, *flags)
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("importer", [False, True], ids=["unlinked", "importer"])
+def test_an_import_of_a_package_under_suffixes_unknown_reads_its_path_as_a_file_by_a_link(
+    tmp_path: Path, importer: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib`, and the configs that import it extend
+    `@x/settings/base`, under `["/native", ""]` the check cannot read. `app`'s import of it
+    through a `node_modules/@x/lib` link takes `index.ts` at the base and the `native.ts`
+    the window adds in the package (tsc 5.9.3), which moves the import, as any module
+    below a package such a config takes does. With no link, `lib`'s own import of
+    `@x/lib`, by its `exports` `./index.js`, takes no file at either end, as the compiler
+    reads the package's path as a file through a link alone: the window moves nothing."""
+    _ranged_settings(tmp_path, ["/native", ""])
+    config = {"extends": "@x/settings/base", "include": ["src"]}
+    use = 'import { f } from "@x/lib";\nexport { f };\n'
+    if importer:
+        (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+        _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+        _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+        _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+        _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+        _write(tmp_path, "packages/app/src/use.ts", use)
+        project = "packages/app"
+    else:
+        manifest = {"name": "@x/lib", "exports": {".": "./index.js"}}
+        _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+        _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+        _write(tmp_path, "packages/lib/src/use.ts", use)
+        project = "packages/lib"
+    base = _commit(tmp_path, "base")
+    added = "packages/lib/native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], [project], paths=False)
+    assert moved == (importer, frozenset())
+    out = _run("has-config", tmp_path, added, "--base", base, project)
+    assert out.returncode == (0 if importer else 1), out.stderr
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
