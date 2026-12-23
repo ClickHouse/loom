@@ -1613,40 +1613,64 @@ async def test_preflight_unpriced_extraction_model_exits_2(
     _only_preflight_wrote(server)
 
 
-@pytest.mark.parametrize("free", [True, False], ids=["own-server", "metered"])
+@pytest.mark.parametrize(
+    ("model", "free", "verifiers", "refusal"),
+    [
+        ("qwen-local:3b", True, "(off)", ""),
+        ("qwen-local:3b", True, "qwen-local:3b", ""),
+        # A local server's model named as a hosted one is the server's own model: $0.
+        ("gpt-4o-mini", True, "(off)", ""),
+        ("qwen-local:3b", False, "(off)", "unpriced"),
+        # On a metered server a model named `local` bills as `local:local`, unpriced.
+        ("local", False, "(off)", "unpriced"),
+        ("qwen-local:3b", True, "claude-opus-5-5", "verifier"),
+    ],
+    ids=["own-server", "local-verifier", "hosted-name", "metered", "metered-local", "hosted"],
+)
 async def test_a_local_model_is_priced_as_the_server_bills_it(
     tmp_path: Path,
     env_file: None,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    model: str,
     free: bool,
+    verifiers: str,
+    refusal: str,
 ) -> None:
     """A model the server runs on its `local` provider bills as LOCAL_MODEL_PRICE ($0),
-    whatever its name, while that server is the operator's own, so the run goes ahead at $0.
-    One that names a customer for a gateway to meter has no price under its name, and the
-    run refuses before a write. Fails when the check reads a free server's model under its
-    own name, which no table lists, or prices a metered one at $0."""
-    from server.settings import settings as server_settings
-
-    monkeypatch.setattr(server_settings, "local_llm_base_url", "http://localhost:11434/v1")
-    monkeypatch.setattr(server_settings, "inference_customer_header", "" if free else "x-customer")
-    model = "qwen-local:3b"
+    whatever its name, while the settings make that server the operator's own
+    (`local_llm_free`), so the run goes ahead at $0 and prices each reply the same way. On
+    a metered server the model has no price under the name the server bills it by, and a
+    hosted extraction verifier, whose tokens a reply counts under the local model, cannot
+    be priced: both refuse before a write. Fails when the check reads a free server's model
+    under its own name, which no table lists, prices a metered one or a hosted verifier at
+    $0, or the meter prices a reply under another name than the check."""
     server = StubServer(llm_provider="local", llm_model=model)
     server.capture = lambda body: httpx.Response(
         200, json={"tokens_in": 1000, "tokens_out": 100, "llm_model": model}
     )
-    settings = {**SETTINGS, "llm_provider": "local", "llm_model": model}
+    settings = {
+        **SETTINGS,
+        "llm_provider": "local",
+        "llm_model": model,
+        "memory_extract_verify_models": verifiers,
+        "local_llm_free": free,
+    }
     flags = ("--repeats", "1", "--concurrency", "1")
     code = await run_live(tmp_path, server, *flags, settings=settings)
     out = capsys.readouterr().out
-    if not free:
-        assert code == cp.EXIT_SETUP
-        assert out.strip() == cp.MSG_UNPRICED.format(model=model)
-        assert server.calls == []
+    if refusal:
+        expected = (
+            cp.MSG_UNPRICED.format(model=model)
+            if refusal == "unpriced"
+            else cp.MSG_HOSTED_VERIFIER.format(url=URL, models=verifiers)
+        )
+        assert (code, out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
         return
-    assert code != cp.EXIT_SETUP
+    assert code == cp.EXIT_MISS  # nothing stored
     cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
     assert "~$0.00 of $6.00" in cost
+    assert not [r for r in caplog.records if "no price for model" in r.getMessage()]
 
 
 async def test_capture_timeout_s_bounds_every_post(

@@ -149,6 +149,7 @@ from server.memory.domain.extracted_facts import _source_role_tags
 from server.observability.cost_accumulator import (
     LOCAL_MODEL_PRICE,
     is_priced_for,
+    named_price,
     turn_cost_usd,
 )
 
@@ -287,6 +288,12 @@ MSG_NO_TOKENS = (
 MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
     "--max-usd cannot cap the run. Add it there, then run again."
+)
+MSG_HOSTED_VERIFIER = (
+    "capture-precision: {url} runs its model on a free local server, but the extraction "
+    "verifier {models} does not; a reply counts both models' tokens under the local model, "
+    "at $0, so --max-usd cannot cap the run. Set LOOM_MEMORY_EXTRACT_VERIFY_MODELS to local "
+    "models or to empty, restart the server, then run again."
 )
 
 Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -1419,6 +1426,7 @@ def server_settings() -> dict[str, Any]:
     out["memory_extract_compact_prompt_max_chars"] = int(
         settings.memory_extract_compact_prompt_max_chars
     )
+    out["local_llm_free"] = is_free_local_server()
     return out
 
 
@@ -1478,6 +1486,8 @@ class CostMeter:
 
     max_usd: float
     model: str
+    # The price-table name of a reply's model (`billed_as`); its own name by default.
+    billed: Callable[[str], str] = field(default=lambda model: model)
     spent_usd: float = 0.0
     answered: int = 0  # replies priced, the preflight's included
     done: int = 0  # case captures answered
@@ -1518,7 +1528,10 @@ class CostMeter:
             self.cached_tokens_in += cached
             self.tokens_out += tokens_out
             usd = self.price(
-                str(reply.get("llm_model") or self.model), tokens_in, cached, tokens_out
+                self.billed(str(reply.get("llm_model") or self.model)),
+                tokens_in,
+                cached,
+                tokens_out,
             )
         self.spent_usd += usd
         self.answered += 1
@@ -1841,14 +1854,31 @@ async def _health(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
     return health
 
 
-def billed_as(model: str, health: Mapping[str, Any]) -> str:
+def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> str:
     """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0),
-    whatever the model's name, when the server runs it on its `local` provider and that is
-    the operator's own free server (`server.llm.local.is_free_local_server`, read from
-    LOOM_ENV_FILE's settings); else the model's own name."""
+    whatever the model's name, when the server runs it on its `local` provider and the
+    settings make that the operator's own free server (`local_llm_free`,
+    `server.llm.local.is_free_local_server`); else `named_price`'s, under which a metered
+    model named `local` has no price. The settings are LOOM_ENV_FILE's: a local base URL
+    or root set at runtime (the dashboard's Models & keys) is not in that file, so a free
+    server here may be a metered one there."""
     main = str(health.get("llm_model") or "")
     provider = provider_of(model, main, str(health.get("llm_provider") or ""))
-    return LOCAL_MODEL_PRICE if provider == "local" and is_free_local_server() else model
+    if provider == "local" and settings.get("local_llm_free"):
+        return LOCAL_MODEL_PRICE
+    return named_price(provider, model)
+
+
+def hosted_verifiers(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
+    """The extraction verifier models a local run cannot price: those not billed as
+    LOCAL_MODEL_PRICE. A capture's reply adds their tokens to the extraction's under the
+    extraction model's name (`pipeline.py`), so on a free local server they would count
+    at $0. Empty when the server's own model is not billed as local."""
+    if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
+        return []
+    named = str(settings.get("memory_extract_verify_models") or "")
+    models = [] if named == "(off)" else [m.strip() for m in named.split(",") if m.strip()]
+    return [m for m in models if billed_as(m, health, settings) != LOCAL_MODEL_PRICE]
 
 
 def check_server(
@@ -1932,8 +1962,10 @@ async def run_live(
         health = await _health(client, url)
         settings = check_server(url, health, read_settings)
         model = str(health.get("llm_model") or "")
-        if not is_priced_for(billed_as(model, health), embedding=False):
+        if not is_priced_for(billed_as(model, health, settings), embedding=False):
             raise SetupError(MSG_UNPRICED.format(model=model))
+        if hosted := hosted_verifiers(health, settings):
+            raise SetupError(MSG_HOSTED_VERIFIER.format(url=url, models=", ".join(hosted)))
         post = _make_post(client, url, args.token, args.capture_timeout_s)
         preflight_scope = {
             "org": args.org,
@@ -1943,7 +1975,7 @@ async def run_live(
         plan, preflight_body = plan_run(
             fixture, args.org, args.repeats, preflight_scope, build_bodies
         )
-        meter = CostMeter(args.max_usd, model)
+        meter = CostMeter(args.max_usd, model, lambda name: billed_as(name, health, settings))
         run = LiveRun(
             post=post,
             meter=meter,
@@ -1961,7 +1993,9 @@ async def run_live(
             # The extraction may run on a model of its own: one the table cannot price would
             # count at $0 against the cap.
             extraction = str(preflight.get("llm_model") or "")
-            if extraction and not is_priced_for(billed_as(extraction, health), embedding=False):
+            if extraction and not is_priced_for(
+                billed_as(extraction, health, settings), embedding=False
+            ):
                 raise SetupError(MSG_UNPRICED.format(model=extraction))
             meter.record(preflight, case_capture=False)
             runs = [
