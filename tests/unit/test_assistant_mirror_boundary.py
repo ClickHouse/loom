@@ -254,6 +254,7 @@ async def test_mcp_success_unwrapping_keeps_the_mark(monkeypatch, name, marked):
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
         fenced_structured=False,
+        source=None,
     )
     with request_work.bind(request_work.RequestWork()):
         if marked:

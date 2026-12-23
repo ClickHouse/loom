@@ -1588,7 +1588,11 @@ async def _pack_decisions_from_hits(
             turn += served_label.SOURCE_GONE_LABEL
         labels.append(label + turn)
         served = served_label.text(
-            excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+            excerpt,
+            stage,
+            str(getattr(h, "memory_type", "") or ""),
+            json_text=True,
+            memory_key=str(h.memory_key),
         )
         scenario = str(rec.get("scenario") or "").strip() or served
         # One date per line: the said day in the bracket replaces the record's after it.
@@ -1740,7 +1744,11 @@ def _hit_evidence(
     stage = str(getattr(h, "stage", "") or "")
     event = getattr(h, "event", None)
     served = served_label.text(
-        _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+        _line_text(h),
+        stage,
+        str(getattr(h, "memory_type", "") or ""),
+        json_text=True,
+        memory_key=str(h.memory_key),
     )
     label = served_label.line_label(
         stage,

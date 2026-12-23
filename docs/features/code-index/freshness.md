@@ -284,16 +284,23 @@ The answer names what it did with them:
   resolves in another file, with line 0 when it cites a path, an error code or a
   registration string. `overlay_changes_more` counts the rows past 200.
 - `overlay_changes_known: true` when the text was compared with the index. Without it, no
-  `overlay_changes` does not mean that nothing changed. `code.verify_citations` leaves it out
-  when a name was not looked for as a registration string: this host has no mirror, the
-  search failed or used up its git calls or time, or the text cites more than eight such
-  names. `code.symbol` and `code.outline` leave it out for a file in `overlay_unused`, for the
-  end of a path that two files have, and when the index cannot say whether a definition is
-  new, moved or gone: only the compiler's index has it, also beside another definition of
-  its name, or it is a C or C++ `main`, a `static` outside a class or a member of an unnamed
-  namespace, and the index holds it for another file. A compiler's index that has not read a
-  changed file again can cause this for its unchanged definitions. The changes an answer does
-  list still hold.
+  `overlay_changes` does not mean that nothing changed. `code.callers`, `code.callees` and
+  `code.impact` leave it out when the index rows of the edited files did not read, when no
+  edited file was compared with them, as when each is in `overlay_unused`, or when the calls of
+  a deleted file could not be listed as removed, which their `overlay_note` counts. A brief
+  takes it and `overlay_changes` from its `code.impact` read, but its own `overlay_note` does
+  not count such a deleted file. `code.verify_citations` leaves it out when a name was not
+  looked for as a registration string: this host has no mirror, the search failed or used up
+  its git calls or time, or the text cites more than eight such names. `code.symbol` and
+  `code.outline` leave it out for a file in `overlay_unused`, for the end of a path that two
+  files have, and when the index cannot say whether a definition is new, moved or gone: only
+  the compiler's index has it, also beside another definition of its name, or it is a C or C++
+  `main`, a `static` outside a class or a member of an unnamed namespace, and the index holds
+  it for another file. A compiler's index that has not read a changed file again can cause
+  this for its unchanged definitions. `code.symbol` with a `lead` block also leaves it out
+  when that block's `code.callers` read leaves it out or does not answer; a deleted file
+  whose calls could not be listed is one such case, and its answer has no `overlay_note`
+  that counts such a file. The changes an answer does list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason. The
   `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
   but whose calls it did not.

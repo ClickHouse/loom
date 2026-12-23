@@ -17007,7 +17007,40 @@ in ClickHouse as before.
      `tests/unit/test_cli_guards.py` check N's side; the mixed-version gate does
      not check this rule.
 
-732. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+732. **A memory's search text holds each non-ASCII character as itself** (no migration, no
+     wire change; the stored value and its hashes are unchanged): N cuts a memory's
+     excerpt, and the text it embeds, from the stored JSON with each `\uXXXX` escape of a
+     non-ASCII character read back to the character (`excerpt.build_excerpt`), where N-1
+     cuts both from the escaped JSON. Both builds store the same value, `content_sha256`,
+     precondition and attestation hashes. While both serve, a memory's search document is
+     the one of the build that wrote or filled it last, so a search in Chinese, Thai or
+     Cyrillic finds the memories N embedded by their words and N-1's only by their
+     escapes, and the term views count both forms. N reads an N-1 excerpt's escapes back
+     wherever it prints one (`served_label.text`, `excerpt.readable_excerpt`), and its
+     past-time words legs, which score the stored JSON, look for each query word in its
+     escaped form too; N-1 prints N's excerpts as written. N's profile leg embeds a
+     section's readable text and N-1's its escaped JSON, and each takes the other's vector
+     as stale, so while both serve a profile section that holds such a character is
+     re-embedded on reads of either build in turn, one embedding a read at most. N fills a
+     shared stub whose excerpt is the promoted source's cut either way
+     (`shared.shared_embedding_source`) with its own cut; N-1 fills only one of its own
+     cut and leaves N's to N. N's `memory.restore` brings back a vector whose excerpt
+     holds such an escape as a stub of N's excerpt, for the embedding worker. N's
+     `memory.reindex` walks, after the memories it walks on N-1, the namespace's vectors
+     of the current model whose excerpt holds such an escape, the memories' and the shared
+     copies', in key order, the excerpts of 50,000 vectors at most a call (a page can be
+     short or empty before the walk ends). A cursor of that part carries an `at` below
+     every memory's creation (`sweeps.DOCUMENT_WALK`): N-1 reads no memory below it and
+     ends the walk, and N reads on any cursor N-1 issued. The walk writes search documents
+     only; it runs once no replica of N-1 serves writes, with `loom lexical-stats-rebuild`
+     after it ([upgrades](../operations/upgrades.md#memory-search-text-in-any-script)). A
+     rollback needs no step: N-1 serves N's documents, and its own writes cut escaped ones
+     again. `tests/unit/test_memory_excerpt_unicode.py`, `tests/unit/test_profile_leg.py`,
+     `tests/unit/test_restore_mirrors_all_types.py` and
+     `tests/integration/test_memory_unicode_excerpt.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+733. **An erasure rewrites the `args` entries of a ledger row by the list of the build
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose
