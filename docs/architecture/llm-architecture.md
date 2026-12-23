@@ -560,6 +560,19 @@ A reply whose status is `failed` raises the HTTP error that its `error.code` sta
 (`server_error` a 500, `rate_limit_exceeded` a 429, any other code a 400), so the
 retries, the fallback and provider health treat it as that error.
 
+A chat-completions reply's text is the message `content` after a reasoning block a
+server without a reasoning parser leaves at its start. A reply that opens with `<think>`
+loses everything up to the first `</think>`; a reply cut inside a block it opened with
+`<think>` has no text, so a capped one is a starved reply and is re-sent once with room.
+Any other reply is kept whole, since a `</think>` in it can be text that quotes the tag.
+A thinking-only Qwen3 build's chat template opens the block in the prompt, so its reply
+holds no `<think>`, and its reasoning is read as the answer; the [local-model
+guide](../getting-started/models-and-keys.md#a-model-server-on-your-machine-no-api-key)
+names such builds as unsuitable. The text of reasoning a server returns in a field of
+its own (`reasoning`, `reasoning_content`) is never read; the field, like a block the
+reply opened with `<think>`, marks reasoning the reply showed, which lets a cut reply
+with no reasoning count teach a reserve (below).
+
 **Structured output.** Callers pass `response_format={"type": "json_object"}` (or a
 `json_schema` format) in chat completions' shape. The local client passes it through; the
 OpenAI client sends it as the Responses `text.format`, a schema's `name`, `schema` and
@@ -605,10 +618,39 @@ traits once per model per process:
 - reasoning and thinking tokens count against the output cap, so the tokens a reply
   reports become the model's reserve (twice the most seen, at most
   `LOOM_LLM_HIDDEN_REASONING_RESERVE_MAX`), added to every caller's cap. A reply that hit
-  the cap with no visible text is re-sent once with the ceiling as its reserve.
+  the cap with no visible text is re-sent once at the caller's cap plus that ceiling,
+  within the model's learned output limit, whatever reserve the cut request carried, so
+  no request asks for more; a cut request that already carried that much is not re-sent,
+  and so a re-send cut again, or a retry of a failed re-send cut again, ends the call. A
+  400 that refuses a field or an effort, or names the model's output limit, rebuilds the
+  request at a first send's cap, the caller's cap plus the learned reserve, without the
+  re-send's room, also when it answers a re-send, so a cut reply to it is re-sent under
+  the same rule. When a cut reply reports no reasoning tokens but showed reasoning (a
+  block it opened with `<think>`, a `reasoning` or `reasoning_content` field, a Responses
+  reasoning item, thinking blocks), it raises the reserve to 2,048 tokens, at most the
+  ceiling, when the reserve is lower, whatever cap the reply was cut at, a re-send's
+  included: with no count the cut says the cap ran out, not what the model needs, and the
+  re-send gives that call its room. A reply cut with nothing to show, such as a run of
+  whitespace, is re-sent but teaches nothing;
+- a 400 that says the cap ran out before the reply finished reports no count either, and
+  is read as a cut reply that showed reasoning: it raises the reserve to 2,048 tokens, at
+  most the ceiling, when the reserve is lower, and the request is re-sent at the caller's
+  cap plus the ceiling. A starved 400 to a request that already had that much, a re-send
+  among them, is raised. The Messages API never sends a starved 400.
+
+On a local server the lowest effort, `none`, is the thinking switch, on the servers and
+versions the [local-model guide](../getting-started/models-and-keys.md#a-model-server-on-your-machine-no-api-key)
+names. Loom sends no other thinking control (no `think` field, `/no_think` suffix or
+`chat_template_kwargs`). Ollama reports no reasoning tokens, so a model it serves learns
+its reserve only from a starved reply, when its reasoning comes in a field of its own or
+in a block that opens with `<think>`: that reply is re-sent with room, and the model's
+later calls carry the reserve it taught.
 
 The Vertex AI client sends an output cap with the same hidden-reasoning reserve, sends
-no reasoning effort and learns no other traits from its responses.
+no reasoning effort and learns no other traits from its responses. It re-sends a cut
+reply only when the reply reports its reasoning count, and a cut reply that reports none
+teaches no reserve. The benchmark agent loop (`bench/agent_loop.py`) follows the rules
+above but rebuilds a refused re-send with the re-send's room.
 
 The native Bedrock client sends the caller's cap as `maxTokens` and learns only a
 rejected `temperature` field. It does not add the reasoning reserves or negotiate
@@ -630,8 +672,10 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   [failure and recovery](failure-and-recovery.md#errors-retries-and-idempotency)); past
   it the call fails `RETRY_BUDGET_EXHAUSTED` with no retry sent. Each retry decision
   counts `loom.provider.retries{upstream, outcome}`.
-- **Timeouts.** The request timeout, `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s and
-  bounds each attempt; the retry budget never cuts an attempt in flight. OpenAI and
+- **Timeouts.** The request timeout, `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s. On
+  Bedrock and Vertex AI it bounds the whole call, its re-send included; on the other
+  providers it bounds each request, so an attempt that re-sends (a refusal, a cut reply)
+  waits up to it for each. The retry budget never cuts an attempt in flight. OpenAI and
   Anthropic clients apply HTTP request timeouts; Bedrock and Vertex AI also bound request
   and retry work with an elapsed deadline. Slow inference or long outputs can hit these
   limits. Callers that need less wrap the call (HyDE on `memory.search` waits
@@ -649,7 +693,8 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   longer than the budget, so a provider that never answers spends the budget in one
   attempt, and the second model is still asked, with no time left for its retries. Each
   hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
-  that answered. Fallbacks do not chain.
+  that answered and counts that model's tokens alone; replies the primary was billed for
+  before it failed are in the cost ledger. Fallbacks do not chain.
 - **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
   (`_build_llm_client`), logged at WARNING, unless configured workload-token
   authentication supplies credentials. Native Bedrock credential failures propagate instead.
@@ -1006,9 +1051,18 @@ Provider clients report available usage to a per-op accumulator
 worker supervisor binds it per pass. Prices come from `PRICE_PER_1K_TOKENS` in the same
 module, with cache-read and cache-write multipliers. A request past its model's
 long-context threshold (`_LONG_CONTEXT`, cached input counted) bills every token at that
-tier's multiples of those rates. An unlisted model contributes a
-zero cost estimate and logs one warning. Missing embedding usage also leaves the
-numeric ledger incomplete. These zeros do not establish zero provider spend.
+tier's multiples of those rates. A reply that reasoning starved and its re-send are two
+requests: the `openai`, `local`, Anthropic and Vertex AI clients report each at its own
+prompt's rates, also when the re-send failed and a retry sent it again, and the call's
+`LLMResult` counts the tokens of every billed reply. A result a fallback model answered
+counts that model's tokens alone; the primary's billed replies are in the ledger. Each
+reply is reported as it is read, before the call sends again: an assistant answer's tool
+budget settles a charge on the latest send, so each reply settles the send that bought
+it. A call that fails after a billed reply, because its re-send was refused or ran out of
+retries, has already reported that reply. A generation span's cost is the sum of the
+ledger rows of the requests it covers, also on a call that failed. An unlisted model
+contributes a zero cost estimate and logs one warning. Missing embedding usage also
+leaves the numeric ledger incomplete. These zeros do not establish zero provider spend.
 
 Generation spans omit unpriced cost and set `loom.llm.cost_unknown`. Embedding spans
 set `loom.embed.cost_unknown` or `loom.embed.usage_unknown` when price or usage is
@@ -1066,7 +1120,7 @@ real providers. See [running benchmarks](../benchmarks/running.md).
 | Re-embed                  | `server/memory/app/reembed.py` (`reembed_all`)                                                                                |
 | Prompts                   | `server/memory/domain/extraction_prompts.py`, `server/memory/domain/search_prompts.py`                                        |
 | Prompt publishing         | `scripts/codegen/push_langfuse_prompts.py`                                                                                    |
-| Cost                      | `server/observability/cost_accumulator.py`, `server/observability/ledger.py`                                                  |
+| Cost                      | `server/llm/billing.py` (`Billed`), `server/observability/cost_accumulator.py`, `server/observability/ledger.py`              |
 | Provider problems         | `server/observability/problems.py`                                                                                            |
 
 ## Related

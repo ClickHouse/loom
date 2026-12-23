@@ -291,7 +291,12 @@ def test_a_completion_is_stamped_after_the_bucket_read_and_its_receipt_carries_t
     async def announced(*args: Any) -> None:
         return None
 
+    async def journalled(change: Any) -> None:
+        order.append(("journal", change))
+
     monkeypatch.setattr(object_store, "bucket_rules_async", rules)
+    monkeypatch.setattr(saga, "_receipt_change", lambda *args: args[3])
+    monkeypatch.setattr(saga.governance_journal, "record", journalled)
     monkeypatch.setattr(saga, "_audit_completed", receipt)
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga.webhooks, "announce_erasure", announced)
@@ -308,8 +313,9 @@ def test_a_completion_is_stamped_after_the_bucket_read_and_its_receipt_carries_t
         scope_value="ada",
     )
     out = asyncio.run(saga._record_completed(run))
-    assert [step for step, _ in order] == ["bucket", "receipt", "completed"]
-    (_, read), (_, reach), (_, row) = order
+    assert [step for step, _ in order] == ["bucket", "journal", "receipt", "completed"]
+    (_, read), (_, journalled_reach), (_, reach), (_, row) = order
+    assert journalled_reach == reach
     stamped = row["completed_at"]
     assert read <= stamped == out.completed_at
     [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
@@ -341,6 +347,8 @@ def test_a_receipt_that_was_not_written_fails_the_run_on_the_bucket_rules_it_rea
         return None
 
     monkeypatch.setattr(object_store, "bucket_rules_async", rules)
+    monkeypatch.setattr(saga, "_receipt_change", lambda *args: None)
+    monkeypatch.setattr(saga.governance_journal, "record", quiet)
     monkeypatch.setattr(saga, "_audit_completed", refused)
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga.webhooks, "announce_erasure", quiet)

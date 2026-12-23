@@ -406,6 +406,10 @@ export interface AuditListInput {
   document_source?: string | null;
   /** The UTC day document_source's documents started on, YYYY-MM-DD; default none. */
   document_day?: string | null;
+  /** Only ontology audit rows of terms of this kind; default every row. */
+  term_kind?: "entity_type" | "relation_verb" | "attribute" | null;
+  /** Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. */
+  term_name?: string | null;
 }
 
 export interface AuditListRow {
@@ -17861,6 +17865,7 @@ export interface MemoryImportEntry {
   value: string;
   tags?: string[];
   valid_at?: string | null;
+  valid_to?: string | null;
   source_trace?: string;
   category?: string;
   sensitivity?: "" | "low" | "medium" | "high";
@@ -17888,7 +17893,7 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "valid_to_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
   content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
@@ -17898,6 +17903,7 @@ export interface MemoryImportOutput {
   totals: MemoryImportTotals;
   results: MemoryImportResult[];
   dry_run?: boolean;
+  valid_to_written?: number | null;
 }
 
 export interface MemoryImportCuratedInput {
@@ -27449,7 +27455,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "reply_offset": ""} },
+  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -27795,7 +27801,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
+  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].valid_to": "valid_to_written"} },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.import_evidence", group: "memory", method: "importEvidence", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "memory.inspect", group: "memory", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

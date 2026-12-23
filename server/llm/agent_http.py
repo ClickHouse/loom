@@ -21,12 +21,12 @@ from server.llm.agent import (
     SearchResult,
     ToolCall,
     Turn,
-    Usage,
     cache_marker,
     count,
     model_stream,
     sse,
 )
+from server.llm.billing import Usage
 from server.llm.openai import effort_for
 from server.observability.provider_health import recording
 from server.settings import settings

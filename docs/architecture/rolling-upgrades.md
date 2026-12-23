@@ -395,6 +395,16 @@ in ClickHouse as before.
     and Health → Sources says the server does not filter by state yet. N-1 refuses the
     cursor of a filtered page N wrote, so a client paging a filtered list across replicas
     starts again; N reads N-1's, which binds no filter. Nothing is stored.
+    `memory.import`'s `valid_to` is a field of each entry, which an N-1 replica drops
+    without naming it in `ignored_args`: it writes the entry with no end, so searches and
+    the context served to a session keep serving it, and its answer carries no
+    `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
+    raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
+    `stored` reads true, as it does for every op that is not read-only, and the error is
+    not retryable, since `retryable` follows `not stored`. A re-run on N
+    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
+    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
+    rollback leaves nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -15790,7 +15800,57 @@ in ClickHouse as before.
      checks that every view and the variant carry the term; the mixed-version gate does
      not check this rule.
 
-691. **An erasure's audit rows around its ledger rows** (migration
+691. **`audit.list` reads one team vocabulary term's history** (no migration):
+     `term_kind`, and `term_name` with it, keep only the rows of the audited ontology ops
+     (`namespace.register_ontology`, `namespace.confirm_ontology`) about terms of that
+     kind and name. N-1 does not know the fields: it serves the page unfiltered and names
+     them in `ignored_args`. No client presents that page as a term's history:
+     `audit.list` is in `APPLIED_FIELDS`, so the Python and TypeScript SDKs raise
+     `NotAppliedError` on it, `loom audit term` then prints "This server can't list a
+     term's history yet." and exits 2, and the dashboard's Audit log says the server
+     ignored the term filter and that the list shows every event, not only the term's;
+     its line above Load more names no term. Both builds write the term's `kind` and
+     `name` in the subject, so N's filter finds the rows N-1 wrote. N's register subject
+     adds `rejected` to its `before` and `after`, which N-1 never reads; on a row without
+     it both histories word a retire from pending as a rejection. Nothing else is
+     stored, so a rollback needs no step. `tests/unit/test_cli_audit_terms.py`,
+     `tests/unit/test_ontology_audit_fixtures.py` and
+     `frontend/src/views/admin/Audit.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+692. **Evidence records in the governance outbox** (no migration; the kinds in
+     `governance_journal.EVIDENCE_KINDS`, and `journalled_through` and
+     `journalled_record` in the audit verifier's progress row). Wherever a journal store
+     is configured, N hands the outbox a record of each sealed checkpoint, each evidence
+     pack's manifest, each erasure it completes and each applied `loom reconcile`. N-1
+     writes none of them, so an erasure N-1 completes has no receipt and a pack it
+     exports no record; nothing reads these records yet. N-1's verifier decodes N's
+     progress row and writes its own without either field, so the next checkpoint leg N
+     runs walks from the oldest checkpoint again, at most 1,000 records a run, each under
+     the id it had. A rollback leaves the records in the outbox, which N-1 never reads.
+     `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
+     fields; the mixed-version gate does not check this rule.
+
+693. **A user erasure's rewrite of the user's name on documents keeps an owed row's
+     lease in its `fenced_until`** (`document_people.scrub` under the Postgres
+     authority; no migration, no step name): N rewrites the heads and owed rows in pages
+     of `pg_erasure_page_rows`, sets the `fenced_until` of each `loom.knowledge_deliveries`
+     row it rewrites to the lease it read (a parked row keeps its own), and before its
+     first page waits out the latest `fenced_until` of the org's knowledge deliveries.
+     N-1 writes no such value. It reads the column only where a removal of the delivery
+     (an erasure, a purge, a writer's take-back) waits out its publishers
+     (`pg.LEASE_LEFT_S`), which then waits no longer than the lease the rewrite read, and
+     where a hold keeps the later of it and now; a claim, a park and a publication of the
+     row are the same on both builds, and a park sets the column again. N-1's rewrite is
+     one transaction that reads no fence: an erasure whose step N stopped between a page
+     and its wait and N-1 resumes does not wait out that page's publishers, as before N,
+     and a version such a publisher lands is counted by the census and rewritten by the
+     next attempt. A rollback needs no step: each fence lies inside a lease that ends.
+     `tests/unit/test_erasure_document_people_pages.py` and
+     `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+694. **An erasure's audit rows around its ledger rows** (migration
      `361_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
@@ -15864,7 +15924,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-692. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+695. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

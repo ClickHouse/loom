@@ -362,6 +362,21 @@ schedule ([verifying offline](../features/observability/audit.md#verifying-offli
 The notes verify after a reseal restore: a reseal moves the audit key's private part and
 keeps every public part, retired keys included.
 
+After a ClickHouse restore the `audit_verifier` worker seals the windows after the
+restore point again. With a governance journal store configured, `loom reconcile
+--apply` ends by handing the governance outbox a `restore.reconciled` record, so the
+journal shows the restore before the checkpoint records of the windows sealed again
+([evidence records](../architecture/governance-journal.md#evidence-records)). The record
+names the store restored and its point, counts the erasures listed to run again, the open
+erasures left to the recovery worker and the redactions listed, counts those and the index
+reset that did not complete, and says whether every step completed. It is written however
+a run past its refusals ends, since the steps before the end may have changed a store:
+after a step that failed, stopped the run (a failed read of the code repository
+registry among them, which comes after the mirror steps) or raised too, with `completed`
+false and no listed counts when the run stopped before listing. The run exits 1 when the
+outbox refuses it. A dry run writes none, nor does a run refused before it changes
+anything ([restoring one store](#restoring-one-store)).
+
 ## Undoing changes inside a namespace
 
 These operations undo a bad write, a misbehaving agent or a wrong import without a
@@ -829,8 +844,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   emptied (step `originals`): relinks each catalog row that places its original's bytes in
   ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
   bucket the restore lost, to the object under its original's prefix, unless a write
-  restamped the row since; and refuses, changing nothing, while the restored Postgres has not passed the
-  first boot's `heads_copied:document_catalog` step and the bucket holds an object of an
+  restamped the row since. Before that, and before any other step changes anything (step
+  `originals_check`), it refuses while the restored Postgres has not passed the first
+  boot's `heads_copied:document_catalog` step and the bucket holds an object of an
   original no `loom.document_blobs` row holds, which the next boot would not copy and the
   bucket walk would then delete: restore a Postgres backup taken after that boot. The dry
   run counts both;
@@ -1008,10 +1024,15 @@ erasure's scope, or its journal dropped a memory write of that scope committed t
 store, and must be issued again from the audit export. Both ledgers keep an erasure by when
 it was requested, so a point within the longest an erasure runs of that edge can miss one
 requested before the edge and completed after the point: keep backups younger than the
-ledger's days by that much. It reads the code repository registry before it writes, and
-refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
-one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
-it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+ledger's days by that much. An applied run reads the code repository registry after
+steps that write, the repository registry's mirror among them, and after a Postgres
+restore the originals relink, the lease rows, the source copies, the mirror latch and the
+code-link cursors. It stops with exit status 2 when that read fails, and with a governance
+journal store leaves its `restore.reconciled` record
+([verifying the audit log](#verifying-the-audit-log-after-a-restore)). Every step it runs
+is idempotent, so a reconcile cut off, or one that exits 1, is run again whole before the
+deployment starts; the knowledge deliveries it held are listed as parked by
+`GET /v1/health?include=postgres` until a run completes.
 An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
 erasures. After a Postgres restore it rebuilds it again after them when the registry has a
 delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the

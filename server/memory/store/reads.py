@@ -947,7 +947,8 @@ async def key_heads_across_sessions(
 ) -> list[dict[str, Any]]:
     """The newest version of each of `memory_keys` across the sessions of the identity
     `(org, namespace, agent, user_id)` that `scope` may read, tombstones and every status
-    included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`.
+    included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`,
+    `head_valid_to`.
     Sequentially consistent, since a write decides on the answer; under Postgres, the
     authority's heads."""
     if not memory_keys:
@@ -971,7 +972,8 @@ async def key_heads_across_sessions(
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(status, version) AS head_status,
                argMax(content_sha256, version) AS head_sha256,
-               argMax(sensitivity, version) AS head_sensitivity
+               argMax(sensitivity, version) AS head_sensitivity,
+               argMax(tuple(valid_to), version).1 AS head_valid_to
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}

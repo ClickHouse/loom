@@ -625,6 +625,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.graph_relink:retired_page",
             "server.memory.store.graph_support:_backed_sql",
             "server.memory.store.history:_delivered_target",
+            "server.memory.store.history:_delivered_traces",
             "server.memory.store.history:list_history",
             "server.memory.store.history:rollback_change_rows",
             "server.memory.store.instructions:_drop_refs_of_erased",

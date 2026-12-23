@@ -42,8 +42,9 @@ TOOLS = [{"name": "memory_search", "description": "d", "input_schema": {"type": 
 
 
 @pytest.fixture(autouse=True)
-def _fresh_traits() -> None:
-    traits.reset_for_tests()
+def _fresh_traits(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A starved turn teaches its model a reserve; each test has its own.
+    monkeypatch.setattr(traits, "_TRAITS", {})
 
 
 def _text(text: str) -> dict[str, Any]:
@@ -269,6 +270,62 @@ async def test_starved_reply_resent_and_charged() -> None:
     assert observed_cost_usd(MODEL, result.requests) == pytest.approx(
         turn_cost_usd(MODEL, input_tokens=200, output_tokens=4106)
     )
+
+
+async def test_a_turn_cut_with_the_whole_ceiling_is_not_sent_again() -> None:
+    # The cut request already carried the caller's cap plus the ceiling, all a re-send
+    # would ask for, so the same request is not sent twice.
+    from server.settings import settings
+
+    traits.note_hidden(MODEL, settings.llm_hidden_reasoning_reserve_max)
+    api = _Api(_starved())
+    result = await _run(api)
+    assert [b["max_tokens"] for b in api.bodies] == [
+        LoopLimits().max_tokens + settings.llm_hidden_reasoning_reserve_max
+    ]
+    assert [r.resent for r in result.requests] == [False]
+
+
+async def test_a_re_send_whose_refusal_names_the_cut_cap_as_the_limit_is_not_sent() -> None:
+    # The re-send's 400 names an output limit equal to the cut request's cap: rebuilt
+    # within it, the re-send would repeat the cut request, so the turn keeps the cut reply.
+    from server.settings import settings
+
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    limit = LoopLimits().max_tokens
+    refused = httpx.Response(
+        400,
+        json={
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": f"max_tokens: {limit + ceiling} > {limit}, which is the maximum "
+                f"allowed number of output tokens for {MODEL}",
+            },
+        },
+    )
+    api = _Api(_starved(), refused, _reply(_text("Paris.")))
+    result = await _run(api)
+    assert [b["max_tokens"] for b in api.bodies] == [limit, limit + ceiling]
+    assert [r.resent for r in result.requests] == [False]
+    assert result.answer == ""
+
+
+async def test_a_re_send_cut_again_with_no_count_teaches_the_floors_reserve() -> None:
+    # The re-send, its thinking cut again with no count, is noted as any such reply is: the
+    # reserve rises from the 20 that the first cut's 10 thinking tokens taught to the
+    # floor's, and the turn keeps the cut reply.
+    from server.settings import settings
+
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    limit = LoopLimits().max_tokens
+    thinking = {"type": "thinking", "thinking": "", "signature": "s"}
+    first = _reply(thinking, stop="max_tokens", output_tokens_details={"thinking_tokens": 10})
+    api = _Api(first, _reply(thinking, stop="max_tokens"))
+    result = await _run(api)
+    assert [b["max_tokens"] for b in api.bodies] == [limit, limit + ceiling]
+    assert [r.resent for r in result.requests] == [False, True]
+    assert traits.traits(MODEL).reserve == 2 * traits.STARVED_FLOOR
 
 
 async def test_every_reply_sets_thinking_reserve() -> None:

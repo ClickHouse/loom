@@ -655,6 +655,8 @@ type AuditListInput struct {
 	Document        Optional[string]   `json:"document,omitempty"`
 	DocumentSource  Optional[string]   `json:"document_source,omitempty"`
 	DocumentDay     Optional[string]   `json:"document_day,omitempty"`
+	TermKind        Optional[string]   `json:"term_kind,omitempty"`
+	TermName        Optional[string]   `json:"term_name,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.
@@ -16878,6 +16880,7 @@ type MemoryImportEntry struct {
 	Value       string           `json:"value"`
 	Tags        *[]string        `json:"tags,omitempty"`
 	ValidAt     Optional[string] `json:"valid_at,omitempty"`
+	ValidTo     Optional[string] `json:"valid_to,omitempty"`
 	SourceTrace *string          `json:"source_trace,omitempty"`
 	Category    *string          `json:"category,omitempty"`
 	Sensitivity *string          `json:"sensitivity,omitempty"`
@@ -16924,13 +16927,14 @@ type MemoryImportInput struct {
 
 // MemoryImportOutput is the response from memory.import.
 type MemoryImportOutput struct {
-	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                `json:"mirrored,omitempty"`
-	Degraded    *[]string            `json:"degraded,omitempty"`
-	Totals      MemoryImportTotals   `json:"totals"`
-	Results     []MemoryImportResult `json:"results"`
-	DryRun      *bool                `json:"dry_run,omitempty"`
+	IgnoredArgs    *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                `json:"mirrored,omitempty"`
+	Degraded       *[]string            `json:"degraded,omitempty"`
+	Totals         MemoryImportTotals   `json:"totals"`
+	Results        []MemoryImportResult `json:"results"`
+	DryRun         *bool                `json:"dry_run,omitempty"`
+	ValidToWritten Optional[int64]      `json:"valid_to_written,omitempty"`
 }
 
 // MemoryImportResult is a model used by Loom operations.
