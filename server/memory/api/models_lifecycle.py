@@ -568,8 +568,8 @@ class MemoryProvenanceOutput(AudienceEcho):
 class MemoryStackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Compose a token-budgeted recall bundle for agent wake-up.
 
-    Returns profile (profile.render), top pinned memories, recent-recall
-    memories, optional matched procedures (procedure.match when seed_query is
+    Returns profile (profile.render), top pinned memories, the most used and
+    newest memories, optional matched procedures (procedure.match when seed_query is
     set), and optional knowledge top-K, all trimmed to `token_budget`. Pure
     composition over existing planes — no LLM, no new SQL — so a caller building
     a system prompt makes one call instead of 4-5 plus budget arithmetic.
@@ -580,14 +580,14 @@ class MemoryStackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     token_budget: int = Field(default=4000, ge=200, le=32000)
     # At most this many pinned memories, newest version first (0 skips the section).
     pinned_limit: int = Field(default=10, ge=0, le=100)
-    # At most this many recalled, unpinned memories, most recalled first (0 skips the section).
+    # At most this many unpinned memories, most used, then newest (0 skips the section).
     recent_limit: int = Field(default=20, ge=0, le=200)
-    # True adds a knowledge section searched on `seed_query` (or the recent-recall excerpt).
+    # True adds a knowledge section searched on `seed_query` (or the first of those memories).
     include_knowledge: bool = False
     # Knowledge hits to request when `include_knowledge` is set; 0 skips the section.
     knowledge_top_k: int = Field(default=3, ge=0, le=20)
     # Drives the procedure.match query and the knowledge-search query. Without it
-    # the procedure section is skipped and knowledge falls back to the recent-recall excerpt.
+    # the procedure section is skipped and knowledge falls back to the most used memory's text.
     seed_query: str = ""
     # Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section.
     procedure_limit: int = Field(default=3, ge=0, le=20)
@@ -636,7 +636,8 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
 
 
 class MemoryStackOutput(AudienceEcho):
-    # Profile, pinned, recent_recall, procedure, knowledge entries, in that section order.
+    # Profile, pinned, recent_recall (the most used, then the newest), procedure and
+    # knowledge entries, in that section order.
     entries: list[_StackEntry]
     # Estimated tokens the returned entries use (chars / 4 each).
     tokens_used: int

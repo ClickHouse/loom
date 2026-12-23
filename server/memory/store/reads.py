@@ -5,11 +5,11 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg, usage_counters
@@ -18,7 +18,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, named, target_of
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -33,6 +33,7 @@ from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_S
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
+from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -64,6 +65,7 @@ from server.memory.store.sql import (
     PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
+    attested_sql,
     read_your_writes_enabled,
     with_label,
 )
@@ -1042,6 +1044,51 @@ async def served_key_rows(
     )
 
 
+# (agent, user_id, session_id, memory_key) of a memory in the namespaces read.
+HoldKey = tuple[str, str, str, str]
+
+
+class Hold(NamedTuple):
+    """What keeps a memory's rank from moving with its use or its age."""
+
+    pinned: bool
+    held: bool  # under a lock in force, or attested at its current text
+
+
+def hold_key(row: Mapping[str, Any]) -> HoldKey:
+    agent, user_id, session_id, memory_key = (
+        str(row.get(c) or "") for c in ("agent", "user_id", "session_id", "memory_key")
+    )
+    return agent, user_id, session_id, memory_key
+
+
+async def fetch_holds(
+    org: str,
+    label: LabelScope,
+    idents: Iterable[HoldKey],
+    *,
+    ch: _Reads,
+) -> dict[HoldKey, Hold]:
+    """The hold of the newest version at each of `idents` in `label`'s namespaces, read by
+    the table's sort key without FINAL."""
+    params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT agent, user_id, session_id, memory_key,
+               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
+        FROM loom.memory
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+          AND (agent, user_id, session_id, memory_key)
+              IN {{idents:Array(Tuple(String, String, String, String))}}
+        GROUP BY agent, user_id, session_id, memory_key
+        """,
+        params,
+        "idents",
+    )
+    return {hold_key(r): Hold(*map(bool, r["hold"])) for r in rows}
+
+
 async def key_heads_across_sessions(
     org: str,
     namespace: str,
@@ -1859,7 +1906,7 @@ _BULK_FETCH_SQL = """
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
-            tags, entities,
+            tags, entities, files,
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
             verified_by, verified_at, verified_sha256, confirmed_at, sensitivity, actor,
             source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at
@@ -2388,7 +2435,7 @@ async def _locate_then_preview(
             memory_key, memory_type, value_len > 2048 AS value_truncated,
             confidence, version, pinned, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
-            status, requires_review, run_id, source_trace, tags, entities,
+            status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, confirmed_at, actor,
             source_class

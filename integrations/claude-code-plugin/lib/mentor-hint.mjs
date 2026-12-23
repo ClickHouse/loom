@@ -30,28 +30,23 @@ function parseMaybeJson(text) {
   }
 }
 
-/** The (code, text) a tool response carries, or null. Accepts the MCP
- *  result envelope (`structuredContent`, `content[0].text` as JSON), a bare
- *  object, or a JSON string. */
-export function extractHint(toolResponse) {
-  const candidates = [];
+/** The objects a tool response holds: the response itself, then what an MCP result
+ *  carries (`structuredContent`, a text block's JSON). The response may be that
+ *  result, its list of blocks, a bare object or a JSON string. */
+export function resultObjects(toolResponse) {
   const r = toolResponse;
-  if (r && typeof r === "object") {
-    candidates.push(r);
-    if (r.structuredContent && typeof r.structuredContent === "object") candidates.push(r.structuredContent);
-    if (Array.isArray(r.content)) {
-      for (const block of r.content) {
-        if (block && typeof block.text === "string") {
-          const parsed = parseMaybeJson(block.text);
-          if (parsed) candidates.push(parsed);
-        }
-      }
-    }
-  } else if (typeof r === "string") {
-    const parsed = parseMaybeJson(r);
-    if (parsed) candidates.push(parsed);
-  }
-  for (const c of candidates) {
+  if (typeof r === "string") return [parseMaybeJson(r)].filter(Boolean);
+  if (!r || typeof r !== "object") return [];
+  const objects = [r];
+  if (r.structuredContent && typeof r.structuredContent === "object") objects.push(r.structuredContent);
+  const blocks = Array.isArray(r) ? r : r.content;
+  if (Array.isArray(blocks)) for (const block of blocks) objects.push(parseMaybeJson(block?.text));
+  return objects.filter(Boolean);
+}
+
+/** The (code, text) a tool response carries, or null. */
+export function extractHint(toolResponse) {
+  for (const c of resultObjects(toolResponse)) {
     const text = typeof c.hint === "string" ? c.hint.trim() : "";
     if (text) {
       const code = typeof c.hint_code === "string" && c.hint_code ? c.hint_code : "hint";

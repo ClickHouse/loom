@@ -637,21 +637,25 @@ first read, so an event a replica shows late is still folded
 ([how the fold reads](../../architecture/clickhouse.md)).
 
 Each target is an **absolute** value recomputed from the totals, never an increment, so
-re-runs, overlapping passes and restarts do not double-count. Reliance counts more than
-exposure: `used` is weighted by `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT`, `memory.ask`
-citations by `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT`, and harm subtracts with
-`LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT`, floored at the write-time value. See
-[retrieval and ranking](../../concepts/retrieval-and-ranking.md).
+re-runs, overlapping passes and restarts do not double-count. The count is the memory's
+write-time one plus 1 for each evidence event, each `used` event weighted by
+`LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` and each `memory.ask` citation by
+`LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT`, less each `harm` event weighted by
+`LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT`, and never below the write-time one
+(`server/memory/domain/usage_score.py`). Being shown counts for nothing, in the count and in
+`last_reinforced_at`, which is the newest use, citation or evidence that still counts. The
+same count orders `memory.list` with `sort_by: "score"`, the most used rows of
+`memory.stack` and the rules of `memory.instructions_plan`; a pinned memory is ordered by its
+write-time count. See [retrieval and ranking](../../concepts/retrieval-and-ranking.md).
 
 An agent's label (`used`, `evidence` or `harm` from `run.complete`, `memory.outcome` or
-`memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that
-posted it; the server's own events carry neither. `run.retract_credit` cancels a run's
-labels with compensating events of negated `event_count`, so the totals sum them away and
-the next fold writes the reinforcement back from what is left, keeping as its last
-activity the later of the last recall, the newest credit that still counts, and the
-memory's own last write. A retracted evidence label lowers the evidence count a read
-serves back towards the row's own, as it lowers the search boost. See
-[taking back a run's credit](../runs.md#taking-back-a-runs-credit).
+`memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that posted
+it; the server's own events carry neither. `run.retract_credit` cancels a run's labels with
+compensating events of negated `event_count`, so the totals sum them away and the next fold
+writes the reinforcement back from what is left, keeping as its last activity the later of
+the newest credit that still counts and the memory's own last write. A retracted evidence
+label lowers the evidence count a read serves back towards the row's own, as it lowers the
+search boost. See [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
 
 The fold also records `acted` events, which no ranking reads: a key a run was shown and then
 rewrote, tombstoned, superseded or named as a duplicate's canonical. Each pass looks up each

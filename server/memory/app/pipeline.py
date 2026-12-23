@@ -926,8 +926,8 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     from server.memory.app.extract import _message_stamp
     from server.memory.app.extract.dates import cited_turn_iso
     from server.memory.app.handlers import nearest_existing_rows
-    from server.memory.app.restore import served_now
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
+    from server.memory.store.rows import served_now
 
     if await _conflict_policy(state) in (APPEND_ONLY_POLICY, ""):
         return []
@@ -1700,6 +1700,7 @@ async def _write_entries(
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
+        bulk_input._states_scope = True
         _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
         _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused

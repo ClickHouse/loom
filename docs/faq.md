@@ -188,7 +188,8 @@ know rather than hand back the nearest weak match. The reason is in the response
 ### Why was my write flagged as a conflict, or refused?
 
 A write close in meaning to an existing memory is marked `conflicted` and linked to it; a
-close write against a pinned memory is refused with `409 PINNED_CONFLICT`; a write matching a
+close write against a pinned memory, or another text under its key, is refused with
+`409 PINNED_CONFLICT` whatever agent sends it; a write matching a
 blacklist pattern gets `422 BLACKLISTED`. Resolve conflicts in the dashboard's Review queue or
 with `conflicts.resolve`. See [conflicts and refusal](features/memory/conflicts-and-refusal.md).
 
