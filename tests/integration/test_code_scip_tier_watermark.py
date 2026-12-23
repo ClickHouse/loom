@@ -554,7 +554,7 @@ async def test_a_module_an_overlapping_pass_left_owed_in_full_stays_owed_past_a_
 # `lib`'s file alone
 _SVC, _LIB = "svc/old.go", "lib/other.go"
 _A, _B, _D = (n * 40 for n in "abd")
-_SVC_WINDOWS = {(_A, _B): [_SVC], (_A, _D): [_LIB], (_B, _D): [_SVC, _LIB]}
+_SVC_WINDOWS = {(_A, _B): [_SVC], (_A, _D): [_LIB]}
 
 
 async def _svc_fails_at_b(

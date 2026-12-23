@@ -4338,7 +4338,7 @@ async def test_a_pass_keeps_the_full_run_base_a_stopped_pass_left_in_the_key(
     [
         ({}, {"svc": "a"}, {}, {"svc": "a"}, {"svc": "a"}),  # failed in another pass at `a`
         ({}, {"svc": ""}, {}, {"svc": ""}, {"svc": ""}),  # another pass wrote its rows
-        ({"svc": "b"}, {"svc": "a"}, {}, {"svc": ""}, {"svc": ""}),  # two commits
+        ({"svc": "b"}, {"svc": "a"}, {}, {"svc": ""}, {"svc": "a"}),  # two commits
         ({"svc": "b"}, {"svc": ""}, {}, {"svc": ""}, {"svc": ""}),
         ({"svc": ""}, {"svc": "a"}, {}, {"svc": ""}, {}),  # owed in full already
         ({"svc": "a"}, {"svc": "a"}, {}, {"svc": "a"}, {}),
@@ -4358,13 +4358,56 @@ async def test_a_pass_keeps_what_another_wrote_to_the_retry_key_after_its_read(
     still failing, with each module of the checkout that another pass wrote to the key
     (`stored`) since this one read it: from that pass's base where this one does not name
     the module, and in full where the two name it from different commits, which answers
-    for the unbuilt marks from both. `taken` holds what the pass took from the key."""
+    for the unbuilt marks from both. `taken` holds what the pass took, as the key held it."""
     state = {w.RETRY: json.dumps(stored)}
     found: dict[str, str] = {}
     repo, dirs = _stateful_repo(state), ["lib", "svc"]
     assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), failing, found) == owed
     assert json.loads(state[w.RETRY]) == owed
     assert found == taken
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", ["svc", "none"])
+async def test_a_pass_keeps_a_retry_another_wrote_whatever_write_of_the_key_it_makes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str
+) -> None:
+    """The watermark is at `b`, and another pass, at the same watermark, writes a module to
+    the key once this one has read it: `lib` from `b` beside the `svc` from `a` this pass
+    retries, or `svc` from `b` beside a name that is no module of the checkout. This pass
+    either retries `svc` from `a`, which builds and writes the key before its apply
+    (`_owe_whole`), or finds no Go change in its window. Either way its move leaves the
+    other pass's module owed from `b`: no run of it built that module from there."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    mine, theirs = ({"svc": a}, {"lib": b}) if window == "svc" else ({"../x": a}, {"svc": b})
+    state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps(mine)}
+    repo, cfg = _versioned_repo(state), _Cfg()
+    real_owe_first = w._owe_first
+
+    async def owe_first(*args, **kw):  # once the pass read the key
+        state[w.RETRY] = json.dumps({**mine, **theirs})
+        return await real_owe_first(*args, **kw)
+
+    async def harness(co, base, head, out, modules, cfg_):
+        assert (base, modules) == (a, ["svc"])
+        return _built(out, head, modules, "done svc\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_workspace_dirs", AsyncMock(return_value=[]))
+    changed = ["svc/x.go"] if window == "svc" else ["README.md"]
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed))
+    monkeypatch.setattr(w, "_owe_first", owe_first)
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    assert await _native_pass(repo, cfg) is True
+    assert state[w.WATERMARK] == c
+    assert json.loads(state[w.RETRY]) == theirs
 
 
 def test_a_module_another_pass_wrote_to_the_key_stays_owed_until_a_run_of_its_base_builds_it() -> (

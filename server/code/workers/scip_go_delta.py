@@ -39,24 +39,24 @@ of the window that no module of the target holds, as when the window removed the
 module's files that the nearest module above it now holds run with that module as
 changed files do (`_handed_on`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, written before its
-files' unbuilt marks, and every later
-pass runs it again from that base until it builds, whether or not the branch moved, or
-in full once a window removed a module that leaves it a file that base's run would miss
-(`_rebuilt_whole`), or once a pass wrote its rows and stopped before it dropped the
-module from the key: those rows hold that pass's build, so the pass owes it from a full
-run's base in the key before the first apply of its run (`_owe_whole`), and every later
-pass keeps that until a run of it builds the module in full. A pass that read the key
-before another pass wrote a module there keeps that entry past its move unless a run of
-it built the module from the entry's base or in full, and owes in full a module the two
-name from different commits; one owed in full has its files with rows marked stale
-(`_absorb`, `_still_owed`, `_keep_owed_whole`). A module whose
-delta applied is built, whatever line of the output names it failed. A module noted
-`unavailable` runs again when a window changes it, or with a module that failed or was
-held beside it. A module failure that no retry key names clears the watermark, so every
-module runs until a run gets as far as naming the modules that failed; the commit it
-clears is kept first (`DELETED_SINCE`), so the full run, in that pass or a later one,
-still retires the Go files the branch deleted since, and so does a pass that finds the
-watermark set to its target since by another writer.
+files' unbuilt marks, and every later pass runs it again from that base until it builds,
+whether or not the branch moved, or in full once a window removed a module that leaves
+it a file that base's run would miss (`_rebuilt_whole`), or once a pass wrote its rows
+and stopped before it dropped the module from the key: those rows hold that pass's
+build, so the pass owes it from a full run's base in the key before the first apply of
+its run (`_owe_whole`), and every later pass keeps that until a run of it builds the
+module in full. A pass that read the key before another pass wrote a module there keeps
+that entry past its move unless a run of it built the module from the entry's base or
+in full, and owes in full a module the two name from different commits; one the key
+owes in full where the pass's map did not, as another pass may have written its rows,
+has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
+module whose delta applied is built, whatever line of the output names it failed. A
+module noted `unavailable` runs again when a window changes it, or with a module that
+failed or was held beside it. A module failure that no retry key names clears the
+watermark, so every module runs until a run gets as far as naming the modules that
+failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
+pass or a later one, still retires the Go files the branch deleted since, and so does a
+pass that finds the watermark set to its target since by another writer.
 Each refused delta holds the run it came from (a retry's base, or the window's), and a
 pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -688,30 +688,30 @@ async def _absorb(
     taken: dict[str, str],
 ) -> dict[str, str]:
     """Claim the tier's rows (`claim_tier_rows`) and return the retry key as stored then.
-    Each module of the checkout (`dirs`) that the key owes where `retry`, the pass's map of
-    the key, does not is owed so in `retry` too, and added to `taken`: another pass wrote
-    it since this one read the key. A module the map does not name is owed from the key's
-    base: that pass failed it there, or stopped before its move, and the module's unbuilt
-    marks from that base stand. One the map names from another commit is owed from a full
-    run's base "", which answers for the marks of both. Only a pass that wrote the module's
-    rows owes it in full (`_owe_whole`), and when that pass stopped before its move, the
-    claim that follows marks those rows only where it named its apply (`name_pass_apply`),
-    which an apply of the watermark's commit, as a retry's at the branch's head, is not.
-    The pass runs the module from its own base, if any, which does not answer for those
-    rows or marks: its move leaves each module of `taken` owed unless a run of it built the
-    module from that base or in full (`_still_owed`), and one owed in full with its files
-    marked (`_keep_owed_whole`). A pass that another one superseded while it built reads
-    and writes nothing: its claim raises (`BuildSuperseded`)."""
+    Each entry of a module of the checkout (`dirs`) that another pass wrote to the key
+    since this one read it, which `retry`, the pass's map of the key, does not hold, is
+    added to `taken` as the key holds it, and owed in `retry`: from the key's base where
+    the map does not name the module, as that pass failed it there, or stopped before its
+    move, and the module's unbuilt marks from that base stand; from a full run's base ""
+    where the map names it from another commit, which answers for the marks of both. The
+    key also owes a module from "" once a pass wrote its rows (`_owe_whole`), and when
+    that pass stopped before its move, the claim that follows marks those rows only where
+    it named its apply (`name_pass_apply`), which an apply of the watermark's commit, as a
+    retry's at the branch's head, is not: a "" the pass takes from the key is read as such
+    a pass's (`_keep_owed_whole`). Past its move the pass leaves each module of `taken`
+    owed unless a run of it built the module from the entry's base or in full
+    (`_still_owed`). A pass that another one superseded while it built reads and writes
+    nothing: its claim raises (`BuildSuperseded`)."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     with own_write_reads():
         stored = await _retry(repo, cfg)
     known = {d or "." for d in dirs}
     found = {
-        m: base if m not in retry else ""
+        m: base
         for m, base in stored.items()
         if m in known and (m not in retry or retry[m] not in ("", base))
     }
-    retry.update(found)
+    retry.update((m, "" if m in retry else base) for m, base in found.items())
     taken.update(found)
     return stored
 
@@ -769,17 +769,17 @@ async def _keep_owed_whole(
     left: dict[str, str],
 ) -> set[str]:
     """The modules `left` owes from a full run's base "", which the key the pass read under
-    its claim owes so where the pass's map did not (`_absorb`) and no run of the pass
-    built in full (`_still_owed`). Another pass wrote their rows and stopped before its
-    move (`_owe_whole`), and this pass's move would vouch for those rows: each stays owed
-    in full past the move (`_owe_after_move`), its files with rows are marked before it as
-    a full run marks a module it did not build (`_mark_unbuilt`), and the move ends none
-    of its marks (`_run_repo`), so a mark that stands, but a revision mark, is kept: that
-    pass can have stopped in its apply after it wrote the rows and before it ended their
-    marks (`apply_delta`). The files are those the pass read under its claim
-    (`_answers_of`), once the other pass's rows landed: those rows can be the first of a
-    file. A full run of the module applies each of those files or ends its mark
-    (`_end_unbuilt`)."""
+    its claim owed so where the pass's map did not (`_absorb`) and no run of the pass
+    built in full (`_still_owed`). Another pass may have written their rows and stopped
+    before its move (`_owe_whole`), and this pass's move would vouch for those rows: each
+    stays owed in full past the move (`_owe_after_move`), its files with rows are marked
+    before it as a full run marks a module it did not build (`_mark_unbuilt`), and the
+    move ends none of its marks (`_run_repo`), so a mark that stands, but a revision
+    mark, is kept: that pass can have stopped in its apply after it wrote the rows and
+    before it ended their marks (`apply_delta`). The files are those the pass read under
+    its claim (`_answers_of`), once the other pass's rows landed: those rows can be the
+    first of a file. A full run of the module applies each of those files or ends its
+    mark (`_end_unbuilt`)."""
     if not (unbuilt := {m for m, base in left.items() if not base}):
         return unbuilt
     reached = await _answers_of(answers, repo, cfg, checkout, ("", target), dirs)
