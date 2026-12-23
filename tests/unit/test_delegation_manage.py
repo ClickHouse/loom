@@ -203,6 +203,47 @@ async def test_an_uncut_row_answers_its_last_use_and_whether_renewal_is_due(
     assert out.last_use_unread is True and out.delegations[0].last_used_at is None
 
 
+async def test_each_audience_is_listed_in_the_consent_pages_words_read_once_a_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    async def group_names(org: str, ids: list[str]) -> dict[str, str]:
+        asked.append(list(ids))
+        return {"eng": "Engineering"}
+
+    monkeypatch.setattr(sharing, "group_names", group_names)
+    world.consents = [
+        _consent(audiences=("everyone", "group:eng", "group:gone")),
+        _consent(consent_id="b" * 32, audiences=("group:eng", "public")),
+    ]
+    first, second = (await _list(_person())).delegations
+    assert first.audiences == ["everyone", "group:eng", "group:gone"]
+    assert first.audience_names == [
+        "everyone in the org",
+        "group Engineering",
+        "a group no longer in the org",
+    ]
+    assert second.audience_names == ["group Engineering", "anyone outside the org"]
+    assert asked == [["eng", "gone"]]
+    world.consents = [_consent(audiences=("everyone",))]
+    assert (await _list(_person())).delegations[0].audience_names == ["everyone in the org"]
+    assert len(asked) == 1  # no group, no read
+
+
+async def test_unreadable_groups_answer_the_listing_503_for_a_retry(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def away(org: str, ids: list[str]) -> dict[str, str]:
+        raise RuntimeError("store away")
+
+    monkeypatch.setattr(sharing, "group_names", away)
+    world.consents = [_consent(audiences=("group:eng",))]
+    with pytest.raises(BackendUnavailableError) as unread:
+        await _list(_person())
+    assert unread.value.extra["retryable"] is True
+
+
 async def test_the_next_page_starts_after_the_last_rows_key(world: World) -> None:
     world.more = True
     out = await _list(_person(), limit=1)

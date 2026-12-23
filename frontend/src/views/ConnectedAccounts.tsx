@@ -277,6 +277,14 @@ function lastUse(row: ShownDelegation): string {
   return row.last_used_at ? `last used ${utcDate(row.last_used_at)}` : "not in 30 days";
 }
 
+/** Whom the bot reads for the person, in the consent page's words: within the person's own
+ *  reach with no audience, else only what one of the named audiences may also read. */
+function readsFor(names: string[]): string {
+  if (!names.length) return "Reads what you can read, within the bot's own access";
+  const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+  return `Reads for you only what ${who} may also read`;
+}
+
 /** The consents the person gave bots to read as them, and Revoke. A renewal starts from the
  *  bot's own link, so nothing here renews. */
 function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
@@ -374,6 +382,7 @@ function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
                 <div className="min-w-0 flex-1 basis-40">
                   <p className="m-0 break-all text-sm font-semibold">{row.bot}</p>
                   <p className="m-0 break-all text-sm text-text-muted">Reads {row.namespaces.join(", ")}</p>
+                  <p className="m-0 break-all text-sm text-text-muted">{readsFor(row.audience_names ?? [])}</p>
                   <p className="m-0 text-sm text-text-muted">{lastUse(row)}</p>
                   <Badge
                     text={

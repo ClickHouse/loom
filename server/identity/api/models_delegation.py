@@ -61,10 +61,8 @@ class DelegationConsentLinkInput(BaseModel):
         default_factory=list,
         max_length=CONSENT_AUDIENCES_MAX,
         description=(
-            "Who the bot's answers for the person may reach besides them: group:<id>, "
-            "everyone or public. Each token is then bound to one of these. Default "
-            "none: tokens read as the person alone, and each request may name an "
-            "audience."
+            "The audiences (group:<id>, everyone, public) each token of the consent is "
+            "bound to one of; default none, an unbound token."
         ),
     )
 
@@ -135,6 +133,14 @@ class DelegationRow(BaseModel):
     person: str = Field(description="The person it reads as.")
     namespaces: list[str] = Field(
         description="What it may read as the person, of what your view of the org reaches."
+    )
+    audiences: list[str] = Field(
+        default_factory=list,
+        description="The audiences each token of it is bound to one of; empty: none, unbound.",
+    )
+    audience_names: list[str] = Field(
+        default_factory=list,
+        description="Each of `audiences` in words: a group by its display name, never its id.",
     )
     granted_at: datetime = Field(description="When it was approved (UTC).")
     expires_at: datetime = Field(description="When it ends unless renewed (UTC).")

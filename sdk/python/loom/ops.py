@@ -17954,6 +17954,8 @@ class DelegationRow(TypedDict, total=False):
     bot: Required[str]
     person: Required[str]
     namespaces: Required[list[str]]
+    audiences: NotRequired[list[str]]
+    audience_names: NotRequired[list[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     last_used_at: Required[Optional[str]]

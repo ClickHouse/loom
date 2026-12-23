@@ -94,6 +94,7 @@ from server.auth import (
     reach,
     reader_identity,
     revocation,
+    sharing,
 )
 from server.auth.delegation import creator_account_active
 from server.auth.grant_claims import bot_change, consent_change, to_its_end_within_claims
@@ -512,6 +513,28 @@ async def last_used(org: str, consent_ids: Sequence[str]) -> dict[str, datetime]
     return {str(r["consent_id"]): as_aware_utc(r["last"]) for r in rows}
 
 
+# Whom an audience other than a group names, in the words a person reads.
+_AUDIENCE_WORDS: Final = {"everyone": "everyone in the org", "public": "anyone outside the org"}
+
+
+async def audience_words(org: str, audiences: Iterable[str]) -> dict[str, str]:
+    """Each of `audiences` in the words the consent page and the person's list say: a group
+    by its display name, never its id, one gone since as `a group no longer in the org`,
+    and `everyone` and `public` in words. One read of the groups' names, none without a
+    group; a read that fails raises."""
+    wanted = set(audiences)
+    groups = sorted(a.removeprefix("group:") for a in wanted if a.startswith("group:"))
+    names = await sharing.group_names(org, groups) if groups else {}
+
+    def said(audience: str) -> str:
+        if words := _AUDIENCE_WORDS.get(audience):
+            return words
+        name = names.get(audience.removeprefix("group:"))
+        return f"group {name}" if name else "a group no longer in the org"
+
+    return {a: said(a) for a in wanted}
+
+
 def renewal_due(expires_at: datetime, now: datetime) -> bool:
     """Whether a consent ending at `expires_at` is within the renewal notice at `now`:
     `auth_delegation_renew_notice_days` (0 gives none), at most half of
@@ -571,6 +594,7 @@ def _audited(consent: Consent, *, renewed: bool) -> dict[str, Any]:
         "person": consent.person,
         "consent_id": consent.consent_id,
         "ns_roles": [list(pair) for pair in consent.roles],
+        "audiences": list(consent.audiences),
         "expires_at": iso_utc_ms(consent.expires_at),
         "renewed": renewed,
     }
@@ -1679,6 +1703,7 @@ async def _mint(
             "consent_id": consent.consent_id,
             "ttl_s": ttl,
             **({"bound": True} if jkt else {}),
+            **({"aud_principal": bound} if bound else {}),
         },
     )
     metrics.record_delegation(outcome="issued")
@@ -1691,9 +1716,9 @@ async def _mint(
     if bound:
         metrics.record_delegation(outcome="bound")
         log.info(
-            "delegation token bound to a %s audience for consent %s",
-            bound.partition(":")[0],
+            "delegation token bound for consent %s audience=%s",
             consent.consent_id,
+            bound.partition(":")[0],
         )
         answer["aud_principal"] = bound
     return answer

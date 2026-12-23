@@ -290,7 +290,7 @@ def test_a_bound_token_is_asked_for_by_aud_principal_and_kept_per_audience(agent
     assert len(endpoint.sent) == 2
 
 
-def test_a_consent_that_no_longer_holds_drops_every_audiences_token(agent, endpoint) -> None:
+def test_a_consent_that_no_longer_holds_drops_the_token_of_every_audience(agent, endpoint) -> None:
     store = MemoryGrantStore()
     store.put(f"grant:{PERSON}", "grant-1")
     client = _client(agent, store)

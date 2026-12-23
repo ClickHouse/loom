@@ -44517,6 +44517,10 @@ pub struct DelegationRow {
     pub bot: String,
     pub person: String,
     pub namespaces: Vec<String>,
+    #[serde(default = "default_delegation_row_audiences")]
+    pub audiences: Vec<String>,
+    #[serde(default = "default_delegation_row_audience_names")]
+    pub audience_names: Vec<String>,
     pub granted_at: String,
     pub expires_at: String,
     #[serde(deserialize_with = "required_nullable")]
@@ -147052,6 +147056,12 @@ fn default_decision_review_queue_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_delegation_consent_link_output_audiences() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_row_audiences() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_row_audience_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_delegation_list_output_next_cursor() -> String {

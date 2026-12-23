@@ -6455,7 +6455,7 @@ export interface DelegationConsentLinkInput {
   client_state?: string;
   /** The PKCE S256 challenge; the code's redemption presents the verifier. */
   code_challenge: string;
-  /** Who the bot's answers for the person may reach besides them: group:<id>, everyone or public. Each token is then bound to one of these. Default none: tokens read */
+  /** The audiences (group:<id>, everyone, public) each token of the consent is bound to one of; default none, an unbound token. */
   audiences?: string[];
 }
 
@@ -6512,6 +6512,10 @@ export interface DelegationRow {
   person: string;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
+  /** The audiences each token of it is bound to one of; empty: none, unbound. */
+  audiences?: string[];
+  /** Each of `audiences` in words: a group by its display name, never its id. */
+  audience_names?: string[];
   /** When it was approved (UTC). */
   granted_at: string; // date-time
   /** When it ends unless renewed (UTC). */

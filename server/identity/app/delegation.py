@@ -170,10 +170,12 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
 
 async def _consent_audiences(org: str, sent: list[str]) -> tuple[str, ...]:
     """The audiences a consent link asks for, each spelled as a token names it
-    (`Audience.wire`), sorted and once each: a group of `org`, everyone or public. 422
+    (`Audience.wire`), sorted and once each: a group of `org` with a member, which a bound
+    token reads under as `reach.resolve` admits it, everyone or public. 422
     `audience_unresolved` for a spelling that names no audience or a group the org does
-    not have, and `consent_audience_kind` for a person, whom a consent never binds: it
-    reads for its own person unless an audience is named."""
+    not have or that has no member, `consent_audience_kind` for a person, whom a consent
+    never binds: it reads for its own person unless an audience is named; and a retryable
+    503 when the groups cannot be read."""
     try:
         parsed = [reach.parse_audience(a) for a in sent]
     except ValidationError as e:
@@ -186,11 +188,18 @@ async def _consent_audiences(org: str, sent: list[str]) -> tuple[str, ...]:
                 field="audiences",
                 reason="consent_audience_kind",
             )
-    groups = sorted({a.name for a in parsed if a.kind == "group"})
-    named = await sharing.group_names(org, groups) if groups else {}
-    if missing := [g for g in groups if g not in named]:
+    groups = sorted({a.wire() for a in parsed if a.kind == "group"})
+    try:
+        held = await sharing.groups_with_members(org) if groups else frozenset()
+    except LoomServerError:
+        raise
+    except Exception as e:  # an unread group answers a retryable 503, never a 500
+        raise consent.ConsentUnavailable(
+            "Loom could not read the groups; retry", retryable=True
+        ) from e
+    if missing := [g for g in groups if g not in held]:
         raise ValidationError(
-            f"no group {quoted_name(missing[0])} in this org",
+            f"no group {quoted_name(missing[0].removeprefix('group:'))} with a member in this org",
             field="audiences",
             reason="audience_unresolved",
         )
@@ -357,6 +366,7 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
     whole = [c.consent_id for c, seen in shown if len(seen) == len(c.namespaces)]
     used = await consent.last_used(input.org, whole)
     last = used or {}
+    words = await _audience_words(input.org, consents)
     now = datetime.now(UTC)
     return DelegationListOutput(
         org=input.org,
@@ -367,6 +377,8 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
                 bot=c.bot,
                 person=c.person,
                 namespaces=seen,
+                audiences=list(c.audiences),
+                audience_names=[words[a] for a in c.audiences],
                 granted_at=c.granted_at,
                 expires_at=c.expires_at,
                 last_used_at=last.get(c.consent_id),
@@ -377,6 +389,19 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         next_cursor=_cursor(consents[-1]) if more else "",
         last_use_unread=used is None,
     )
+
+
+async def _audience_words(org: str, consents: list[consent.Consent]) -> dict[str, str]:
+    """The words of every audience the listed consents name, read once for the page; a
+    retryable 503 when the groups cannot be read."""
+    try:
+        return await consent.audience_words(org, (a for c in consents for a in c.audiences))
+    except LoomServerError:
+        raise
+    except Exception as e:  # an unread group answers a retryable 503, never a 500
+        raise BackendUnavailableError(
+            "the groups the consents name cannot be read; retry", retryable=True
+        ) from e
 
 
 async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:

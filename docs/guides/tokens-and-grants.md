@@ -1376,16 +1376,18 @@ they make it longer.
 A bot whose answers for the person reach others too (a team channel, a public thread) asks
 for those audiences in the link: `audiences`, at most 8, each `group:<id>` of the org,
 `everyone` or `public`. A person (`user:...`) answers 422 `consent_audience_kind`, and a
-group the org does not have, or another spelling, `audience_unresolved`. The page tells the
-person who may see what the bot reads for them, a group by its display name, and the
-approval binds every token of the consent to one of the audiences (the `aud_principal`
-claim): each content read with it is answered for that audience, and a request naming
-another is refused 403 `audience_bound`. A consent of several audiences needs the bot to
-name one in the `aud_principal` form field of the redemption or exchange, which the answer
-echoes:
+group the org does not have or that has no member yet, or another spelling,
+`audience_unresolved`, as a read under such a group is. The page tells the person who may
+see what the bot reads for them, a group by its display name, and the approval binds every
+token of the consent to one of the audiences (the `aud_principal` claim): each content read
+with it is answered for that audience, and a request naming another is refused 403
+`audience_bound`. A consent of several audiences needs the bot to name one in the
+`aud_principal` form field of the redemption or exchange, which the answer echoes:
 
 ```bash
-loom call delegation.consent_link platform_user_hint=ada@example.com   return_url=https://helpdesk.example.com/loom/callback code_challenge=<S256 challenge>   'audiences:=["group:support", "everyone"]'
+loom call delegation.consent_link platform_user_hint=ada@example.com \
+  return_url=https://helpdesk.example.com/loom/callback code_challenge=<S256 challenge> \
+  'audiences:=["group:support", "everyone"]'
 # later, for a reply in the support channel
 curl -s https://loom.example.com/oauth/token ... -d aud_principal=group:support
 ```

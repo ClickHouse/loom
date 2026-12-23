@@ -8,6 +8,7 @@ them under their audience says the consent is absent."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -16,25 +17,29 @@ import httpx
 import jwt as pyjwt
 import pytest
 
-from tests.integration.test_delegation_consent import (
+from tests.integration._delegation import (
     RETURN,
-    World,
-    _decide,
-    _link_body,
-    _op,
-    _query,
-    _signed_in,
-)
-from tests.integration.test_delegation_consent import world as world
-from tests.integration.test_delegation_tokens import (
     VERIFIER,
+    World,
+    add_grant,
+    add_namespace,
+    call_op,
+    decide,
+    key_proof,
+    link_body,
+    returned_query,
+    signed_in,
+    stored_now,
+)
+from tests.integration._delegation import world as world  # the fixture
+from tests.integration.test_delegation_tokens import (
     _approved_code,
-    _assertion,
     _exchange,
     _grant_ada,
     _keyed_bot,
+    _operator,
 )
-from tests.integration.test_delegation_tokens import served as served
+from tests.integration.test_delegation_tokens import served as served  # the fixture
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,18 +61,18 @@ async def _group(w: World, members: list[str]) -> str:
 
 async def _approved(w: World, bot: str, audiences: list[str]) -> str:
     """The code ada's approval of `bot`'s link for `audiences` sends back to it."""
-    body = {**_link_body(w.ada), "audiences": audiences}
-    r = await _op(w, w.bot_token(bot), "delegation.consent_link", body)
+    body = {**link_body(w.ada), "audiences": audiences}
+    r = await call_op(w, await w.bot_token(bot), "delegation.consent_link", body)
     assert r.status_code == 200, r.text[:400]
     assert r.json()["audiences"] == sorted(audiences)
-    page = await _signed_in(w, parse_qs(urlsplit(r.json()["url"]).query)["state"][0], w.ada)
+    page = await signed_in(w, parse_qs(urlsplit(r.json()["url"]).query)["state"][0], w.ada)
     assert "may also read" in page.text, page.text[:600]
-    approved = await _decide(w, page, "approve")
+    approved = await decide(w, page, "approve")
     assert approved.status_code == 303, approved.text[:400]
-    return _query(approved.headers["location"])["code"][0]
+    return returned_query(approved.headers["location"])["code"][0]
 
 
-async def _redeem(w: World, bot: str, key: bytes, code: str, **extra: str) -> httpx.Response:
+async def _redeem(w: World, bot: str, key: str, code: str, **extra: str) -> httpx.Response:
     form = {
         "grant_type": "authorization_code",
         "client_id": bot,
@@ -75,7 +80,7 @@ async def _redeem(w: World, bot: str, key: bytes, code: str, **extra: str) -> ht
         "redirect_uri": RETURN,
         "code_verifier": VERIFIER,
         "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": _assertion(bot, key),
+        "client_assertion": key_proof(bot, key),
         **extra,
     }
     return await w.client.post("/oauth/token", data=form)
@@ -109,12 +114,12 @@ async def test_a_token_of_a_consent_bound_to_a_group_reads_for_that_group_alone(
     assert _bound(token_answer) == group
     token = token_answer.json()["access_token"]
     search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
-    missing = await _op(w, token, "memory.search", {**search, "namespace": f"nope-{bot}"})
+    missing = await call_op(w, token, "memory.search", {**search, "namespace": f"nope-{bot}"})
     for headers in ({}, {"X-Loom-Audience": group}):
-        cut = await _op(w, token, "memory.search", search, **headers)
+        cut = await call_op(w, token, "memory.search", search, **headers)
         assert cut.status_code == missing.status_code != 200, cut.text[:300]
         assert cut.json()["detail"]["code"] == missing.json()["detail"]["code"]
-    other = await _op(w, token, "memory.search", search, **{"X-Loom-Audience": "everyone"})
+    other = await call_op(w, token, "memory.search", search, **{"X-Loom-Audience": "everyone"})
     assert other.status_code == 403, other.text[:300]
     assert other.json()["detail"]["reason"] == "audience_bound"
 
@@ -158,17 +163,16 @@ async def test_a_consent_without_audiences_refuses_a_binding_and_reads_as_the_pe
     r = await _redeem(w, bot, key, code)
     assert r.status_code == 200 and "aud_principal" not in r.json(), r.text[:400]
     search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
-    assert (await _op(w, r.json()["access_token"], "memory.search", search)).status_code == 200
+    assert (await call_op(w, r.json()["access_token"], "memory.search", search)).status_code == 200
 
 
 async def _person(w: World) -> str:
     """A person of the world's org whose address the directory verifies (an account with
     no password, as one signed in through the org's identity provider), holding a grant
     on the ordinary namespace; their address."""
-    from tests.integration._resources import grant_rows, register_rows
-    from tests.integration.test_delegation_consent import _now
+    from tests.integration._resources import register_rows
 
-    email, now = f"cara-{uuid.uuid4().hex[:6]}@{w.ada.split('@')[1]}", _now()
+    email, now = f"cara-{uuid.uuid4().hex[:6]}@{w.ada.split('@')[1]}", stored_now()
     account = {
         "org": w.org,
         "namespace": f"home-{uuid.uuid4().hex[:6]}",
@@ -183,18 +187,7 @@ async def _person(w: World) -> str:
         "updated_at": now,
     }
     await register_rows(w.ch, [account])
-    grant = {
-        "org": w.org,
-        "namespace": w.ordinary,
-        "subject": email,
-        "role": "writer",
-        "granted_at": now,
-        "granted_by": "owner@example.com",
-        "revoked_at": None,
-        "version": 1,
-        "status": "active",
-    }
-    await grant_rows(w.ch, [grant])
+    await add_grant(w.ch, w.org, w.ordinary, email, "writer")
     return email
 
 
@@ -204,10 +197,260 @@ async def test_a_bots_own_read_for_a_person_who_has_not_consented_says_so(
     w = world
     search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
     person = f"user:{await _person(w)}"
-    r = await _op(w, w.bot_token(), "memory.search", search, **{"X-Loom-Audience": person})
+    r = await call_op(
+        w, await w.bot_token(), "memory.search", search, **{"X-Loom-Audience": person}
+    )
     assert r.status_code == 200, r.text[:300]
     assert r.json()["audience"] == person
     assert r.json()["coverage"]["delegation"] == "absent", r.json()["coverage"]
-    plain = await _op(w, w.bot_token(), "memory.search", search)
+    plain = await call_op(w, await w.bot_token(), "memory.search", search)
     assert plain.status_code == 200, plain.text[:300]
     assert "delegation" not in (plain.json().get("coverage") or {})
+
+
+# -- reads for a person before and after their consent --------------------------------------
+
+# The words every memory of these cases holds beside its own.
+PHRASE = "quarterly renewal plan"
+
+
+def _word() -> str:
+    return f"zqdel{uuid.uuid4().hex[:10]}"
+
+
+async def _remember(w: World, namespace: str, word: str, *, writer: str = "", **fields: Any) -> str:
+    """A memory in `namespace` holding `word` and the phrase, written by `writer` (a writer
+    token of the org by default); its id."""
+    token = writer or w.mint(org=w.org, namespaces=[namespace], roles=["writer"])
+    body = {
+        "org": w.org,
+        "namespace": namespace,
+        "agent": "a",
+        "memory_key": f"note-{word}",
+        "value": f"{word} {PHRASE}",
+        **fields,
+    }
+    r = await call_op(w, token, "memory.set", body)
+    assert r.status_code == 200, r.text[:400]
+    return str(r.json()["memory_id"])
+
+
+async def _namespaces(w: World, count: int) -> list[str]:
+    """`count` ordinary namespaces of the world's org that no one holds a grant on."""
+    names = [f"kb{n}-{uuid.uuid4().hex[:6]}" for n in range(count)]
+    for ns in names:
+        await add_namespace(w.ch, w.org, ns, classification="standard")
+    return names
+
+
+async def _reading_bot(w: World, namespaces: list[str]) -> tuple[str, str, str]:
+    """A bot of the world's org that reads as people with their consent and must name an
+    audience on every content read, viewer on `namespaces`: its name, its key and a token
+    of its own."""
+    from server.auth.jwt import mint_token
+
+    name = f"desk{uuid.uuid4().hex[:6]}x"
+    body = {
+        "name": name,
+        "org": w.org,
+        "namespace_roles": [f"{ns}=viewer" for ns in namespaces],
+        "generate_key": True,
+        "delegation": "consented",
+        "redirect_uris": [RETURN],
+        "require_audience": True,
+    }
+    r = await w.client.post(
+        "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {_operator(w)}"}
+    )
+    assert r.status_code == 200, r.text[:400]
+    token = mint_token(
+        subject=f"sa:{name}",
+        org=w.org,
+        namespaces=namespaces,
+        roles=["viewer"],
+        ttl_seconds=600,
+        bot_flags={"require_audience": True},
+    )
+    w.keys[name] = str(r.json()["private_key_pem"])
+    return name, w.keys[name], token
+
+
+def _served(answer: httpx.Response, words: dict[str, str]) -> set[str]:
+    """The namespaces whose word the answer holds."""
+    assert answer.status_code == 200, answer.text[:400]
+    return {ns for ns, word in words.items() if word in answer.text}
+
+
+async def _as_missing(
+    w: World, token: str, namespace: str, word: str, headers: dict[str, str]
+) -> None:
+    """A search of `namespace` with `token` answers as one of a namespace that does not
+    exist, and holds nothing of `word`."""
+    answers = [
+        await call_op(w, token, "memory.search", _search(ns, w, namespace_scope="this"), **headers)
+        for ns in (namespace, f"nope-{uuid.uuid4().hex[:6]}")
+    ]
+    cut, missing = answers
+    assert cut.status_code == missing.status_code != 200, cut.text[:300]
+    assert cut.json()["detail"]["code"] == missing.json()["detail"]["code"]
+    assert word not in cut.text
+
+
+def _without_request_id(answer: httpx.Response) -> dict[str, Any]:
+    body: dict[str, Any] = answer.json()
+    return {k: v for k, v in body.items() if k != "request_id"}
+
+
+def _search(namespace: str, w: World, **over: Any) -> dict[str, Any]:
+    return {
+        "org": w.org,
+        "namespace": namespace,
+        "namespace_scope": "all_mine",
+        "agent": "a",
+        "query": PHRASE,
+        "top_k": 20,
+        "coverage": "full",
+        **over,
+    }
+
+
+async def test_a_bot_reads_for_a_person_under_their_audience_until_they_consent(
+    world: World,
+) -> None:
+    """The bot holds A, K and N; the person holds A, K and D, and has a row of their own in
+    A. Its own read for them names their audience or is refused `audience_required`, and
+    serves A and K: nothing of N, which it counts withheld without naming it, nothing of D,
+    which it does not hold, and not the person's own row; the coverage says no consent is
+    behind it. Once they approve, its delegation token reads as them, their own row
+    included, and the coverage says nothing of a consent."""
+    w = world
+    person = await _person(w)  # a writer on the ordinary namespace, A
+    a = w.ordinary
+    k, n, d = await _namespaces(w, 3)
+    for ns in (k, d):
+        await add_grant(w.ch, w.org, ns, person, "writer")
+    words = {ns: _word() for ns in (a, k, n, d)}
+    for ns, word in words.items():
+        await _remember(w, ns, word)
+    own = _word()
+    await _remember(w, a, own, user_id="cara-user")  # a row of one user
+    bot, key, token = await _reading_bot(w, [a, k, n])
+    audience = {"X-Loom-Audience": f"user:{person}"}
+
+    bare = await call_op(w, token, "memory.search", _search(a, w))
+    assert bare.status_code == 400, bare.text[:300]
+    assert bare.json()["detail"]["reason"] == "audience_required"
+
+    before = await call_op(w, token, "memory.search", _search(a, w), **audience)
+    assert _served(before, words) == {a, k} and own not in before.text, before.text[:600]
+    coverage = before.json()["coverage"]
+    assert coverage["delegation"] == "absent", coverage
+    assert coverage["withheld"].get("audience") == 1, coverage
+    assert n not in json.dumps(coverage)
+    # D, which the person holds and the bot does not, answers as a namespace that does
+    # not exist: an audience only narrows.
+    await _as_missing(w, token, d, words[d], audience)
+
+    link = await call_op(w, token, "delegation.consent_link", link_body(person))
+    assert link.status_code == 200, link.text[:400]
+    state = parse_qs(urlsplit(link.json()["url"]).query)["state"][0]
+    approved = await call_op(
+        w, w.session(person), "delegation.grant", {"org": w.org, "state": state}
+    )
+    assert approved.status_code == 200, approved.text[:400]
+    code = returned_query(approved.json()["redirect_url"])["code"][0]
+    redeemed = await _redeem(w, bot, key, code)
+    assert redeemed.status_code == 200 and "aud_principal" not in redeemed.json(), redeemed.text
+    delegated = redeemed.json()["access_token"]
+
+    # The person reads A, with their own row, and K, not N; their audience narrows
+    # nothing for a token that reads as them.
+    served: dict[str, set[str]] = {}
+    for ns in (a, k):
+        after = await call_op(
+            w, delegated, "memory.search", _search(ns, w, namespace_scope="this"), **audience
+        )
+        assert "delegation" not in after.json()["coverage"], after.json()["coverage"]
+        served[ns] = _served(after, words)
+        assert (own in after.text) == (ns == a), after.text[:600]
+    assert served == {a: {a}, k: {k}}
+    await _as_missing(w, delegated, n, words[n], audience)
+
+
+async def test_a_bots_own_read_for_a_person_answers_what_only_the_bot_reads_as_missing(
+    world: World,
+) -> None:
+    """The bot reads A, which the person holds too, and B, which no person holds. Under the
+    person's audience, a read of B's row by its id answers as for a row that does not
+    exist, and a search across the bot's namespaces counts that row withheld and serves
+    nothing of it."""
+    w = world
+    person = await _person(w)  # a writer on the ordinary namespace, A
+    a = w.ordinary
+    [b] = await _namespaces(w, 1)
+    words = {a: _word(), b: _word()}
+    ids = {ns: await _remember(w, ns, word) for ns, word in words.items()}
+    _, _, token = await _reading_bot(w, [a, b])
+    audience = {"X-Loom-Audience": f"user:{person}"}
+
+    async def by_id(memory_id: str) -> httpx.Response:
+        return await call_op(
+            w, token, "memory.get_by_id", {"org": w.org, "memory_id": memory_id}, **audience
+        )
+
+    seen = await by_id(ids[a])
+    assert seen.status_code == 200 and words[a] in seen.text, seen.text[:300]
+    cut, unknown = await by_id(ids[b]), await by_id(str(uuid.uuid4()))
+    assert cut.status_code == unknown.status_code, cut.text[:300]
+    assert _without_request_id(cut) == _without_request_id(unknown), cut.text[:600]
+    assert cut.json()["found"] is False and words[b] not in cut.text and b not in cut.text
+
+    found = await call_op(w, token, "memory.search", _search(a, w), **audience)
+    assert _served(found, words) == {a}, found.text[:600]
+    coverage = found.json()["coverage"]
+    assert coverage["withheld"].get("audience") == 1, coverage
+    assert b not in json.dumps(found.json())
+
+
+async def test_a_bot_reads_under_a_conversations_group_or_everyone_only_what_it_reads(
+    world: World,
+) -> None:
+    """The person is a member of R, and bob of H. The bot holds A and three collections,
+    granted to R, to H and to everyone. Under `group:R` it reads the collections granted to
+    R and to everyone, under `everyone` the one granted to everyone alone: A, an ordinary
+    namespace no group reads, and the others answer as namespaces that do not exist."""
+    w = world
+    person = await _person(w)
+    groups = {"r": f"group:{await _group(w, [person])}", "h": f"group:{await _group(w, [w.bob])}"}
+    creator = w.session(w.ada)
+    tag = uuid.uuid4().hex[:6]
+    cols = {groups["r"]: f"col-r-{tag}", groups["h"]: f"col-h-{tag}", "everyone": f"col-e-{tag}"}
+    a = w.ordinary
+    for col in cols.values():
+        made = await call_op(w, creator, "collection.create", {"org": w.org, "namespace": col})
+        assert made.status_code == 200, made.text[:300]
+    bot, _, token = await _reading_bot(w, [a, *cols.values()])
+    for subject, col in cols.items():
+        for grantee in (subject, f"sa:{bot}"):
+            grant = {"org": w.org, "namespace": col, "subject": grantee, "role": "viewer"}
+            granted = await call_op(w, creator, "grants.create", grant)
+            assert granted.status_code == 200, granted.text[:300]
+    words = {ns: _word() for ns in (a, *cols.values())}
+    for ns, word in words.items():
+        await _remember(w, ns, word, writer="" if ns == a else creator)
+
+    readable = {groups["r"]: {cols[groups["r"]], cols["everyone"]}, "everyone": {cols["everyone"]}}
+    for audience, reads in readable.items():
+        headers = {"X-Loom-Audience": audience}
+        for ns, word in words.items():
+            if ns in reads:
+                read = await call_op(
+                    w, token, "memory.search", _search(ns, w, namespace_scope="this"), **headers
+                )
+                assert _served(read, words) == {ns}, (audience, read.text[:400])
+                assert (
+                    read.json()["audience"] == audience
+                    and "delegation" not in read.json()["coverage"]
+                )
+            else:
+                await _as_missing(w, token, ns, word, headers)

@@ -140,18 +140,21 @@ delivery: see [Limits](#limits).
 A bot registered to read as people with their consent reads for a person who has not
 consented yet with its own token and `user:<the person>` as the audience: it serves what
 both the bot's roles and the person reach, as for any bot. The reply's coverage then says
-`delegation: "absent"`, so the host knows the answer was read under no consent of the
-person's and can show them the consent link. Once they consent, the bot reads with their
-delegation token and the key is gone.
+`delegation: "absent"`: the read was served with the bot's own token, under no consent of
+the person's. It says how the read was served, not whether a consent exists, so a host
+that holds no consent for the person can show them the consent link, and one that holds a
+consent reads with the person's delegation token instead, whose replies carry no such key.
 
 A consent can be bound to the audiences the bot's replies reach
 ([a consent bound to audiences](tokens-and-grants.md#a-consent-bound-to-audiences)): each
 delegation token then carries one of them as its `aud_principal`, every read with it is
 served for that audience, and a read naming another is refused 403 `audience_bound`. A
-bot that answers the same person in a team channel and in a private conversation asks
-for a token bound to the channel's group for the first and reads with its own token for
-the second, or holds two consents. The SDKs keep one token per person and audience
-(`token_for(person, audience="group:support")`).
+person holds one consent per bot, and approving a new link replaces its audiences, so a
+bot that answers the same person in a team channel and in a private conversation asks for
+one consent bound to the channel's group and reads with that token for both replies. Its
+own-token reads for the person are still marked `absent`; offering the link again for them
+would replace the bound consent with one that names no audience. The SDKs keep one token
+per person and audience (`token_for(person, audience="group:support")`).
 
 ## What Loom enforces and what the host does
 

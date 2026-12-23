@@ -664,6 +664,8 @@ def test_a_consent_of_one_audience_binds_every_token_to_it(bed: Bed) -> None:
     assert _decode(body["access_token"])["aud_principal"] == "group:eng"
     assert verify_token(body["access_token"]).aud_principal == "group:eng"
     assert bed.outcomes == ["issued", "bound"]
+    [(_, row)] = bed.audit
+    assert row["subject"]["aud_principal"] == "group:eng"
 
 
 def test_a_consent_with_no_audience_binds_nothing_and_refuses_a_binding(bed: Bed) -> None:

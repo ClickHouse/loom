@@ -127,9 +127,12 @@ Then it writes from each build and reads from the other, and checks:
   namespace as one that does not exist; while N-1 serves, N reports
   `audience: pending` (rule 660; skipped where N-1 carries the audience gate migration);
 - while N-1 serves, N refuses a consented bot's `delegation.consent_link` that asks for
-  audiences with a 503 `rollout_incomplete` and a 30-second retry, serves one that asks
-  for none, and serves the audiences once N-1 stops (rule 672; skipped where N-1 carries
-  the consent audience migration or serves no delegation);
+  audiences with a 503 `rollout_incomplete` and a 30-second retry and serves one that asks
+  for none, whose approval through N-1 stores no audience; once N-1 stops, N serves the
+  audiences and binds the approved consent's token to its one audience, and N-1, started
+  again, refuses another audience on that token 403 `audience_bound` (rule 672; skipped
+  where N-1 carries the consent audience migration or serves no delegation, and the
+  refusal where N-1 reads no audience);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -365,6 +368,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -404,6 +408,9 @@ LINK_WAIT_S = 30.0
 # default `instance_heartbeat_seconds` is 10); the live window (three beats) bounds it
 # when that last beat is lost.
 REOPEN_WAIT_S = 60.0
+# A bot's PKCE pair for a consent link and its code (RFC 7636, appendix B).
+PKCE_VERIFIER = "dBjftJeZ4CVP-mJ92K1a2wJ0q3pcgwKIAImQe3ORmTo"
+PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 # How long past the refresh the revoke answers a build may take to read a revocation:
 # one refresh's own time.
 REVOCATION_WAIT_S = 10.0
@@ -784,11 +791,13 @@ def mint(
     bot_flags: dict[str, Any] | None = None,
     session_id: str | None = None,
     parents: list[str] | None = None,
+    first_party: bool = False,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
     make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
     `session_id`: the sign-in session it comes from, which a person's own ops require;
-    `parents`: the ids whose revocation ends it."""
+    `parents`: the ids whose revocation ends it; `first_party`: a sign-in at Loom's own
+    page, which a person's approval of a bot requires."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -805,6 +814,7 @@ def mint(
         bot_flags=bot_flags,
         session_id=session_id,
         parents=parents,
+        first_party=first_party,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -2290,13 +2300,21 @@ class Scenario:
     def bot_token(self, build: str, name: str, key_pem: str) -> str:
         """The token `build` issues bot `name` for a client assertion signed with its
         key, as the Python SDK's bot login asks for it."""
+        return self._machine_login(build, name, key_pem).token()
+
+    def client_assertion(self, build: str, name: str, key_pem: str) -> str:
+        """A proof of bot `name`'s key for `build`'s token endpoint, as the Python SDK
+        signs it."""
+        return self._machine_login(build, name, key_pem).client_assertion()
+
+    def _machine_login(self, build: str, name: str, key_pem: str) -> Any:
+        """The Python SDK's bot login of `name` at `build`."""
         sdk = str(ROOT / "sdk" / "python")
         if sdk not in sys.path:  # this checkout's SDK, not an installed one
             sys.path.insert(0, sdk)
         from loom.machine import MachineLogin
 
-        login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
-        return login.token()
+        return MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
 
     def bot_quota_across(self) -> None:
         """A bot quota is a `ratelimit.subject` override, which a build that does not know
@@ -3020,11 +3038,14 @@ class Scenario:
     def consent_audiences_wait_for_the_fleet(self) -> None:
         """While N-1 serves, N refuses a consented bot's consent link that asks for
         audiences 503 `rollout_incomplete` with a 30-second retry, and serves one that
-        asks for none: N-1 mints the tokens of such a consent unbound, reading as the
-        person for any audience. Once N-1 stops, N serves the link with its audiences
-        (rule 672 of `docs/architecture/rolling-upgrades.md`). Delegation is turned on for
-        the case and cleared after it. A base build that carries the migration, or serves
-        no delegation, is no such replica."""
+        asks for none, which the person approves through N-1 with no audience stored: N-1
+        mints the tokens of a consent unbound, reading as the person for any audience.
+        Once N-1 stops, N serves the link with its audiences, and the person's approval
+        through N gives the bot a token bound to the audience, which N-1, started again
+        as in a rollback, refuses 403 `audience_bound` under another audience where it
+        carries the audience gate (rule 672 of `docs/architecture/rolling-upgrades.md`).
+        Delegation is turned on for the case and cleared after it. A base build that
+        carries the migration, or serves no delegation, is no such replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_consent_audiences.sql")):
             print("  skip  consent audiences: N-1 carries the migration")
@@ -3036,6 +3057,7 @@ class Scenario:
         ns = self.ident["namespace"]
         name = f"gate-consent-{uuid.uuid4().hex[:6]}"
         back = "https://bot.example.com/loom/return"
+        person = "ada@example.com"
         bot = {
             "name": name,
             "org": self.org,
@@ -3044,26 +3066,59 @@ class Scenario:
             "delegation": "consented",
             "redirect_uris": [back],
         }
-        self.call("N", "admin/bots.create", bot, operator)
+        key_pem = str(self.call("N", "admin/bots.create", bot, operator).get("private_key_pem"))
         token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+        session = mint(
+            self.org,
+            ns,
+            "viewer",
+            person,
+            person=True,
+            session_id="gate-audiences",
+            first_party=True,
+        )
 
-        def link(audiences: list[str]) -> tuple[int, str, str | None]:
-            body = {
-                "platform_user_hint": "ada@example.com",
-                "return_url": back,
-                "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-                **({"audiences": audiences} if audiences else {}),
-            }
-            r = httpx.post(
-                f"{self.new.url}/v1/delegation.consent_link",
+        def post(build: str, path: str, body: dict[str, Any], bearer: str) -> httpx.Response:
+            return httpx.post(
+                f"{self.builds[build].url}{path}",
                 json=body,
-                headers={"Authorization": f"Bearer {token}"},
+                headers={"Authorization": f"Bearer {bearer}"},
                 timeout=CALL_TIMEOUT_S,
             )
-            reason = ""
+
+        def answer(r: httpx.Response, key: str) -> Any:
             with contextlib.suppress(ValueError, AttributeError, KeyError):
-                reason = str(r.json()["detail"].get("reason", ""))
-            return r.status_code, reason, r.headers.get("Retry-After")
+                return r.json()[key]
+            return None
+
+        def link(audiences: list[str]) -> tuple[int, str, str | None, str]:
+            """N's status, refusal reason, retry and, when served, the link's state."""
+            body = {
+                "platform_user_hint": person,
+                "return_url": back,
+                "code_challenge": PKCE_CHALLENGE,
+                **({"audiences": audiences} if audiences else {}),
+            }
+            r = post("N", "/v1/delegation.consent_link", body, token)
+            detail = answer(r, "detail")
+            reason = str(detail.get("reason", "")) if isinstance(detail, dict) else ""
+            url = str(answer(r, "url") or "")
+            state = parse_qs(urlsplit(url).query).get("state", [""])[0]
+            return r.status_code, reason, r.headers.get("Retry-After"), state
+
+        def approved(build: str, state: str) -> tuple[int, dict[str, Any]]:
+            """The person's approval of the link `state` through `build`."""
+            r = post(build, "/v1/delegation.grant", {"org": self.org, "state": state}, session)
+            body = answer(r, "consent_id")
+            return r.status_code, dict(r.json()) if body else {}
+
+        def stored(consent_id: str) -> Any:
+            """The audiences N lists for the person's consent `consent_id`."""
+            r = post("N", "/v1/delegation.list", {"org": self.org}, session)
+            rows = answer(r, "delegations") or []
+            return next(
+                (row.get("audiences") for row in rows if row.get("consent_id") == consent_id), None
+            )
 
         setting = "auth_delegation_enabled"
         self.call("N", "admin/settings.set", {"name": setting, "value": True}, operator)
@@ -3073,12 +3128,18 @@ class Scenario:
             plain = link([])
             self.check(
                 plain[0] == 200,
-                f"N serves a consent link that asks for no audience while N-1 serves {plain}",
+                f"N serves a consent link that asks for no audience while N-1 serves {plain[:3]}",
+            )
+            status, grant = approved("N-1", plain[3])
+            got = stored(str(grant.get("consent_id", "")))
+            self.check(
+                status == 200 and got == [],
+                f"N-1 approves N's link that asks for no audience and stores none {status} {got}",
             )
             got = link(["everyone"])
             self.check(
-                got == (503, "rollout_incomplete", "30"),
-                f"N refuses a consent link that asks for audiences while N-1 serves {got}",
+                got[:3] == (503, "rollout_incomplete", "30"),
+                f"N refuses a consent link that asks for audiences while N-1 serves {got[:3]}",
             )
             base.stop()
             try:
@@ -3088,14 +3149,65 @@ class Scenario:
                     time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
                     got = link(["everyone"])
                 self.check(
-                    got[0] == 200, f"N serves the consent link's audiences once N-1 stops {got}"
+                    got[0] == 200,
+                    f"N serves the consent link's audiences once N-1 stops {got[:3]}",
+                )
+                bound = (
+                    self._bound_token(name, key_pem, back, approved("N", got[3])[1])
+                    if got[0] == 200
+                    else ""
                 )
             finally:
                 base.start()
+            if not bound:
+                return  # a check above failed: N bound no token
+            if not any(migrations.glob("*_audience_gate.sql")):
+                print("  skip  consent audiences: N-1 reads no audience to refuse")
+                return
+            body = {"org": self.org, "namespace": ns, "query": "mixed-version audience"}
+            r = httpx.post(
+                f"{base.url}/v1/knowledge.search",
+                json=body,
+                headers={"Authorization": f"Bearer {bound}", "X-Loom-Audience": "public"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            detail = answer(r, "detail")
+            reason = detail.get("reason") if isinstance(detail, dict) else None
+            self.check(
+                (r.status_code, reason) == (403, "audience_bound"),
+                f"N-1 refuses another audience on a token N bound {r.status_code} {reason}",
+            )
         finally:
             self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
             with contextlib.suppress(AssertionError):
                 self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def _bound_token(self, name: str, key_pem: str, back: str, grant: dict[str, Any]) -> str:
+        """The access token N issues bot `name` for the code of the approval `grant`
+        (`delegation.grant`'s answer), bound to the consent's one audience; '' when N
+        issues no bound token."""
+        from server.auth import machines
+
+        code = parse_qs(urlsplit(str(grant.get("redirect_url", ""))).query).get("code", [""])[0]
+        form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": back,
+            "code_verifier": PKCE_VERIFIER,
+            "client_id": name,
+            "client_assertion_type": machines.ASSERTION_TYPE,
+            "client_assertion": self.client_assertion("N", name, key_pem),
+        }
+        r = httpx.post(f"{self.new.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+        body: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, AttributeError):
+            body = dict(r.json())
+        self.check(
+            r.status_code == 200 and body.get("aud_principal") == "everyone",
+            f"N binds the token of a consent of one audience to it {r.status_code} "
+            f"{body.get('aud_principal', body.get('error'))}",
+        )
+        return str(body.get("access_token", "")) if r.status_code == 200 else ""
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

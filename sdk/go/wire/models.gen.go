@@ -7792,14 +7792,16 @@ type DelegationRevokeOutput struct {
 
 // DelegationRow is a model used by Loom operations.
 type DelegationRow struct {
-	ConsentID  string   `json:"consent_id"`
-	Bot        string   `json:"bot"`
-	Person     string   `json:"person"`
-	Namespaces []string `json:"namespaces"`
-	GrantedAt  string   `json:"granted_at"`
-	ExpiresAt  string   `json:"expires_at"`
-	LastUsedAt *string  `json:"last_used_at"`
-	Renewable  bool     `json:"renewable"`
+	ConsentID     string    `json:"consent_id"`
+	Bot           string    `json:"bot"`
+	Person        string    `json:"person"`
+	Namespaces    []string  `json:"namespaces"`
+	Audiences     *[]string `json:"audiences,omitempty"`
+	AudienceNames *[]string `json:"audience_names,omitempty"`
+	GrantedAt     string    `json:"granted_at"`
+	ExpiresAt     string    `json:"expires_at"`
+	LastUsedAt    *string   `json:"last_used_at"`
+	Renewable     bool      `json:"renewable"`
 }
 
 // DemonstrationRow is a model used by Loom operations.

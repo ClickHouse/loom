@@ -77,6 +77,9 @@ class FieldRule:
     unlimited: tuple[Any, ...] = (None,)  # limit: the values that mean no limit
     set_restricts: bool = True  # presence: setting restricts (else setting widens)
     added_restricts: bool = False  # set_diff: an added member restricts, a removed widens
+    # set_diff: an empty set bounds nothing, the widest value, so its first member
+    # restricts and the last one removed widens
+    empty_widest: bool = False
     items: Literal["", "json_pairs", "jwks", "comma"] = ""  # set_diff: how members parse
     json_path: tuple[str, ...] = ()
     default: Any = None
@@ -419,16 +422,18 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
     },
-    # -- a person's consent to a bot reading as them: a new consent, a namespace, a role or
-    # an audience added and a later expiry widen; a revoke and an earlier expiry restrict
+    # -- a person's consent to a bot reading as them: a new consent, a namespace or a role
+    # added and a later expiry widen; a revoke and an earlier expiry restrict
     ("loom.delegation_consents", ""): FieldRule(
         "presence", "org", _CONSENT_REDO, set_restricts=False, since=_CONSENTS_SINCE
     ),
     ("loom.delegation_consents", "ns_roles"): FieldRule(
         "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
     ),
+    # The audiences its tokens are bound to: none binds nothing, so the first one restricts
+    # and the last one removed widens; between, an added one widens.
     ("loom.delegation_consents", "audiences"): FieldRule(
-        "set_diff", "org", _CONSENT_REDO, since=_CONSENT_AUDIENCES_SINCE
+        "set_diff", "org", _CONSENT_REDO, empty_widest=True, since=_CONSENT_AUDIENCES_SINCE
     ),
     ("loom.delegation_consents", "expires_at"): FieldRule(
         "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
@@ -1127,6 +1132,8 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         if added:
             out.add("restrictive" if rule.added_restricts else "widening")
             fragment["added"] = added
+        if rule.empty_widest and not (before and after):
+            out = {"restrictive" if after else "widening"} if fragment else set()
         return out, fragment
     if kind == "limit":
         return _limit_effects(rule, old, new), {"old": canon(old), "new": canon(new)}
@@ -1331,8 +1338,9 @@ def _field_change(
 
 def _part(rule: FieldRule, effect: Effect, fragment: dict[str, Any]) -> dict[str, Any]:
     """A field's fragment as one effect's record holds it: of a set difference, only the
-    members whose change has that effect."""
-    if rule.kind != "set_diff":
+    members whose change has that effect. A change of one side has one effect, which that
+    side holds."""
+    if rule.kind != "set_diff" or len(fragment) == 1:
         return fragment
     restricting, widening = ("added", "removed") if rule.added_restricts else ("removed", "added")
     side = restricting if effect == "restrictive" else widening

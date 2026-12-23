@@ -15350,8 +15350,10 @@ in ClickHouse as before.
      turns `auth_delegation_enabled` off, as `docs/operations/upgrades.md` says.
      `tests/unit/test_consent_audiences.py`, `tests/unit/test_consent_exchange.py` and
      `tests/unit/test_delegation_page.py` check N's side; the mixed-version gate checks N's
-     503 for a link with audiences while N-1 serves, the link without them, and the link
-     with them once N-1 stops.
+     503 for a link with audiences while N-1 serves, the link without them, which N-1
+     approves with no audience stored, the link with them once N-1 stops, and N-1's 403
+     `audience_bound` for another audience on a token N bound, as after a rollback that
+     starts N-1 again while such a token lives.
 
 ## What checks them
 
@@ -15522,10 +15524,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build has the gate);
 - while a base build without the consent audience column serves, this build refuses a
   consented bot's `delegation.consent_link` that asks for audiences with a 503
-  `rollout_incomplete` and a 30-second retry and serves one that asks for none; once the
-  base build stops, it serves the link with its audiences
-  (`consent_audiences_wait_for_the_fleet`, rule 672; skipped where the base build has the
-  column or serves no delegation);
+  `rollout_incomplete` and a 30-second retry and serves one that asks for none, which the
+  base build approves with no audience stored; once the base build stops, this build
+  serves the link with its audiences and binds the approved consent's token to its one
+  audience, and the base build, started again, refuses another audience on that token 403
+  `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 672; skipped where the
+  base build has the column or serves no delegation, and the refusal where it reads no
+  audience);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

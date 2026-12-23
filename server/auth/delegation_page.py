@@ -54,7 +54,6 @@ from server.auth import (
     org_connections,
     org_view,
     scim,
-    sharing,
     tenancy,
 )
 from server.auth.attempts import client_address
@@ -81,8 +80,6 @@ KIND = "delegation"
 PATH = consent.PAGE_PATH
 _TITLE = "Approve a bot"
 _UNRECORDED = "Loom could not record this now. Ask the bot for a new link and approve again."
-# Whom an audience other than a group names, in the page's words.
-_AUDIENCE_WORDS = {"everyone": "everyone in the org", "public": "anyone outside the org"}
 
 
 def _page(body: str, status: int = 200, *, shown: str = "") -> Response:
@@ -235,29 +232,20 @@ def _nothing(shown: str) -> Response:
 async def _audience_lines(org: str, audiences: Sequence[str]) -> str:
     """The page's lines on whom the bot reads for the person: with no audiences, what the
     person reads within the bot's access; with some, only what one of them may also read,
-    each group by its display name, never its id, within what the person reads.
+    each in words (`consent.audience_words`), within what the person reads.
     ConsentUnavailable when the groups cannot be read."""
     if not audiences:
         return "<p>Reads what you can read, within the bot's own access</p>"
-    groups = [a.removeprefix("group:") for a in audiences if a.startswith("group:")]
     try:
-        names = await sharing.group_names(org, groups) if groups else {}
+        words = await consent.audience_words(org, audiences)
     except Exception as e:  # an unread group answers the unrecorded page, never a 500
         raise consent.ConsentUnavailable("Loom could not read the groups; retry") from e
-    said = [_named(a, names) for a in audiences]
+    said = [words[a] for a in audiences]
     who = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
     return (
         f"<p>Reads for you only what {html.escape(who)} may also read</p>\n"
         "<p>It reads for you only what you can read yourself.</p>"
     )
-
-
-def _named(audience: str, names: dict[str, str]) -> str:
-    """Whom `audience` names in the page's words: a group by its display name in `names`."""
-    if words := _AUDIENCE_WORDS.get(audience):
-        return words
-    name = names.get(audience.removeprefix("group:"))
-    return f"group {name}" if name else "a group no longer in the org"
 
 
 def _bound(request: Request) -> str:

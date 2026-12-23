@@ -21,7 +21,7 @@ Ask for a link a person opens to approve this bot reading as them.
 | `return_url` | `str` | required | Exactly one of the bot's registered redirect URIs. |
 | `client_state` | `str` | `''` | Returned unchanged as `state` on the redirect, for the bot to tie the answer to its user. |
 | `code_challenge` | `str` | required | The PKCE S256 challenge; the code's redemption presents the verifier. |
-| `audiences` | `list[str]` | *(computed)* | Who the bot's answers for the person may reach besides them: group:&lt;id>, everyone or public. |
+| `audiences` | `list[str]` | *(computed)* | The audiences (group:&lt;id>, everyone, public) each token of the consent is bound to one of; default none, an unbound token. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

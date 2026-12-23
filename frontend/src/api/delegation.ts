@@ -6,6 +6,12 @@ export interface DelegationRow {
   bot: string;
   person: string;
   namespaces: string[];
+  /** The audiences each token of the consent is bound to one of; empty binds none. Absent
+   *  from a server a release behind, whose consents name no audience. */
+  audiences?: string[];
+  /** Each of `audiences` in the consent page's words: a group by its display name, never its
+   *  id. Absent from a server a release behind. */
+  audience_names?: string[];
   granted_at: string;
   expires_at: string;
   /** The last token issued under it within 30 days; null for none, or not read. */

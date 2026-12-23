@@ -210,8 +210,7 @@ async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
     """The display name of each live group of `group_ids` in `org`, its id for one with
     none; a deleted or unknown group is left out. A read that fails raises."""
     if pg.enabled():
-        found = await asyncio.gather(*(pg_groups.group(org, g) for g in group_ids))
-        rows: list[dict[str, Any]] = [r for r in found if r is not None]
+        rows = await pg_groups.display_names(org, group_ids)
     else:
         from server.core.ch import get_client, own_write_reads
 

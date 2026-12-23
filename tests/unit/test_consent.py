@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -71,11 +71,17 @@ def _link(now: datetime | None = None, *, hint: str = "ada@example.com") -> str:
 
 
 async def _grant(
-    org: str, bot: str, person: str, *, roles: list[tuple[str, str]], days: int
+    org: str,
+    bot: str,
+    person: str,
+    *,
+    roles: list[tuple[str, str]],
+    days: int,
+    audiences: Sequence[str] = (),
 ) -> consent.Consent:
     """What an approval writes: the consent under the pair's claim, then its audit row."""
     seen = consent.Seen()
-    await consent.record(org, bot, person, roles=roles, days=days, seen=seen)
+    await consent.record(org, bot, person, roles=roles, days=days, seen=seen, audiences=audiences)
     assert seen.landed and seen.consent is not None
     await consent.announce(seen.consent, renewed=seen.renewed)
     return seen.consent
@@ -508,7 +514,15 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
     assert record.kind == "delegation_consents" and record.org == "acme"
     audited = store.log[2][1]["subject"]
     assert audited["consent_id"] == c.consent_id and audited["renewed"] is False
+    assert audited["audiences"] == []
     assert c.expires_at - c.granted_at == timedelta(days=90)
+
+
+async def test_a_grant_bound_to_audiences_audits_them(store: Store) -> None:
+    bound = ["everyone", "group:eng"]
+    await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90, audiences=bound)
+    assert store.log[-1][0] == "auth.delegation_granted"
+    assert store.log[-1][1]["subject"]["audiences"] == bound
 
 
 async def test_a_second_grant_keeps_the_consent_id_at_a_higher_version(store: Store) -> None:

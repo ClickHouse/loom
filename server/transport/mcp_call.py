@@ -526,11 +526,14 @@ async def _call_tool(
 
     bound = await _call_reach(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(bound, dict):
-        return bound  # VALIDATION_FAILED or AUTH_INSUFFICIENT for the audience
+        # VALIDATION_FAILED or AUTH_INSUFFICIENT for the audience, or the 503 of a bot
+        # row that cannot be read
+        return bound
+    resolved, delegation = bound
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
         # From the gate to the response, with what its coverage says of the consent.
-        slots.enter_context(reach.bound(bound[0], delegation=bound[1]))
+        slots.enter_context(reach.bound(resolved, delegation=delegation))
         validated = await _address_for_audience(
             req_id, input_obj, arguments, auth, request_id, addressed=addressed
         )

@@ -85,7 +85,7 @@ def test_a_link_whose_audiences_are_not_a_list_of_names_is_no_link(held: Any) ->
 @pytest.fixture
 def link_op(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The consented bot, its groups, and the migrations the fleet was asked for."""
-    state: dict[str, Any] = {"fleet": [], "behind": set(), "groups": {"eng": "Engineering"}}
+    state: dict[str, Any] = {"fleet": [], "behind": set(), "groups": {"group:eng"}}
     bot = {
         "name": "helpdesk",
         "org": ORG,
@@ -98,16 +98,16 @@ def link_op(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["fleet"].append(migration)
         return migration not in state["behind"]
 
-    async def group_names(org: str, ids: list[str]) -> dict[str, str]:
+    async def groups_with_members(org: str) -> frozenset[str]:
         assert org == ORG
-        return {g: state["groups"][g] for g in ids if g in state["groups"]}
+        return frozenset(state["groups"])
 
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(settings, "oauth_issuer", "https://loom.example.com")
     monkeypatch.setattr(consent, "consented_bot", AsyncMock(return_value=bot))
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(ch, "get_client", lambda: None)
-    monkeypatch.setattr(sharing, "group_names", group_names)
+    monkeypatch.setattr(sharing, "groups_with_members", groups_with_members)
     return state
 
 
@@ -156,6 +156,8 @@ async def test_a_link_without_audiences_waits_for_no_audience_gate(
     [
         ("user:ada", "consent_audience_kind"),
         ("user:ada@example.com", "consent_audience_kind"),
+        # A group the org does not have, or one with no member, which a bound token
+        # could never read under.
         ("group:nobody", "audience_unresolved"),
         ("group:", "audience_unresolved"),
         ("agent:x", "audience_unresolved"),
@@ -178,12 +180,18 @@ def test_a_link_asks_for_at_most_eight_audiences() -> None:
             DelegationConsentLinkInput(**fields, audiences=audiences)
 
 
-async def test_an_unreadable_group_refuses_the_link(
+async def test_unreadable_groups_refuse_the_link_for_a_retry(
     link_op: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sharing, "group_names", AsyncMock(side_effect=RuntimeError("down")))
-    with pytest.raises(RuntimeError):
+    unread = AsyncMock(side_effect=RuntimeError("down"))
+    monkeypatch.setattr(sharing, "groups_with_members", unread)
+    with pytest.raises(consent.ConsentUnavailable) as refused:
         await _link("group:eng")
+    assert refused.value.status_code == 503 and refused.value.extra["retryable"] is True
+    assert link_op["fleet"] == [consent.DELEGATION_CONSENTS_MIGRATION]
+    unread.reset_mock()
+    await _link("everyone")
+    unread.assert_not_awaited()
 
 
 # -- coverage.delegation ---------------------------------------------------------------------
@@ -242,6 +250,30 @@ async def test_an_unreadable_bot_row_refuses_the_read(monkeypatch: pytest.Monkey
     caller = principal("viewer", subject="sa:helpdesk", org=ORG)
     with pytest.raises(BackendUnavailableError):
         await consent.delegation_state(caller, _reach())
+
+
+async def test_a_bot_saved_here_without_delegation_says_nothing_on_its_next_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bot's row is kept per process until a save here drops it (`forget_ended`): the
+    next read after its delegation is cleared says nothing, with the same token."""
+    from server.auth import authz
+
+    row = {"name": "helpdesk", "org": ORG, "delegation": "consented"}
+    reads: list[str] = []
+
+    async def get(name: str, **_: Any) -> dict[str, Any]:
+        reads.append(name)
+        return dict(row)
+
+    monkeypatch.setattr(machines, "get", get)
+    caller = principal("viewer", subject="sa:helpdesk", org=ORG)
+    assert await consent.delegation_state(caller, _reach()) == "absent"
+    row["delegation"] = ""
+    assert await consent.delegation_state(caller, _reach()) == "absent"
+    authz.forget_ended("bot", "helpdesk")
+    assert await consent.delegation_state(caller, _reach()) is None
+    assert reads == ["helpdesk", "helpdesk"]
 
 
 def test_the_audience_phase_answers_the_delegation_state_of_a_bots_read(
