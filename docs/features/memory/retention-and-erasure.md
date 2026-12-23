@@ -763,7 +763,8 @@ flowchart TD
   documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
   document names, with the user's upload records of them, and waits at each held
-  document that names one, whoever wrote it. The release deletes the user's upload record
+  document that names an original the user has an upload record of, whoever wrote it.
+  The release deletes the user's upload record
   of each original a released document names, unless a document still held or another
   document the user wrote names it, and the bytes where no other writer's document names
   them; a record of an original no stored version names at the release stays until the

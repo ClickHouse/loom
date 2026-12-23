@@ -235,8 +235,9 @@ def include(
     blobs: Sequence[tuple[str, str]],
 ) -> DocFilter | None:
     """The `include` filter of exactly `docs`, with their keys, chunk versions and the
-    originals only they name, or with no document a page of a user's erasable originals;
-    None when a list needs more than HELD_PARAMS parameters."""
+    originals the caller found erasable for them (`steps_held._filter_of`), or with no
+    document a page of a user's erasable originals; None when a list needs more than
+    HELD_PARAMS parameters."""
     keys = _fitting(chunk, sorted(set(doc_keys)))
     versions = _fitting(chunk, sorted(set(version_ids)))
     parts = _fitting(chunk, sorted(set(blobs)))

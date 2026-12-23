@@ -662,6 +662,10 @@ address waits as one held again.
 A released document with a delivery not yet settled at its address that names an
 original or an artifact waits as one held again too: the pass after the delivery lands
 reads the original from the version ClickHouse then stores.
+A parked delivery is not settled either: the document's wait row stays `waiting`,
+counted in the erasure's `waiting_on_holds`, with a null `hold_id` where no active hold
+keeps the document, until the delivery is retried and lands
+(`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`).
 A record of an original that no stored version names at the release, since its version
 merged away while the hold was active or the released document was removed before the
 leg ran, stays until the originals sweep deletes the original with its upload records or
