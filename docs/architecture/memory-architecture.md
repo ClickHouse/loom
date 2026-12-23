@@ -3375,16 +3375,20 @@ person. Tags match as stored, case-sensitively.
   namespace, for the undecided ones. It drops those of its own hits once their heads are
   read (`output._select_served_hits`), before it settles its verdict and tells the taken-up
   copies, so neither rests on an undecided hit. Until that read, a row whose tags read
-  undecided (`memory_stage.may_be_undecided`) takes no other with it as its repeat. The pack
+  undecided (`memory_stage.may_be_undecided`) takes no other row with it: it drops no
+  repeat, and no digest or chunk that holds its words, and it is capped apart from the
+  decided rows of its key. The pack
   judges the hits again on their head's tags, a hit that shows a chunk of a long memory on
   that memory's head (`guidance.attach_stage`). A pinned row is decided, so it stays. An
   answer that carries no tags or stage is judged on the rows it rests on, their line of work included
   (`pack_rule.PackRule`, whose `serves` and `sql` are twins checked on the same rows): a
   pack's derived aggregate and date difference read only memories the pack would serve, and
   a session digest, which repeats its memories word for word, is withheld when the pack
-  would leave out any of them (`summary_sources.current_summary_sources`). A procedure is
-  judged so on the row read for its body. The current-state observation and entity
-  summaries do not run for a pack.
+  would leave out any of them (`summary_sources.current_summary_sources`). The date
+  difference reads ten candidates more for each of its dates and judges them on their rows
+  read by key. A procedure is judged so on the row read for its body, and the match reads
+  five keys more, so the next one takes the place of one left out. The current-state
+  observation and entity summaries do not run for a pack.
 - **Fail closed.** A search hit is judged, and its printed line labelled, on the head
   read's tags, else the ones a search leg or the `include_tags` point read stamped
   (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a

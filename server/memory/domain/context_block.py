@@ -375,7 +375,7 @@ def _holds_newest_seat(hit: Any) -> bool:
     return NEWEST_OF_KEY in (getattr(hit, "score_components", None) or {})
 
 
-def cap_rows_per_key(ranked: list[Any], cap: int) -> list[Any]:
+def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
     best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
     and session, and the rows of a value that changed are served side by side, so above a
@@ -393,16 +393,20 @@ def cap_rows_per_key(ranked: list[Any], cap: int) -> list[Any]:
     present-time read serves a row whose `valid_at` is still ahead (its legs end validity
     at `valid_to` and do not start it at `valid_at`), and a valid-time `as_of` read drops
     every row dated after its instant before this step, so the newest row here is the one
-    valid then."""
+    valid then.
+
+    With `settled_only` the caller drops the undecided rows later, so a key's rows that may
+    be undecided are capped apart from its others and take no seat of theirs."""
     if cap <= 0:
         return ranked
-    seats: dict[tuple[str, str], list[int]] = {}
-    newest: dict[tuple[str, str], tuple[str, Any]] = {}
+    seats: dict[tuple[str, str, bool], list[int]] = {}
+    newest: dict[tuple[str, str, bool], tuple[str, Any]] = {}
     out: list[Any] = []
     for h in ranked:
         ident = (
             str(getattr(h, "namespace", "") or ""),
             str(getattr(h, "memory_key", "") or ""),
+            settled_only and may_be_undecided(h),
         )
         date = hit_date_key(h)
         if date and (ident not in newest or date > newest[ident][0]):
@@ -455,9 +459,7 @@ def assemble_context_block(
          carries no unique number/date/proper-name (the sole-carrier guard /
          recall-safe floor — a sole carrier survives past budget).
       6. Exact-duplicate excerpts collapse (keep the higher-ranked); a row seated as
-         its key's newest (step 7) stays beside the row it repeats, and with
-         ``settled_only`` (the caller drops the undecided rows later) so does the repeat
-         of a row that may be undecided. A session's hint
+         its key's newest (step 7) stays beside the row it repeats. A session's hint
          note (`hint:<session>`, several claims), whatever its source, is otherwise
          admitted like a dense row and charges neither its words nor its tokens to the
          dedup and budget of step 5.
@@ -483,6 +485,10 @@ def assemble_context_block(
          and counts. A digest that dates an event at its session date
          otherwise outranks the anchored fact that dates it right (conversation-QA windows carry
          3–4 digests of 15). Tier-0 rows are not counted.
+
+    With ``settled_only`` the caller drops the undecided rows later, so a row that may be
+    undecided takes no other row's place in steps 5 to 7: it charges nothing to the dedup
+    and budget, collapses no repeat and is capped apart from the decided rows of its key.
     """
     if not pool:
         return []
@@ -506,7 +512,7 @@ def assemble_context_block(
 
     # Per-key cap: the (k+1)-th row of a key steps aside for the next key, and the key's
     # newest row is one of those kept.
-    ranked = cap_rows_per_key(ranked, int(per_key_cap))
+    ranked = cap_rows_per_key(ranked, int(per_key_cap), settled_only=settled_only)
 
     # Per-speaker quota: each speaker's best rows first, up to the quota, in
     # order of the speakers' first appearance; then the remainder by rank.
@@ -562,6 +568,8 @@ def assemble_context_block(
         # A key's newest row in its seat is admitted whatever the checks below say; its
         # text, tokens and cost still count for the rows after it.
         seated = _holds_newest_seat(h)
+        # A row the caller may drop later counts for no row after it.
+        counts = not (settled_only and may_be_undecided(h))
         # An exact-duplicate excerpt collapses (constraint #3 carve-out).
         if exact and exact in seen_exact and not seated:
             continue
@@ -569,7 +577,8 @@ def assemble_context_block(
         # it; an exact repeat still collapses.
         if is_hint_key(getattr(h, "memory_key", "")):
             kept.append(h)
-            seen_exact.add(exact)
+            if counts:
+                seen_exact.add(exact)
             continue
 
         # A summary served by its head (`summary_chars`, 0 = off) is judged and charged by
@@ -609,10 +618,12 @@ def assemble_context_block(
                 continue
 
         kept.append(h)
+        if not counts:
+            continue
         used += cost
         admitted_tokensets.append(tokset)
         admitted_signals |= sig
-        if exact and not (settled_only and may_be_undecided(h)):
+        if exact:
             seen_exact.add(exact)
 
     # Tier-0 rows are exact answers — keep them all on top of the curated tail.

@@ -12,6 +12,7 @@ the payload it always got.
 
 from __future__ import annotations
 
+from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
@@ -986,6 +987,57 @@ async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
     for table, n in reads.items():
         sent = [(sql, params) for sql, params in ch.calls if table in sql]
         assert len(sent) == n
+        # A date is read from rows judged one by one (`_served_operands`): its statement
+        # leaves out another repository's alone.
+        counted = table == "FROM loom.derived_facts"
+        held = PackRule(ServeLine(), REPOS).sql({}) if counted else same_repository_sql()
         for sql, params in sent:
-            assert (PackRule(ServeLine(), REPOS).sql({}) in sql) == bool(line)
+            assert (held in sql) == bool(line)
             assert params.get("repo_tags") == (list(REPOS) if line else None)
+
+
+async def test_a_date_a_pack_computes_from_is_one_of_a_memory_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the best-matched dated memories, which a pack leaves out, are what it
+    computes a time from, or leave it with no date though the next one is served."""
+    from server.memory.app.retrieval import derived
+
+    # An idea, a memory kept for another session, one with no current row, a pinned idea.
+    heads = {
+        "idea": {"tags": ["decision:proposed"]},
+        "elsewhen": {"tags": ["scope:session"]},
+        "gone": None,
+        "pinned": {"tags": ["decision:proposed"], "pinned": True},
+    }
+
+    class _Dated(_StubCH):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            await super().query_all(sql, params)
+            return [
+                {
+                    "event_date": date(2026, 1, day),
+                    "distance": 0.1 * day,
+                    "excerpt": key,
+                    "namespace": "ns",
+                    "session_id": "s",
+                    "memory_key": key,
+                    "anchored": 1,
+                }
+                for day, key in enumerate(heads, 1)
+            ]
+
+    async def _heads(keys: list[Any], *, ch: Any) -> dict[Any, Any]:
+        assert keys == [("o", "ns", "bot", "u", "s", key) for key in heads]
+        row = {"session_id": "s", "created_at": None, "memory_type": "semantic"}
+        return {k: SimpleNamespace(**row, **head) for k in keys if (head := heads[k[-1]])}
+
+    monkeypatch.setattr(derived, "memory_rows_by_identity_keys", _heads)
+    ch = _Dated()
+    asked = {"org": "o", "namespace": "ns", "agent": "bot", "user_id": "u"}
+    probe = {**asked, "operand_vec": [0.1], "embedding_model": "m"}
+    found = await derived._resolve_operand_event_date(ch, **probe, rule=PackRule(ServeLine()))
+    assert found and found["memory_key"] == "pinned"
+    found = await derived._resolve_operand_event_date(ch, **probe)
+    assert found and found["memory_key"] == "idea"
+    assert ["LIMIT 13" in sql for sql, _ in ch.calls] == [True, False]

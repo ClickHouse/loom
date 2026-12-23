@@ -317,7 +317,7 @@ def drop_junk_and_restatements(
     is Espresso"). A hint note is never tested as a fact's restatement, nor a fact as
     its. Chunks and summaries pass untouched (they are not rows this classifier judges).
     With `settled_only` the caller drops the undecided facts later, so one that may be
-    undecided takes no other with it. Order is kept; returns (kept, counts by reason)."""
+    undecided takes no other row with it. Order is kept; returns (kept, counts by reason)."""
     kept: list[Any] = []
     seen: list[frozenset[str]] = []
     dropped: dict[str, int] = {}
@@ -356,7 +356,7 @@ def drop_junk_and_restatements(
         if not (settled_only and may_be_undecided(h)):
             seen.append(words)
         kept.append(h)
-    ordered = _drop_redundant_evidence(facts_first(kept), dropped)
+    ordered = _drop_redundant_evidence(facts_first(kept), dropped, settled_only=settled_only)
     lifted = sum(
         1 for h in ordered if "fact_first_lift" in (getattr(h, "score_components", None) or {})
     )
@@ -365,11 +365,14 @@ def drop_junk_and_restatements(
     return ordered, dropped
 
 
-def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:
+def _drop_redundant_evidence(
+    hits: list[Any], dropped: dict[str, int], *, settled_only: bool = False
+) -> list[Any]:
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
     contain a higher-ranked kept fact's claim leaves. A hint note is a note of several
-    claims: it neither drops evidence nor is dropped as evidence."""
+    claims: it neither drops evidence nor is dropped as evidence. Nor does a fact that may
+    be undecided drop any under `settled_only`."""
     out: list[Any] = []
     facts: list[frozenset[str]] = []
     for h in hits:
@@ -379,7 +382,7 @@ def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[A
             continue
         words = content_words(_hit_text(h))
         if src == "fact":
-            if words:
+            if words and not (settled_only and may_be_undecided(h)):
                 facts.append(words)
             out.append(h)
             continue

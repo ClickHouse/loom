@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -156,6 +156,14 @@ def test_a_row_a_pack_drops_later_collapses_no_repeat() -> None:
     pool = [idea, decided, again]
     assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
     assert assemble_context_block(pool, top_k=5) == [idea]
+    # So for an idea in a hint note, and for a passage that holds an idea's words.
+    idea.memory_key = "hint:s1"
+    assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
+    idea.memory_key, decided.source = "idea", "chunk"
+    decided.content_excerpt = "cache ci in redis now"
+    pool = [idea, decided]
+    assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
+    assert assemble_context_block(pool, top_k=5) == [idea]
 
 
 def test_summary_normalized_into_pool_band() -> None:
@@ -251,6 +259,22 @@ def test_per_key_cap_keeps_the_newest_row_of_a_key() -> None:
     other = Hit("user_team", "team", rank_score=0.50)
     out = assemble_context_block([*_key_rows(10), other], top_k=10, per_key_cap=3)
     assert [h.valid_at for h in out] == ["2025-03-01", "2025-03-02", "2025-03-10", ""]
+
+
+def test_rows_a_pack_drops_later_take_no_seat_of_their_key() -> None:
+    """Fails when ideas that outrank a key's decided row, or a newer idea of the key, take
+    its seat: the pack drops them later, and the key would serve nothing."""
+    ideas = [replace(h, _row_tags=("decision:proposed",)) for h in _key_rows(3)]
+    decided = Hit("user_city", "decided", rank_score=0.5, valid_at="2025-01-01")
+    pool = [*ideas, decided]
+    out = assemble_context_block(pool, top_k=10, per_key_cap=3, settled_only=True)
+    assert out == [*ideas, decided]
+    assert decided not in assemble_context_block(pool, top_k=10, per_key_cap=2)
+    # Three decided rows and a newer idea.
+    rows = _key_rows(4)
+    rows[3]._row_tags = ("decision:proposed",)
+    out = assemble_context_block(rows, top_k=10, per_key_cap=3, settled_only=True)
+    assert [h.session_id for h in out] == ["s1", "s2", "s3", "s4"]
 
 
 def test_the_newest_row_already_kept_changes_nothing() -> None:

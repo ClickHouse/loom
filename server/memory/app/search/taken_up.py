@@ -53,11 +53,12 @@ from server.memory.app.serve_line import (
     on_line,
     settled,
 )
-from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.fact_scope import DROP_STAGE, ServeLine
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from server.observability.metrics import record_memory_drop
 
 log = logging.getLogger(__package__)
 
@@ -434,15 +435,18 @@ def _answered(
     whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
     vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it, an
     undecided one and one of repositories other than `repo_tags` are left out too, on the
-    current row's tags, and the next one takes the place."""
+    current row's tags, and the next one takes the place; they are counted with the ones
+    `serve_line.pack_hits` drops, which sees none of them."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
+    dropped = 0
     for i, hit in enumerate(hits):
         digest = hit._row_content_sha256
         if i not in rows or digest in seen:
             continue
         attach_stage(hit, rows[i])
         if line is not None and not (settled(hit, repo_tags) and on_line(hit, line)):
+            dropped += 1
             continue
         if digest:
             seen.add(digest)
@@ -450,4 +454,6 @@ def _answered(
         out.append(hit)
         if len(out) == TAKEN_UP_HITS:
             break
+    if dropped:
+        record_memory_drop(stage=DROP_STAGE, reason="context_pack", n=dropped)
     return out

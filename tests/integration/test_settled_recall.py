@@ -240,7 +240,7 @@ async def test_a_packs_count_and_sum_rest_on_the_memories_it_serves(space: _Spac
     assert not any(what in rendered for what in ("crane", "satellite", "submarine"))
 
 
-async def test_a_pack_computes_no_time_between_another_repositorys_memories(
+async def test_a_pack_computes_time_between_the_memories_it_serves_alone(
     space: _Space,
 ) -> None:
     space.where["agent"] = "*"  # the date read matches the request's agent alone
@@ -256,6 +256,14 @@ async def test_a_pack_computes_no_time_between_another_repositorys_memories(
     assert any("59" in h["content_excerpt"] for h in found["results"])
     rendered = await space.packed(HERE, query=question)
     assert "59" not in rendered and launched not in rendered and audited not in rendered
+    # Ideas of the same words take no place of the decided memories a time is computed from.
+    for i in range(3):
+        for key, text in (("launch_idea", launched), ("audit_idea", audited)):
+            day = f"2026-02-0{i + 1}T00:00:00Z"
+            await space.save(f"{key}_{i}", text, "decision:proposed", valid_at=day)
+    await space.save("our_launch", f"{launched} here", HERE, valid_at="2026-01-05T00:00:00Z")
+    await space.save("our_audit", f"{audited} here", HERE, valid_at="2026-03-16T00:00:00Z")
+    assert "70 days" in await space.packed(HERE, query=question)
 
 
 async def test_a_pack_prints_no_digest_of_a_memory_it_leaves_out(

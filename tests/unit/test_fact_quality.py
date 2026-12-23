@@ -204,6 +204,22 @@ def test_a_fact_a_pack_drops_later_stands_for_no_other(idea):
     assert kept == [floated]
 
 
+def test_a_fact_a_pack_drops_later_takes_no_evidence_with_it():
+    """Fails when a digest or a passage that holds an idea's words leaves a pack with it."""
+    floated = _hit("idea", "Cache CI in Redis", rank=0.9)
+    floated._row_tags = ("decision:proposed",)
+    told = "Cache CI in Redis with a one-day TTL, the team agreed"
+    evidence = [
+        _hit("summary:s1", told, source="summary", rank=0.8),
+        _hit("chunk:s2:1", told, source="chunk", rank=0.7),
+    ]
+    kept, _ = fq.drop_junk_and_restatements([floated, *evidence], settled_only=True)
+    assert kept == [floated, *evidence]
+    # An explicit search serves the idea, which says it.
+    kept, dropped = fq.drop_junk_and_restatements([floated, *evidence])
+    assert kept[0] is floated and len(kept) == 1 and dropped["restated_evidence"] == 2
+
+
 def test_junk_facts_and_question_echo_chunks_leave():
     hits = [
         _hit("what_i_test", "random stuff", rank=0.95),

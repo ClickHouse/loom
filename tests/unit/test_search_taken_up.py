@@ -1517,10 +1517,12 @@ async def test_a_taken_up_memory_a_pack_does_not_serve_gives_its_place(
     world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, tag: str
 ) -> None:
     """Fails when a pack prints a taken-up memory nobody decided or whose current row is
-    another repository's, or when such rows, nearest the query, fill the places a
-    namespace's read has."""
+    another repository's, when such rows, nearest the query, fill the places a namespace's
+    read has, or when the drops metric does not count them."""
     from server.memory.domain.request_repo import set_request_repos
 
+    counted: list[dict[str, Any]] = []
+    monkeypatch.setattr(taken_up, "record_memory_drop", lambda **drop: counted.append(drop))
     set_request_repos("repo:0123456789")
     left_out = [("out_1", 0.95), ("out_2", 0.9), ("out_3", 0.85)]
     world.namespace("t1", *left_out, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
@@ -1529,6 +1531,7 @@ async def test_a_taken_up_memory_a_pack_does_not_serve_gives_its_place(
     section = (await _taken_up_pack(world, monkeypatch, mode)).sections["taken_up_memories"]
     keys = ("out_1", "out_2", "out_3", "b", "c", "d", "e")
     assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]
+    assert counted == [{"stage": "fact_scope", "reason": "context_pack", "n": 3}]
 
 
 async def test_a_home_hit_a_pack_leaves_out_hides_no_taken_up_copy(

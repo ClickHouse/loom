@@ -1,13 +1,12 @@
 """Read-back end to end against a live ClickHouse, in this process: a repository whose
 maintainers turned read-back on queues a merged PR's description, and a pass of the
 read-back worker (`server.code.workers.pr_decisions.run_pass`) writes the decision it
-states as an undecided decision on the trunk, citing the PR. `memory.for_file` serves it
-labelled undecided, the review brief's rationale leaves it out until a person decides
-it, and the listing counts it for review. The same description queued again is not read
-again; an edit drops or flags the decision, also one that cuts the description below the
-minimum, or leaves it deleted when a person deleted it; a description that is only the Loom
-block is skipped unread; read-back off queues nothing. The model is scripted
-(`test_pr_decision_extract._Model`).
+states as an undecided decision on the trunk, citing the PR. `memory.for_file` and the
+review brief's rationale leave it out until a person decides it, and the listing counts it
+for review. The same description queued again is not read again; an edit drops or flags the
+decision, also one that cuts the description below the minimum, or leaves it deleted when a
+person deleted it; a description that is only the Loom block is skipped unread; read-back
+off queues nothing. The model is scripted (`test_pr_decision_extract._Model`).
 
 Skips without LOOM_CH_HOST (house rule).
 """

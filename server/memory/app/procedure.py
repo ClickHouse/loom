@@ -33,6 +33,7 @@ from server.memory.api.models_procedure import (
     _ProcedureSummary,
 )
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.app.serve_line import UNSETTLED_SLACK
 from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
@@ -238,12 +239,10 @@ async def _procedure_rows(
     return rows
 
 
-def _served(rows: dict[tuple[str, str], Any], rule: PackRule | None) -> dict[tuple[str, str], Any]:
-    """`rows` less the ones a pack or the stack would not serve; all of them with no
-    `rule`. The search left out another repository's rows, but under the wildcard agent
-    the row read for the body can be another writer's of the same key."""
-    if rule is None:
-        return rows
+def _served(rows: dict[tuple[str, str], Any], rule: PackRule) -> dict[tuple[str, str], Any]:
+    """`rows` less the ones a pack or the stack would not serve. The search left out another
+    repository's rows, but under the wildcard agent the row read for the body can be another
+    writer's of the same key."""
     kept = {k: r for k, r in rows.items() if rule.serves(r)}
     if dropped := len(rows) - len(kept):
         record_memory_drop(stage=fact_scope.DROP_STAGE, reason="procedures", n=dropped)
@@ -254,18 +253,17 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
     """Top-K procedures by situation similarity (and goal similarity when a
     goal is given), each with its full body. Called for an automatic surface
     (`_serve_line`), it leaves out a procedure nobody decided and one its row keeps for
-    another session, branch, person or repository, judged on the row read for its body. A
-    `page` serves the procedures a reply budget cut from an earlier answer, with no search
-    (`_procedures_page`)."""
+    another session, branch, person or repository, judged on the row read for its body, and
+    reads a few more so that the next one takes the place. A `page` serves the procedures a
+    reply budget cut from an earlier answer, with no search (`_procedures_page`)."""
     from server.memory.app import search as _search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
     if input.page:
         return await _procedures_page(input)
-    search_out = await _search.handle_memory_search(
-        _procedure_search(input, per_key_fetch(input.top_k))
-    )
-    hits = one_per_key(search_out.results, input.namespace, input.top_k)
+    want = input.top_k + (UNSETTLED_SLACK if rule_of(input) else 0)
+    search_out = await _search.handle_memory_search(_procedure_search(input, per_key_fetch(want)))
+    hits = one_per_key(search_out.results, input.namespace, want)
     goal_sims: dict[tuple[str, str], float] = {}
     keys_by_ns = _keys_by_namespace(input, hits)
     if input.goal and keys_by_ns:
@@ -350,11 +348,14 @@ async def _matched(
     input: ProcedureMatchInput, hits: list[Any], goal_sims: dict[tuple[str, str], float]
 ) -> ProcedureMatchOutput:
     """The matches of the search `hits`, each built from its procedure's row read by key,
-    by status tier and then fused score, with the hit each was read from (`_hits`)."""
+    by status tier and then fused score, with the hit each was read from (`_hits`). For an
+    automatic surface, of the best `top_k` hits whose row it serves."""
     u_weight = float(input.utility_weight or 0.0)
-    rows_by_key = _served(
-        await _procedure_rows(input, _keys_by_namespace(input, hits)), rule_of(input)
-    )
+    rows_by_key = await _procedure_rows(input, _keys_by_namespace(input, hits))
+    if rule := rule_of(input):
+        rows_by_key = _served(rows_by_key, rule)
+        served = [h for h in hits if (h.namespace or input.namespace, h.memory_key) in rows_by_key]
+        hits = served[: input.top_k]
 
     matches: list[_ProcedureMatch] = []
     matched: list[Any] = []
