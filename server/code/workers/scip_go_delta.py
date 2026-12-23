@@ -1412,21 +1412,24 @@ async def _owe_whole(
     taken: dict[str, str],
 ) -> dict[str, str]:
     """Owe from a full run's base "" each of `modules` that `retry` (the map the retry key
-    holds) names from a commit, in `retry` and in one write of the key under the pass's
-    claim (`_absorb`, which adds to `retry` and `taken` what other passes wrote to the key
-    since), and return the commits they were owed from. A run calls it before
-    its first apply, with the modules whose rows it writes (`_apply_run`): those rows then
-    hold this pass's build, which a run from that commit does not answer for (a window that
-    puts back the commit's `go.mod` changes nothing from it), and the key keeps the module
-    until the pass's move has landed and ended its marks (`_run_repo`), so a pass that
-    stops before then, in a later apply or run included, leaves it to run whole. A refused
-    delta stops the run, which then owes each module it has not applied from its commit
-    again: the refusal holds the run from there (`refusal_held`)."""
-    if not any(retry.get(m) for m in modules):
+    holds) names from a commit, once it holds what other passes wrote to the key since
+    (`_absorb`, which adds it to `retry` and `taken`), in `retry` and in one write of
+    the key under the pass's claim wherever the key holds another map, and return the
+    commits they were owed from. The key is read for every run: an entry another pass
+    wrote, or changed, can name a module whose rows the run writes. A run calls it
+    before its first apply, with the modules whose rows it writes (`_apply_run`): those
+    rows then hold this pass's build, which a run from that commit does not answer for
+    (a window that puts back the commit's `go.mod` changes nothing from it), and the key
+    keeps the module until the pass's move has landed and ended its marks (`_run_repo`),
+    so a pass that stops before then, in a later apply or run included, leaves it to run
+    whole. A refused delta stops the run, which then owes each module it has not applied
+    from its commit again: the refusal holds the run from there (`refusal_held`)."""
+    if not modules:
         return {}
-    await _absorb(repo, cfg, dirs, retry, taken)
-    if ours := {m: retry[m] for m in modules if retry.get(m)}:
-        retry.update(dict.fromkeys(ours, ""))
+    stored = await _absorb(repo, cfg, dirs, retry, taken)
+    ours = {m: retry[m] for m in modules if retry.get(m)}
+    retry.update(dict.fromkeys(ours, ""))
+    if retry != stored:
         await _put_retry(repo, cfg, retry)
     return ours
 

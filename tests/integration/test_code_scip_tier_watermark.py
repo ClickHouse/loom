@@ -738,6 +738,80 @@ async def test_a_retry_another_pass_records_while_a_pass_builds_outlives_that_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "head"),
+    [("", "e" * 40), ("", _D), (_A, "f" * 40), ("c" * 40, "f" * 40)],
+    ids=["full-no-go-change", "full-lib-only", "base-built", "other-base-built"],
+)
+async def test_a_retry_entry_another_pass_writes_after_this_one_reads_the_key_stays_until_built(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry: str, head: str
+) -> None:
+    """Another pass writes `svc` to the retry key once this one has read it, empty: owed in
+    full, as a pass that wrote its rows and stopped leaves it, or from a commit. This
+    pass's window changes no Go file (`e`), `lib`'s file alone (`d`), or `svc`'s (`f`),
+    and `svc` then builds from `a`. Owed in full and built in full by no run, `svc` stays
+    owed so past the move, and `svc/old.go`, which holds rows, is marked as a full run
+    marks a module it did not build. Owed from `a`, the run from `a` builds it at `f` and
+    the key is left empty. Owed from another commit, the pass owes `svc` in full before it
+    applies `f`'s build of it, and leaves it so: a run from that commit answers for none of
+    the rows this one wrote."""
+    org, ns = unique_org("scip-go-taken"), "code-go-taken"
+    repo, native_pass, _runs = await _svc_fails_at_b(ch_client, monkeypatch, tmp_path, org, ns, {})
+    monkeypatch.setitem(_SVC_WINDOWS, (_A, "e" * 40), [])
+    monkeypatch.setitem(_SVC_WINDOWS, (_A, "f" * 40), [_SVC])
+    owe_first = go_worker._owe_first
+
+    async def written_since(*args: Any, **kw: Any) -> list[str]:  # once the pass read it
+        await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": entry}))
+        return await owe_first(*args, **kw)
+
+    monkeypatch.setattr(go_worker, "_owe_first", written_since)
+    assert await native_pass(head)
+    assert await repo.get_state(org, ns, go_worker.WATERMARK) == head
+    owed = await repo.get_state(org, ns, go_worker.RETRY)
+    marked = await repo.scip_stale_marks(org, ns, "go", value="unbuilt:")
+    if entry == _A:
+        assert (owed, marked) == ("", set())
+        assert await _names(repo, org, ns, _SVC) == {"svc.f"}
+    else:
+        assert owed == json.dumps({"svc": ""})
+        assert marked == ({_SVC} if entry == "" else set())
+
+
+@pytest.mark.asyncio
+async def test_a_retry_whose_base_another_pass_changed_is_owed_in_full_before_its_apply(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The key owes `svc` from `a` when the pass reads it, and from another commit once
+    another pass wrote it there. The pass's run of `svc` from `a` builds it at `f`, and the
+    pass stops in that apply: the key it leaves owes `svc` in full, as the rows the apply
+    wrote are the build of neither base."""
+    from server.code.app.index import scip_delta
+
+    org, ns = unique_org("scip-go-rebased"), "code-go-rebased"
+    repo, native_pass, _runs = await _svc_fails_at_b(ch_client, monkeypatch, tmp_path, org, ns, {})
+    head = "f" * 40
+    monkeypatch.setitem(_SVC_WINDOWS, (_A, head), [_SVC])
+    await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": _A}))
+    owe_first, apply = go_worker._owe_first, scip_delta.apply_delta
+
+    async def written_since(*args: Any, **kw: Any) -> list[str]:  # once the pass read it
+        await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": "c" * 40}))
+        return await owe_first(*args, **kw)
+
+    async def stopped(repo: CodeRepo, org: str, ns: str, delta: ScipDelta, **kw: Any) -> Any:
+        if delta.commit == head:
+            raise TimeoutError("apply")
+        return await apply(repo, org, ns, delta, **kw)
+
+    monkeypatch.setattr(go_worker, "_owe_first", written_since)
+    monkeypatch.setattr(scip_delta, "apply_delta", stopped)
+    with pytest.raises(TimeoutError, match="apply"):
+        await native_pass(head)
+    assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": ""})
+
+
+@pytest.mark.asyncio
 async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_pass_added(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

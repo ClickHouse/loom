@@ -4095,7 +4095,7 @@ async def test_every_retry_key_write_holds_the_tier_s_rows(
     pass drops it, and every write of the key it makes holds the tier's rows
     (`claim_tier_rows`), as a pass that another one superseded while it built writes no
     key: the switch before `svc`'s apply and the clear after the move, or, with no run,
-    the clear after the move."""
+    the clear before the move."""
     from server.code.app.index import entry_lock
 
     a, b, c = "a" * 40, "b" * 40, "c" * 40
