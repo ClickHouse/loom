@@ -10106,18 +10106,18 @@ in ClickHouse as before.
      `author`, a column every build already writes, so nothing is gated. A sort key is
      CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on a
      table with rows it stops with `RebuildBlocked` until the operator has run
-     `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through, the
-     columns being unchanged; `loom migrate --dry-run --strict` fails until then. Loom
-     Lite copies the rows at boot. Under the old key a removal replaced every author's row
-     written before it, so the file's statement before the target tombstones, one second
-     before the removal, each author's live row older than its edge's newest tombstone. It
-     is a step on the old key: the tool runs it on the live table before its copy and
-     again before its swap, then reads the old table into the new one with it after the
-     swap, for a removal written in the last seconds before the exchange; a run stopped
-     after both of its post-swap delta copies finishes with `--yes`, which runs it that
-     way again. Loom Lite runs it before its copy; the runner skips it after the tool's
-     swap, where N-1 writes on the new key. Its tombstone is never an edge's newest row
-     under the old key, so it changes no read there; a rerun on the old key writes
+     `python -P -m scripts.ops.table_rebuild --table operator_edges`, which N-1 serves
+     through, the columns being unchanged; `loom migrate --dry-run --strict` fails until
+     then. Loom Lite copies the rows at boot. Under the old key a removal replaced every
+     author's row written before it, so the file's statement before the target tombstones,
+     one second before the removal, each author's live row older than its edge's newest
+     tombstone. It is a step on the old key: the tool runs it on the live table before its
+     copy and again before its swap, then reads the old table into the new one with it
+     after the swap, for a removal written in the last seconds before the exchange; a run
+     stopped after both of its post-swap delta copies finishes with `--yes`, which runs it
+     that way again. Loom Lite runs it before its copy; the runner skips it after the
+     tool's swap, where N-1 writes on the new key. Its tombstone is never an edge's newest
+     row under the old key, so it changes no read there; a rerun on the old key writes
      nothing, and a repeat after the swap writes rows the new key collapses. From the
      post-swap step on, every build reads an edge removed under the old key as removed. N
      reads an edge's rows as one edge (`operator_edges.collapse`): live while any author's
