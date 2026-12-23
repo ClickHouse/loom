@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, get_args
 
@@ -702,17 +703,31 @@ def test_a_postgres_address_keeps_the_tls_parameters_a_managed_postgres_asks_for
         ("postgres://loom@h/loom?sslmode=strict", "sslmode one of"),
         ("postgres://loom@h/loom?sslmode=require&sslmode=disable", "each parameter once"),
         ("postgres://loom@h/loom#frag", "with no fragment"),
-        # The driver tries each host of a list in turn, the first unchecked by the gate.
-        ("postgres://loom:pw@attacker.example,pg.internal/loom", "naming one host"),
-        ("postgres://loom@pg.internal,attacker.example:5432/loom", "naming one host"),
-        # It reads a percent escape in the host: `%2F` opens a local socket.
-        ("postgres://loom@%2Ftmp%2Fpg.internal/loom", "naming one host"),
-        ("postgres://loom@[fe80::1%25eth0]/loom", "naming one host"),
     ],
 )
 def test_a_postgres_address_with_any_other_parameter_is_refused(given: str, why: str) -> None:
     with pytest.raises(absorb_source.BadAddress, match=re.escape(why)):
         absorb_source.postgres(given)
+
+
+@pytest.mark.parametrize(
+    ("parse", "given"),
+    [
+        # The driver tries each host of a list in turn, the first unchecked by the gate.
+        (absorb_source.postgres, "postgres://loom:pw@attacker.example,pg.team-a.example/loom"),
+        (absorb_source.postgres, "postgres://loom@pg.team-a.example,attacker.example:5432/db"),
+        (absorb_source.clickhouse, "https://ch.team-a.example,attacker.example:8443/loom"),
+        # It reads a percent escape in the host: `%2F` opens a local socket.
+        (absorb_source.postgres, "postgres://loom@%2Ftmp%2Fpg.team-a.example/loom"),
+        (absorb_source.postgres, "postgres://loom@[fe80::1%25eth0]/loom"),
+        (absorb_source.clickhouse, "https://ch%2Eteam-a.example/loom"),
+    ],
+)
+def test_an_address_naming_other_than_one_host_is_refused(
+    parse: Callable[[str], tuple[str, str]], given: str
+) -> None:
+    with pytest.raises(absorb_source.BadAddress, match="naming one host"):
+        parse(given)
 
 
 @pytest.mark.parametrize(
@@ -723,8 +738,6 @@ def test_a_postgres_address_with_any_other_parameter_is_refused(given: str, why:
         "https://h/loom?password=x",
         "https://h:port/loom",
         "https://[::1:8443/loom",
-        "https://ch.internal,attacker.example:8443/loom",
-        "https://ch%2Einternal/loom",
     ],
 )
 def test_a_clickhouse_address_of_another_shape_is_refused(given: str) -> None:
