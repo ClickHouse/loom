@@ -108,7 +108,8 @@ NO_MERGE_BASE = "no_merge_base"
 NOT_REACHED = "not reached"
 # There too: the changed files' index rows did not read, so their calls are the parsed ones
 INDEX_ROWS_UNREAD = "index rows of the changed files unread; a call may be missing"
-# What starts a part of the note that says what only the edges lack
+# What starts a part of the note a brief's verdict does not rest on: what only the edges,
+# or a working tree's overlay_changes, lack
 _EDGES_ONLY = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
@@ -149,8 +150,9 @@ def note_may_change(note: str) -> bool:
 
 
 def brief_note(note: str) -> str:
-    """An `overlay_note` without what only the edges of a live overlay lack: a brief judges the
-    lines the PR changes, and names the changed files it did not read by its own caps."""
+    """An `overlay_note` without what only the edges of a live overlay, or a working tree's
+    `overlay_changes`, lack: a brief judges the lines the PR changes, and names the changed
+    files it did not read by its own caps."""
     return "; ".join(p for p in note.split("; ") if not p.startswith(_EDGES_ONLY))
 
 
@@ -1578,8 +1580,9 @@ def _merged_files(
     moved: Mapping[str, str],
     ov: PrOverlay,
 ) -> dict[str, FileMerge]:
-    """`merge_file` of each replaced file but those it raised for. One not in `changed` is
-    deleted, so it has no text; one in `moved` has its rows under the old path given there."""
+    """`merge_file` of each replaced file whose index rows were read, but those it raised for.
+    One not in `changed` is deleted, so it has no text; one in `moved` has its rows under the
+    old path given there."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}

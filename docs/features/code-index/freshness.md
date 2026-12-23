@@ -298,9 +298,9 @@ The answer names what it did with them:
   `main`, a `static` outside a class or a member of an unnamed namespace, and the index holds
   it for another file. A compiler's index that has not read a changed file again can cause
   this for its unchanged definitions. `code.symbol` with a `lead` block also leaves it out
-  when that block's `code.callers` read does, as for a deleted file whose calls could not be
-  listed, and its answer has no `overlay_note` that counts such a file. The changes an answer
-  does list still hold.
+  when that block's `code.callers` read leaves it out or does not answer; a deleted file
+  whose calls could not be listed is one such case, and its answer has no `overlay_note`
+  that counts such a file. The changes an answer does list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason. The
   `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
   but whose calls it did not.
