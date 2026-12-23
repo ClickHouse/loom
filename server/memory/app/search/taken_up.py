@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -51,6 +51,7 @@ from server.memory.app.serve_line import (
     current_serve_line,
     mark_hits,
     on_line,
+    settled,
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.search_sql import reads_whole_namespace
@@ -371,7 +372,9 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
-    output.taken_up_results = _answered(hits, output.results, rows, input._serve_line)
+    output.taken_up_results = _answered(
+        hits, output.results, rows, input._serve_line, input._repo_tags
+    )
     mark_hits(
         input.org, output.taken_up_results, await current_serve_line(input.org, input.namespace)
     )
@@ -423,13 +426,15 @@ def _answered(
     home: Sequence[Any],
     rows: dict[int, dict[str, Any]],
     line: ServeLine | None,
+    repo_tags: Collection[str],
 ) -> list[_MemorySearchHit]:
     """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`, and
     its `said_by`, `stage` and scope read from its current row, as a home hit's are
     (`attach_stage`). A hit with no row in `rows` is left out, and so is a copy: a hit
     whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
-    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it and an
-    undecided one are left out too, and the next one takes the place."""
+    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it, an
+    undecided one and one of repositories other than `repo_tags` are left out too, on the
+    current row's tags, and the next one takes the place."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
     for i, hit in enumerate(hits):
@@ -437,7 +442,7 @@ def _answered(
         if i not in rows or digest in seen:
             continue
         attach_stage(hit, rows[i])
-        if line is not None and (hit.stage == "undecided" or not on_line(hit, line)):
+        if line is not None and not (settled(hit, repo_tags) and on_line(hit, line)):
             continue
         if digest:
             seen.add(digest)

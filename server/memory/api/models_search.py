@@ -554,9 +554,10 @@ class MemorySearchFields(BaseModel):
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
-    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`). A
-    # taken-up hit off it gives its place to the next one before the cut to
-    # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
+    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`), set
+    # by a pack alone. A taken-up hit off it, or undecided, gives its place to the next one
+    # before the cut to `TAKEN_UP_HITS`, and a computed row rests on decided memories. None
+    # (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
     # Internal: the `repo:` tags of the checkout an automatic surface serves
     # (`request_repo.current_request_repos`). A row tagged only with other repositories

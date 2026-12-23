@@ -1502,16 +1502,27 @@ async def test_a_taken_up_hit_off_the_pack_line_gives_its_place(
     ]
 
 
-@pytest.mark.parametrize("mode", ["startup", "task"])
-async def test_an_undecided_taken_up_memory_gives_its_place_in_a_pack(
-    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str
+@pytest.mark.parametrize(
+    ("mode", "tag"),
+    [
+        ("startup", "decision:proposed"),
+        ("task", "decision:proposed"),
+        ("task", "repo:fedcba3210"),
+    ],
+)
+async def test_a_taken_up_memory_a_pack_does_not_serve_gives_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, tag: str
 ) -> None:
-    """Fails when a pack prints a taken-up memory nobody decided, or when the undecided
-    rows nearest the query fill the places a namespace's read has."""
-    ideas = [("idea_1", 0.95), ("idea_2", 0.9), ("idea_3", 0.85)]
-    world.namespace("t1", *ideas, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
-    for key, _ in ideas:
-        world.heads[_id("t1", key)]["tags"] = ["decision:proposed"]
+    """Fails when a pack prints a taken-up memory nobody decided or whose current row is
+    another repository's, or when such rows, nearest the query, fill the places a
+    namespace's read has."""
+    from server.memory.domain.request_repo import set_request_repos
+
+    set_request_repos("repo:0123456789")
+    left_out = [("out_1", 0.95), ("out_2", 0.9), ("out_3", 0.85)]
+    world.namespace("t1", *left_out, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
+    for key, _ in left_out:
+        world.heads[_id("t1", key)]["tags"] = [tag]
     section = (await _taken_up_pack(world, monkeypatch, mode)).sections["taken_up_memories"]
-    keys = ("idea_1", "idea_2", "idea_3", "b", "c", "d", "e")
+    keys = ("out_1", "out_2", "out_3", "b", "c", "d", "e")
     assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]

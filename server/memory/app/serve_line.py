@@ -100,7 +100,7 @@ def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str)
     return dropped
 
 
-def _settled(hit: Any, repo_tags: Collection[str]) -> bool:
+def settled(hit: Any, repo_tags: Collection[str]) -> bool:
     """Whether `hit` is decided, or needs no decision, and holds for the repositories
     `repo_tags`. A row (a dict) is judged by its columns, a search hit by its `stage`."""
     stage = memory_stage.row_stage(hit) if isinstance(hit, Mapping) else _get(hit, "stage")
@@ -112,7 +112,7 @@ def _settled(hit: Any, repo_tags: Collection[str]) -> bool:
 def drop_unsettled(hits: list[Any], repo_tags: Collection[str], *, surface: str) -> None:
     """Remove from `hits`, in place, the undecided memories and the ones tagged only with
     repositories other than `repo_tags`, counted as `drop_out_of_line` counts its own."""
-    kept = [hit for hit in hits if _settled(hit, repo_tags)]
+    kept = [hit for hit in hits if settled(hit, repo_tags)]
     if dropped := len(hits) - len(kept):
         hits[:] = kept
         record_memory_drop(stage=fact_scope.DROP_STAGE, reason=surface, n=dropped)
