@@ -127,8 +127,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   restricted one for the tracker bound to it;
 - `namespace.list_mine`, which reads the configured kinds and asks each grant a token
   inherits from its creator whether its entry is restricted;
-- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag for
-  their trunk, each link for the trunk its memory names, and the gate for each of them;
+- `memory.for_file`, which asks each extra namespace and the request's `repo:` tag, or
+  with neither its own namespace, for their trunk, each link for the trunk its memory
+  names, and the gate for each of them;
 - the link recheck that `code.refresh` asks for (`code_link_recheck.recheck_repository`),
   which asks for the repository's entry at each git read and file read, and each link it
   moves for the trunk its memory names;

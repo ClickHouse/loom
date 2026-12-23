@@ -2111,8 +2111,9 @@ that cover the file read (`covering.hook_documents`), for the coding plugins' fi
 
 **One read, beside the memory reads.** The handler names the repository the request is
 about by the rule its code links use (`for_file._request_trunks`: the trunk of an
-`extra_namespaces` entry, else that of the first `repo:` tag); a request that names none
-reads no documents. The documents leg runs in the `asyncio.gather` of the memory reads,
+`extra_namespaces` entry, else that of the first `repo:` tag, else that of the request's
+own `namespace` when it is a code namespace); a request that names none reads no
+documents. The documents leg runs in the `asyncio.gather` of the memory reads,
 under a 120 ms deadline (`asyncio.timeout`, `statement_timeout` and `stops_when_cut`, so
 ClickHouse stops its statements when the task is cut). Past the deadline, or on any
 failure, the answer carries no documents field and `degraded` names

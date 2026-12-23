@@ -973,7 +973,8 @@ only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefi
 
 `memory.for_file` with `include_documents: true` also answers the sections that cover the
 file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
-the first `repo:` tag), and `rendered` ends with them after a blank line:
+the first `repo:` tag, else the `namespace` itself when it is a code namespace), and
+`rendered` ends with them after a blank line:
 
 ```text
 Docs covering src/auth/token.ts (Loom):
