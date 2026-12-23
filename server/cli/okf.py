@@ -131,8 +131,8 @@ _LIVE_FIELDS = [
 # served by key only).
 _UNLISTED_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 # What memory.bulk_get is asked of each row the import may write: those, and the rest
-# `_unchanged` compares of a row no listing returns, a rejected one, with the status that
-# says so.
+# `_unchanged` and `_moved_on` read of a row no listing returns, a rejected one, with the
+# status that says so.
 _BULK_FIELDS = [
     *_UNLISTED_FIELDS,
     "memory_type",
@@ -141,6 +141,7 @@ _BULK_FIELDS = [
     "valid_at",
     "tags",
     "pinned",
+    "updated_at",
     "status",
 ]
 
@@ -1333,13 +1334,13 @@ async def _live_rows(
                 },
             )
             for key, g in (got.get("results") or {}).items():
-                row = (a, u, sid, key)
+                ident = (a, u, sid, key)
                 if g.get("resolved_from"):
                     continue  # another row answered (the row asked for is gone): not its fields
-                if row in rows:
-                    rows[row].update({f: g.get(f) for f in [*_UNLISTED_FIELDS, *files]})
+                if ident in rows:
+                    rows[ident].update({f: g.get(f) for f in [*_UNLISTED_FIELDS, *files]})
                 elif g.get("status") == "rejected":
-                    rejected[row] = g
+                    rejected[ident] = g
     return rows, rejected
 
 
@@ -1396,14 +1397,20 @@ def _home(row: dict[str, Any]) -> bool:
 
 def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
     """A row coming home that Loom changed after the file was exported: writing the file
-    would undo that change."""
+    would undo that change. A rejection is itself a write, so a rejected row counts only
+    when it also holds other content than the export recorded: it was edited, then
+    rejected."""
     exported, live = _when(c.loom.get("updated_at")), _when(row.get("updated_at"))
-    return (
+    later = (
         _home(row)
         and isinstance(exported, datetime)
         and isinstance(live, datetime)
         and live > exported
     )
+    if not later or row.get("status") != "rejected":
+        return later
+    recorded = str(c.loom.get("content_sha256") or "")
+    return bool(recorded) and str(row.get("content_sha256") or "") not in ("", recorded)
 
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
@@ -1417,8 +1424,8 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
-        # memory.list does not return source_resource_id, and naming it in bulk_get's
-        # `fields` is a 422 from a server that predates the field.
+        # No read the import makes returns the row's source_resource_id: memory.list does
+        # not serve it, and the read by key does not ask for it. The concept is sent.
         return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
@@ -1545,15 +1552,22 @@ async def _import_concepts(
     `waiting`, as does the key of a pending proposal that already holds the concept. A
     changed concept whose row is a pending proposal is written as one (`_set_body`). A
     concept whose `rejected` row holds it is not sent: the rejection stands until the
-    concept changes, and is counted apart."""
+    concept changes, and is counted apart. Nor is one whose row, live or rejected, changed
+    in Loom since the export (`_moved_on`)."""
     n: Counter[str] = Counter()
     for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
-        row = live.get(_row_of(payload))
+        row, rejected_row = live.get(_row_of(payload)), rejected.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
             n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
-        if row is not None and _moved_on(row, c):
+        if rejected_row is not None and _unchanged(payload, rejected_row, _exported_sha256(c)):
+            # The target judged this content: sending it again would undo that.
+            n["rejected"] += 1
+            print(f"  skipped {c.path}: rejected at the target")
+            continue
+        held = row if row is not None else rejected_row
+        if held is not None and _moved_on(held, c):
             n["moved_on"] += 1
             print(
                 f"  ✗ {c.path}: changed in Loom since the export, not written: export "
@@ -1561,18 +1575,13 @@ async def _import_concepts(
                 file=sys.stderr,
             )
             continue
-        head = rejected.get(_row_of(payload))
-        if head is not None and _unchanged(payload, head, _exported_sha256(c)):
-            # The target judged this content: sending it again would undo that.
-            n["rejected"] += 1
-            print(f"  skipped {c.path}: rejected at the target")
-            continue
         if args.dry_run:
             _plan(c, _set_body(payload, row), waiting, bundle_actor if args.verify else "")
             n["written"] += 1
             continue
         try:
-            res = await _send(client, _set_body(payload, row), over_rejected=head is not None)
+            body = _set_body(payload, row)
+            res = await _send(client, body, over_rejected=rejected_row is not None)
         except RuntimeError as e:
             if (
                 row is not None
@@ -1688,10 +1697,12 @@ def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, 
 
 async def _send(client: _Client, body: dict[str, Any], *, over_rejected: bool) -> dict[str, Any]:
     """memory.set of `body`. Over a rejected row no read says whether a review rejected a
-    proposal there or `memory.reject` marked a fact wrong, and the target does: it stores
-    the write over the fact, and refuses it (403) over the proposal, whose row still
-    requires a review. The concept, which changed since the rejection, is then sent as a
-    proposal: a new review of new content."""
+    proposal there or `memory.reject` marked a fact wrong, and the target does. Over the
+    fact it stores the write as it stores a new concept: served, or as a proposal for a
+    caller its review rule covers. Over the proposal, whose row still requires a review,
+    it stores that caller's write as a proposal too and refuses any other caller's (403).
+    The concept, which changed since the rejection, is then sent as a proposal: a new
+    review of new content."""
     try:
         return await client.post("memory.set", body)
     except _OpRefused as e:
