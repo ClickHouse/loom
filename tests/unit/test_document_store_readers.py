@@ -491,6 +491,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.load_current": "erasure",
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
+    "knowledge.app.speaker_documents.unpublished_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
     # namespace's speaker suppression to the maps: a recording or Drive source's copies are
     # never withheld.
@@ -515,6 +516,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
+    "knowledge.app.writes._unpublished_head": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
