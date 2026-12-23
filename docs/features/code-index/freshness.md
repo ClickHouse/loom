@@ -297,7 +297,10 @@ The answer names what it did with them:
   the compiler's index has it, also beside another definition of its name, or it is a C or C++
   `main`, a `static` outside a class or a member of an unnamed namespace, and the index holds
   it for another file. A compiler's index that has not read a changed file again can cause
-  this for its unchanged definitions. The changes an answer does list still hold.
+  this for its unchanged definitions. `code.symbol` with a `lead` block also leaves it out
+  when that block's `code.callers` read does, as for a deleted file whose calls could not be
+  listed, and its answer has no `overlay_note` that counts such a file. The changes an answer
+  does list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason. The
   `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
   but whose calls it did not.
