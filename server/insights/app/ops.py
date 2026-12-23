@@ -523,14 +523,16 @@ def unopened_hold_gap() -> tuple[str, str]:
     """Where a server holds model work as the committed configuration it held sealed opens
     under none of its sealing roots now one answered
     (`provider_runtime.held_configuration_unopened`): the line names the roots tried. The
-    doctor's line for an envelope it cannot open is `unopened_gap`."""
+    fix restarts the replicas, as a reseal under the Postgres authority moves no cache
+    generation a held server's refresh waits on. The doctor's line for an envelope it
+    cannot open is `unopened_gap`."""
     from server.core.secrets_at_rest import root_names
 
     return (
         "unavailable: session search by meaning — model work is held, as the configuration "
         f"saved in Settings → Models & keys does not open with {root_names()}",
-        "set the previous root to the one that configuration was sealed under and run "
-        "`loom secrets reseal`",
+        "set LOOM_SEALING_SECRET_PREVIOUS to the root that configuration was sealed under, "
+        "run `loom secrets reseal`, then restart the replicas",
     )
 
 

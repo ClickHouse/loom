@@ -122,11 +122,12 @@ answered is refused (`provider_runtime.sealed_configuration_held`): its load hol
 work, and the configuration refresh applies it once the root opens, with no embedder
 check: model work resumes, and an embedder of it without its key answers each call
 `PROVIDER_REFUSED` until a restart's check refuses it. Where the root that answers opens
-no envelope (`provider_runtime.held_configuration_unopened`), model work stays held, and
-`/v1/health` and `ops.health` grade a saved configuration that does not open, as
-`loom doctor` does. A reset of a saved configuration to the environment's is refused with
-409 while the environment's embedder lacks its key in that server's environment, or is a
-`local` model and that server lacks `fastembed`.
+no envelope (`provider_runtime.held_configuration_unopened`), model work stays held:
+`/v1/health` grades a saved configuration that does not open, as `loom doctor` does, and
+the `session_search` line of `ops.health` names the hold and the roots tried
+(`ops.unopened_hold_gap`), whose fix ends with a restart. A reset of a saved configuration
+to the environment's is refused with 409 while the environment's embedder lacks its key in
+that server's environment, or is a `local` model and that server lacks `fastembed`.
 
 | Provider     | Module                           | Model names                                                                | Needs                                                                                                                               | Notes                                                                                                                    |
 | ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |

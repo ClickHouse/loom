@@ -167,7 +167,8 @@ whatever the embedder. While a server holds the saved configuration sealed, with
 sealing root it is sealed under, its `ops.health` line names that hold with the
 `sealing_root` problem's fix. Once the root that answers opens no envelope (a key rotated
 without the previous root kept), model work stays held, and the line names that hold and
-the roots tried, with the fix for an envelope sealed under a previous root.
+the roots tried, with the fix for an envelope sealed under a previous root, which ends
+with a restart.
 `sources_capped` counts the mirrored sources assigned to a
 worker whose stored `permission_lag_bound_s` is above the cap the deployment applies
 (`knowledge_source_permission_lag_max_seconds`, with its stored override), so every read
