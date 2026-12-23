@@ -15481,6 +15481,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 var appliedFieldOperations = map[string][]appliedField{
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
+	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
@@ -15550,7 +15551,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.callers":                           {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.catch_up":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.changed_paths":                     {{"reply_offset", ""}, {"audience", "audience"}},
-	"code.context_pack":                      {{"audience", "audience"}},
 	"code.context_packs":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.conventions":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.coverage":                          {{"reply_offset", ""}},

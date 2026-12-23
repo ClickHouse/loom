@@ -1465,11 +1465,16 @@ describe("Assistant: the worklist card", () => {
           listing_role: "admin",
         }),
       ],
-      entries: [waitingChannel("eng-slack", "C0000ENG1", "eng-api")],
+      entries: [
+        waitingChannel("eng-slack", "C0000ENG1", "eng-api"),
+        { ...waitingChannel("eng-slack", "C0000ENG2", "eng-web"), state: "mining_pending_notice" },
+      ],
     });
-    const [row] = rowsOf(card, "Channels waiting for their notice");
+    const [row, unmined] = rowsOf(card, "Channels waiting for their notice");
     expect(row).toHaveTextContent("Waiting for its notice");
     expect(row).toHaveTextContent("source eng-slack");
+    // A read channel that waits for the notice naming mining says so.
+    expect(unmined).toHaveTextContent("Waiting for the mining notice");
     await userEvent.click(
       within(row).getByRole("button", { name: "Open Document sources to confirm #eng-api of eng-slack" }),
     );

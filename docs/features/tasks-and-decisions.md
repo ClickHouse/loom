@@ -1036,7 +1036,9 @@ when a stored decision looks gone, also in a dry run. Its model calls are not ga
 namespace's cost cap. A model call held for the org (its model calls switched off, or refused or deferred by the
 inference gateway), for a model read or for an embedding a write needs, stops the run: nothing more is written,
 nothing is retired, and it exits 1. The document-source sync runs the same extraction on each document it writes,
-within a share of the namespace's cost cap ([mining decisions](knowledge.md#mining-decisions)).
+within a share of the namespace's cost cap ([mining decisions](knowledge.md#mining-decisions)). A copy of a Slack
+channel whose members were not told that a model reads it is refused, a dry run too, and exits 1
+([turning mining on](../guides/slack-channels.md#turning-mining-on)).
 
 ```bash
 loom decisions extract --org O --namespace NS --source-uri URI            # dry run: prints what it would write
