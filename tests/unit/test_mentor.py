@@ -1501,6 +1501,23 @@ def test_http_helper_rides_the_hint_as_headers() -> None:
     assert ledger.current_hint_code() == "get_miss"
 
 
+def test_the_http_hint_is_judged_on_the_teams_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its code is in the team's ledger row, which says nothing of the caller's notes."""
+    from fastapi import Response
+
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http
+
+    judged: list[Any] = []
+    monkeypatch.setattr(m, "call_hint", lambda op, body, result, **_: judged.append(result))
+    out = MemorySearchOutput(results=[], embedding_model="m")
+    out._team_part = out.model_copy()
+    body = {"org": "o", "namespace": "ns", "agent": "a", "query": "q"}
+    http._success_headers(Response(), 1, 1, OPERATIONS_BY_NAME["memory.search"], body, out)
+    assert len(judged) == 1 and judged[0] is out._team_part
+
+
 def _mcp_code(body: dict[str, Any], mcp_session_id: str) -> str | None:
     """The hint code an MCP `memory.get` miss with this body is told, or None."""
     hint = mcp_outcome._mentor_hint(

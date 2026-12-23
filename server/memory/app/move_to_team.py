@@ -37,6 +37,7 @@ from server.memory.app.private_notes import PrivateReach
 from server.memory.app.update import land_verdict, refuse_blacklisted, row_verdict, status_columns
 from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.conflicts import ConflictResult, WriteConfig, canonical, conflict_date
+from server.memory.domain.expire_reasons import MOVED_TO_TEAM
 from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES, VALUE_STATUSES
 from server.memory.domain.webhook_events import EventType, memory_change
 from server.memory.store.conflict_candidates import pinned_key_holders
@@ -55,8 +56,6 @@ from server.observability import audit
 
 log = logging.getLogger(__name__)
 
-# The `expire_reason` of a note retired behind the team's memory, its `duplicate_of`.
-MOVED: Final = "moved_to_team"
 # The note's author, dates and expiry, which a copy into another namespace does not carry.
 _KEPT: Final = (
     "actor",
@@ -115,7 +114,7 @@ async def _moved_before(to: PrivateReach, memory_key: str) -> MemoryMoveToTeamOu
     """The answer of a move sent again: the memory a retired note names, while the team is
     served it or it is live as a duplicate of another."""
     dead = await private_notes.heads(to.org, to.home, [memory_key], team=to.team, dead=True)
-    ids = [str(r["duplicate_of"]) for r in dead if r["expire_reason"] == MOVED]
+    ids = [str(r["duplicate_of"]) for r in dead if r["expire_reason"] == MOVED_TO_TEAM]
     held = await _first_served(to.org, to.team, ids, LIVE_STATUSES)
     if held is None:
         raise _missing(memory_key)
@@ -152,7 +151,7 @@ def _team_row(note: MemoryRow, to: PrivateReach, memory_key: str) -> dict[str, A
     kept["tags"] = [
         t for t in fact_scope.kept_tags(copy["tags"]) if not t.startswith(fact_scope.LINEAGE_PREFIX)
     ]
-    if note.expire_reason == MOVED:  # what an earlier move left on a note restored since
+    if note.expire_reason == MOVED_TO_TEAM:  # what an earlier move left on a note restored since
         kept["expire_reason"] = ""
     return copy | kept | ATTESTATION_RESETS
 
@@ -255,7 +254,7 @@ def _tombstone(note: MemoryRow, team_id: str) -> dict[str, Any]:
         tombstoned_at=datetime.now(UTC),
         source_trace="",
         expires_at=None,
-        expire_reason=MOVED,
+        expire_reason=MOVED_TO_TEAM,
         duplicate_of=team_id,
     )
 

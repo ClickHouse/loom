@@ -269,6 +269,14 @@ async def _step_delete_link_suggestions_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_change_requests_by_user(org: str, user_id: str) -> int:
+    """The change requests on the user's memories and those the user made, under any of the
+    user's spellings, and the user's name on the requests they decided."""
+    return await memory_steps.delete_change_requests_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
     """The rows of the user's runs: those filed under the user id, and those whose person
     is one of the user's spellings (`CODE_CALLER`)."""
@@ -2075,6 +2083,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
+    ("change_requests.delete", _step_delete_change_requests_by_user),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
@@ -2272,6 +2281,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_namespace),
+    ("change_requests.delete", memory_steps.delete_change_requests_by_namespace),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_namespace),
     ("source_links.tombstone", graph_steps.delete_source_links_by_namespace),
     ("graph_links.delete", graph_steps.delete_graph_links_by_namespace),
@@ -2359,6 +2369,7 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
+    ("change_requests.delete", memory_steps.delete_change_requests_by_session),
     ("run_ledger.delete", ledger_steps.delete_run_ledger_by_session),
     ("run_reads.delete", _step_delete_run_reads_by_session),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_session),

@@ -9,7 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, private
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -287,6 +287,7 @@ async def _assemble_final_hits(
     from server.memory.app.search_pages import split_tail as _split_tail
 
     ctx.candidates_total, ctx.page_tail = _split_tail(ctx.all_hits, final_hits)
+    ctx.candidate_notes = private.notes_among(ctx.all_hits, input.namespace)
     record_page(ctx)
 
 

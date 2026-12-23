@@ -110,7 +110,7 @@ def stored(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(item_links_write, "links_open", _open)
     monkeypatch.setattr(links_store, "derivation_records", _records)
     monkeypatch.setattr(links_store, "pending_items", _pending)
-    monkeypatch.setattr(item_links_write, "_caught_up", _caught_up)
+    monkeypatch.setattr(item_links_write, "catch_up_wave", _caught_up)
     world.upserts.clear()
     world.requests.clear()
     return seen
@@ -258,7 +258,9 @@ def test_the_catch_up_waits_once_the_pass_is_spent(
 ) -> None:
     real = item_links_write.catch_up
 
-    async def _spent(src: Any, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
+    async def _spent(
+        src: Any, uris: Sequence[str], exhausted: Callable[[], bool]
+    ) -> item_links_write.CaughtUp:
         return await real(src, uris, lambda: True)
 
     monkeypatch.setattr(item_links_write, "catch_up", _spent)
@@ -278,7 +280,9 @@ def test_the_catch_up_runs_after_the_revalidation_pass(
     async def phase(*_: Any, **__: Any) -> None:
         ran.append("revalidation")
 
-    async def catch_up(src: Any, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
+    async def catch_up(
+        src: Any, uris: Sequence[str], exhausted: Callable[[], bool]
+    ) -> item_links_write.CaughtUp:
         ran.append("catch_up")
         return await real(src, uris, exhausted)
 
