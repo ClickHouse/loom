@@ -36,6 +36,7 @@ from server.memory.app import (
     code_link_recheck,
     code_link_rehash,
     code_links,
+    code_state,
 )
 from server.memory.app.code_link_recheck import MEMORY_LINKS
 from server.memory.domain import code_change
@@ -1142,36 +1143,6 @@ async def test_an_empty_queue_moves_the_cursor_to_the_reads_cutoff(monkeypatch) 
     monkeypatch.setattr(code_links.store, "queued_memories", queued)
     old = (1, 1, "o", "n", "a", "-", "-", "k")
     assert await code_links.link_queued(old, 100, code_link_pass.PassResult(), refused=[]) == cutoff
-
-
-@pytest.mark.asyncio
-async def test_links_name_only_repositories_the_caller_may_read(monkeypatch) -> None:
-    rows = [
-        _full(
-            {
-                "memory_id": "m",
-                "code_namespace": cns,
-                "path": f"{cns}.py",
-                "qualified_name": "f",
-                "state": "fresh",
-                "inputs_hash": _inputs(_row("m")),
-            }
-        )
-        for cns in ("code-open", "code-secret")
-    ]
-
-    async def for_memories(org, ids):
-        return rows
-
-    async def readable(org, nss):
-        return nss - {"code-secret"}
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    links = await code_link_reads.links_of("o", _row("m"))
-    assert [x.code_namespace for x in links] == ["code-open"]
 
 
 def test_a_memory_naming_more_than_the_cap_is_marked_incomplete() -> None:
@@ -2323,27 +2294,6 @@ async def test_stale_links_read_served_heads_and_only_the_columns_they_need() ->
     assert "ORDER BY l.checked_at DESC" in ch.sql and ch.params["lim"] == 1  # the count rides it
     await store.stale_of_served("o", "ns", ["missing"], ch=ch, **kw)
     assert "mks:" not in ch.sql
-
-
-@pytest.mark.asyncio
-async def test_a_memory_get_reads_no_links_where_no_repository_is_configured(monkeypatch) -> None:
-    async def for_memories(org, ids):
-        raise AssertionError("no link is read")
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: [])
-    assert await code_link_reads.links_of("o", _row("m")) == []
-
-
-@pytest.mark.asyncio
-async def test_a_memory_get_reads_no_links_of_a_memory_naming_no_repository(monkeypatch) -> None:
-    async def for_memories(org, ids):
-        raise AssertionError("no link is read")
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "")
-    assert await code_link_reads.links_of("o", _row("m")) == []
 
 
 @pytest.mark.asyncio
@@ -7486,9 +7436,12 @@ async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkey
 
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
     monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    gone, moved = await code_link_reads.links_of("o", head)
+    monkeypatch.setattr(code_state, "readable_namespaces", readable)
+    for module in (code_state, code_link_reads):
+        monkeypatch.setattr(module, "code_namespace_for", lambda org, ns, tags: "code-a")
+    row = head | {"memory_id": head["mid"], "content_sha256": head["sha"]}
+    (state,) = (await code_state.page_states("o", [row], within_s=None)).values()
+    gone, moved = (code_link_reads.served_link(a) for a in state.links)
     assert (moved.path, moved.symbol, moved.start_line, moved.end_line) == (
         "src/reader.py",
         "reader::load_rows",

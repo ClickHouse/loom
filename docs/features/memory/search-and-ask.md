@@ -20,8 +20,8 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                                                                |
 | `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                                                     |
 | `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent, a live row before a retired one. A miss that names no user gets the key's user in `next`. |
-| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses.                                  |
-| `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                                                       |
+| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict`); `missing` lists misses.                                             |
+| `memory.list`             | Keys, types and the [state of linked code](#code-state) under the identity, by recency or score; at most 1,000 per call.                                              |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                                                           |
 | `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                                                         |
 | `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                                                              |
@@ -31,6 +31,20 @@ All are viewer ops. Reads default to `agent="*"` (every author in the namespace)
 membership is the read boundary, and `agent` records authorship. Pass `agent` only to
 narrow to one author. When a `memory.search` narrowed that way abstains, its
 `abstain_reason` names the agent, with or without a time field.
+
+### Code state
+
+A row of `memory.list`, `memory.get`, `memory.bulk_get` or `memory.get_by_id` that is
+[linked to code](../../concepts/memory.md#memories-linked-to-code) carries `code_state`, the
+state of that code as last indexed: `fresh`, `moved`, `changed`, `unresolved` or `missing`,
+the worst of its links. When the code changed, was not found again or is gone,
+`changed_since` names the commit. A row with no link, or with links only in repositories the
+caller may not read, carries neither field. `changed`, `unresolved` and `missing` ask the
+reader to check the code before acting on the memory.
+
+`known_version` on `memory.list` compares the memories, not their code: an `unchanged`
+answer reads no link. When the links cannot be read in time, the rows come without a state
+and `degraded` holds `memory.list: code_links_dropped`.
 
 ## `memory.search`
 
