@@ -67,8 +67,10 @@ class Ontology:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
+        self.verb_reads: list[bool] = []
         self.ch.on("AND name = {name:String}", self._entry)
         self.ch.on("leftUTF8(description", self._snapshot)
+        self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
 
@@ -102,6 +104,20 @@ class Ontology:
             }
             for r in self._scoped(params)
             if r["status"] == "accepted" or r["kind"] == "relation_verb"
+        ]
+
+    def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The relation verbs of the namespaces a list parameter (`namespaces`,
+        `namespaces_1`, ...) names, each with its namespace; `verb_reads` notes whether
+        each read was sequential."""
+        self.verb_reads.append(sequential_reads_active())
+        names = {ns for k, v in params.items() if k.startswith("namespaces") for ns in v}
+        return [
+            r
+            for r in self.final()
+            if r["org"] == params["org"]
+            and r["namespace"] in names
+            and r["kind"] == "relation_verb"
         ]
 
     def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -426,6 +442,26 @@ async def test_a_register_reaches_load_relations_at_once(
     await _register(name="closes", aliases=["shuts"])
     after = await onto.load_relations("acme", "eng")
     assert after.spellings["shuts"] == ("closes", False)
+
+
+async def test_the_registries_of_many_namespaces_read_in_one_statement_as_each_alone(
+    table: Ontology, fleet: list[int]
+) -> None:
+    """`load_relations_of` reads the relation verbs of every namespace in one sequential
+    statement, and builds each registry as `load_relations` does, a retired relation
+    kept: one that registers none holds the seed."""
+    await _register(name="closes", aliases=["shuts"])
+    await _register(name="tracks", status="tombstoned")
+
+    many = await onto.load_relations_of("acme", ["eng", "ops", "eng"])
+    none = await onto.load_relations_of("acme", [])
+
+    assert table.verb_reads == [True]
+    assert set(many) == {"eng", "ops"} and none == {}
+    assert many["eng"] == await onto.load_relations("acme", "eng")
+    assert many["eng"].spellings["shuts"] == ("closes", False)
+    assert (rel := many["eng"].get("tracks")) is not None and rel.status == "tombstoned"
+    assert many["ops"] == relations.index(())
 
 
 async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(

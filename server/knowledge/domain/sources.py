@@ -189,7 +189,7 @@ RECHECK_AGE_MIGRATION = 356
 # honours it: a source is paused only once every live process runs it, since an older
 # build syncs a paused source and rewrites a native row's options from the keys it knows,
 # which would drop the pause.
-SOURCE_PAUSE_MIGRATION = 364
+SOURCE_PAUSE_MIGRATION = 365
 # The migration whose build first holds a Slack channel's documents back from mining until
 # its members were told that a model reads them (`slack.mining_hold`). A source's mining
 # is turned on only once every live process runs it: an older build's mining leg would

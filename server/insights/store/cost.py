@@ -238,6 +238,9 @@ TURN_USAGE_COLUMNS = (
     "turn_at",
     "prompt_id",
     "reasoning_tokens",
+    "plugin_version",
+    "recall_mode",
+    "recall_arm",
 )
 
 

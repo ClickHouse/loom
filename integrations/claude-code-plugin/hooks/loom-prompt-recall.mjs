@@ -87,8 +87,9 @@ import {
   renderRecall,
   sentQuery,
 } from "../lib/prompt-recall.mjs";
+import { mayRecall } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
-import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
+import { stripSwitch } from "../lib/session-switches.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { readCursor, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import {
@@ -292,10 +293,8 @@ async function answer(wait) {
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
-  // Off the record or under `loom: no-recall`: no request, no vocabulary, and a first
-  // prompt's recall is not spent.
-  const view = offView(payload);
-  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) return undefined;
+  // No request, no vocabulary, and a first prompt's recall is not spent.
+  if (!mayRecall({ payload, kind: "prompt" }).ok) return undefined;
   // Under Codex and the generic wiring the payload still holds the switch line.
   const prompt = stripSwitch(String(payload.prompt || ""));
   const session = payload.session_id;

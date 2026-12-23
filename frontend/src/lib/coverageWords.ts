@@ -12,6 +12,7 @@ export const LEG_WORDS: Readonly<Record<string, string>> = {
   catalog: "the catalogue",
   skills: "skills",
   live: "live sources",
+  links_expand: "linked items",
   other_namespaces: "other namespaces",
   working_memory: "working memory",
   namespace_health: "namespace health",

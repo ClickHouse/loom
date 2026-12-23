@@ -209,9 +209,10 @@ the same way for an `audience` field the call sends. A download echoes the audie
 its `X-Loom-Audience` response header, and the Python SDK and `loom call` check that
 header the same way. An op that answers no content ignores the header, and the routes
 outside the op endpoint that answer no content (accounts, admin routes, the evidence
-pack, health, uploads) refuse it, so the clients send it to none of them. MCP refuses the
-header too, so the SDKs' toolset helpers send the audience as the `audience` argument of
-each call of an op that answers content and check the echo the same way.
+pack, uploads) refuse it, while `/v1/health` answers a request that carries it as an
+anonymous one, so the clients send it to none of them. MCP refuses the header too, so
+the SDKs' toolset helpers send the audience as the `audience` argument of each call of an
+op that answers content and check the echo the same way.
 
 | Client         | Names the audience                                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |

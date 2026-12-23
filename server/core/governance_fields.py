@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.ifc import HOLD_COLUMNS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -148,8 +149,8 @@ _CONSENT_AUDIENCES_SINCE: Final = 357
 _INHERITANCE_SINCE: Final = 339
 # schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
 _REPO_AUDIENCE_SINCE: Final = 354
-# schemas/migrations/364_source_pause_gate.sql, from which a native source's pause is stored.
-_SOURCE_PAUSE_SINCE: Final = 364
+# schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
+_SOURCE_PAUSE_SINCE: Final = 365
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -225,6 +226,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
     ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
+    # `people` keeps agents from changing what a person pinned or verified.
+    ("loom.namespaces", "memory_protection"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"people": "restrictive", "": "widening"},
+        default="",
+        since=HOLD_COLUMNS_MIGRATION,
+    ),
     # -- legal holds: a hold keeps rows from deletion
     ("loom.legal_holds", ""): FieldRule(
         "presence", "namespace", "knowledge.legal_hold.release", live_when={"state": "active"}
@@ -662,6 +672,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "captured_conflict_policy",
         "captured_conflict_confidence",
         "review_policy",
+        "clean_up_auto",
         "user_corrections",
         "link_suggestions",
         "archived_on",

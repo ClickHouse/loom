@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from server.core.ifc import PROVENANCE_MIGRATION
+from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
@@ -440,7 +440,8 @@ def test_the_journal_files() -> None:
         "361_chunk_ivf.sql",
         "362_security_canaries.sql",
         "363_vector_centroids.sql",
-        "364_source_pause_gate.sql",
+        "364_context_plane_columns.sql",
+        "365_source_pause_gate.sql",
     ]
 
 
@@ -451,6 +452,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
+    assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
 
 
