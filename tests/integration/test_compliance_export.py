@@ -4,7 +4,8 @@ digest, the audit file against the `audit.list` pages of the window, the read fi
 org admin who reads a collection only through a viewer grant and of a platform admin, whose
 summary names a private receipt as `audit.reads` does, and the refusals of a window too
 wide, of another org's admin (as for an org nobody registered) and of a namespace's admin
-or viewer."""
+or viewer. The role cases need a server that enforces auth: with auth off the pack route
+plans for any caller as for a platform admin. CI runs the file in its auth-on step."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 from loom.compliance_verify import verify_pack  # noqa: E402
 
 from server.insights.app.compliance_sections import project  # noqa: E402
+from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -52,13 +54,22 @@ _RECEIPT_COLUMNS = [
     "leg",
     "credential_mode",
 ]
-# How long the server's first audit key may take to sign: the credential upkeep worker
-# makes it on its first pass.
+# How long the server may take to read the key `audit_key` made: past one keyring refresh.
 KEY_WAIT_S = 90.0
 Mint = Callable[..., str]
 # The org of `org_shape`, made once per server: `mint_test_token` and `ch_client` are
 # function-scoped.
 _SHAPES: dict[str, dict[str, str]] = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def audit_key(control_plane_url: str) -> None:
+    """The deployment's audit key, made in this process as the credential upkeep worker's
+    first pass makes it: the server under test runs no workers. Nothing changes once a key
+    is active."""
+    from server.core import audit_keys
+
+    _in_process.run(audit_keys.ensure)
 
 
 @pytest.fixture
@@ -90,8 +101,8 @@ def _post(base_url: str, token: str, path: str, body: dict[str, Any]) -> httpx.R
 
 
 def _plan(base_url: str, token: str, body: dict[str, Any]) -> httpx.Response:
-    """The plan, once the server's audit key opens (a fresh server makes its first one on
-    the credential upkeep worker's first pass)."""
+    """The plan, once the server's audit key opens (a server that read the table before
+    `audit_key` made the key reads it again at its next keyring refresh)."""
 
     def answered() -> httpx.Response | None:
         r = _post(base_url, token, "/v1/compliance.export", body)

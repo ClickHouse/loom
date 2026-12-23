@@ -688,8 +688,9 @@ def structure_digest(event_columns: str) -> str:
     """The grants, policies and event views a version names, caps aside, spelled
     with the `SQL_` prefix: a server's prefix is not part of a version. The views'
     text holds what `naming.not_reserved_sql` and `event_source` return, so a
-    change to either helper changes it too. A unit test pins it to
-    ENTITY_VERSION, so none of these changes can ship without a new version."""
+    change to either helper changes it too. A unit test pins it with
+    ENTITY_VERSION, so a change fails the pin until its digest and version are
+    both updated."""
     # Every other user's policy goes on each table the analyst has one on.
     parts = [f"others:{t}" for t in others_policy_tables()]
     parts += [f"refused:{name}" for name in REFUSED_TABLES]

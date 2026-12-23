@@ -71,9 +71,7 @@ _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
     "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
 )
-# Kept apart from _PLAIN: when `memory` joins CONVERTED_TABLES these reads stay exempt and
-# take no label_scope.where, since a reader's condition would leave the redacted text in a
-# copy whose removal lapsed for that reader.
+# Apart from _PLAIN: when the memory tables join CONVERTED_TABLES these reads stay exempt.
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
     "it must reach every copy of the key whatever a reader may see; nothing is scrubbed "
