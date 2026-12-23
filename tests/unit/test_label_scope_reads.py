@@ -38,6 +38,10 @@ _KEYED = (
     "that share it need, and the function that serves a row applies the label test "
     "(`admits`, `documents.label_hidden`) to the rows it returns"
 )
+_LOCATED = (
+    "reads by (memory_id, version) the rows another statement located under the whole "
+    "condition, so it needs the namespace names alone"
+)
 _BUILDER = (
     "builds or runs a statement, or a term of one, under the namespace condition its caller "
     "took from label_scope, handed to it directly or in the reads object that holds it"
@@ -121,6 +125,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.inspect:view_newest",
+            "server.memory.store.proposals:fetch_previews",
+        ),
+        _LOCATED,
+    ),
+    **dict.fromkeys(
+        (
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
             "server.knowledge.app.lexical_leg:_holding_copies",
@@ -152,17 +163,29 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:chunks_at",
             "server.knowledge.store.source_candidates:recent_statement",
             "server.knowledge.store.source_candidates:statement",
+            "server.memory.app.for_file:_namespace_sql",
+            "server.memory.app.for_file:_own_sql",
             "server.memory.app.for_file:_select",
+            "server.memory.app.for_file:_taken_up_sql",
             "server.memory.app.owner_report:_reads_sql",
             "server.memory.app.owner_report:_rows_sql",
             "server.memory.app.owner_report:_usage_sql",
+            "server.memory.app.owner_report:build_queries",
+            "server.memory.app.owner_report:owner_report",
             "server.memory.app.profile_search:profile_fetch_sql",
             "server.memory.app.profile_search:profile_locate_sql",
             "server.memory.app.profile_search:profile_vectors_sql",
             "server.memory.app.retrieval.chunks:_chunk_candidates_sql",
+            "server.memory.app.retrieval.chunks:_chunk_date_sql",
             "server.memory.app.retrieval.chunks:_chunk_stage2_one_trip_sql",
+            "server.memory.app.retrieval.chunks:_neighbour_parent_keys",
+            "server.memory.app.retrieval.chunks:_stage_one",
             "server.memory.app.retrieval.chunks:_unserved_parent_pred",
+            "server.memory.app.retrieval.fact_sql:_fact_leg_sql",
             "server.memory.app.retrieval.fact_sql:_nearest_within_sql",
+            "server.memory.app.retrieval.side_legs:_pool_page",
+            "server.memory.app.retrieval.side_legs:at_cut",
+            "server.memory.app.retrieval.side_legs:at_keys",
             "server.memory.app.search.payload:_usage_rows_sql",
             "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search.sql:anchor_pool_sql",
@@ -174,6 +197,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.reads:_content_where",
+            "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.review_queue:queue_keys_sql",
         ),
         _BUILDER,
