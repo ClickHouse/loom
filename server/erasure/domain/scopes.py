@@ -618,10 +618,10 @@ def _held(raw: str) -> str:
 # A scope the parser accepts holds its namespaces; the view decides one it refuses by
 # these (`speaker_authz.visible_scopes`).
 SPEAKER_SCOPE_HELD = _held(_speaker_raw("namespaces"))
-# The same namespaces read by path, for a filter that makes no full parse of a scope (an
-# org-wide admin's list, whose `person_email` term reads `SPEAKER_SCOPE_EMAILS_BY_PATH`),
-# which then copies none of its values. A statement that parses the scope anyway reads
-# `SPEAKER_SCOPE_HELD`: reading both costs more than either.
+# The same namespaces read by path, for a filter that makes no full parse of a scope (a
+# list filter with no admin term, as an org-wide admin's, whose `person_email` term reads
+# `SPEAKER_SCOPE_EMAILS_BY_PATH`), which then copies none of its values. A statement that
+# parses the scope anyway reads `SPEAKER_SCOPE_HELD`: reading both costs more than either.
 SPEAKER_SCOPE_HELD_BY_PATH = _held("JSONExtractRaw(scope_value, 'namespaces')")
 
 # The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads

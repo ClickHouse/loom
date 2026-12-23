@@ -1189,8 +1189,33 @@ async def test_an_org_admins_list_filter_makes_no_full_parse_of_a_scope(
 
     _speaker_world(monkeypatch, "org_admin")
     where, params = await h._list_scope("dev")
-    person = h._person_where("dev", "ana@acme.com", True, dict(params))
+    person = h._person_where("dev", "ana@acme.com", True, dict(params), where)
     assert "JSONExtractKeysAndValuesRaw" not in where + person and "sp_col_readable" in params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", [*sorted(_SPEAKER_CALLERS), "wildcard_writer"])
+async def test_a_list_filter_parses_a_scope_only_through_its_admin_term(
+    monkeypatch, classified, who
+) -> None:
+    """Fails when a list filter with no admin term (`SPEAKER_SCOPE_NAMESPACES`), with or
+    without `person_email`, parses a whole speaker scope (`JSONExtractKeysAndValuesRaw`), or
+    when one with an admin term reads the held namespaces or the emails by path beside its
+    parse: either reads a scope of a few MB twice. A `*` writer lists no speaker saga, so
+    its filter has no admin term."""
+    from server.erasure.app import handlers as h
+    from server.erasure.domain import scopes
+
+    wes = _auth("wes", ("*",), (Role.WRITER,))
+    monkeypatch.setitem(_SPEAKER_CALLERS, "wildcard_writer", (wes, set(), []))
+    _speaker_world(monkeypatch, who)
+    where, params = await h._list_scope("dev") or ("", {})
+    person = h._person_where("dev", "ana@acme.com", False, dict(params), where)
+    if scopes.SPEAKER_SCOPE_NAMESPACES in where:
+        assert scopes.SPEAKER_SCOPE_HELD_BY_PATH not in where
+        assert scopes.SPEAKER_SCOPE_EMAILS_BY_PATH not in person
+    else:
+        assert "JSONExtractKeysAndValuesRaw" not in where + person
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

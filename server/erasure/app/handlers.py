@@ -1255,6 +1255,8 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
         params: dict[str, object] = {}
         shares: list[str] | None = None
         where = "" if authz.is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
+        # Only a `*` claim with the admin role lists speaker sagas through an admin term.
+        admin_term = not admin_view and auth.has_role(Role.ADMIN)
         if not admin_view:
             # Namespace sagas and the caller's own session sagas, and with the admin role
             # (which every namespace grants such a token) speaker sagas whose stored scope
@@ -1263,7 +1265,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             # admin, who may request them.
             speaker = (
                 f" OR (scope_type = 'speaker' AND notEmpty({SPEAKER_SCOPE_NAMESPACES}))"
-                if auth.has_role(Role.ADMIN)
+                if admin_term
                 else ""
             )
             where += (
@@ -1290,10 +1292,10 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
                 f" OR (scope_type = 'namespace_list' AND {in_list}))"
             )
             params.update(bound)
-        # An org-wide admin's filter makes no full parse of a scope, its `person_email` term
-        # included (`_person_where`), so its view reads the held namespaces by path. A `*`
-        # claim's admin term parses the scope, and its view reads them from that parse.
-        held = SPEAKER_SCOPE_HELD_BY_PATH if admin_view else SPEAKER_SCOPE_HELD
+        # An admin term parses each scope, and the view reads the held namespaces from that
+        # parse. A filter with none, an org-wide admin's among them, makes no full parse:
+        # its view reads them by path, as its `person_email` term reads the emails.
+        held = SPEAKER_SCOPE_HELD if admin_term else SPEAKER_SCOPE_HELD_BY_PATH
         where += await _speaker_view(auth, org, hidden, cut, params, held=held, shares=shares)
         return where, params
     # A flat token's namespaces hold the collections it reads: one read of them, for its
@@ -1344,18 +1346,22 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     return where, params
 
 
-def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any]) -> str:
+def _person_where(
+    org: str, email: str, org_admin: bool, params: dict[str, Any], scope_where: str
+) -> str:
     """The rows of one person's erasures: speaker sagas whose stored scope holds the
-    email's hash, and (for an org-wide admin) user sagas of that user id. An org-wide
-    admin's filter reads the emails by path, as its view reads the namespaces; anyone
-    else's reads them from the parse its admin term makes."""
+    email's hash, and (for an org-wide admin) user sagas of that user id. The emails are
+    read from the parse the filter's admin term makes (`SPEAKER_SCOPE_NAMESPACES` in
+    `scope_where`, `_list_scope`'s), and by path in a filter with none, as its view reads
+    the held namespaces."""
     try:
         params["person"] = person_hash(org, "email", email)
     except ValueError:
         params["person"] = ""
     params["person_email"] = email.strip().lower()
     params["org_admin"] = org_admin
-    emails = SPEAKER_SCOPE_EMAILS_BY_PATH if org_admin else SPEAKER_SCOPE_EMAILS
+    parsed = SPEAKER_SCOPE_NAMESPACES in scope_where
+    emails = SPEAKER_SCOPE_EMAILS if parsed else SPEAKER_SCOPE_EMAILS_BY_PATH
     return (
         f" AND ((scope_type = 'speaker' AND has({emails}, {{person:String}}))"
         " OR (scope_type = 'user_id' AND lowerUTF8(scope_value) = {person_email:String}"
@@ -1423,7 +1429,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         if not await _administers_any(auth, input.org, params):
             return ErasureListOutput(rows=[])
         org_admin = auth is None or authz.org_wide_admin(auth, input.org)
-        where += _person_where(input.org, input.person_email, org_admin, params)
+        where += _person_where(input.org, input.person_email, org_admin, params, where)
     read = await erasure_ledger.list_requests(
         input.org,
         status=input.status or None,
