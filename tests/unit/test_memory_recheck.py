@@ -1798,3 +1798,26 @@ def test_a_copy_into_another_namespace_carries_the_sources_recheck_time() -> Non
         now=_NOW,
     )
     assert {k: row[k] for k in held} == held
+
+
+@pytest.mark.parametrize(
+    ("held", "sent"),
+    [
+        (_columns(_NOW + timedelta(days=7), _WEEK), _columns(_NOW - timedelta(days=1), _WEEK)),
+        (_columns(None), _columns(_NOW - timedelta(days=1))),
+        (_columns(_NOW + timedelta(days=7), _WEEK), _columns(None)),
+        (_columns(_NOW + timedelta(days=7), _WEEK), _columns(_NOW + timedelta(days=30), _WEEK)),
+    ],
+    ids=["earlier", "set where none was", "cleared", "later"],
+)
+def test_an_agent_may_change_the_recheck_time_of_a_protected_memory(
+    held: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    """A recheck time flags a memory for a check and changes neither its text nor whether
+    it is served, so protection, which guards those, lets an agent set, move or clear it
+    (docs/features/memory/conflicts-and-refusal.md#protected-memories)."""
+    from server.memory.domain import protection
+
+    head = _attested(**held)
+    assert protection.held_by(head, now=_NOW) == "verification"
+    assert protection.refused_change(head.model_copy(update=sent), head) == ""
