@@ -13,9 +13,10 @@ minted it (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes
 persons up to its maximum role (`check_grant_change`), its content read is answered as a
 missing namespace but for the person erasure's preview and export, which are refused 403
 `grants_only` by name (`PERSON_ERASURE_OPS`), every other op is refused 403
-`grants_only` (`refuses_op`, `refusal`), and so is every route outside the op endpoint
-(`refuses`, `route_refusal`). A strict bot acting for a person reads only what that
-person may read, within its own roles (`server.auth.gateway.effective_auth`). A bot that
+`grants_only` (`refuses_op`, `refusal`), and so is every route outside the op endpoint but
+`/v1/whoami` and `/v1/health` (`refuses`, `route_refusal`). A strict bot acting for a
+person reads only what that person may read, within its own roles
+(`server.auth.gateway.effective_auth`). A bot that
 requires an audience is refused a call that answers content and names none, 400
 `audience_required` (`server.auth.reach.resolve`), and 403 `audience_unsupported` on a
 route outside the op endpoint that serves content and cannot take one
