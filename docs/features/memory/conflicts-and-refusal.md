@@ -96,7 +96,7 @@ included. The idea stays `active` and labelled until someone decides it, unless 
 write retires it under `newest_wins` (a templated substitution or the same key) or the
 value-update pass retires it behind a later-dated row. A pinned row is decided.
 
-An event the observation worker distils from a run (source trace
+An event an older build's observation worker distilled from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
 none is a claim another contradicts, so an event's own `conflict` or `refines` verdict
 answers `clear` with no peers, and it retires no row: not through `refines`, a templated
