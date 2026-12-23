@@ -852,7 +852,8 @@ class CodeCatchUpOutput(AudienceEcho):
     # Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind`
     # (a replica one release behind cannot erase it yet; run again later),
     # `nothing_returned` (no pull request listed), `already_past` (your position here is
-    # past it and stays) or `write_failed` (the list is served all the same).
+    # past it and stays) or `write_failed` (the position could not be confirmed and may
+    # have been kept; the list is served all the same).
     remember_cause: Literal[
         "",
         "not_requested",
