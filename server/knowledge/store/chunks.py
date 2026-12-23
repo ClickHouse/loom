@@ -188,6 +188,7 @@ def build_chunk_rows(
     hidden: Sequence[hidden_text.ChunkMark] | None = None,
     hidden_spans: int = 0,
     author_kinds: Sequence[str] | None = None,
+    written_at: datetime | None = None,
     head: Any = None,
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
@@ -206,9 +207,11 @@ def build_chunk_rows(
     no duplicate count matches it. `hidden_spans`: the passages of the document default
     reads leave out, which each chunk's metadata records when there are any.
     `author_kinds`: who wrote each chunk's text, aligned with `chunks` (None: '' for
-    every chunk, unknown). `head`: the document row the chunks are written for (a row or
-    its insert dict), whose label set and removals each chunk carries (none: the
-    defaults)."""
+    every chunk, unknown). `written_at`: when the document's text was written, each row's
+    `ingested_at`, for a write that keeps the time of its document's text (None: `now`);
+    `created_at` is `now`, when the rows are stored. `head`: the document row the chunks
+    are written for (a row or its insert dict), whose label set and removals each chunk
+    carries (none: the defaults)."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     kinds = author_kinds if author_kinds is not None else [""] * len(chunks)
     labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
@@ -228,7 +231,7 @@ def build_chunk_rows(
                 {**chunk.meta, "revision": revision, "format": doc_format, **label, **counted},
                 sort_keys=True,
             ),
-            "ingested_at": now,
+            "ingested_at": written_at or now,
             "doc_superseded_at": None,
             "doc_version": doc_version,
             "embedding_model": embedding_model,

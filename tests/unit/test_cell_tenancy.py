@@ -88,7 +88,9 @@ def cell_pg(monkeypatch: pytest.MonkeyPatch) -> _PG:
     monkeypatch.setattr(cell, "_deployment_id", "dep-eu-1")
     monkeypatch.setattr(cell, "mode", lambda: fake.mode)
     monkeypatch.setattr(pg, "fetchval", fake.fetchval)
-    monkeypatch.setattr(pg, "execute", fake.execute)
+    # The cell's record of an org commits in a transaction of its own.
+    monkeypatch.setattr(pg, "fetchval_in_transaction", fake.fetchval)
+    monkeypatch.setattr(pg, "execute_in_transaction", fake.execute)
     return fake
 
 
@@ -1874,7 +1876,7 @@ def test_a_guard_refusal_of_the_row_answers_tenancy_refused_not_a_retry(
         raise errors.TenancyRefusedError("cell refuses a tenancy row")
 
     _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
-    monkeypatch.setattr(pg, "execute", _refused)
+    monkeypatch.setattr(pg, "execute_in_transaction", _refused)
     with pytest.raises(errors.TenancyRefusedError):
         asyncio.run(tenancy.ensure_held("new", _auth("new")))
     assert "new" not in tenancy._held

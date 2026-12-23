@@ -12374,17 +12374,20 @@ type KnowledgeSourceAssignment struct {
 
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel struct {
-	ID              string  `json:"id"`
-	Name            *string `json:"name,omitempty"`
-	Status          *string `json:"status,omitempty"`
-	ReadFrom        *string `json:"read_from,omitempty"`
-	ReadFloor       *string `json:"read_floor,omitempty"`
-	OldestSeen      *string `json:"oldest_seen,omitempty"`
-	BeyondAPIWindow *int64  `json:"beyond_api_window,omitempty"`
-	Follow          *string `json:"follow,omitempty"`
-	FollowedSince   *string `json:"followed_since,omitempty"`
-	PendingSince    *string `json:"pending_since,omitempty"`
-	ConfirmedAt     *string `json:"confirmed_at,omitempty"`
+	ID              string          `json:"id"`
+	Name            *string         `json:"name,omitempty"`
+	Status          *string         `json:"status,omitempty"`
+	ReadFrom        *string         `json:"read_from,omitempty"`
+	ReadFloor       *string         `json:"read_floor,omitempty"`
+	OldestSeen      *string         `json:"oldest_seen,omitempty"`
+	BeyondAPIWindow *int64          `json:"beyond_api_window,omitempty"`
+	Follow          *string         `json:"follow,omitempty"`
+	FollowedSince   *string         `json:"followed_since,omitempty"`
+	PendingSince    *string         `json:"pending_since,omitempty"`
+	ConfirmedAt     *string         `json:"confirmed_at,omitempty"`
+	Documents       Optional[int64] `json:"documents,omitempty"`
+	ListingState    *string         `json:"listing_state,omitempty"`
+	ACLState        *string         `json:"acl_state,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
@@ -20449,6 +20452,7 @@ type OpsCapabilitiesOutput struct {
 	Audience            *string            `json:"audience,omitempty"`
 	AssistantAudience   *string            `json:"assistant_audience,omitempty"`
 	WriteLabels         *string            `json:"write_labels,omitempty"`
+	AuditReadsRequired  Optional[string]   `json:"audit_reads_required,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.

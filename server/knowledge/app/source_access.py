@@ -772,6 +772,16 @@ def admin_reads_listing(auth: AuthInfo | None, src: KnowledgeSource) -> bool:
     return settings.auth_actually_required() and auth is not None and not is_worker_source(src)
 
 
+def listing_state(plan: ReadPlan | None, src: KnowledgeSource) -> str:
+    """A source's listing state, from the plan the request prepared: `unknown` when the
+    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
+    for the source; else `stale`, one code for any cause, since a plan that dropped the
+    source admits nobody to its copies."""
+    if plan is None or not plan.marked or plan.unread or plan.failed:
+        return "unknown"
+    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
+
+
 async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
     """Read public registration presence after the caller authorizes the namespace."""
     return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))

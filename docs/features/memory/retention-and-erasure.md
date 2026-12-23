@@ -253,6 +253,11 @@ All off by default (0 = keep forever).
 | The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
 | The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
+The `documents` window counts from `ingested_at`, the time a document's text was written,
+which an edit of details, a reindex, `loom rechunk` or a save of the same text with no
+new original keeps, and which a draft's publish sets to the time of the publish,
+whatever its text; the `chunks` window counts from when each chunk row was stored.
+
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
 ClickHouse's copy of rows Postgres still serves, so the boot refuses

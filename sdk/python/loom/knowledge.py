@@ -1347,7 +1347,7 @@ class KnowledgeClient:
         any one of them, exact case; `tags_every=True` needs every one.
         `exclude_tags` leaves out the chunks carrying any one of them, exact case,
         and raises `NotAppliedError` when the server that answered does not know it.
-        `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
+        `since_seconds` reads the time a chunk's text was written; `since` and `until`
         keep the documents dated inside them, both inclusive (a datetime with a
         zone, or ISO 8601 text with an offset): a document's date is its
         `source_modified_at`, or its write time when it has none.
