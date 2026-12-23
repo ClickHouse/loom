@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import functools
 import importlib
 import json
@@ -1090,10 +1091,10 @@ LISTING_SETTINGS = (
 async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
     """The `tools` array `tools/list` answers each connection with, built once each as
     the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers). The
-    settings and the repository scope are put back as they were. The loading header
-    has no value to put back: it is set for every listing, in the copy of the caller's
-    context `asyncio.run` gives this coroutine, so the caller's own never changes."""
-    from server.code.domain.scope import reset_code_scope, set_code_scope
+    settings are put back as they were. The two headers have no value to put back: each
+    is set for every listing, in the copy of the caller's context `asyncio.run` gives
+    this coroutine, so the caller's own never change."""
+    from server.code.domain.scope import set_code_scope
     from server.settings import settings
     from server.transport.mcp_schemas import plugin_profile, set_tool_loading
     from server.transport.mcp_tools import _tools_descriptor
@@ -1107,15 +1108,10 @@ async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, A
         for listing in listings:
             settings.mcp_code_tools = listing.code_tools
             settings.mcp_code_upload_tools = listing.upload_tools
-            scope = set_code_scope("org/repository" if listing.bound else None)
+            set_code_scope("org/repository" if listing.bound else None)
             set_tool_loading("on-demand" if listing.on_demand else None)
             profile = plugin_profile(listing.profile, listing.mode)
-            try:
-                arrays.append(
-                    await _tools_descriptor(toolset=listing.toolset, schema_profile=profile)
-                )
-            finally:
-                reset_code_scope(scope)
+            arrays.append(await _tools_descriptor(toolset=listing.toolset, schema_profile=profile))
         return arrays
     finally:
         for name, value in saved.items():
@@ -1136,9 +1132,7 @@ def render_mcp_footprint() -> str:
     of them as tokens. The sentence above the tables also counts the default listing as
     `tests/unit/test_mcp_listing_budget.py` does (the wrapped array with non-ASCII
     characters escaped, over four) and as `loom.mcp.listing_tokens` does
-    (`estimate_value`)."""
-    import asyncio
-
+    (`estimate_value` of tool definitions)."""
     from server.observability.token_estimate import estimate_value
 
     listings = FOOTPRINT_LISTINGS + FOOTPRINT_VARIANTS
@@ -1153,10 +1147,11 @@ def render_mcp_footprint() -> str:
     cut = len(FOOTPRINT_LISTINGS)
     default, size = arrays[0], sizes[0]
     budgeted = len(json.dumps({"tools": default}, separators=(",", ":"))) // 4
+    estimated = estimate_value(default, item_kind="tool_definition")
     out = [
         f"The default listing is {len(default)} tools, {size:,} bytes ({_kb(size)} KB) and "
         f"{size // 4:,} tokens. The budget test counts it as {budgeted:,} tokens and "
-        f"`estimate_value` as {estimate_value(default):,}.\n",
+        f"`estimate_value` as {estimated:,}.\n",
         *head,
         *rows[:cut],
         "\nOther combinations of the selectors:\n",

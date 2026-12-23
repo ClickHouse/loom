@@ -110,21 +110,37 @@ def test_every_toolset_a_url_can_name_has_a_footprint_row(footprint: str) -> Non
     assert not missing, f"no footprint row for {missing}: add it to FOOTPRINT_LISTINGS"
 
 
-def test_no_two_footprint_rows_measure_the_same_listing(footprint: str) -> None:
+def test_a_selector_a_footprint_row_names_changes_its_listing(footprint: str) -> None:
     """A selector a row names and the renderer no longer applies (a header set another
-    way, a mode's profile spelt another way) repeats the size of the row without it."""
-    sizes = [size for _, size, _ in _footprint_rows(footprint).values()]
-    assert len(set(sizes)) == len(sizes), sorted(s for s in set(sizes) if sizes.count(s) > 1)
+    way, a mode's profile spelt another way) leaves the row the size of the row without
+    it. Every selector is held by such a pair of rows."""
+    sizes = {
+        label.removeprefix("Default: "): size
+        for label, (_, size, _) in _footprint_rows(footprint).items()
+    }
+    selectors = gen._Listing._fields[1:]
+    plain = gen._Listing("core")
+    compared = set()
+    for listing in gen.FOOTPRINT_LISTINGS + gen.FOOTPRINT_VARIANTS:
+        for selector in selectors:
+            without = listing._replace(**{selector: getattr(plain, selector)})
+            if without == listing or without.label not in sizes:
+                continue
+            compared.add(selector)
+            assert sizes[listing.label] != sizes[without.label], (
+                f"{listing.label} is the size of {without.label}"
+            )
+    assert compared == set(selectors), f"no pair of rows holds {set(selectors) - compared}"
 
 
 def test_the_default_listing_is_counted_as_the_page_says(footprint: str) -> None:
     """The default row is the listing the budget test builds, counted as the page defines
     its columns: UTF-8 bytes, and a quarter of them. The budget test divides a longer
     text, the wrapped array with non-ASCII characters escaped, and the sentence above the
-    table carries that count as the budget test's own function gives it."""
+    table carries that count as the budget test's own function gives it, and the count
+    `loom.mcp.listing_tokens` records."""
     from server.observability.token_estimate import estimate_value
-    from tests.unit.mcp_listing import listed_tools
-    from tests.unit.test_mcp_listing_budget import _tok
+    from tests.unit.mcp_listing import budget_tokens, listed_tools
 
     tools = list(listed_tools("core").values())
     size = len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
@@ -136,8 +152,8 @@ def test_the_default_listing_is_counted_as_the_page_says(footprint: str) -> None
         f"{size:,}",
         f"{size / 1000:.1f}",
         f"{size // 4:,}",
-        f"{_tok({'tools': tools}):,}",
-        f"{estimate_value(tools):,}",
+        f"{budget_tokens({'tools': tools}):,}",
+        f"{estimate_value(tools, item_kind='tool_definition'):,}",
     ]
 
 
