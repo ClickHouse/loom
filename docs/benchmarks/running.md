@@ -2231,7 +2231,7 @@ the baseline's value of that figure on the same recording:
 | `signal`            | `links`, `facets`, `persons`, `exposure` or `named_read`                                                                                                             | required                                      |
 | `principal`         | the label of the token it reads under; empty for the default token                                                                                                   | 0-64 characters, not `default` or `reference` |
 | `recorded_at`       | when the baseline's figure was taken, ISO 8601 with an offset                                                                                                        | required                                      |
-| `request.op`        | `knowledge.get`, `knowledge.search`, `search.query`, `knowledge.query`, `entity.history` or `live.query`                                                             | required                                      |
+| `request.op`        | `knowledge.get`, `knowledge.search`, `knowledge.query`, `entity.history` or `live.query`                                                                             | required                                      |
 | `request.arguments` | the op's own request fields; never `org` (the token's), `known_as_of` (the replay sets it), `rerank` or `narrow_spans`                                               | at most 16,384 characters as JSON             |
 | `figure.pointer`    | an RFC 6901 pointer to the figure in the answer, such as `/graph/edges` or `/calls/0/rows`                                                                           | at most 512 characters                        |
 | `figure.key`        | `links`: the field each listed link is counted by (default `relation`); `persons`: the field of each listed object that names the person (empty for a list of names) | a field name                                  |
@@ -2243,8 +2243,10 @@ its principal's viewer token, whatever `--classes` or `--sample` select. A check
 lists `known_as_of` in `ops.capabilities` sends its `recorded_at` (or `--as-of`), and its
 row's `as_of` names that time; any other op, such as `live.query`, reads the present, and
 the row says `as_of: "live"`, since its figure may differ by time. A `knowledge.search`
-check sends `rerank: "none"`. An answer whose `next` names the same op is followed, up to
-10 pages; lists from several pages are concatenated and counts summed.
+check sends `rerank: "none"`, so no check calls a model. `search.query` is not among the
+ops: it takes no `rerank`, and its legs rerank and expand the query as the deployment's
+defaults say. An answer whose `next` names the same op is followed, up to 10 pages; lists
+from several pages are concatenated and counts summed.
 
 | Signal       | Loom's figure                                                                                           | Row figures                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2255,19 +2257,24 @@ check sends `rerank: "none"`. An answer whose `next` names the same op is follow
 | `named_read` | the rows at the pointer, each as JSON with its keys sorted and whole numbers in one form                | `equivalent` (the same rows, as many times each), row counts on each side and only on each side, and a sha256 digest of each side's sorted rows |
 
 A row's `state` is `compared`; `incomplete` when the answer still had a `next` after 10
-pages, or said it was cut (`truncated` on the answer or on an object on the pointer's path,
-or a coverage block that is not complete), whose figures are reported and never counted as
-equal in the summary; or `error`, with the HTTP status and the error code, such as
-`404 RESOURCE_NOT_FOUND` for an address the principal cannot read, and never a body. A
-figure the answer does not hold reads `figure_missing`, one in a shape its signal cannot
-read `figure_malformed`. A refused check does not stop the others; a field the server names
-in `ignored_args`, a past-time read answered for the present, or a token the server does
-not accept stops the run. Each signal's summary counts its checks, compared, incomplete and
-error rows, with its headline over the compared rows: `relations_equal` of `relations` for
-links, the mean `agreement` for facets, overall `precision` and `recall` for persons, the
-checks with delta 0 (`equal`) for exposure, and the `equivalent` checks for named reads.
-Signals change no gate and no exit code: a deployment's own gates read the report's
-`signals`.
+pages, or said it was cut, whose figures are reported and never counted as equal in the
+summary; or `error`, with the HTTP status and the error code, such as
+`404 RESOURCE_NOT_FOUND` for an address the principal cannot read, and never a body. An
+answer says it was cut with `truncated` on the answer or on an object on the pointer's
+path, a `next_cursor` (`knowledge.search` ordered by date, `entity.history`), a past-time
+coverage block that is not complete (`history_coverage` on `knowledge.get`, `coverage`
+elsewhere), `complete: false` on a `knowledge.query` result, or a `live.query` call that
+answered `partial` or `cut_off` with the rows it read. A `live.query` call that answered
+no rows is an error row naming its status and reason, such as
+`call unavailable breaker_open`. A figure the answer does not hold reads `figure_missing`,
+one in a shape its signal cannot read `figure_malformed`. A refused check does not stop
+the others; a field the server names in `ignored_args`, a past-time read answered for the
+present, or a token the server does not accept stops the run. Each signal's summary counts
+its checks, compared, incomplete and error rows, with its headline over the compared rows:
+`relations_equal` of `relations` for links, the mean `agreement` for facets, overall
+`precision` and `recall` for persons, the checks with delta 0 (`equal`) for exposure, and
+the `equivalent` checks for named reads. Signals change no gate and no exit code: a
+deployment's own gates read the report's `signals`.
 
 **Id map.** CSV with the header `baseline_id,address,namespace,state,reason`. `state` is
 `mapped` (the default when `address` is set), `deleted_upstream`, `excluded`,
@@ -2360,16 +2367,18 @@ and `parity-report.md`, each readable by its owner alone. They hold addresses, b
 ids, counts and request ids, and `signals: {rows, summary}`, rows sorted by signal and
 check id (`rows: []` and `summary: {}` for a recording without checks, whose Markdown has
 no Signals section). `--show-queries` adds the query text and, under each check row's
-`figures.detail`, the facet counts by value and the named-read rows only one side holds;
-person names and document text are never written. The summary names the op searched and
-the time both phases read at. `--json` prints the JSON report in place of the summary;
-progress goes to standard error. The exit code is 0 when every gate passes; 1 when a gate
-fails, or when the run was refused or not answered, which writes no report; 2 for bad
-flags or input, an `--out` the report cannot be written to among them, which is checked
-before the first request; and 130 on an interrupt, which writes the report so far marked
-incomplete, with the phase it reached and the queries that phase finished, and no gate
-judged. `loom.parity.replay.run` treats a cancellation as an interrupt;
-`loom.parity.replay.replay` lets a cancellation propagate.
+`figures.detail`, Loom's links by relation, the facet counts by value and the named-read
+rows only one side holds, as the answers hold them, so they may name people or quote a
+document. Without it, no query or document text is written; the persons signal writes
+counts alone either way. The summary names the op searched and the time both phases read
+at. `--json` prints the JSON report in place of the summary; progress goes to standard
+error. The exit code is 0 when every gate passes; 1 when a gate fails, or when the run
+was refused or not answered, which writes no report; 2 for bad flags or input, an `--out`
+the report cannot be written to among them, which is checked before the first request;
+and 130 on an interrupt, which writes the report so far marked incomplete, with the phase
+it reached and the queries that phase finished (and, once every query is done, the checks
+that finished), and no gate judged. `loom.parity.replay.run` treats a cancellation as an
+interrupt; `loom.parity.replay.replay` lets a cancellation propagate.
 
 **Determinism.** No clock is read. `--sample N --seed S` draws N queries per class with a
 generator seeded by S and the class. Each request's `X-Request-Id` is derived from the

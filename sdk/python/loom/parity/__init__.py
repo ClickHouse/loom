@@ -11,11 +11,12 @@ check rows compare one figure of a Loom read (links, facet counts, persons, expo
 named-read rows) with the baseline's, reported beside the gates and never judged.
 
 It runs only under tokens `/v1/whoami` reports as viewers, sends only the reads it names,
-writes nothing to the server, calls no model (every `knowledge.search` sends `rerank:
+writes nothing to the server, and calls no model (every `knowledge.search` sends `rerank:
 "none"`; `search.query` takes no reranker, so the server's default reranker ranks each of
-its searches, a model call for each query and namespace when that reranker is a model),
-and keeps no query text, facet value or named-read row in its report unless asked to
-(`--show-queries`), and no document text or person name at all. Every caller,
+its searches, a model call for each query and namespace when that reranker is a model).
+Its report holds no query text and no check's links, facet values or named-read rows
+unless asked to (`--show-queries`), which writes them as the answers hold them, people's
+names or quoted text among them; the persons signal writes counts alone. Every caller,
 the bench harness `bench/baseline_replay.py` among them, runs this package, so all gate on
 the same numbers. Nothing is re-exported: `import loom` does not load it.
 """

@@ -88,24 +88,6 @@
           "calls",
           "org"
         ]
-      },
-      {
-        "name": "search.query",
-        "path": "/v1/search.query",
-        "mcp_tool": "loom_search",
-        "mcp_tier": "core",
-        "required_role": "VIEWER",
-        "budget_p99_ms": 3500,
-        "idempotent": true,
-        "audit": false,
-        "request_fields": [
-          "audience",
-          "known_as_of",
-          "namespace",
-          "org",
-          "query",
-          "top_k"
-        ]
       }
     ]
   },
@@ -364,34 +346,56 @@
           }
         }
       ],
-      "search.query": [
+      "knowledge.search": [
         {
           "match": {
             "query": "release checklist"
           },
           "answer": {
-            "memory": {
-              "results": []
-            },
-            "knowledge": {
-              "results": [
-                {
-                  "source_uri": "doc:release-1"
-                },
-                {
-                  "source_uri": "doc:release-2"
-                },
-                {
-                  "source_uri": "doc:release-3"
-                },
-                {
-                  "source_uri": "doc:release-4"
-                },
-                {
-                  "source_uri": "doc:release-5"
-                }
-              ]
-            }
+            "results": [
+              {
+                "source_uri": "doc:release-1",
+                "chunk_idx": 0,
+                "content": "Release checklist, step 1.",
+                "tags": [],
+                "distance": 0.1,
+                "similarity": 0.9
+              },
+              {
+                "source_uri": "doc:release-2",
+                "chunk_idx": 0,
+                "content": "Release checklist, step 2.",
+                "tags": [],
+                "distance": 0.2,
+                "similarity": 0.8
+              },
+              {
+                "source_uri": "doc:release-3",
+                "chunk_idx": 0,
+                "content": "Release checklist, step 3.",
+                "tags": [],
+                "distance": 0.3,
+                "similarity": 0.7
+              },
+              {
+                "source_uri": "doc:release-4",
+                "chunk_idx": 0,
+                "content": "Release checklist, step 4.",
+                "tags": [],
+                "distance": 0.4,
+                "similarity": 0.6
+              },
+              {
+                "source_uri": "doc:release-5",
+                "chunk_idx": 0,
+                "content": "Release checklist, step 5.",
+                "tags": [],
+                "distance": 0.5,
+                "similarity": 0.5
+              }
+            ],
+            "reranked_by": "",
+            "embedding_model": "test-embedder"
           }
         }
       ],

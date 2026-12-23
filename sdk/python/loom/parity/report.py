@@ -1,10 +1,12 @@
 """The parity replay's gates, verdict and report: one dict, written as JSON and Markdown.
 
-The report holds addresses, baseline ids, counts and request ids; query text, facet values
-and differing named-read rows only with `--show-queries`; document text and person names
-never. An interrupted run's report is marked incomplete and judges nothing, since a
-partial sample is not the sample asked for. The checks' signals are reported and never
-judged: the verdict reads the gates alone.
+The report holds addresses, baseline ids, counts and request ids. Only `--show-queries`
+adds text: the query text, and each check's links by relation, facet values and the
+named-read rows one side alone holds, as the answers hold them, so they may name people or
+quote a document. The persons signal writes counts alone, either way. An interrupted run's
+report is marked incomplete and judges nothing, since a partial sample is not the sample
+asked for. The checks' signals are reported and never judged: the verdict reads the gates
+alone.
 """
 
 from __future__ import annotations

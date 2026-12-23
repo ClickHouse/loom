@@ -103,6 +103,11 @@ class Recording:
     checks: tuple[RecordedCheck, ...] = ()
 
 
+def label_of(line: RecordedQuery | RecordedCheck) -> str:
+    """The token label a query or check replays under: its principal, or `default`."""
+    return line.principal or DEFAULT_LABEL
+
+
 @dataclass(frozen=True, slots=True)
 class MapEntry:
     address: str

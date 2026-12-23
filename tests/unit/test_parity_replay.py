@@ -230,10 +230,13 @@ async def test_the_replay_sends_reads_alone_with_no_model_option(
     await run(tmp_path)
     checks = {f"/v1/{op}" for op in CHECK_OPS}
     assert set(srv.paths()) <= {WHOAMI, GET, SEARCH, "/v1/ops.capabilities", *checks}
+    recorded = {q["query"] for q in queries()}
     for body in srv.sent(SEARCH):
-        assert body["rerank"] == "none" and body["namespace_scope"] == "this"
-        assert body["top_k"] == 9
+        assert body["rerank"] == "none"
         assert not {"narrow_spans", "glossary", "live_sources", "synthesize", "answer"} & set(body)
+        # A check's search sends the arguments it recorded.
+        if body["query"] in recorded:
+            assert (body["namespace_scope"], body["top_k"]) == ("this", 9)
     for path, body, headers in srv.requests:
         if path != WHOAMI:
             assert body["consumer"] == "parity-replay"

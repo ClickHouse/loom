@@ -5,9 +5,10 @@ A recording line of kind `check` names a signal (links, facets, persons, exposur
 reads), the principal whose token reads, a read request (`op` among `CHECK_OPS` and its
 `arguments`), an RFC 6901 pointer to the figure in the answer, and the baseline's value.
 The replay runs each check after phase 2 and reduces Loom's figure and the baseline's to
-one comparison row per check: counts and ratios, and, only with `--show-queries`, the facet
-values and named-read rows that differ. Person names never reach the report. Signals are
-reported, never gated: `report.verdict` does not read them.
+one comparison row per check: counts and ratios, and, only with `--show-queries`, the
+links by relation, the facet values and the named-read rows one side alone holds, as the
+answers hold them. The persons signal writes counts alone, so the names it compares never
+reach the report. Signals are reported, never gated: `report.verdict` does not read them.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from typing import Any, Final, Literal, cast
 
 from loom import ops
 from loom.parity.measures import mean, rounded
-from loom.parity.recording import DEFAULT_LABEL, LABEL, RESERVED_LABELS, aware_time
+from loom.parity.recording import LABEL, RESERVED_LABELS, aware_time, label_of
 
 Signal = Literal["links", "facets", "persons", "exposure", "named_read"]
 SIGNALS: Final[tuple[Signal, ...]] = ("links", "facets", "persons", "exposure", "named_read")
@@ -32,11 +33,12 @@ SIGNALS: Final[tuple[Signal, ...]] = ("links", "facets", "persons", "exposure", 
 State = Literal["compared", "incomplete", "error"]
 # The reads a check may send: the list is what keeps the replay read-only, whatever the
 # token would allow (`tests/unit/test_parity_check_ops.py` holds each to a viewer read).
+# `search.query` is not one: it takes no `rerank`, and its legs rerank and expand the query
+# by the deployment's defaults, which may call a model.
 CHECK_OPS: Final = frozenset(
     {
         "knowledge.get",  # an item's links, an entity's fetch
-        "knowledge.search",  # facet counts
-        "search.query",  # facet counts, linked items, exposure
+        "knowledge.search",  # exposure, the hits listed and their links
         "knowledge.query",  # facet aggregates, exposure counts
         "entity.history",  # person matches
         "live.query",  # named reads
@@ -63,17 +65,21 @@ _CHECK_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _CODE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,64}")
 _POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*)*")
+# An RFC 6901 array index: ASCII digits, no leading zero.
+_INDEX = re.compile(r"0|[1-9][0-9]*")
+# The statuses of a `live.query` call that keep the rows read before the call stopped.
+_CALL_CUT: Final = ("partial", "cut_off")
 _PERSON_SCHEME: Final = "entity:"
 _PERSON_KIND: Final = "person"
 
 
-class _Missing:
+class _Absent:
     def __repr__(self) -> str:
-        return "MISSING"
+        return "ABSENT"
 
 
 # What `resolve` answers for a path the answer does not hold.
-MISSING: Final = _Missing()
+ABSENT: Final = _Absent()
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,11 +196,11 @@ def _figure(check_id: str, signal: Signal, value: object) -> Figure:
         or not _POINTER.fullmatch(pointer)
     ):
         raise ValueError(f"check {check_id}: figure.pointer is not an RFC 6901 pointer")
-    default = "relation" if signal == "links" else ""
-    key = value.get("key", default)
-    if signal in ("links", "persons"):
-        # A persons figure without a key is a list of names; a links figure always counts by one.
-        if not isinstance(key, str) or not (_KEY.fullmatch(key) or key == default == ""):
+    key = value.get("key", "relation" if signal == "links" else "")
+    # A persons figure without a key is a list of names; a links figure always counts by one.
+    names_only = signal == "persons" and key == ""
+    if signal in ("links", "persons") and not names_only:
+        if not isinstance(key, str) or not _KEY.fullmatch(key):
             raise ValueError(f"check {check_id}: figure.key must name a field")
     elif key != "":
         raise ValueError(f"check {check_id}: figure.key applies to links and persons only")
@@ -263,36 +269,67 @@ def _tokens(pointer: str) -> list[str]:
 
 def _step(node: Any, token: str) -> Any:
     if isinstance(node, dict):
-        return node.get(token, MISSING)
-    if isinstance(node, list) and token.isdigit() and (token == "0" or token[0] != "0"):
+        return node.get(token, ABSENT)
+    if isinstance(node, list) and _INDEX.fullmatch(token):
         i = int(token)
-        return node[i] if i < len(node) else MISSING
-    return MISSING
+        return node[i] if i < len(node) else ABSENT
+    return ABSENT
+
+
+def _path(answer: Any, pointer: str) -> list[Any]:
+    """The answer and each value on the way to `pointer`, the last ABSENT for a path it
+    does not hold."""
+    path = [answer]
+    for token in _tokens(pointer):
+        path.append(_step(path[-1], token))
+        if path[-1] is ABSENT:
+            break
+    return path
 
 
 def resolve(answer: Any, pointer: str) -> Any:
-    """The value at `pointer` (RFC 6901) in `answer`; MISSING for a path it does not
+    """The value at `pointer` (RFC 6901) in `answer`; ABSENT for a path it does not
     hold."""
-    node = answer
-    for token in _tokens(pointer):
-        node = _step(node, token)
-        if node is MISSING:
-            break
-    return node
+    return _path(answer, pointer)[-1]
 
 
-def _cut(answer: Mapping[str, Any], pointer: str) -> bool:
-    """Whether the answer says it holds part of the figure: `truncated` on the answer or
-    on any object on the path to the figure, or a coverage block that is not complete."""
-    coverage = answer.get("coverage")
+def _call(op: str, answer: Mapping[str, Any], pointer: str) -> Mapping[str, Any]:
+    """The `live.query` call a figure is read from (`/calls/<i>/...`); empty for any
+    other figure."""
+    tokens = _tokens(pointer)
+    if op != "live.query" or len(tokens) < 2 or tokens[0] != "calls":
+        return {}
+    call = _step(answer.get("calls"), tokens[1])
+    return call if isinstance(call, dict) else {}
+
+
+def _unanswered(op: str, answer: Mapping[str, Any], pointer: str, value: Any) -> str:
+    """The status and reason of the `live.query` call the figure is read from, when the
+    call holds no figure: any status but `ok`, `partial` and `cut_off`, which keep the
+    rows read, or `partial` or `cut_off` with nothing at the pointer. '' otherwise."""
+    call = _call(op, answer, pointer)
+    status = call.get("status")
+    held = value is not None and value is not ABSENT
+    if not isinstance(status, str) or status == "ok" or (status in _CALL_CUT and held):
+        return ""
+    said = [w for w in (status, call.get("reason")) if isinstance(w, str) and _CODE.fullmatch(w)]
+    return " ".join(["call", *said])
+
+
+def _cut(op: str, answer: Mapping[str, Any], pointer: str) -> bool:
+    """Whether the answer says it holds part of the figure: the op's coverage block not
+    complete (`history_coverage` on `knowledge.get`), a `knowledge.query` result not
+    complete, a cursor to a further page, `truncated` on the answer or on any object on
+    the path to the figure, or a `live.query` call that stopped before its end."""
+    timed = ops.PAST_TIME_OPS.get(op)
+    coverage = answer.get(timed[1] if timed else "coverage")
     if isinstance(coverage, dict) and coverage.get("complete") is False:
         return True
-    node: Any = answer
-    path = [node]
-    for token in _tokens(pointer):
-        node = _step(node, token)
-        path.append(node)
-    return any(isinstance(n, dict) and n.get("truncated") is True for n in path)
+    if op == "knowledge.query" and answer.get("complete") is False:
+        return True
+    if answer.get("next_cursor") or _call(op, answer, pointer).get("status") in _CALL_CUT:
+        return True
+    return any(isinstance(n, dict) and n.get("truncated") is True for n in _path(answer, pointer))
 
 
 def _merged(values: Sequence[Any]) -> Any:
@@ -368,6 +405,10 @@ def _digest(rows: Iterable[str]) -> str:
     return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
+def _ratio(part: int, whole: int) -> float | None:
+    return rounded(part / whole) if whole else None
+
+
 def _links(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
     loom, baseline = _counted_by(value, figure.key), figure.baseline
     by_relation = {
@@ -375,7 +416,18 @@ def _links(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
         for r in sorted(set(loom) | set(baseline))
     }
     equal = sum(1 for r in by_relation.values() if r["delta"] == 0)
-    return {"relations": len(by_relation), "relations_equal": equal, "by_relation": by_relation}
+    figures: dict[str, Any] = {
+        "relations": len(by_relation),
+        "relations_equal": equal,
+        "by_relation": by_relation,
+    }
+    if detail:
+        # Loom's links of each relation, as the answer lists them: the baseline gave counts.
+        listed: dict[str, list[Any]] = {r: [] for r in sorted(loom)}
+        for item in value:
+            listed[item[figure.key]].append(item)
+        figures["detail"] = listed
+    return figures
 
 
 def _facets(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
@@ -409,8 +461,8 @@ def _persons(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
         "matched": matched,
         "loom_only": len(loom - baseline),
         "baseline_only": len(baseline - loom),
-        "precision": rounded(matched / len(loom)) if loom else None,
-        "recall": rounded(matched / len(baseline)) if baseline else None,
+        "precision": _ratio(matched, len(loom)),
+        "recall": _ratio(matched, len(baseline)),
     }
 
 
@@ -424,7 +476,7 @@ def _exposure(value: Any, figure: Figure, detail: bool) -> dict[str, Any]:
         "loom": value,
         "baseline": baseline,
         "delta": value - baseline,
-        "ratio": rounded(value / baseline) if baseline else None,
+        "ratio": _ratio(value, baseline),
     }
 
 
@@ -471,8 +523,9 @@ async def run_check(
     """Read the check's figure and compare it with the baseline's. `known_as_of` is
     `when` on an op whose served fields (`served_fields`) list it; any other op reads the
     present and the row says `live`. Each `next` call of the same op is followed, up to
-    CHECK_PAGES_MAX pages in all. `detail` adds the facet values and named-read rows
-    that differ (`--show-queries`)."""
+    CHECK_PAGES_MAX pages in all. A `live.query` call that answered no rows is an error
+    row naming its status and reason. `detail` adds the links by relation, the facet
+    values and the named-read rows one side alone holds (`--show-queries`)."""
     timed = "known_as_of" in served.get(check.op, ())
     fixed = {k: v for k, v in _NO_MODEL.items() if k in _request_fields(check.op)}
     if timed:
@@ -482,11 +535,16 @@ async def run_check(
     ids: list[str] = []
 
     def row(state: State, figures: Mapping[str, Any], error: str) -> SignalRow:
-        as_of = when if timed else LIVE
-        principal = check.principal or DEFAULT_LABEL
-        c = check
         return SignalRow(
-            c.check_id, c.signal, principal, c.op, as_of, state, figures, error, tuple(ids)
+            check_id=check.check_id,
+            signal=check.signal,
+            principal=label_of(check),
+            op=check.op,
+            as_of=when if timed else LIVE,
+            state=state,
+            figures=figures,
+            error=error,
+            request_ids=tuple(ids),
         )
 
     try:
@@ -506,19 +564,19 @@ async def run_check(
     except CheckRefused as e:
         ids.append(e.request_id)
         return row("error", {}, str(e))
+    pointer = check.figure.pointer
+    values = [resolve(a, pointer) for a in answers]
+    for answer, value in zip(answers, values, strict=True):
+        if said := _unanswered(check.op, answer, pointer, value):
+            return row("error", {}, said)
     try:
-        values = [resolve(a, check.figure.pointer) for a in answers]
-        if any(v is MISSING for v in values):
+        if any(v is ABSENT for v in values):
             raise _FigureError("figure_missing")
         figures = _REDUCE[check.signal](_merged(values), check.figure, detail)
     except _FigureError as e:
         return row("error", {}, str(e))
-    cut = answers[-1].get("next") is not None or any(_cut(a, check.figure.pointer) for a in answers)
+    cut = answers[-1].get("next") is not None or any(_cut(check.op, a, pointer) for a in answers)
     return row("incomplete" if cut else "compared", figures, "")
-
-
-def _ratio(part: int, whole: int) -> float | None:
-    return rounded(part / whole) if whole else None
 
 
 def _headline(signal: Signal, rows: Sequence[SignalRow]) -> dict[str, Any]:

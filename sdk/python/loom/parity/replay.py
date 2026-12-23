@@ -76,6 +76,7 @@ from loom.parity.recording import (
     Recording,
     RecordingError,
     aware_time,
+    label_of,
     read_id_map,
     read_recording,
 )
@@ -261,11 +262,6 @@ class _Doc:
     address: str
     link: str
     chunks: list[str] = field(default_factory=list)
-
-
-def label_of(q: RecordedQuery | RecordedCheck) -> str:
-    """The token label a query or check replays under: its principal, or `default`."""
-    return q.principal or DEFAULT_LABEL
 
 
 def select(queries: Sequence[RecordedQuery], options: ReplayOptions) -> list[RecordedQuery]:
@@ -762,7 +758,6 @@ class _Run:
         self,
         recording: Recording,
         selected: Sequence[RecordedQuery],
-        checks: Sequence[RecordedCheck],
         principals: list[dict[str, str]],
         *,
         complete: bool,
@@ -793,7 +788,7 @@ class _Run:
                 "map_sha256": self.id_map.sha256,
                 "queries": len(recording.queries),
                 "selected": len(selected),
-                "checks": len(checks),
+                "checks": len(recording.checks),
                 "k": options.k,
                 "classes": [c for c in CLASSES if c in chosen],
                 "as_of": _iso(options.as_of) if options.as_of else None,
@@ -868,7 +863,6 @@ async def replay(
     tokens: Mapping[str, str],
     default_token: str | None,
     options: ReplayOptions,
-    checks: Sequence[RecordedCheck] = (),
     partial: bool = False,
 ) -> ReplayResult:
     """Replay the selected queries, then every check (`recording.checks`, which
@@ -887,6 +881,7 @@ async def replay(
         server = checked_base_url(base_url)
     except LoomError as e:
         raise InputError(f"the server: {e}") from e
+    checks = recording.checks
     asked = {label_of(q) for q in selected} | {label_of(c) for c in checks}
     labels = sorted(asked | ({REFERENCE_LABEL} & set(tokens)))
     token_of = {label: _token(label, tokens, default_token) for label in labels}
@@ -906,7 +901,7 @@ async def replay(
         {"label": label, "token": "mapped" if label in tokens else DEFAULT_LABEL}
         for label in labels
     ]
-    return run.result(recording, selected, checks, principals, complete=complete, phase=phase)
+    return run.result(recording, selected, principals, complete=complete, phase=phase)
 
 
 def _bounded(low: int, high: int | None) -> Callable[[str], int]:
@@ -979,7 +974,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--identifier-gate", action="store_true", help="fail the run on an identifier decoy"
     )
     parser.add_argument(
-        "--show-queries", action="store_true", help="write query text into the report"
+        "--show-queries",
+        action="store_true",
+        help="write query text, and each check's links by relation, facet values and the "
+        "named-read rows one side alone holds, into the report",
     )
     parser.add_argument("--server", default=None, help="the Loom server (default: LOOM_BASE_URL)")
     parser.add_argument(
@@ -1037,6 +1035,16 @@ def _writable(out: Path) -> Path:
     return out
 
 
+def _finished(result: ReplayResult) -> str:
+    """What an interrupted run finished: the queries of the phase it reached and, once
+    every query is done, the checks."""
+    selected, checks = result.inputs["selected"], result.inputs["checks"]
+    done = f"{result.finished} of {selected} queries"
+    if result.phase == 2 and result.finished == selected and checks:
+        done += f"; {len(result.signals)} of {checks} checks"
+    return done
+
+
 async def run(args: argparse.Namespace, *, base_url: str, default_token: str | None) -> int:
     """Read the inputs, replay, write the report and print its summary (or, with `--json`,
     the report); the exit code. `--out` is checked before the first request. A refusal or
@@ -1055,7 +1063,6 @@ async def run(args: argparse.Namespace, *, base_url: str, default_token: str | N
             tokens=tokens,
             default_token=default,
             options=options_from(args),
-            checks=recording.checks,
             partial=True,
         )
     except RecordingError as e:
@@ -1086,9 +1093,8 @@ async def run(args: argparse.Namespace, *, base_url: str, default_token: str | N
         print("\n".join(f"  {p}" for p in paths))
     if not result.complete:
         print(
-            f"parity: interrupted after {result.finished} of {result.inputs['selected']} "
-            f"queries; "
-            f"the report so far is in {out}, marked incomplete",
+            f"parity: interrupted after {_finished(result)}; the report so far is in {out}, "
+            "marked incomplete",
             file=sys.stderr,
         )
         return 130

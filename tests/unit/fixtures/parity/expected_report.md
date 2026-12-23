@@ -121,18 +121,19 @@ no `decoys` gate runs without `--identifier-gate`. The signals below change no g
 
 Six check rows follow the queries, all recorded at 2026-11-02T10:00:00Z, and every one runs
 whatever `--classes` or `--sample` asks. `ops.capabilities` lists `known_as_of` for
-`knowledge.get` and `search.query`, so those two checks send it and their rows carry the
+`knowledge.get` and `knowledge.search`, so those two checks send it and their rows carry the
 recorded time; `knowledge.query`, `entity.history` and `live.query` read the present and their
-rows say `live`. No answer is cut, so every row is `compared`.
+rows say `live`. The `knowledge.search` check also sends `rerank: "none"`. No answer is cut,
+so every row is `compared`.
 
-| Check        | Principal | Read              | Loom's figure                                                           | Baseline                                               |
-| ------------ | --------- | ----------------- | ----------------------------------------------------------------------- | ------------------------------------------------------ |
-| links-1      | bot       | `knowledge.get`   | edges by `relation`: blocks 2, relates_to 2, duplicates 1               | blocks 2, cites 1, relates_to 3                        |
-| facets-1     | person    | `knowledge.query` | rows shipped 5, in_review 3, triage 1                                   | shipped 5, in_review 3, blocked 1                      |
-| persons-1    | bot       | `entity.history`  | `entity:person/Ada.Lovelace`, `grace.hopper`, `Grace.Hopper`, `linus.t` | `ada.lovelace`, `GRACE.HOPPER`, `margaret.h`, `alan.t` |
-| exposure-1   | person    | `search.query`    | 5 knowledge results                                                     | 6                                                      |
-| named-read-1 | bot       | `live.query`      | (amber, 10.0), (cobalt, 7), keys in another order                       | (amber, 10), (cobalt, 7.0)                             |
-| named-read-2 | person    | `live.query`      | (sienna, 3), (teal, 5)                                                  | (sienna, 3), (teal, 4)                                 |
+| Check        | Principal | Read               | Loom's figure                                                           | Baseline                                               |
+| ------------ | --------- | ------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------ |
+| links-1      | bot       | `knowledge.get`    | edges by `relation`: blocks 2, relates_to 2, duplicates 1               | blocks 2, cites 1, relates_to 3                        |
+| facets-1     | person    | `knowledge.query`  | rows shipped 5, in_review 3, triage 1                                   | shipped 5, in_review 3, blocked 1                      |
+| persons-1    | bot       | `entity.history`   | `entity:person/Ada.Lovelace`, `grace.hopper`, `Grace.Hopper`, `linus.t` | `ada.lovelace`, `GRACE.HOPPER`, `margaret.h`, `alan.t` |
+| exposure-1   | person    | `knowledge.search` | 5 results                                                               | 6                                                      |
+| named-read-1 | bot       | `live.query`       | (amber, 10.0), (cobalt, 7), keys in another order                       | (amber, 10), (cobalt, 7.0)                             |
+| named-read-2 | person    | `live.query`       | (sienna, 3), (teal, 5)                                                  | (sienna, 3), (teal, 4)                                 |
 
 - links-1: four relations; blocks 2 - 2 = 0, cites 0 - 1 = -1, duplicates 1 - 0 = 1,
   relates_to 2 - 3 = -1, so 1 of 4 relations is equal.
@@ -155,6 +156,6 @@ rows say `live`. No answer is cut, so every row is `compared`.
 | exposure   | 1      | 1        | equal 0                        |
 | named_read | 2      | 2        | equivalent 1                   |
 
-The report names no person, facet value or named-read cell; `--show-queries` adds the facet
-counts by value and the named-read rows that differ under each row's `figures.detail`, and
-persons stay counts.
+The report names no person, facet value or named-read cell; `--show-queries` adds Loom's
+links by relation, the facet counts by value and the named-read rows that differ under each
+row's `figures.detail`, and persons stay counts.

@@ -129,7 +129,7 @@ def test_a_writer_token_on_either_label_refuses_before_any_query(
 
 def test_no_model_call(srv: ParityServer, tmp_path: Path) -> None:
     parity(tmp_path)
-    checks = {"/v1/live.query", "/v1/knowledge.query", "/v1/entity.history", "/v1/search.query"}
+    checks = {"/v1/live.query", "/v1/knowledge.query", "/v1/entity.history"}
     assert set(srv.paths()) == {WHOAMI, GET, SEARCH, "/v1/ops.capabilities", *checks}
     model_options = {"narrow_spans", "glossary", "live_sources", "synthesize", "answer"}
     for body in srv.sent(SEARCH):
