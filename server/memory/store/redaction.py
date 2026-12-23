@@ -1280,7 +1280,7 @@ def earliest_next_shared(*versions: int) -> int:
 
 
 async def shared_key_versions(
-    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str, namespace: str, keys: Iterable[str], *, ch: _CHClient | None = None
 ) -> dict[str, list[int]]:
     """Each of `keys`' shared versions from any source, ascending, from loom.shared and
     its history, as `shared_copies` reads them."""
