@@ -15210,6 +15210,10 @@ in ClickHouse as before.
      written or percent-encoded. For any other network remote of an entry, a row of
      the registry or an operator's, N starts no job and shows the fixed reason
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     N reads the remote as the entry holds it, and one that holds a character that
+     does not print (a tab, another control character, a separator other than the
+     space, a character that renders as nothing) starts no job and shows the same
+     reason.
      An entry whose mirror the worker holds records it as the failure of its `fetch`
      tier (kind `egress`), and Health and `loom doctor` name the entry under
      `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
@@ -15218,7 +15222,8 @@ in ClickHouse as before.
      URL, which N reads as rule 649 says, an entry added by path among them, nor of
      an entry another Loom instance indexes, for which neither build starts git.
      N-1, the build before this rule, starts the job or, for a port written with a
-     digit outside ASCII, fails before one. The row, its key, its id
+     digit outside ASCII or with several thousand digits, fails before one. The row,
+     its key, its id
      and its mirror are the same on both builds, and neither build rewrites or
      removes anything. While workers of both builds run passes, a pass on N records
      the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
@@ -15226,7 +15231,9 @@ in ClickHouse as before.
      `egress` with its own fix for that kind. The refusal holds on every host once
      every worker, and every replica that clones or fetches for a read, runs N.
      Before the upgrade an operator rewrites an entry's `git_remote` that N starts
-     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     no job for as a path on the server or as a remote `code.repo.add` takes,
+     written with no character that does not print (percent-encoded where a URL's
+     path holds one). N
      starts no job for a network remote `code.repo.add` does not take, other than an
      `https://` URL it refuses for its user info alone. Among them: `host:path` with
      no login, a `login@host:path` whose login holds a character outside letters,

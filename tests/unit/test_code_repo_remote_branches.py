@@ -329,6 +329,29 @@ async def test_remote_branches_refusals(monkeypatch) -> None:
     assert op.required_role == Role.VIEWER and op.skip_namespace_authz and op.idempotent
 
 
+@pytest.mark.asyncio
+async def test_remote_branches_hands_on_the_refusal_of_a_job_that_does_not_start(
+    monkeypatch,
+) -> None:
+    """Fails when `code.repo.remote_branches` answers a validation error, or another
+    code or status than `EGRESS_REFUSED` and 503, where the job of the remote is refused
+    with the fixed sentence: the handler hands the refusal on as the job raised it."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    async def _refused(repo: str, token: str, **kw):
+        raise EgressRefused(UNREAD_REMOTE_REFUSAL)
+
+    monkeypatch.setattr(reg, "remote_branches", _refused)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(org=ORG, repo="acme/api")
+        )
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert str(ei.value) == UNREAD_REMOTE_REFUSAL
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+
+
 # ---------------------------------------------------------------- add with branches
 
 

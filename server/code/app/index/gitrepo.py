@@ -426,9 +426,10 @@ def upload_pack_args(remote: str) -> list[str]:
 
 
 def remote_port(remote: str) -> int | None:
-    """The port a network remote is reached on: an explicit `:port` of ASCII digits,
-    else 443 for https and 22 for ssh. None for a local path. A port written any other
-    way is one `parse_remote` refuses, so no job starts for its remote."""
+    """The port a network remote is reached on: an explicit `:port` of ASCII digits, at
+    most five after its leading zeros, else 443 for https and 22 for ssh. None for a
+    local path. A port written any other way is one `parse_remote` refuses, so no job
+    starts for its remote."""
     if is_local_remote(remote):
         return None
     if "://" not in remote:
@@ -437,7 +438,10 @@ def remote_port(remote: str) -> int | None:
     authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
     port = authority.rsplit(":", 1)[-1]
     if port.isascii() and port.isdigit() and not authority.endswith("]"):
-        return int(port)
+        # A longer run is no port, and `int` refuses one of several thousand digits.
+        number = port.lstrip("0")
+        if len(number) <= 5:
+            return int(number or "0")
     return 22 if scheme == "ssh" else 443
 
 

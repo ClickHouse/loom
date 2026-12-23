@@ -160,7 +160,9 @@ add refuses any other, so the two spell a host alike.
 
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
-password under `ssh://`, no query and no fragment. A token goes in `github_token` or
+password under `ssh://`, no query, no fragment and no character that does not print (a
+tab among them; percent-encoded where a URL's path holds one). A token goes in
+`github_token` or
 `LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
 and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
 non-printing character in them, written or percent-encoded, and the URL is shown with
