@@ -230,17 +230,24 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
-    changes may be fused."""
-    a = _as_served(one, FUSION_WEIGHTS_SETTING)
-    b = _as_served(other, FUSION_WEIGHTS_SETTING)
-    if not isinstance(a, dict) or not isinstance(b, dict):
-        return None
+    changes may be fused. Any one of the runs named is enough, so a condition another one
+    named extends is left out."""
+    if not isinstance(one, str) or not isinstance(other, str):
+        raise SystemExit(
+            f"a recorded {FUSION_WEIGHTS_SETTING} is not the string settings.list serves:"
+            f" {one!r}, {other!r}"
+        )
+    a = served_fusion_weights(one)
+    b = served_fusion_weights(other)
     changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
     if not set(changed) <= _unfused_legs(report):
         return None
-    runs = list(dict.fromkeys(LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS))
+    named = list(dict.fromkeys(LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS))
+    runs = [run for run in named if not any(run.startswith(f"{o} and ") for o in named)]
     return f"they change only legs their requests do not fuse ({', '.join(changed)}): " + (
-        f"run each arm with {'; '.join(runs)}"
+        f"run each arm with {runs[0]}"
+        if len(runs) == 1
+        else f"run each arm with one of: {'; '.join(runs)}"
         if runs
         else "no document search fuses live, so no harness run measures it"
     )

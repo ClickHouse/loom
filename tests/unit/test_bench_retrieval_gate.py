@@ -444,6 +444,21 @@ SEARCH_QUERY = {**INSTRUMENT, "op": "search.query"}
             id="lexical-semantic-rewrite",
         ),
         pytest.param(
+            ("", '{"keys": 2, "literal": 2}'),
+            {"search_mode": "semantic", "rewrite": "on"},
+            INSTRUMENT,
+            r"\(keys, literal\): run each arm with search_mode hybrid$",
+            id="keys-and-literal-one-run-enough",
+        ),
+        pytest.param(
+            ("", '{"literal": 2, "recency": 2}'),
+            {"rerank": "none"},
+            INSTRUMENT,
+            r"\(literal, recency\): run each arm with one of: search_mode hybrid and --param"
+            " literal=auto; --param prefer naming recent$",
+            id="literal-and-recency-either-run",
+        ),
+        pytest.param(
             ("", '{"recency": 2}'), {"prefer": ["recent"]}, INSTRUMENT, None, id="recency"
         ),
         pytest.param(("", '{"literal": 2}'), {}, SEARCH_QUERY, None, id="literal-auto-by-default"),
@@ -502,6 +517,17 @@ def test_two_weight_values_that_serve_the_same_weights_are_one_arm(
     in spacing or in a leg weighed 1."""
     reports = [_report(_scores(300, 0.5), settings=_weights(v)) for v in values]
     with pytest.raises(SystemExit, match=f"^the arms do not differ in {WEIGHTS}$"):
+        gate(*reports, arm_setting=WEIGHTS)
+
+
+def test_a_weight_record_that_is_no_string_is_refused() -> None:
+    """Fails when a report whose recorded weights are no string, as a hand-edited one can
+    be, skips the per-leg check and is judged: `settings.list` serves every value as a
+    string."""
+    reports = [_report(_scores(300, 0.5), settings={WEIGHTS: v}) for v in (None, "")]
+    with pytest.raises(
+        SystemExit, match=f"^a recorded {WEIGHTS} is not the string settings.list serves: None, ''$"
+    ):
         gate(*reports, arm_setting=WEIGHTS)
 
 

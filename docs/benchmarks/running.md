@@ -625,7 +625,10 @@ It checks no other setting, nor what the queries or the corpus decide: a weight 
 exact-key or literal leg when no query names a key or an identifier,
 `search_prior_max_boost` on documents that no source grade, replacement or archive tells
 apart, as in either harness's corpus, or `search_prior_recent_half_life_days` on passages
-of one age, changes no hit and still passes.
+of one age, changes no hit and still passes. So does a change that multiplies the weight of
+every leg the runs fuse by one factor: it moves no hit in them, though it weighs those legs
+against the others anew, such as against the literal leg that `search.query` fuses by
+default.
 
 A field arm needs both reports to carry the knob's value in `params`
 (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
