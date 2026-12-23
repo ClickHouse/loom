@@ -1054,6 +1054,99 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
     return out
 
 
+# ---- Documents derived from a person's items ----
+
+
+async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
+    """The live head of each document of `uris`, of any kind, with its title and text:
+    what a person erasure judges a document built from the person's items by. Read 20 at
+    a time; the head read answers a Postgres head ClickHouse does not have yet."""
+    # person-only: an admin's person preview and erasure judge the text of a derived page
+    out: dict[str, DocumentRow] = {}
+    wanted = sorted(set(uris))
+    for i in range(0, len(wanted), 20):
+        rows = await documents_store.get_many_by_uris(org, ns, wanted[i : i + 20], own_write=True)
+        out.update((r.source_uri, r) for r in rows if r.superseded_at is None)
+    return out
+
+
+async def erase_derived(
+    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
+) -> PurgeResult:
+    """Every version and copy of each document of `uris` (at most
+    `document_purge.MAX_ADDRESSES`): a privacy removal record (cause `erasure`) that
+    takes the head out of every read, then the whole purge (`purge_deleted`). A document
+    a hold covers gets a `deferred` record and stays, in `left`; the caller records a
+    wait for it rather than naming it here."""
+    if not uris:
+        return PurgeResult(done=[], left=[], statements=0)
+    facts = await document_state.head_facts(org, ns, list(uris))
+    removed = await document_removals.privacy_remove(
+        org,
+        ns,
+        list(uris),
+        cause="erasure",
+        source=None,
+        pass_id=erasure_id,
+        actor=SPEAKER_ERASURE_ACTOR,
+        held=held,
+        decided=document_removals.decided_for(None, "erasure"),
+    )
+    docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
+    res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
+    res.left = sorted({*res.left, *removed.deferred})
+    return res
+
+
+async def derived_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
+    """What an erased derived document left (address -> the doc_id its removal names), as
+    `deleted_residue` counts it."""
+    return await deleted_residue(org, ns, docs)
+
+
+def revision_plan_of(
+    revisions: Mapping[str, Sequence[int]],
+    versions: Mapping[str, Sequence[int]],
+    parses: Mapping[str, Sequence[int]],
+) -> document_purge.RevisionPlan:
+    """The plan of a revision purge as a caller recorded it before the purge: what
+    `revision_residue` counts after it."""
+    return document_purge.RevisionPlan(
+        pairs=sorted((u, int(r)) for u, rs in revisions.items() for r in rs),
+        vpairs=sorted((u, int(v)) for u, vs in versions.items() for v in vs),
+        ppairs=sorted((u, int(v)) for u, vs in parses.items() for v in vs),
+    )
+
+
+async def revision_plan(
+    org: str, ns: str, revisions: Mapping[str, Sequence[int]]
+) -> document_purge.RevisionPlan:
+    """The revisions of `revisions` below each head and the versions their rows carry,
+    read before a purge: `purge_revisions` deletes exactly these."""
+    return await document_purge.revision_plan(org, ns, revisions)
+
+
+async def purge_revisions(
+    org: str, ns: str, revisions: Mapping[str, Sequence[int]], *, pass_id: str, actor: str
+) -> document_purge.RevisionPlan:
+    """The named revisions below each document's head (address -> revisions), every row
+    that holds them, and a `knowledge.document.purged` row (`older_versions`) for each
+    address that lost one: the head and the revisions not named stay."""
+    plan = await document_purge.purge_revisions(org, ns, revisions, vectors="now")
+    await removal_audit.audit_removed(
+        [_removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
+        event_type=removal_audit.PURGED,
+        pass_id=pass_id,
+        actor=actor,
+    )
+    return plan
+
+
+async def revision_residue(org: str, ns: str, plan: document_purge.RevisionPlan) -> dict[str, int]:
+    """The rows of a revision purge's plan still stored, per table."""
+    return await document_purge.revision_residue(org, ns, plan)
+
+
 async def running_turns(org: str, namespaces: Sequence[str]) -> dict[str, tuple[str, datetime]]:
     """The turn lease of every source of `namespaces` (any kind, active or not) a live
     holder keeps now: lease name -> (holder, acquired_at)."""

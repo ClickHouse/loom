@@ -10002,6 +10002,36 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:deleted_documents_purged"
     );
+    assert_eq!(
+        encoded["derived_erased"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_erased"
+    );
+    assert_eq!(
+        encoded["derived_scrubbed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_scrubbed"
+    );
+    assert_eq!(
+        encoded["derived_outside_scope"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_outside_scope"
+    );
+    assert_eq!(
+        encoded["held_derived"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_derived"
+    );
+    assert_eq!(
+        encoded["held_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_sentence"
+    );
+    assert_eq!(
+        encoded["derived_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_line"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -10065,6 +10095,11 @@ fn erasure_speaker_preview() {
         encoded["search_forms"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.speaker_preview:search_forms"
+    );
+    assert_eq!(
+        encoded["derived_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:derived_line"
     );
 }
 #[test]

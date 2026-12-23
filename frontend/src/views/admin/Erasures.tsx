@@ -822,6 +822,54 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
           {outside === 1 ? "it" : "them"}
         </MetaRow>
       )}
+      <DerivedCounts status={status} />
+    </>
+  );
+}
+
+const DERIVED_NOUNS: [string, string, string][] = [
+  ["document", "document", "documents"],
+  ["memory", "memory", "memories"],
+  ["shadow", "shadow row", "shadow rows"],
+];
+
+/** "2 documents · 1 memory" of a derived count by kind; "" when every kind is 0. */
+export function derivedText(byKind: Record<string, number> | null | undefined): string {
+  return DERIVED_NOUNS.filter(([kind]) => (byKind?.[kind] ?? 0) > 0)
+    .map(([kind, one, many]) => {
+      const n = byKind?.[kind] ?? 0;
+      return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+    })
+    .join(" · ");
+}
+
+/** A speaker erasure's derived rows: erased and scrubbed by kind, those out of its reach,
+ *  the held documents still waiting where you administer, and the receipt's fixed lines.
+ *  Nothing from a server a release behind. */
+function DerivedCounts({ status }: { status: ErasureStatus }) {
+  if (status.derived_erased == null && !status.derived_line) return null;
+  const erased = derivedText(status.derived_erased);
+  const scrubbed = derivedText(status.derived_scrubbed);
+  const outside = status.derived_outside_scope ?? 0;
+  const held = status.held_derived ?? [];
+  return (
+    <>
+      <MetaRow label="Derived records erased">{erased || "None"}</MetaRow>
+      {scrubbed && <MetaRow label="Earlier versions scrubbed">{scrubbed}</MetaRow>}
+      {outside > 0 && (
+        <MetaRow label="Derived out of reach">
+          {outside.toLocaleString()}{" "}
+          {outside === 1 ? "derived record that quotes or names" : "derived records that quote or name"} this person{" "}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach
+        </MetaRow>
+      )}
+      {held.length > 0 && (
+        <MetaRow label="Derived, waiting on holds">
+          {held.map((h) => `${h.namespace}/${h.source_uri}`).join(", ")}
+        </MetaRow>
+      )}
+      {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}
+      {status.derived_line && <MetaRow label="Derived records">{status.derived_line}</MetaRow>}
     </>
   );
 }

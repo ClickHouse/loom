@@ -38607,6 +38607,39 @@ pub struct SpeakerMirrorLine {
     pub count: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerDerivedRowKind {
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shadow")]
+    Shadow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerDerivedRowBasis {
+    #[serde(rename = "quotes")]
+    Quotes,
+    #[serde(rename = "names")]
+    Names,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerDerivedRow {
+    pub kind: SpeakerDerivedRowKind,
+    pub namespace: String,
+    pub key: String,
+    #[serde(default = "default_speaker_derived_row_memory_id")]
+    pub memory_id: String,
+    pub basis: SpeakerDerivedRowBasis,
+    pub path: String,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerPreviewNamespace {
@@ -38633,6 +38666,12 @@ pub struct SpeakerPreviewNamespace {
     pub code_rows_more: Integer,
     #[serde(default = "default_speaker_preview_namespace_mirrors")]
     pub mirrors: Vec<SpeakerMirrorLine>,
+    #[serde(default = "default_speaker_preview_namespace_derived_rows")]
+    pub derived_rows: Vec<SpeakerDerivedRow>,
+    #[serde(default = "default_speaker_preview_namespace_derived_more")]
+    pub derived_more: Integer,
+    #[serde(default = "default_speaker_preview_namespace_derived_outside_scope")]
+    pub derived_outside_scope: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38651,6 +38690,8 @@ pub struct ErasureSpeakerPreviewOutput {
     pub unchecked_namespaces: Vec<String>,
     #[serde(default = "default_erasure_speaker_preview_output_search_forms")]
     pub search_forms: Vec<String>,
+    #[serde(default = "default_erasure_speaker_preview_output_derived_line")]
+    pub derived_line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38879,6 +38920,13 @@ pub struct SourceWithoutReader {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct HeldDerived {
+    pub namespace: String,
+    pub source_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureStatusOutput {
     pub found: bool,
     pub erasure_id: String,
@@ -38946,6 +38994,18 @@ pub struct ErasureStatusOutput {
     pub name_only_not_erased: Option<Integer>,
     #[serde(default = "default_erasure_status_output_deleted_documents_purged")]
     pub deleted_documents_purged: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_derived_erased")]
+    pub derived_erased: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_status_output_derived_scrubbed")]
+    pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_status_output_derived_outside_scope")]
+    pub derived_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_held_derived")]
+    pub held_derived: Option<Vec<HeldDerived>>,
+    #[serde(default = "default_erasure_status_output_held_sentence")]
+    pub held_sentence: Option<String>,
+    #[serde(default = "default_erasure_status_output_derived_line")]
+    pub derived_line: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125327,6 +125387,18 @@ fn default_speaker_mirror_line_count() -> Option<Integer> {
 fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_speaker_derived_row_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_preview_namespace_derived_rows() -> Vec<SpeakerDerivedRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_preview_namespace_derived_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_preview_namespace_derived_outside_scope() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_erasure_speaker_preview_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -125335,6 +125407,9 @@ fn default_erasure_speaker_preview_output_unchecked_namespaces() -> Vec<String> 
 }
 fn default_erasure_speaker_preview_output_search_forms() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_derived_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -125430,6 +125505,26 @@ fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_erased(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_scrubbed(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_held_derived() -> Option<Vec<HeldDerived>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_held_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {

@@ -1949,6 +1949,9 @@ type GuideRevision = wire.GuideRevision
 // HeldBack is a model used by Loom operations.
 type HeldBack = wire.HeldBack
 
+// HeldDerived is a model used by Loom operations.
+type HeldDerived = wire.HeldDerived
+
 // HeldDocument is a model used by Loom operations.
 type HeldDocument = wire.HeldDocument
 
@@ -5470,6 +5473,9 @@ type SourceWithoutReader = wire.SourceWithoutReader
 
 // SpeakerCodeRow is a model used by Loom operations.
 type SpeakerCodeRow = wire.SpeakerCodeRow
+
+// SpeakerDerivedRow is a model used by Loom operations.
+type SpeakerDerivedRow = wire.SpeakerDerivedRow
 
 // SpeakerHeld is a model used by Loom operations.
 type SpeakerHeld = wire.SpeakerHeld

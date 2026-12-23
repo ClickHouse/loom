@@ -12981,6 +12981,27 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
+595. **A person erasure erases the derived rows its preview lists once every process runs
+     the step that does** (`363_person_erasure_derived_gate.sql`, no statement;
+     `scopes.PERSON_DERIVED_MIGRATION`). N's `erasure.speaker_preview` lists the
+     documents, memories and shadow rows built from the person's items and writes them to
+     the preview record (`preview_derived`, kind `document`, `memory` or `shadow`), and its
+     saga runs `speaker.derived` after `speaker.decisions`. N-1's saga has no such step:
+     a run on N-1 of a saga N started would skip it, and its census, which knows no
+     `derived:` key, would pass with the rows left. So N answers a confirmation whose
+     preview lists a derived row other than a decision with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
+     seconds, erasing nothing, until `machines.fleet_at` says every live process runs
+     migration 363; the preview is served meanwhile, and a preview that lists none is
+     confirmed at once. N-1 reads the new record rows as no decision of its own, and a
+     preview N-1 took lists none, so its erasure on N erases none. The new answer and
+     status fields are additions an N-1 client ignores. After a rollback, N-1 resumes such
+     a saga without the step, as it resumes any saga, and the derived rows the step had
+     not yet erased stay: a new erasure of the person on N erases them. N-1's release leg
+     has no runner for the held derived documents' wait rows (scope types
+     `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting.
+     `tests/unit/test_speaker_derived_step.py` checks the gate.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

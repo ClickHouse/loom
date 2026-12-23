@@ -1000,6 +1000,32 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
     });
 
+    it("details a speaker erasure's derived records, the held ones waiting and its fixed lines", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 2, memory: 1, shadow: 0 },
+        derived_scrubbed: { document: 0, memory: 3, shadow: 1 },
+        derived_outside_scope: 1,
+        held_derived: [{ namespace: "wiki", source_uri: "wiki://acme/notes" }],
+        held_sentence: "Derived documents under a legal hold are cleared when the hold is released.",
+        derived_line: "A derived record is judged against the person's words in its sources.",
+      });
+      expect(within(dialog).getByText("2 documents · 1 memory")).toBeInTheDocument();
+      expect(within(dialog).getByText("3 memories · 1 shadow row")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(/1 derived record that quotes or names this person is in namespaces/),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki/wiki://acme/notes")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("Derived documents under a legal hold are cleared when the hold is released."),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("A derived record is judged against the person's words in its sources."),
+      ).toBeInTheDocument();
+    });
+
     it("takes a namespace admin from a speaker erasure's Details to the words it keeps out", async () => {
       signIn(["writer"], "admin");
       const dialog = await openDetails(SPEAKER_ROW, { ...userStatus(), scope_type: "speaker", scope_value: scope });

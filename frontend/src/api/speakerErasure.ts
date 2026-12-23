@@ -159,6 +159,24 @@ export interface SpeakerNamingDecision {
   outcome: string;
 }
 
+/** A document, memory or shadow row built from the person's items, found through the
+ *  `derived_from` link or edge it records. */
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A document's address, or a memory's key. */
+  key: string;
+  memory_id: string;
+  /** `quotes`: it holds a run of the person's words from one of its sources; `names`: it
+   *  names them and quotes none. */
+  basis: "quotes" | "names";
+  /** The relation and the item address it names. */
+  path: string;
+  /** A document's title or a memory's value, cut to 200 characters. */
+  summary: string;
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -180,6 +198,12 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  /** Derived rows that quote or name the person, in namespaces the caller administers; at
+   *  most 500 of each kind, the rest counted in `derived_more`. */
+  derived_rows?: SpeakerDerivedRow[];
+  derived_more?: number;
+  /** Derived rows that quote or name the person where the caller may not list them. */
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreview {
@@ -202,6 +226,9 @@ export interface SpeakerPreview {
   /** Every form a text may name the person by, emails then ids then names; absent from an
    *  older server's answer during an upgrade. */
   search_forms?: string[];
+  /** How an erasure judges derived rows: the same words on every preview and receipt;
+   *  absent from an older server's answer. */
+  derived_line?: string;
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */

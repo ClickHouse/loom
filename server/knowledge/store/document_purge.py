@@ -953,6 +953,220 @@ async def residue(
     return dict(totals)
 
 
+# --- The purge of named revisions below a head ---
+
+# Every table `purge_revisions` deletes a named revision's rows from, in this order
+# (tests/unit/test_document_purge_revisions.py). A row is named by its revision, its
+# `loom.documents` version (the chunks, their postings and supersessions, the datasets'
+# rows) or its parse's version (the anchors). The head, every revision not named and the
+# tables of WHOLE_ONLY stay: they hold the document's current state.
+REVISION_TABLES: Final = (
+    "pg:loom.knowledge_deliveries",
+    "loom.chunks",
+    "loom.chunk_terms",
+    "loom.chunk_supersessions",
+    "loom.chunk_vectors",
+    "loom.knowledge_held_items",
+    "loom.document_parses",
+    "loom.discussion_turns",
+    "loom.document_anchors",
+    "loom.dataset_rows",
+    "loom.datasets",
+    AUDIT_TABLE,
+    "loom.document_blobs",
+    "loom.documents",
+)
+_PAIRS: Final = "(source_uri, revision) IN {pairs:Array(Tuple(String, UInt64))}"
+_VPAIRS: Final = "(source_uri, doc_version) IN {vpairs:Array(Tuple(String, UInt64))}"
+_PPAIRS: Final = "(source_uri, version) IN {ppairs:Array(Tuple(String, UInt64))}"
+_AUDIT_PAIRS: Final = (
+    "org = {org:String} AND owner_namespace = {ns:String}"
+    " AND (owner_uri, owner_revision) IN {pairs:Array(Tuple(String, UInt64))}"
+)
+# Each table `revision_residue` counts, the pairs it binds and its predicate.
+_NAMED: Final = (
+    ("loom.documents", "pairs", _PAIRS),
+    ("loom.chunks", "vpairs", _VPAIRS),
+    ("loom.chunk_supersessions", "vpairs", _VPAIRS),
+    ("loom.document_parses", "pairs", _PAIRS),
+    ("loom.discussion_turns", "pairs", _PAIRS),
+    ("loom.knowledge_held_items", "pairs", _PAIRS),
+    ("loom.document_anchors", "ppairs", _PPAIRS),
+    ("loom.dataset_rows", "vpairs", _VPAIRS),
+    ("loom.datasets", "pairs", _PAIRS),
+)
+
+
+@dataclass(slots=True)
+class RevisionPlan:
+    """The named revisions below each head, read before any delete, and what names their
+    rows elsewhere."""
+
+    pairs: list[tuple[str, int]] = field(default_factory=list)  # (address, revision)
+    vpairs: list[tuple[str, int]] = field(default_factory=list)  # their document versions
+    ppairs: list[tuple[str, int]] = field(default_factory=list)  # their parses' versions
+    heads: dict[str, int] = field(default_factory=dict)  # address -> head revision
+    shas: list[str] = field(default_factory=list)  # originals no other version names
+
+    def bind(self, org: str, namespace: str) -> dict[str, Any]:
+        return {
+            "org": org,
+            "ns": namespace,
+            "pairs": self.pairs,
+            "vpairs": self.vpairs,
+            "ppairs": self.ppairs,
+        }
+
+
+async def revision_plan(
+    org: str,
+    namespace: str,
+    revisions: Mapping[str, Sequence[int]],
+    *,
+    ch: _CHClient | None = None,
+) -> RevisionPlan:
+    """The revisions of `revisions` (address -> revisions) below each head, with the
+    versions their rows carry and the originals only they name, every version read (no
+    FINAL). A revision at or above the head, or of an address with no head, is left out."""
+    client = ch or _default_client()
+    uris = sorted(revisions)
+    if not uris:
+        return RevisionPlan()
+    if len(uris) > MAX_ADDRESSES:
+        raise ValueError(f"a purge takes at most {MAX_ADDRESSES} addresses a call")
+    heads = await documents.head_facts(org, namespace, uris, ch=client)
+    plan = RevisionPlan()
+    for uri in uris:
+        head = heads.get(uri)
+        if head is None:
+            continue
+        top = int(head.get("revision") or 0)
+        plan.heads[uri] = top
+        plan.pairs += [(uri, r) for r in sorted({int(r) for r in revisions[uri]}) if r < top]
+    if not plan.pairs:
+        return plan
+    named = set(plan.pairs)
+    scope = {"org": org, "ns": namespace, "uris": sorted({u for u, _ in plan.pairs})}
+    with sequential_reads():
+        rows = await client.query_all(
+            "SELECT source_uri, revision, version, blob_path, artifact_sha256"
+            f" FROM loom.documents WHERE {_NS} AND source_uri IN {{uris:Array(String)}}",
+            scope,
+        )
+        parses = await client.query_all(
+            f"SELECT DISTINCT source_uri, version FROM loom.document_parses WHERE {_NS}"
+            f" AND {_PAIRS}",
+            {**scope, "pairs": plan.pairs},
+        )
+    gone: set[str] = set()
+    kept: set[str] = set()
+    versions: set[tuple[str, int]] = set()
+    for r in rows:
+        at = (str(r["source_uri"]), int(r["revision"]))
+        shas = {str(x) for x in (r["blob_path"], r["artifact_sha256"]) if x}
+        if at in named:
+            versions.add((at[0], int(r["version"])))
+            gone |= shas
+        else:
+            kept |= shas
+    plan.vpairs = sorted(versions)
+    plan.ppairs = sorted({(str(r["source_uri"]), int(r["version"])) for r in parses})
+    plan.shas = sorted(gone - kept)
+    return plan
+
+
+async def purge_revisions(
+    org: str,
+    namespace: str,
+    revisions: Mapping[str, Sequence[int]],
+    *,
+    vectors: Literal["now", "window"],
+    due_by: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> RevisionPlan:
+    """Delete the named revisions of each document (address -> revisions, at most
+    `MAX_ADDRESSES` addresses) with every row of `REVISION_TABLES` that holds them, the
+    head and every other revision untouched: a revision at or above the head is never
+    named. Under the Postgres authority their undelivered deliveries go first and their
+    publishers are waited out. A released or purged held value of a named revision is
+    stored again at the head's revision without its text first
+    (`held_items.carry_decisions`). Each delete names literal keys read before the first,
+    so a repeat is a no-op. Answers the plan it purged."""
+    if vectors not in ("now", "window"):
+        raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
+    client = ch or _default_client()
+    plan = await revision_plan(org, namespace, revisions, ch=client)
+    if not plan.pairs:
+        return plan
+    if pg.enabled():
+        await pg.wait_out(await pg_documents.delete_revision_deliveries(org, namespace, plan.pairs))
+    bound = plan.bind(org, namespace)
+    for part in ch_params.chunks(plan.vpairs):
+        await chunks.delete_versions(org, namespace, part, ch=client)
+        await client.execute(
+            f"DELETE FROM loom.chunk_supersessions WHERE {_NS}"
+            f" AND (source_uri, doc_version) IN {{rows:Array(Tuple(String, UInt64))}}{_SYNC}",
+            {"org": org, "ns": namespace, "rows": part},
+        )
+    if vectors == "window":
+        await index_state.request_purge_within(
+            DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, due_by=due_by, ch=client
+        )
+    else:
+        await index_state.request_purge(
+            DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, ch=client
+        )
+    floors = {u: plan.heads[u] for u in sorted({u for u, _ in plan.pairs})}
+    await held_items.carry_decisions(org, namespace, floors, ch=client)
+    for table, where in (
+        ("loom.knowledge_held_items", _PAIRS),
+        ("loom.document_parses", _PAIRS),
+        ("loom.discussion_turns", _PAIRS),
+        ("loom.document_anchors", _PPAIRS),
+        ("loom.dataset_rows", _VPAIRS),
+        ("loom.datasets", _PAIRS),
+    ):
+        if table == "loom.document_anchors" and not plan.ppairs:
+            continue
+        await client.execute(f"DELETE FROM {table} WHERE {_NS} AND {where}{_SYNC}", bound)
+    await client.execute(f"DELETE FROM {AUDIT_TABLE} WHERE {_AUDIT_PAIRS}{_SYNC}", bound)
+    await _delete_originals(org, namespace, plan.shas, client)
+    await client.execute(f"DELETE FROM loom.documents WHERE {_NS} AND {_PAIRS}{_SYNC}", bound)
+    if not pg.enabled():
+        await _leave_copy(org, namespace, client)
+    return plan
+
+
+async def revision_residue(
+    org: str, namespace: str, plan: RevisionPlan, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The rows of `plan`'s revisions still stored, per table: what `purge_revisions`
+    left. Read with sequential consistency; under the Postgres authority the deliveries
+    count too. The vector copies leave at a rebuild and are not counted."""
+    if not plan.pairs:
+        return {}
+    client = ch or _default_client()
+    bound = plan.bind(org, namespace)
+    out: dict[str, int] = {}
+    with sequential_reads():
+        for table, pairs, where in _NAMED:
+            if not getattr(plan, pairs):
+                continue
+            row = await client.query_one(
+                f"SELECT count() AS n FROM {table} WHERE {_NS} AND {where}", bound
+            )
+            out[table] = int((row or {}).get("n") or 0)
+        row = await client.query_one(
+            f"SELECT count() AS n FROM {AUDIT_TABLE} WHERE {_AUDIT_PAIRS}", bound
+        )
+        out[AUDIT_TABLE] = int((row or {}).get("n") or 0)
+    if pg.enabled():
+        out["pg:loom.knowledge_deliveries"] = await pg_documents.revision_deliveries_left(
+            org, namespace, plan.pairs
+        )
+    return {t: n for t, n in out.items() if n}
+
+
 async def unfinished_mutations(*, postings: bool = True, ch: _CHClient | None = None) -> int:
     """Unfinished mutations of the tables a purge deletes from: another writer's, or one
     a replica has yet to apply. `postings` False leaves `loom.chunk_terms` out, once the

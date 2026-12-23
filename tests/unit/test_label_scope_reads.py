@@ -541,6 +541,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.graph_support:support_sql": _GUARD,
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_purge:revision_plan",
+            "server.knowledge.store.document_purge:purge_revisions",
             "server.knowledge.store.speaker_matches:discussion_namespaces_sql",
             "server.knowledge.store.speaker_matches:label_counts",
             "server.knowledge.store.speaker_matches:matching_by_hash",

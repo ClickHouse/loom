@@ -1075,6 +1075,48 @@ async def delete_pg_knowledge_by_uris(
     return {u for u, was, now in zip(uris, flags, kept, strict=True) if was and not now}
 
 
+# The deliveries of named (address, revision) pairs of one namespace.
+_REVISION_DELIVERIES = (
+    "FROM loom.knowledge_deliveries d WHERE d.org = $1 AND d.namespace = $2"
+    " AND (d.source_uri, COALESCE((d.row->>'revision')::bigint, 0)) IN"
+    " (SELECT * FROM unnest($3::text[], $4::bigint[]))"
+)
+
+
+async def delete_revision_deliveries(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> list[float]:
+    """Delete the deliveries of these (address, revision) pairs, each a revision below its
+    head (`document_purge.purge_revisions`): the head is never named. Answers the seconds
+    left on each deleted delivery's lease (`pg.LEASE_LEFT_S`), for `pg.wait_out`."""
+    if not pairs:
+        return []
+    rows = await pg.fetch(
+        f"DELETE {_REVISION_DELIVERIES} RETURNING {pg.LEASE_LEFT_S} AS left_s",
+        org,
+        namespace,
+        [u for u, _ in pairs],
+        [int(r) for _, r in pairs],
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def revision_deliveries_left(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> int:
+    """How many deliveries of these (address, revision) pairs are still stored."""
+    if not pairs:
+        return 0
+    n = await pg.fetchval(
+        f"SELECT count(*) {_REVISION_DELIVERIES}",
+        org,
+        namespace,
+        [u for u, _ in pairs],
+        [int(r) for _, r in pairs],
+    )
+    return int(n or 0)
+
+
 def locked_floors(
     uris: Sequence[str],
     floors: tuple[list[int], list[int], list[bool]],

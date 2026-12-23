@@ -50,11 +50,12 @@ from server.erasure.api.erasure import (
     ErasureStatus,
     ErasureStatusInput,
     ErasureStatusOutput,
+    HeldDerived,
     MemoriesWrittenLeft,
     SourceWithoutReader,
     WaitingOnHold,
 )
-from server.erasure.app import hold_waits, speaker_saga
+from server.erasure.app import hold_waits, speaker_derived, speaker_saga
 from server.erasure.app.saga import (
     audit_namespace,
     begin_erasure,
@@ -68,6 +69,7 @@ from server.erasure.domain.failure_reason import caller_audit_subject, shown_rea
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import codes_only
 from server.erasure.domain.scopes import (
+    PERSON_DERIVED_MIGRATION,
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
     names_ignored_keys,
@@ -81,6 +83,7 @@ from server.erasure.domain.scopes import (
     shown_scope,
     speaker_summary_of,
 )
+from server.erasure.domain.speaker_match import DERIVED_KINDS
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import writes_left
@@ -190,6 +193,19 @@ async def require_speaker_rollout() -> None:
     then a retryable 503."""
     gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
     await machines.require_fleet(ch.get_client(), gate)
+
+
+async def require_derived_rollout(input: ErasureRequestInput) -> None:
+    """A confirmation of a preview that lists a derived document, memory or shadow row,
+    other than a decision, is accepted only once every live replica runs the step that
+    erases them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga
+    without `speaker.derived` and pass its census with the rows left. Until then a
+    retryable 503 `rollout_incomplete`, nothing erased; the preview is served meanwhile."""
+    scope = parse_speaker_scope(input.scope_value)
+    if scope.preview_id and await speaker_derived.lists_derived(
+        input.org, scope.preview_id, scope.namespaces
+    ):
+        await machines.require_fleet(ch.get_client(), PERSON_DERIVED_MIGRATION)
 
 
 async def require_reference_rollout() -> None:
@@ -309,6 +325,7 @@ async def _request_speaker(
     ignored = [*_removed_purge(input), *names_ignored_keys(input.scope_value)]
     reach = await speaker_saga.authorize(input, auth)
     await require_speaker_rollout()
+    await require_derived_rollout(input)
     # Before the request's read: a failed registration hands back what that read found.
     started_s = int(time.time())
     report = None
@@ -883,7 +900,9 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         reference=str(row.get("reference") or ""),
     )
     if str(row["scope_type"]) == "speaker":
-        _set_speaker_counts(out, _detail_counts(str(row.get("detail") or "")))
+        counts = _detail_counts(str(row.get("detail") or ""))
+        _set_speaker_counts(out, counts)
+        await _set_derived_fields(out, str(row["org"]), counts)
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1014,6 +1033,30 @@ def _set_speaker_counts(
     for key in _SPEAKER_COUNTS:
         if hasattr(out, key):
             setattr(out, key, int(counts.get(key, 0)))
+
+
+async def _set_derived_fields(
+    out: ErasureStatusOutput, org: str, counts: Mapping[str, int]
+) -> None:
+    """A person receipt's derived rows and its fixed lines; the held documents are read
+    for the caller, and left out, noted in `degraded`, when they cannot be read."""
+    out.held_sentence = speaker_derived.RECEIPT_LINES["held_sentence"]
+    out.derived_line = speaker_derived.RECEIPT_LINES["derived_line"]
+    try:
+        fields = await speaker_derived.status_fields(org, out.erasure_id, counts)
+    except Exception as e:  # noqa: BLE001 — an answer never fails on holds
+        log.warning("erasure.status: held derived documents unread: %s", type(e).__name__)
+        degradations.partial("erasure.status", "held_derived_unread", e)
+        fields = speaker_derived.DerivedFields(
+            erased={k: int(counts.get(f"derived_erased_{k}", 0)) for k in DERIVED_KINDS},
+            scrubbed={k: int(counts.get(f"derived_scrubbed_{k}", 0)) for k in DERIVED_KINDS},
+            outside=int(counts.get("derived_outside_scope", 0)),
+            held=[],
+        )
+    out.derived_erased = fields.erased
+    out.derived_scrubbed = fields.scrubbed
+    out.derived_outside_scope = fields.outside
+    out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
 
 
 def _parse_counts(raw: str | None) -> dict[str, int] | None:

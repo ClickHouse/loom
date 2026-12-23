@@ -19,7 +19,9 @@ Each page of a namespace block hands its rows of the preview record to one write
 (`speaker_items.PreviewWriter`), which inserts them before the answer: what it listed,
 under the answer's `preview_id`, as addresses, revisions, name, turn and run hashes and
 decision keys, never text. A confirmation reads the record, so its request carries only
-the admin's edits. The audit row holds hashed identifiers. One deadline bounds the whole
+the admin's edits. Each block also lists the documents, memories and shadow rows built
+from its listed documents that quote or name the person (`speaker_derived`), and records
+every one it found. The audit row holds hashed identifiers. One deadline bounds the whole
 call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
 it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
 Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
@@ -66,6 +68,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
+from server.erasure.app import speaker_derived
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
@@ -76,6 +79,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
     title_token_sequences,
 )
+from server.erasure.domain.scope_sentences import DERIVED_LINE
 from server.erasure.domain.scopes import (
     MAX_IDENTIFIERS,
     MAX_PREVIEW_DOCUMENTS,
@@ -613,6 +617,7 @@ async def speaker_preview(
         truncated=any(b.documents_more or b.code_rows_more for b in answered) or bool(unchecked_ns),
         unchecked_namespaces=unchecked_ns,
         search_forms=_search_forms(input, ids.logins, answered),
+        derived_line=DERIVED_LINE,
     )
 
 
@@ -702,6 +707,8 @@ class _Block:
     # source name -> the documents holding only the person's edits of others' passages,
     # which the block does not list
     unattributed: dict[str, int] = field(default_factory=dict)
+    # the documents, memories and shadow rows built from the listed documents
+    finder: speaker_derived.PreviewFinder | None = None
 
 
 async def _matching(org: str, ns: str, keys: list[str], *, deleted: bool) -> tuple[set[str], int]:
@@ -761,7 +768,8 @@ async def _namespace_block(
     """The namespace's answer, and its rows of the preview record its pages did not write:
     the decisions found, whose state needs the whole block."""
     live, gone, more, cut = await _candidates(ctx, ns, person)
-    block = _Block(more=more)
+    finder = speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles)
+    block = _Block(more=more, finder=finder)
     for deleted, uris in ((False, live), (True, gone)):
         for start in range(0, len(uris), PAGE):
             await _page(ctx, ns, person, held, block, uris[start : start + PAGE], deleted=deleted)
@@ -774,6 +782,7 @@ async def _namespace_block(
     quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
     titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in block.quoting.values()})
     beside = await _beside(ctx, ns, person, matched, block.labels_by_id)
+    derived = await finder.finish({f.key for f in block.derived.values()}, ctx.may_admin)
     answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=block.documents,
@@ -792,9 +801,12 @@ async def _namespace_block(
         code_rows=beside.code_rows,
         code_rows_more=beside.code_rows_more,
         mirrors=beside.mirrors,
+        derived_rows=derived.listed,
+        derived_more=derived.more,
+        derived_outside_scope=derived.outside,
     )
     listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
-    return answer, _derived_rows(ns, block, listed)
+    return answer, [*_derived_rows(ns, block, listed), *derived.record]
 
 
 def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
@@ -859,6 +871,8 @@ async def _page(
             include_naming=True,
         )
         await _keep_decisions(ctx, block, found)
+    if block.finder is not None:
+        await block.finder.page(facts.runs, facts.labels)
     await ctx.record.add(facts.rows)
 
 

@@ -7669,6 +7669,7 @@ type ErasureSpeakerPreviewOutput struct {
 	Truncated           *bool                     `json:"truncated,omitempty"`
 	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
 	SearchForms         *[]string                 `json:"search_forms,omitempty"`
+	DerivedLine         *string                   `json:"derived_line,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
@@ -7717,6 +7718,12 @@ type ErasureStatusOutput struct {
 	FoundAfterPreview             Optional[int64]                 `json:"found_after_preview,omitempty"`
 	NameOnlyNotErased             Optional[int64]                 `json:"name_only_not_erased,omitempty"`
 	DeletedDocumentsPurged        Optional[int64]                 `json:"deleted_documents_purged,omitempty"`
+	DerivedErased                 Optional[map[string]int64]      `json:"derived_erased,omitempty"`
+	DerivedScrubbed               Optional[map[string]int64]      `json:"derived_scrubbed,omitempty"`
+	DerivedOutsideScope           Optional[int64]                 `json:"derived_outside_scope,omitempty"`
+	HeldDerived                   Optional[[]HeldDerived]         `json:"held_derived,omitempty"`
+	HeldSentence                  Optional[string]                `json:"held_sentence,omitempty"`
+	DerivedLine                   Optional[string]                `json:"derived_line,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -8513,6 +8520,12 @@ type GuideRevision struct {
 type HeldBack struct {
 	Count  int64  `json:"count"`
 	Reason string `json:"reason"`
+}
+
+// HeldDerived is a model used by Loom operations.
+type HeldDerived struct {
+	Namespace string `json:"namespace"`
+	SourceURI string `json:"source_uri"`
 }
 
 // HeldDocument is a model used by Loom operations.
@@ -23220,6 +23233,17 @@ type SpeakerCodeRow struct {
 	Time       Optional[string] `json:"time,omitempty"`
 }
 
+// SpeakerDerivedRow is a model used by Loom operations.
+type SpeakerDerivedRow struct {
+	Kind      string  `json:"kind"`
+	Namespace string  `json:"namespace"`
+	Key       string  `json:"key"`
+	MemoryID  *string `json:"memory_id,omitempty"`
+	Basis     string  `json:"basis"`
+	Path      string  `json:"path"`
+	Summary   string  `json:"summary"`
+}
+
 // SpeakerHeld is a model used by Loom operations.
 type SpeakerHeld struct {
 	SourceURI string   `json:"source_uri"`
@@ -23308,6 +23332,9 @@ type SpeakerPreviewNamespace struct {
 	CodeRows              *[]SpeakerCodeRow        `json:"code_rows,omitempty"`
 	CodeRowsMore          *int64                   `json:"code_rows_more,omitempty"`
 	Mirrors               *[]SpeakerMirrorLine     `json:"mirrors,omitempty"`
+	DerivedRows           *[]SpeakerDerivedRow     `json:"derived_rows,omitempty"`
+	DerivedMore           *int64                   `json:"derived_more,omitempty"`
+	DerivedOutsideScope   *int64                   `json:"derived_outside_scope,omitempty"`
 }
 
 // SpeakerQuotingDecision is a model used by Loom operations.

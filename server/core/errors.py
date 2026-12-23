@@ -1591,8 +1591,10 @@ class OverloadedError(LoomServerError):
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
+    `knowledge.ingest` of an audio or video upload, a live source's add, rotate
+    or remove while a live replica lacks the live source tables, and a person erasure
+    (`erasure.request`, scope `speaker`) whose preview lists a derived document, memory or
+    shadow row; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,

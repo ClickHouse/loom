@@ -2,7 +2,12 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../../api";
-import type { SpeakerPreview, SpeakerPreviewDocument, SpeakerPreviewNamespace } from "../../api/speakerErasure";
+import type {
+  SpeakerDerivedRow,
+  SpeakerPreview,
+  SpeakerPreviewDocument,
+  SpeakerPreviewNamespace,
+} from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
@@ -15,6 +20,7 @@ import {
   groupsOf,
   listed,
   mirrorLine,
+  namingLabel,
   narrowedSelection,
   selectionOf,
 } from "./SpeakerErasure";
@@ -1124,5 +1130,75 @@ describe("SpeakerErasure", () => {
       ).toBeInTheDocument();
       expect(screen.queryByText(/10,000/)).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("derived rows", () => {
+  const LINE = "A derived record is judged against the person's words in the items it records as its sources.";
+
+  function row(over: Partial<SpeakerDerivedRow> = {}): SpeakerDerivedRow {
+    return {
+      kind: "document",
+      namespace: "wiki",
+      key: "wiki://acme/notes",
+      memory_id: "",
+      basis: "quotes",
+      path: "derived_from zoom://a",
+      summary: "Planning notes",
+      ...over,
+    };
+  }
+
+  function derived(): SpeakerPreview {
+    return {
+      ...answer(
+        block({
+          documents: [doc("zoom://a")],
+          derived_rows: [
+            row(),
+            row({ kind: "memory", key: "notes/owner", memory_id: "m-1", basis: "names", summary: "Owner: Ana Ruiz" }),
+          ],
+          derived_more: 0,
+          derived_outside_scope: 2,
+        }),
+      ),
+      derived_line: LINE,
+    };
+  }
+
+  it("lists each kind with its basis and path, the counts outside reach and the fixed line", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(derived());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("1 derived document built from this person's items")).toBeInTheDocument();
+    expect(
+      screen.getByText("Planning notes · wiki/wiki://acme/notes · Quotes · derived_from zoom://a"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Owner: Ana Ruiz · wiki/notes/owner · Names · derived_from zoom://a")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "2 derived records that quote or name this person are in namespaces you don't administer: only an org admin's erasure can change them.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("counts the derived records an erasure removes, the naming ones only with the option", () => {
+    const quoting = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
+    expect(quoting).toContain("1 derived record built from this person's items is erased with every version.");
+    expect(quoting).toContain(
+      "2 derived records that quote or name this person are in namespaces you don't administer and stay; an org admin's erasure reaches them.",
+    );
+    expect(quoting.at(-1)).toBe(LINE);
+    const naming = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: true, retitleLater: false });
+    expect(naming).toContain("2 derived records built from this person's items are erased with every version.");
+  });
+
+  it("offers the naming option for derived records as for decisions", () => {
+    expect(namingLabel(2, 0)).toBe("Also delete the 2 decisions that name this person without quoting them");
+    expect(namingLabel(0, 1)).toBe("Also delete the 1 derived record that names this person without quoting them");
+    expect(namingLabel(1, 3)).toBe(
+      "Also delete the 1 decision and 3 derived records that name this person without quoting them",
+    );
   });
 });

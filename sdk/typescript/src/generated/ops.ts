@@ -6071,6 +6071,9 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  derived_rows?: SpeakerDerivedRow[];
+  derived_more?: number;
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreviewDocument {
@@ -6170,6 +6173,16 @@ export interface SpeakerMirrorLine {
   count?: number | null;
 }
 
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  namespace: string;
+  key: string;
+  memory_id?: string;
+  basis: "quotes" | "names";
+  path: string;
+  summary: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -6180,6 +6193,7 @@ export interface ErasureSpeakerPreviewOutput {
   truncated?: boolean;
   unchecked_namespaces?: string[];
   search_forms?: string[];
+  derived_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -6191,6 +6205,11 @@ export interface SourceWithoutReader {
   namespace: string;
   name: string;
   kind: string;
+}
+
+export interface HeldDerived {
+  namespace: string;
+  source_uri: string;
 }
 
 export interface ErasureStatusOutput {
@@ -6228,6 +6247,12 @@ export interface ErasureStatusOutput {
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
+  held_derived?: HeldDerived[] | null;
+  held_sentence?: string | null;
+  derived_line?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {

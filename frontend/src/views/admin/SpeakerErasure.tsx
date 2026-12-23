@@ -15,6 +15,7 @@ import {
   speakerRequestFromPreview,
   type MatchStep,
   type PerDocument,
+  type SpeakerDerivedRow,
   type SpeakerMatchedId,
   type SpeakerMirrorLine,
   type SpeakerPreview,
@@ -266,7 +267,37 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
       `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
     );
   }
+  const derived = derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length;
+  if (derived > 0) {
+    lines.push(
+      `${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
+    );
+  }
+  const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
+  if (derivedOutside > 0) {
+    lines.push(
+      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces you don't administer and ${derivedOutside === 1 ? "stays" : "stay"}; an org admin's erasure reaches ${derivedOutside === 1 ? "it" : "them"}.`,
+    );
+  }
+  if (answer.derived_line) lines.push(answer.derived_line);
   return lines;
+}
+
+/** The derived rows a preview lists, every namespace's. */
+export function derivedOf(answer: SpeakerPreview): SpeakerDerivedRow[] {
+  return answer.namespaces.flatMap((b) => b.derived_rows ?? []);
+}
+
+/** The label of the option that also erases what only names the person: decisions and
+ *  derived records alike. */
+export function namingLabel(decisions: number, derived: number): string {
+  const what = [
+    decisions > 0 ? plural(decisions, "decision", "decisions") : "",
+    derived > 0 ? plural(derived, "derived record", "derived records") : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
+  return `Also delete the ${what} that ${decisions + derived === 1 ? "names" : "name"} this person without quoting them`;
 }
 
 /** What a mirror line says: the per-item copies a person erasure leaves, and those of a
@@ -902,6 +933,7 @@ function PreviewStep({
       )}
       <Titles blocks={blocks} />
       <Decisions blocks={blocks} />
+      <Derived blocks={blocks} line={answer.derived_line ?? ""} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -969,6 +1001,7 @@ function ConfirmStep({
     b.titles_naming.filter((t) => t.can_retitle).map((t) => ({ token: `${b.namespace}/${t.source_uri}`, ...t })),
   );
   const naming = answer.namespaces.reduce((n, b) => n + b.decisions_naming.length, 0);
+  const namingDerived = derivedOf(answer).filter((r) => r.basis === "names").length;
   return (
     <div className="space-y-4">
       {confirmSummary(answer, choices).map((line) => (
@@ -995,9 +1028,9 @@ function ConfirmStep({
           ))}
         </fieldset>
       )}
-      {naming > 0 && (
+      {naming + namingDerived > 0 && (
         <Checkbox
-          label={`Also delete the ${plural(naming, "decision", "decisions")} that name this person without quoting them`}
+          label={namingLabel(naming, namingDerived)}
           checked={choices.includeNamingDecisions}
           disabled={busy}
           onCheckedChange={(on) => change({ includeNamingDecisions: on === true })}
@@ -1248,6 +1281,65 @@ function CodeRows({ block }: { block: SpeakerPreviewNamespace }) {
         </Button>
       )}
     </section>
+  );
+}
+
+const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: string }[] = [
+  { kind: "document", one: "derived document", many: "derived documents" },
+  { kind: "memory", one: "derived memory", many: "derived memories" },
+  { kind: "shadow", one: "shadow row", many: "shadow rows" },
+];
+
+/** The rows built from the person's items that quote or name them, per kind, each with its
+ *  basis and the link it records; the counts past the list and outside the caller's
+ *  reach; and the fixed line on how an erasure judges them. */
+function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: string }) {
+  const rows = blocks.flatMap((b) => b.derived_rows ?? []);
+  const more = blocks.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const outside = blocks.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
+  if (!rows.length && !more && !outside && !line) return null;
+  return (
+    <section className="space-y-2 text-sm">
+      {DERIVED_KINDS.map(({ kind, one, many }) => (
+        <DerivedKind key={kind} rows={rows.filter((r) => r.kind === kind)} one={one} many={many} />
+      ))}
+      {more > 0 && (
+        <p>
+          {plural(more, "other derived record quotes or names", "other derived records quote or name")} this person past
+          the 500 of each kind listed; an erasure judges {more === 1 ? "it" : "them"} too.
+        </p>
+      )}
+      {outside > 0 && (
+        <p>
+          {plural(outside, "derived record that quotes or names", "derived records that quote or name")} this person{" "}
+          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
+          {outside === 1 ? "it" : "them"}.
+        </p>
+      )}
+      {line && <p className="text-xs text-text-muted">{line}</p>}
+    </section>
+  );
+}
+
+function DerivedKind({ rows, one, many }: { rows: SpeakerDerivedRow[]; one: string; many: string }) {
+  const [shown, setShown] = useState(GROUP_PAGE);
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <p className="font-medium">{plural(rows.length, one, many)} built from this person's items</p>
+      <ul className="list-disc pl-5">
+        {rows.slice(0, shown).map((r) => (
+          <li key={`${r.namespace}/${r.key}/${r.memory_id}`}>
+            {r.summary || r.key} · {r.namespace}/{r.key} · {r.basis === "quotes" ? "Quotes" : "Names"} · {r.path}
+          </li>
+        ))}
+      </ul>
+      {rows.length > shown && (
+        <Button type="secondary" htmlType="button" onClick={() => setShown((n) => n + GROUP_PAGE)}>
+          Show {Math.min(GROUP_PAGE, rows.length - shown)} more
+        </Button>
+      )}
+    </div>
   );
 }
 
