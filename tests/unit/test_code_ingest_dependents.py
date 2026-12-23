@@ -502,6 +502,9 @@ class _IngestRepo:
         self.reads.append("misses")
         return []
 
+    async def live_registrations_for_path(self, *_):
+        return []
+
     async def name_candidates(self, org, ns, names):
         return {n: self.table[n] for n in names if n in self.table}
 

@@ -63,6 +63,7 @@ _DATA_TABLES = frozenset(
         "loom.code_pr_decision_reads",
         "loom.code_pr_history",
         "loom.code_pr_reviews",
+        "loom.code_registrations",
         "loom.code_repair_done",
         "loom.code_repo_audience",
         "loom.code_repo_groups",

@@ -527,6 +527,11 @@ Clients:
   `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
+- Any other MCP client is bound to a repository by `X-Loom-Code-Scope: <org>/<namespace>`
+  in the project's own MCP config. Without it a code read that names no namespace runs
+  on the deployment's default repository, else on the only one the token reads, and the
+  answer starts by saying so; with several it is refused
+  ([the order](../../reference/mcp.md#sessions-and-identity)).
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each
@@ -674,7 +679,7 @@ Start with `code.index_status` (watermarks, lags, tiers, worker errors) and
 | `lag_commits: 0` but merges are missing    | the mirror stopped fetching                               | `clone_fetched_at` / `fetch_overdue`, then `/v1/admin/workers.status` |
 | a fix you know exists is not found         | wrong branch namespace                                    | `code.grep mode=presence namespaces=[…]`                              |
 | `AUTH_INSUFFICIENT` on every `code.*` call | the token does not name the code namespace                | join the repository, or mint with `--namespaces`                      |
-| a call that names no namespace is refused  | no `X-Loom-Code-Scope` header and no deployment default   | pass `namespace`, or set `LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`      |
+| a call that names no namespace is refused  | no code scope, no default, not one readable repository    | pass `namespace`, bind the client, or set `LOOM_CODE_NAMESPACE`       |
 | no code tools in the MCP list              | the `core` toolset without `LOOM_MCP_CODE_TOOLS=true`     | mount `?toolset=coding`, or set the flag                              |
 | `code.search` says lexical-only            | embedding coverage below `LOOM_CODE_READY_EMBED_COVERAGE` | enable `code_embed_recovery`; watch `embedding_coverage`              |
 | callers look incomplete for a language     | the language has only the fast tier                       | read `epistemic` / `causes`; `code.coverage` shows the `scip` column  |

@@ -327,6 +327,8 @@ DERIVED = {
     "code_coverage_files": "per-test coverage runs a CI import writes, keyed by path",
     "code_backport_gaps": "the backport sweep's verdicts; code.backport_gaps' `stale` is its age",
     "code_repair_done": "the tombstones a repair of an entry indexed here wrote, by head",
+    "code_registrations": "read from the source by a pass of an entry indexed here; an entry "
+    "indexed elsewhere has no rows",
 }
 # no freshness-bearing answer reads them as index rows
 UNREAD = {

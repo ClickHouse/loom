@@ -41,6 +41,17 @@ def _aware(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def insert_links(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
+    """`rows`, built by `link_row`, into `loom.item_links` in one insert."""
+    sent = [_aware(r) for r in rows]
+    ch.insert(
+        "loom.item_links",
+        [list(r.values()) for r in sent],
+        column_names=list(sent[0]),
+        settings={"optimize_on_insert": 0},
+    )
+
+
 class LinkOrg:
     """A fresh org with two namespaces, `pub` and `restricted`, and a writer of both."""
 
@@ -91,16 +102,12 @@ class LinkOrg:
             self.version += 1
             a = LinkAssertion(RELATION, owner, target, Basis.STATED, authority, STATED_ASSERTER)
             item = ItemRef(self.org, ns, owner, 1)
-            row = link_row(
-                item, a, _WRITER, asserted_at=at, version=self.version, removed_at=removed_at
+            rows.append(
+                link_row(
+                    item, a, _WRITER, asserted_at=at, version=self.version, removed_at=removed_at
+                )
             )
-            rows.append(_aware(row))
-        self.ch.insert(
-            "loom.item_links",
-            [list(r.values()) for r in rows],
-            column_names=list(rows[0]),
-            settings={"optimize_on_insert": 0},
-        )
+        insert_links(self.ch, rows)
 
     def link(self, ns: str, owner: str, target: str, **kw: Any) -> None:
         self.links(ns, [(owner, target)], **kw)
