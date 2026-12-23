@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   blockItems,
   cutRecord,
+  leadFor,
   namesNoWriter,
   neutraliseTagName,
   promptRecord,
@@ -87,19 +88,22 @@ function ownWords(line) {
   } catch {
     /* no JSON, or cut */
   }
-  return text.replace(/^"/, "").replace(/\\(.)/g, (_, c) => ("nrt".includes(c) ? " " : c));
+  if (!text.startsWith('"')) return text;
+  return text.slice(1).replace(/\\(.)/g, (_, c) => ("nrt".includes(c) ? " " : c));
 }
 
 /** The one record of the pack `res` that a failure (`ask`, errorAsk's) brings, `{ text,
  *  cite, line }`, or null: the first, in the pack's order, of the `accepted` sections
  *  (acceptedSections) that is not in `had`, is current, and names one of the failure's
- *  tokens in its text or its key. Likeness alone brings none: it may be another fault.
+ *  tokens in its text or its key. Likeness alone brings none: it may be another fault. The
+ *  block opens with what its section says of the labels the record carries.
  *  `holds(commit)` as in promptRecord. */
 export function errorRecord(res, ask, { accepted, holds, had }) {
   const changes = res.section_meta?.memories?.session_changes || {};
   for (const block of res.blocks || []) {
     if (!ERROR_SECTIONS.includes(block.section) || !accepted.has(block.section)) continue;
-    for (const item of blockItems(block).items) {
+    const { lead, items } = blockItems(block);
+    for (const item of items) {
       if (!item.cite || had.includes(item.cite)) continue;
       const record = promptRecord(item, block.section === "memories" ? changes[item.cite] : null, holds);
       if (!record || NOT_CURRENT.test(record.text.slice(0, textAt(record.text)))) continue;
@@ -114,7 +118,8 @@ export function errorRecord(res, ask, { accepted, holds, had }) {
       const head =
         `Loom recall for this error: a saved note also names "${what}"${writtenBy(record.text)}. ` +
         "If it fits this failure, try it before another fix.";
-      return { text: `${head}\n${recalledDataBlock(line, { note: NOTE })}`, cite: item.cite, line };
+      const lines = [...leadFor(lead, [line], new Set()), line].join("\n");
+      return { text: `${head}\n${recalledDataBlock(lines, { note: NOTE })}`, cite: item.cite, line };
     }
   }
   return null;

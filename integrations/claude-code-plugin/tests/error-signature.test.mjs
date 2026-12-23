@@ -79,12 +79,18 @@ test("what an error names: its port, package, variable or code; with none of the
     ["npm start", IN_USE, ["port 3000"]],
     ["go run .", "listen tcp :8080: bind: address already in use", ["port 8080"]],
     ["docker compose up", "Bind for 0.0.0.0:5432 failed: port is already allocated", ["port 5432"]],
+    ["uvicorn app:app", "bind on address ('::1', 7777, 0, 0): address already in use", ["port 7777"]],
+    ["node a.js", "Error: connect ECONNREFUSED ::1:5432", ["port 5432"]],
+    ["celery worker", "Cannot connect to redis://localhost:6379/0: refused", ["port 6379"]],
     ["npm run build", "sh: 1: vite: not found", ["package vite"]],
     ["jq . a.json", "zsh: command not found: jq", ["package jq"]],
     ["make gen", "make: protoc: Command not found", ["package protoc"]],
     ["docker run x", 'exec: "report": executable file not found in $PATH: unknown.', ["package report"]],
     ["node a.js", "Error: Cannot find module '@acme/config'", ["package @acme/config"]],
     ["node a.mjs", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild'", ["package esbuild"]],
+    // The code beside a package names the class of the error.
+    ["npx tsc", "a.ts(3,2): error TS2307: Cannot find module '@acme/ui' or its types.", ["package @acme/ui"]],
+    ["npx tsc", "a.ts(3,2): error TS2307: Cannot find module './theme.css' or its types.", ["error code TS2307"]],
     ["./up.sh", "./up.sh: line 3: DEPLOY_ENV: unbound variable", ["variable DEPLOY_ENV"]],
     ["npm start", "Error: Missing required environment variable: DATABASE_URL", ["variable DATABASE_URL"]],
     ["psql -f a.sql", "ERROR: relation exists (SQLSTATE 42P07)", ["error code 42P07"]],
@@ -121,6 +127,25 @@ test("one failure has one signature, whatever its lines, paths and ids; another 
   assert.equal(at("/srv/ci/build-7/src/b.ts", 340, "00c4e5f6"), first);
   assert.notEqual(at("/home/dev/app/a.ts", 12, "3f2a9c1b", 6379), first);
   assert.notEqual(failed("npm start", "a.ts:12: [x] connect ECONNREFUSED 127.0.0.1:5432").signature, first);
+  const bound = (port) =>
+    failed("make serve", `error while attempting to bind on address ('127.0.0.1', ${port}): address already in use`);
+  assert.notEqual(bound(7777).signature, bound(8888).signature);
+});
+
+test("a line, a column, a process id or a date is no port, so it makes no other failure", () => {
+  const chrome = (ids) => `[${ids}/101010.123:ERROR:bus.cc(407)] Failed to connect to the bus: /run/dbus/socket`;
+  for (const [one, other] of [
+    [chrome("1234:1234:1102"), chrome("4194300:4242:1103")],
+    [
+      "src/net.hpp:1204: fatal error: db.h: No such file or directory",
+      "src/net.hpp:1310: fatal error: db.h: No such file or directory",
+    ],
+    ["dist/a.js:1:48213: connect ECONNREFUSED /run/db.sock", "dist/a.js:1:51877: connect ECONNREFUSED /run/db.sock"],
+  ]) {
+    const asks = [one, other].map((line) => failed("make test", line));
+    assert.deepEqual(asks.map(tokens), [["command make test"], ["command make test"]], one);
+    assert.equal(asks[0].signature, asks[1].signature, one);
+  }
 });
 
 test("the end of the output is read, without colours, and what is sent holds no secret", () => {

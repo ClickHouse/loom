@@ -557,7 +557,7 @@ const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
  *  node) is no label. Every block that prints a label opens with its own legend,
  *  so a part already in `printed` (the parts the reply's earlier blocks printed)
  *  is left out, and the parts kept here are added to it. */
-function leadFor(lead, lines, printed) {
+export function leadFor(lead, lines, printed) {
   const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
   const carries = (w) => (WHOLE_LINE_WORDS.has(w) ? lines : labels).some((text) => EXPLAINED[w].test(text));
   const applies = (part) => {

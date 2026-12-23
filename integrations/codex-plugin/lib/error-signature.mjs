@@ -141,11 +141,21 @@ const KINDS = [
   /no such file or directory|ENOENT/i,
   CODE,
 ];
-// What an error line names, by kind. `app.py:1204` is a line of a source file, no port. A
-// name before `: not found` holds a letter (no `404`), and in zsh's `command not found: x`
-// it is the word after. Node's `ERR_…` names the class of an error, no variable.
+const SOURCE_FILE =
+  "c|cc|cpp|cs|cxx|dart|exs?|go|h|hh|hpp|java|[cm]?[jt]sx?|kts?|lua|php|py|rb|rs|scala|sh|sql|svelte|swift|vue|ya?ml";
+// `port 9000`, Python's `('127.0.0.1', 9000)` or `:9000`, but no line or column of a source
+// file (`app.py:1204`, `a.js:1:48213`) and no process id or date (`[1234:1234:1102/…]`).
+// `::1:9000` is an address with its port.
+const PORT = new RegExp(
+  String.raw`\bport[ :=]+(\d{2,5})\b|\(['"][\w.:-]*['"], (\d{2,5})\b|` +
+    String.raw`(?<!\.(?:${SOURCE_FILE})|(?:\[|[^:]:)\d+):(\d{4,5})\b`,
+  "gi",
+);
+// What an error line names, by kind. A name before `: not found` holds a letter (no `404`),
+// and in zsh's `command not found: x` it is the word after. Node's `ERR_…` names the class
+// of an error, no variable.
 const NAMES = [
-  ["port", /\bport[ :=]+(\d{2,5})\b|(?<!\.(?:py|[cm]?[jt]sx?|go|rs|java|rb|php|c|cc|cpp|h)):(\d{4,5})\b/gi],
+  ["port", PORT],
   [
     "package",
     /(?:No module named|Cannot find (?:module|package)|unresolved import|no required module provides package)[ :=]*['"`]?(@?\w[\w./@:-]*)/gi,
@@ -170,10 +180,11 @@ export const shape = (line) =>
     .slice(0, 200);
 
 /** What the error `lines` of the command `what` name, `{ kind, text }` each, the most
- *  specific first. Lines that name nothing leave the command, with the kind of `error` they
- *  are: every note about `make test` names that command, and few are about this failure. A
- *  program alone (`pytest`) names too much: a `command` is a program with its subcommand,
- *  or a script. */
+ *  specific first. The code beside a package (`TS2307`, `E0432`) names the class of the
+ *  error, which every missing package has, and is left out. Lines that name nothing leave
+ *  the command, with the kind of `error` they are: every note about `make test` names that
+ *  command, and few are about this failure. A program alone (`pytest`) names too much: a
+ *  `command` is a program with its subcommand, or a script. */
 function tokensOf({ program, sub }, lines, error) {
   const text = lines.join("\n");
   const found = new Map();
@@ -183,7 +194,9 @@ function tokensOf({ program, sub }, lines, error) {
       found.set(`${kind} ${name}`, { kind, text: name });
     }
   }
-  if (found.size) return [...found.values()];
+  const named = [...found.values()];
+  if (named.some((t) => t.kind === "package")) return named.filter((t) => t.kind !== "error code");
+  if (named.length) return named;
   return sub || SCRIPT.test(program)
     ? [{ kind: "command", text: [program, sub].filter(Boolean).join(" "), error }]
     : [];

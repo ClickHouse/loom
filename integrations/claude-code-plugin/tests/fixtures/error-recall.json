@@ -634,6 +634,18 @@
     "shown": false
   },
   {
+    "command": "npx tsc --noEmit",
+    "output": "src/a.ts(3,20): error TS2307: Cannot find module '@acme/ui' or its corresponding type declarations.",
+    "note": "TS2307 for `@acme/icons`: run pnpm build:icons first.",
+    "shown": false
+  },
+  {
+    "command": "cargo build",
+    "output": "error[E0432]: unresolved import `serde_json`\n --> src/lib.rs:1:5",
+    "note": "E0432 for `prost`: run cargo add prost in crates/wire.",
+    "shown": false
+  },
+  {
     "command": "make test-unit",
     "output": "tests/unit/test_store.py:31: in connect\n    raise OperationalError(msg)\nE   urllib3.exceptions.NewConnectionError: Failed to establish a new connection: [Errno 111] Connection refused\nE   urllib3.exceptions.MaxRetryError: HTTPConnectionPool(host='localhost'): Max retries exceeded: Connection refused\nE   OperationalError: Connection refused (host='localhost', port=9000)\nmake: *** [Makefile:40: test-unit] Error 1",
     "note": "Integration tests need ClickHouse on 9000: run make ch-up first.",
@@ -811,6 +823,12 @@
     "command": "npm ci",
     "output": "npm warn EBADENGINE Unsupported engine {\nnpm error code EBADENGINE\nnpm error engine Not compatible with your version of node/npm: app@1.4.0",
     "note": "npm ci says unsupported engine under Node 20: nvm use reads .nvmrc.",
+    "shown": true
+  },
+  {
+    "command": "uvicorn app:app",
+    "output": "INFO:     Started server process [4242]\nERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', 7777): address already in use",
+    "note": "Port 7777 is held by the old dev server: make stop.",
     "shown": true
   }
 ]
