@@ -43,6 +43,7 @@ import {
   installContext,
   installMode,
   installNative,
+  installNoRecallAgents,
   installPointers,
   installPrDecisions,
   installRecall,
@@ -58,6 +59,7 @@ import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
 import { outOfDateCheck } from "../lib/out-of-date.mjs";
+import { noRecallAgents } from "../lib/recall-gate.mjs";
 import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
@@ -111,6 +113,8 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
+  // The subagent types the hooks give no memory (`noRecallAgents`); none, no line.
+  memoryFreeAgents = [],
   // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
   // the memory plane runs; unset elsewhere.
   instructionsSync,
@@ -284,6 +288,7 @@ export async function clientStatus({
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }
+  if (memoryFreeAgents.length) add("memory-free subagents", "PASS", memoryFreeAgents.join(", "));
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
   if (native) add("native memory", "PASS", native);
@@ -378,6 +383,17 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
+      // Codex names no subagent in a tool event, so the list has no effect there.
+      memoryFreeAgents:
+        memory && !fixed
+          ? [
+              ...noRecallAgents({
+                LOOM_NO_RECALL_AGENTS: process.env.LOOM_NO_RECALL_AGENTS,
+                CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS:
+                  process.env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || installNoRecallAgents(),
+              }),
+            ]
+          : [],
       // The state file the SessionStart sync wrote: useHooksServer above made
       // this process name the hooks' server, which keys it.
       instructionsSync: memory && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
