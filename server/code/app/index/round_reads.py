@@ -29,7 +29,7 @@ namespace holds for the round's paths with no live chunk yet, up to
 
 A round of paths whose rows arrive ready-made, an index another Loom instance ships,
 opens with `prefetch_live` instead: the same reads of the live rows, every path's file
-row and chunk index, and nothing parsed.
+row and chunk index, the registration rows of the paths it retires, and nothing parsed.
 
 The round's writes are buffered. A read keyed by name, qualified name, symbol or
 callee edge writes the buffer first only when an unwritten row carries one of its keys
@@ -380,16 +380,18 @@ class RoundReads:
             logger.debug("round reads: name prefetch skipped (%s)", exc)
             self._names, self._read_names, self._known = {}, {}, set()
 
-    async def prefetch_live(self, paths: list[str], embedding_model: str) -> None:
+    async def prefetch_live(
+        self, paths: list[str], embedding_model: str, *, retired: list[str]
+    ) -> None:
         """The round-wide reads for paths whose rows arrive ready-made: no parse and no
-        name table; every path's contract and registration facts, file row and chunk index
-        besides `_read_live_rows`. Never raises: a read that fails leaves the per-file
-        read."""
+        name table; every path's contract facts, file row and chunk index besides
+        `_read_live_rows`, and the registration facts of the `retired` ones, since no index
+        ships any. Never raises: a read that fails leaves the per-file read."""
         if not paths:
             return
         await self._read_live_rows(paths, edges_only=False)
         self._contracts = await self._round_read("live_contracts_for_paths", paths)
-        await self._prefetch_registrations(paths)
+        await self._prefetch_registrations(retired)
         self._files = await self._round_read("live_files_for_paths", paths)
         index = await self._round_read("live_chunk_index_for_paths", paths, embedding_model)
         for path, rows in index.items():

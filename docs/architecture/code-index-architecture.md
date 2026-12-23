@@ -726,9 +726,13 @@ that share a key say only that it can be that one. Nothing reads the rows yet.
 `symbol` is the function (for a call, the one that makes it), by its qualified name when
 the file defines it and by its bare name otherwise. `container` is the table's variable, or
 the struct of a member. A struct has its `field` rows under its own name and under each
-typedef of it in the file, since another file writes the type by any of them. `receiver` is
-the path for an array that no other file can name, one that is `static`, a local variable or
-a parameter, so an array of the same name in another file is another table. On a `file` row
+typedef of it in the file, since another file writes the type by any of them; one without a
+tag is named by its first typedef that is no pointer. `receiver` is the path for an array
+that no other file can name, so an array of the same name in another file is another table:
+a local variable, a parameter and, outside a header, a `static` array and in C++ one in an
+unnamed namespace or a `const` one that is not written `extern` or `inline`. A header's array
+has none, since each file that includes the header names it. A `const` array of a C++ file
+that only a header declares `extern` counts as the file's own. On a `file` row
 `symbol` is the blob the facts were read from and `facts_version` the rules they were read
 under; its empty key puts the markers of a namespace in one key range.
 
@@ -741,7 +745,8 @@ The extraction leaves out what may be no function: an ALL-CAPS name, an enumerat
 variable of the file, one that points to a function among them, and, in a table a function
 builds on each call, a name that is not a function of the file. An element after a
 designator, a macro or a preprocessor line has no position, nor has a member in or after an
-`#if`. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
+`#if`, after a macro, an `#include` or a line the grammar cannot read, or of a struct with a
+base class. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
 states nothing. In a C++ file `x.f()` is mostly a method, so it is a call through a member
 only when the file declares `f` as one or the call is written `(*x.f)()`. A file over
 512 KiB states nothing, and one file states at most 2,000 facts.
@@ -765,7 +770,7 @@ Raising `FACTS_VERSION` reads every file again. The facts also follow from the C
 extractor stamp leaves them as they are, so a change of any of those raises `FACTS_VERSION`
 too. A larger version than a build's own counts as read, so two builds that serve side by
 side do not rewrite each other's rows
-([rolling upgrades](rolling-upgrades.md), rule 716).
+([rolling upgrades](rolling-upgrades.md), rule 717).
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not
 carry them, and this deployment has no mirror to read them from.

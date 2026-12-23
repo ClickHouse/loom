@@ -37,6 +37,7 @@ _NODES = """
 (class_specifier name: (_) @tag)
 (union_specifier name: (_) @tag)
 (enum_specifier name: (_) @tag)
+(namespace_definition !name) @unnamed
 (declaration) @declaration
 (parameter_declaration) @parameter
 (optional_parameter_declaration) @parameter
@@ -52,6 +53,9 @@ _RECORDS = frozenset({"struct_specifier", "class_specifier", "union_specifier"})
 _CONDITIONALS = frozenset({
     "preproc_if", "preproc_ifdef", "preproc_else", "preproc_elif", "preproc_elifdef",
 })  # fmt: skip
+# in a struct, what can hold any number of members: a macro with arguments, an `#include`
+_OPAQUE = frozenset({"declaration", "preproc_call"})
+_HEADERS = (".h", ".hpp", ".hxx", ".ipp", ".inl")  # of the C++ suffixes, what others include
 
 
 @lru_cache(maxsize=1)
@@ -66,11 +70,13 @@ class _Declared(NamedTuple):
     dims: int  # array dimensions
     function: bool  # a function, or a pointer to one
     pointer: bool  # a pointer, to a function when `function`
+    const: bool
 
 
-def _declared(node: Any, source: bytes) -> _Declared:
+def _declared(node: Any, source: bytes, const: bool = False) -> _Declared:
     """What a declarator declares: `handlers` of `(*handlers[])(int)`, one dimension, a
-    pointer to a function. One without a name, as in `using T = void (*)(int)`, is abstract."""
+    pointer to a function. One without a name, as in `using T = void (*)(int)`, is abstract.
+    `const`: whether the type before it is, which a pointer to that type is not."""
     dims, function, pointer = 0, False, False
     while node is not None and node.type not in _NAMES:
         kind = node.type.removeprefix("abstract_")
@@ -81,11 +87,18 @@ def _declared(node: Any, source: bytes) -> _Declared:
             function = True  # a `*` before it is of what the function returns
             pointer = inner is not None and inner.type.endswith("parenthesized_declarator")
         elif kind == "pointer_declarator":
-            pointer = True
+            pointer, const = True, "const" in _said(node, source)
         elif inner is None and node.named_children:
             inner = node.named_children[-1]
         node = inner
-    return _Declared(node_text(node, source) if node is not None else "", dims, function, pointer)
+    name = node_text(node, source) if node is not None else ""
+    return _Declared(name, dims, function, pointer, const)
+
+
+def _said(node: Any, source: bytes) -> set[str]:
+    """The words a declaration or a `*` is written with: `static`, `extern`, `const`."""
+    words = ("storage_class_specifier", "type_qualifier")
+    return {node_text(c, source) for c in node.children if c.type in words}
 
 
 class _Table(NamedTuple):
@@ -99,16 +112,26 @@ class _Table(NamedTuple):
 _NO_TABLE = _Table("", "", "", functions=False, local=False)
 
 
-def _members(body: Any) -> Iterator[tuple[Any, bool]]:
-    """A struct's members in order, each with whether its position is known: a build may
-    leave out one inside `#if`, which moves every one after it."""
-    known = True
+def _members(body: Any, known: bool) -> Iterator[tuple[Any, bool]]:
+    """A struct's members in order, each with whether its position is known. A build may
+    leave out one inside `#if`, and a macro or a line with a syntax error can stand for any
+    number of them: each moves every member after it."""
     for child in body.named_children:
         if child.type in _CONDITIONALS:
             known = False
-            yield from ((member, False) for member, _ in _members(child))
+            yield from _members(child, known)
         else:
+            known = known and not (child.has_error or child.type in _OPAQUE or _is_macro(child))
             yield child, known
+
+
+def _is_macro(member: Any) -> bool:
+    """Whether a struct's member is a name alone, as in `OPS_HEADER;`."""
+    return (
+        member.type == "field_declaration"
+        and member.child_by_field_name("declarator") is None
+        and member.child_by_field_name("type").type == "type_identifier"
+    )
 
 
 def _items(values: Any) -> list[Any]:
@@ -136,6 +159,8 @@ class _File:
 
         self._pf, self._source = pf, pf.source
         self._path = path
+        self._in_c = path.endswith(".c")  # `.C` is C++
+        self._in_header = path.lower().endswith(_HEADERS)
         found = tree_sitter.QueryCursor(_query()).captures(pf.tree.root_node)
         # in source order, which the binding does not promise: a cut keeps the file's start
         self._nodes: dict[str, list[Any]] = defaultdict(
@@ -162,13 +187,19 @@ class _File:
     def _read_types(self) -> None:
         for node in self._nodes["typedef"]:
             written = node.child_by_field_name("type")
+            types = []
             for declarator in node.children_by_field_name("declarator"):
                 declared = _declared(declarator, self._source)
                 if not declared.name:
                     continue  # `uint8_t`: the grammar knows it as a primitive type
                 self._read_type(declared.name, written, declared)
                 if not declared.function:
-                    self._typedef_of.setdefault(written.id, declared.name)
+                    types.append(declared)
+            if types and written.type in _RECORDS and not written.child_by_field_name("name"):
+                # the struct's name is its first typedef, of no pointer when it has one
+                first = min(types, key=lambda t: t.pointer).name
+                self._typedef_of[written.id] = first
+                self._aliases.update((t.name, first) for t in types if t.name != first)
         for node in self._nodes["alias"]:
             name = node_text(node.child_by_field_name("name"), self._source)
             written = node.child_by_field_name("type")
@@ -197,16 +228,17 @@ class _File:
         for declaration in self._nodes["declaration"]:
             written = declaration.child_by_field_name("type")
             type_name = type_name_of(written, self._source)
-            scope, static = self._scope(declaration), self._is(declaration, "static")
-            private = static or (scope > 0 and not self._is(declaration, "extern"))
+            said = _said(declaration, self._source)
+            scope, static = self._scope(declaration), "static" in said
             for declarator in declaration.children_by_field_name("declarator"):
                 values = None
                 if declarator.type == "init_declarator":
                     values = declarator.child_by_field_name("value")
                     declarator = declarator.child_by_field_name("declarator")
-                var = _declared(declarator, self._source)
+                var = _declared(declarator, self._source, "const" in said)
                 if var.function and not var.pointer:
                     continue  # a function's declaration
+                private = self._is_private(var, declaration, said, scope)
                 if private:
                     self._private.add((scope, var.name))
                 # an initialiser can name a variable that outlives the call
@@ -228,6 +260,25 @@ class _File:
                         local=scope > 0 and not static,
                     )
                     self._tables.append((values, var.dims, table))
+
+    def _is_private(self, var: _Declared, node: Any, said: set[str], scope: int) -> bool:
+        """Whether no other file can name a variable. Every file that includes a header has
+        the header's, a `static` one too. C++ also keeps to its file what an unnamed
+        namespace holds and what is `const`."""
+        if scope:
+            return "extern" not in said
+        if self._in_header:
+            return False
+        constant = (
+            (var.const or "constexpr" in said)
+            and said.isdisjoint({"extern", "inline"})
+            and "::" not in var.name  # a class's static member
+        )
+        unnamed = (n.byte_range for n in self._nodes["unnamed"])
+        return "static" in said or (
+            not self._in_c
+            and (constant or any(start < node.start_byte < end for start, end in unnamed))
+        )
 
     def _scope(self, node: Any) -> int:
         """The first line of the function that holds `node`, 0 outside one."""
@@ -272,22 +323,25 @@ class _File:
             )
             if name:  # another file writes the type by any of its names
                 names = [name, *self._other_names[name]]
-                yield from self._fields_of(node.child_by_field_name("body"), names)
+                yield from self._fields_of(node, names)
 
-    def _fields_of(self, body: Any, names: list[str]) -> Iterator[Registration]:
+    def _fields_of(self, node: Any, names: list[str]) -> Iterator[Registration]:
         position = 0
-        for member, known in _members(body):
-            if member.type != "field_declaration" or self._is(member, "static"):
+        # an initialiser gives the base classes first
+        plain = all(c.type != "base_class_clause" for c in node.named_children)
+        for member, known in _members(node.child_by_field_name("body"), known=plain):
+            if member.type != "field_declaration" or "static" in _said(member, self._source):
                 continue
             written = member.child_by_field_name("type")
             declarators = member.children_by_field_name("declarator")
             if not declarators and written is not None and written.type in _RECORDS:
                 position += written.child_by_field_name("name") is None  # an anonymous union
             for declarator in declarators:
-                name, _, function, pointer = _declared(declarator, self._source)
-                if not name or (function and not pointer):
+                field = _declared(declarator, self._source)
+                name = field.name
+                if not name or (field.function and not field.pointer):
                     continue  # an unnamed bit-field, or a method
-                if function or self._is_function_type(type_name_of(written, self._source)):
+                if field.function or self._is_function_type(type_name_of(written, self._source)):
                     self._function_fields.add(name)
                     at = _line(declarator)
                     if known:
@@ -295,13 +349,6 @@ class _File:
                             yield Registration("field", f"{struct}#{position}", at, name, struct)
                     yield Registration("field", f"*.{name}", at, name, names[0])
                 position += 1
-
-    def _is(self, declaration: Any, storage: str) -> bool:
-        """Whether a declaration is written `static`, or `extern`."""
-        return any(
-            c.type == "storage_class_specifier" and node_text(c, self._source) == storage
-            for c in declaration.children
-        )
 
     # -- the tables --------------------------------------------------------------------
 
@@ -402,7 +449,6 @@ class _File:
         return CppReceiverTyper(self._pf)
 
     def calls(self) -> Iterator[Registration]:
-        in_c = self._path.endswith(".c")  # `.C` is C++
         for call in self._nodes["call"]:
             line = _line(call)
             caller = self._enclosing(line)
@@ -419,7 +465,7 @@ class _File:
                 continue
             if target.type == "field_expression":
                 field = node_text(target.child_by_field_name("field"), self._source)
-                if in_c or starred or field in self._function_fields:
+                if self._in_c or starred or field in self._function_fields:
                     argument = target.child_by_field_name("argument")
                     struct = self._folded(
                         self._typer.type_of(line, node_text(argument, self._source))

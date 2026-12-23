@@ -87,6 +87,22 @@ typedef unnamed_t other_t;
     ], "no initialiser of a struct has the pointer type `foo_p`"
 
 
+@pytest.mark.parametrize("names", ["A, B, *PA", "*PA, A, B"])
+def test_a_struct_without_a_tag_is_one_type_under_all_its_typedefs(names: str) -> None:
+    source = """typedef struct { int (*go)(void); } %s;
+B table = { .go = f };
+void call(PA p) { p->go(); }
+"""
+    found = _facts((source % names).encode())
+    assert [(f.role, f.key) for f in found] == [
+        ("field", "A#0"),
+        ("field", "B#0"),
+        ("field", "*.go"),
+        ("table", "A.go"),
+        ("field_call", "A.go"),
+    ], "named by the first typedef that is no pointer"
+
+
 def test_a_type_the_file_says_is_a_record_holds_no_function() -> None:
     source = b"""struct eventCallback { struct eventCallback *next; eventCallbackFn *fn; };
 typedef struct eventCallback eventCallback;
@@ -147,6 +163,44 @@ void run(int op) {
     # a static array is the file's own: another file's of the same name is another table
     private = _facts(source % b"static ")
     assert {f.receiver for f in private if f.key == "handlers[]"} == {"src/a.c"}
+
+
+def test_an_array_of_a_header_is_named_by_the_files_that_include_it() -> None:
+    source = b"""static handler_t hs[] = { on_a };
+namespace { handler_t own[] = { on_b }; }
+inline void run(int i) {
+    static handler_t local[] = { run };
+    hs[i](1); local[i](1);
+}
+"""
+    for path in ("src/a.h", "src/a.hpp"):
+        assert {f.key: f.receiver for f in _facts(source, path)} == {
+            "hs[]": "",
+            "own[]": "",
+            "local[]": path,
+        }
+
+
+def test_an_array_that_cpp_keeps_to_its_file_is_the_files_own() -> None:
+    source = b"""namespace { handler_t unnamed[] = { f }; }
+namespace n { const handler_t constant[] = { f }; }
+constexpr handler_t constexpr_[] = { f };
+void (*const pointers[])(int) = { f };
+namespace n { handler_t open[] = { f }; }
+extern const handler_t declared[] = { f };
+inline constexpr handler_t inline_[] = { f };
+const char *(*returns[])(int) = { f };
+const handler_t T::member[] = { f };
+void run(int i) { unnamed[i](1); constant[i](1); open[i](1); }
+"""
+    found = _facts(source, "src/a.cpp")
+    own = {"unnamed[]", "constant[]", "constexpr_[]", "pointers[]"}
+    others = {"open[]", "declared[]", "inline_[]", "returns[]", "T::member[]"}
+    assert {f.key for f in found if f.receiver == "src/a.cpp"} == own
+    assert {f.key for f in found if not f.receiver} == others
+    assert [f.key for f in found if f.role == "list_call"] == ["unnamed[]", "constant[]", "open[]"]
+    # C has no such rule: a `const` array is open to other files
+    assert {f.receiver for f in _facts(b"const handler_t hs[] = { f };\n")} == {""}
 
 
 def test_an_array_filled_by_assignment_is_the_files_own_too() -> None:
@@ -236,6 +290,21 @@ def test_a_member_inside_a_conditional_has_no_position_nor_one_after_it() -> Non
         ("*.b", "b"),
         ("*.c", "c"),
     ]
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["OPS_HEADER;", "OPS_HEADER(x);", '\n#include "ops.def"\n', "OPS_HEADER int (*c)(void);"],
+)
+def test_a_member_after_what_can_hold_members_has_no_position(header: str) -> None:
+    source = f"struct ops {{ int (*a)(void); {header} int (*b)(void); }};\n"
+    assert _keys(_facts(source.encode()), "field") == [("ops#0", "a"), ("*.a", "a"), ("*.b", "b")]
+
+
+def test_a_member_of_a_struct_with_a_base_has_no_position() -> None:
+    source = b"struct Ops : Base { void (*run)(int); };\nOps t = { {}, do_run };\n"
+    found = _facts(source, "src/a.cpp")
+    assert [f.key for f in found] == ["*.run", "Ops#1"], "the base is the initialiser's first"
 
 
 def test_constants_and_the_locals_of_a_function_state_nothing() -> None:
