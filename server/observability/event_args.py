@@ -55,7 +55,7 @@ from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
-from server.observability.audit import is_vocabulary, marks_credential
+from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
@@ -811,16 +811,14 @@ def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
 
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _ledger_withheld(model: type[BaseModel]) -> tuple[tuple[str, LedgerWithheld], ...]:
-    """Each key of a field of `model` marked `LedgerWithheld`, with its mark, a mark
-    withheld `along` another field after every other."""
-    marked = [
+    """Each key of a field of `model` marked `LedgerWithheld`, with its mark."""
+    return tuple(
         (key, mark)
         for name, info in model.model_fields.items()
         for mark in info.metadata
         if isinstance(mark, LedgerWithheld)
         for key in _field_keys(info, name)
-    ]
-    return tuple(sorted(marked, key=lambda pair: bool(pair[1].along)))
+    )
 
 
 def _withholds(mark: LedgerWithheld, value: Any, text: str, call: dict[Any, Any]) -> bool:
@@ -838,38 +836,36 @@ def _withholds(mark: LedgerWithheld, value: Any, text: str, call: dict[Any, Any]
 def _withheld(sent: dict[Any, Any], model: type[BaseModel]) -> dict[Any, int]:
     """The keys of `sent` whose field `model` marks `LedgerWithheld` and whose mark
     withholds the value sent there, each with the length of that value's canonical form.
-    A null holds no text and stays. A mark `along` another field withholds with it."""
+    A null holds no text and stays."""
     out: dict[Any, int] = {}
     for key, mark in _ledger_withheld(model):
         if sent.get(key) is None or key in out:
             continue
         text = _canonical(sent[key])
-        held = mark.along in out if mark.along else _withholds(mark, sent[key], text, sent)
-        if held:
+        if _withholds(mark, sent[key], text, sent):
             out[key] = len(text)
     return out
 
 
-# A request field named for a SHA-256 (`if_match_sha256`, `approved_sha256`, a suite
-# result's `content_sha256`) holds a hash the server answered of a stored text, which a
-# reader who guesses the text computes too: the map and the digest leave it out, under
-# any op and whether the op declares it or not.
-_HASH_SUFFIX = "sha256"
-
-
-def _names_a_hash(key: Any) -> bool:
-    return isinstance(key, str) and key.endswith(_HASH_SUFFIX)
+def _without_hashes(value: Any) -> Any:
+    """`value` without each key named for a SHA-256 (`audit.names_a_hash`), at any depth of
+    its objects and lists: an entry's hash (`conflicts.bulk_accept`'s
+    `items[].memory_sha256`) would stay inside the digest of the list that holds it."""
+    if isinstance(value, dict):
+        return {k: _without_hashes(v) for k, v in value.items() if not names_a_hash(k)}
+    if isinstance(value, list):
+        return [_without_hashes(v) for v in value]
+    return value
 
 
 def _read(
     raw: dict[Any, Any], model: type[BaseModel] | None
 ) -> tuple[dict[Any, Any], dict[Any, int]]:
-    """`read_args(raw, model)`, and the keys it withheld by their mark (`_withheld`)."""
-    sent: dict[Any, Any] = {
-        key: value
-        for key, value in without_credentials(model, raw, keep=_ANY_OP_KEYS).items()
-        if not _names_a_hash(key)
-    }
+    """`read_args(raw, model)`, and the keys it withheld by their mark (`_withheld`).
+    An argument named for a SHA-256 (`if_match_sha256`, `approved_sha256`, a suite
+    result's `content_sha256`), at any depth, is left out under any op, declared or not:
+    it holds a hash the server answered of a stored text."""
+    sent: dict[Any, Any] = _without_hashes(without_credentials(model, raw, keep=_ANY_OP_KEYS))
     if model is None:
         return sent, {}
     known = _declared(model)
@@ -892,15 +888,13 @@ def _read(
     return kept, withheld
 
 
-def withheld_keys(raw: dict[Any, Any], model: type[BaseModel]) -> frozenset[Any]:
-    """The keys the row of a call of an op whose input model is `model`, sent `raw`,
-    withholds by their `LedgerWithheld` mark: read from the call as sent, so a field
-    withheld `along` one that a restricted namespace's redaction removes is named too. Every
-    marked key `raw` holds when the call cannot be read."""
+def withholds_text(raw: dict[Any, Any], model: type[BaseModel]) -> bool:
+    """Whether the row of a call of an op whose input model is `model`, sent `raw`,
+    withholds a field by its `LedgerWithheld` mark."""
     try:
-        return frozenset(_read(raw, model)[1])
-    except Exception:  # noqa: BLE001 — a call that cannot be read withholds every marked key
-        return frozenset(key for key, _ in _ledger_withheld(model) if key in raw)
+        return bool(_read(raw, model)[1])
+    except Exception:  # noqa: BLE001 — a call that cannot be read is taken to withhold one
+        return True
 
 
 def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
@@ -912,7 +906,8 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
     - each field it marks `LedgerWithheld` whose mark withholds the text sent there
       (`_withheld`): a secret's screen or tier would keep that text from a reader the row
       has, so the row keeps only its length (`project_args`);
-    - every argument named for a SHA-256 (`_names_a_hash`), whatever `model` carries;
+    - every argument named for a SHA-256 (`audit.names_a_hash`), at any depth, whatever
+      `model` carries;
     - every argument `model` does not declare, when it carries a credential or marks a
       field `LEDGER_HIDDEN`, since a value sent under another name than its field's lands
       there; and, whatever `model` carries, an undeclared argument whose name marks a
@@ -920,7 +915,7 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
 
     A key of `_ANY_OP_KEYS` stays, whether `model` declares it or not, with a value the
     server reads there (`_read_of_any_op`), and is left out with any other. With no
-    `model`, `raw` as it is."""
+    `model`, `raw` without its arguments named for a SHA-256."""
     return _read(raw, model)[0]
 
 
@@ -1947,5 +1942,5 @@ __all__ = [
     "read_args",
     "request_work_columns",
     "request_work_stage_columns",
-    "withheld_keys",
+    "withholds_text",
 ]

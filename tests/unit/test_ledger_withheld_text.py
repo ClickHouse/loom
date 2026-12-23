@@ -22,7 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from enum import Enum
 from types import SimpleNamespace, UnionType
@@ -44,12 +44,7 @@ from server.observability.event_args import IDENTITY_KEYS, WITHHELD_KEY, project
 from server.observability.events import AgentEvent, EventEmitter
 from server.observability.instance import stamps
 from server.observability.token_estimate import estimate_value
-from server.operations.base import (
-    LEDGER_WITHHELD,
-    WITHHELD_READ_CHARS,
-    WITHHELD_WITH_VALUE,
-    LedgerWithheld,
-)
+from server.operations.base import LEDGER_WITHHELD, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -161,10 +156,10 @@ def test_a_document_whose_pin_the_screen_removes_leaves_no_guess_to_confirm(
     assert row == stored("knowledge.add", body("9052"))
 
 
-def test_a_memory_value_the_tier_keeps_high_leaves_no_guess_to_confirm(stored: Stored) -> None:
-    """Fails when the row of a `memory.set` whose value the write keeps `high` holds a
-    digest of the value or of the call, or the answer's hash of the value, or differs
-    with the value; or when a value the tier keeps below `high` loses its digest."""
+def test_a_memory_value_leaves_no_guess_to_confirm(stored: Stored) -> None:
+    """Fails when the row of a `memory.set` holds a digest of the value or of the call, or
+    the answer's hash of the value, or differs with the value, whatever tier the value
+    reads as."""
 
     def body(pin: str) -> dict[str, Any]:
         return {**_SCOPE, "agent": "a", "memory_key": "door", "value": _SECRET.format(pin=pin)}
@@ -181,18 +176,34 @@ def test_a_memory_value_the_tier_keeps_high_leaves_no_guess_to_confirm(stored: S
     plain = {**_SCOPE, "agent": "a", "memory_key": "door", "value": _PLAIN[0]}
     assert resolve_sensitivity(None, _PLAIN[0]) != "high"
     kept = stored("memory.set", plain, {"content_sha256": sha256_value(_PLAIN[0])})
-    assert kept["value"] == _outsider_text_digest(_PLAIN[0]) and WITHHELD_KEY not in kept
-    # The answer's hash is kept for `skill.get` alone, whatever the tier.
+    assert kept[WITHHELD_KEY] == f"value={len(_PLAIN[0])}" and "value" not in kept
     assert "out_content_sha256" not in kept
 
 
-def test_a_value_its_writer_labels_high_keeps_only_its_length(stored: Stored) -> None:
-    """Fails when the row of a `memory.set` that labels its value `high` holds a digest of
-    a value that no detector reads as high."""
-    body = {**_SCOPE, "agent": "a", "memory_key": "codename", "value": _PLAIN[0]}
-    row = stored("memory.set", {**body, "sensitivity": " High "})
-    assert row[WITHHELD_KEY] == f"value={len(_PLAIN[0])}" and "value" not in row
-    assert _outsider_text_digest(_PLAIN[0]) not in row.values()
+@pytest.mark.parametrize("op_name", ["memory.set", "memory.pin"])
+def test_a_restatement_of_a_held_high_row_leaves_no_guess_to_confirm(
+    stored: Stored, op_name: str
+) -> None:
+    """Fails when the row of an agent's unlabelled call that restates a row a person
+    wrote `high` and pinned holds a digest of the value or of the call, or differs with
+    the value. The write keeps the held row's `high` level (`write.py`), which the call
+    does not show: no label, and the detector reads the value below `high`."""
+
+    def said(day: int) -> str:
+        return f"The launch ships on March {day}"
+
+    def restated(day: int) -> dict[str, Any]:
+        return {**_SCOPE, "agent": "a", "memory_key": "launch", "value": said(day)}
+
+    person = {**restated(13), "agent": "alice", "sensitivity": "high", "pinned": True}
+    assert resolve_sensitivity(None, said(13)) != "high"
+    guesses = {_outsider_text_digest(said(day)) for day in range(1, 32)} | {
+        _outsider_digest(_without_identity(restated(day))) for day in range(1, 32)
+    }
+    for row in (stored(op_name, person), stored(op_name, restated(13))):
+        assert not guesses & set(row.values())
+        assert row[WITHHELD_KEY] == f"value={len(said(13))}" and "value" not in row
+    assert stored(op_name, restated(13)) == stored(op_name, restated(17))
 
 
 def test_a_revision_keeps_only_the_length_of_any_value(stored: Stored) -> None:
@@ -265,8 +276,7 @@ def _shaped(op_name: str, field: str, text: str) -> Any:
 
 # Each field an input marks `LedgerWithheld`, and which values its mark withholds:
 # `always` every one (`LEDGER_WITHHELD`: the call cannot tell what the store withholds),
-# `value` those of a call whose value is withheld (`WITHHELD_WITH_VALUE`: the facts a write
-# states of its value), and `high` one that reads or is labelled high.
+# and `high` one that reads as high.
 _WITHHELD: list[tuple[str, str, str]] = [
     ("conversation.append", "content", "high"),
     ("conversation.create", "title", "high"),
@@ -314,10 +324,10 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("memory.import", "entries", "always"),
     ("memory.import_curated", "content", "high"),
     ("memory.move", "value", "always"),
-    ("memory.pin", "relations", "value"),
-    ("memory.pin", "value", "high"),
-    ("memory.set", "relations", "value"),
-    ("memory.set", "value", "high"),
+    ("memory.pin", "relations", "always"),
+    ("memory.pin", "value", "always"),
+    ("memory.set", "relations", "always"),
+    ("memory.set", "value", "always"),
     ("memory.set_from_messages", "messages", "high"),
     ("memory.update", "relations", "always"),
     ("memory.update", "value", "always"),
@@ -331,7 +341,6 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("requirement.record", "statement", "always"),
 ]
 _WITHHELD_IDS = [f"{op}:{field}" for op, field, _ in _WITHHELD]
-_KIND_MARKS = {"always": [LEDGER_WITHHELD], "value": [WITHHELD_WITH_VALUE]}
 
 
 def _marks(op_name: str, field: str) -> list[LedgerWithheld]:
@@ -351,8 +360,7 @@ def test_every_field_an_input_marks_ledger_withheld_is_listed() -> None:
     assert marked == sorted((op_name, field) for op_name, field, _ in _WITHHELD)
     for op_name, field, kind in _WITHHELD:
         marks = _marks(op_name, field)
-        assert marks == _KIND_MARKS[kind] if kind in _KIND_MARKS else marks, (op_name, field)
-        assert kind in _KIND_MARKS or not set(marks) & {LEDGER_WITHHELD, WITHHELD_WITH_VALUE}
+        assert (marks == [LEDGER_WITHHELD]) is (kind == "always"), (op_name, field)
 
 
 @pytest.mark.parametrize(("op_name", "field", "kind"), _WITHHELD, ids=_WITHHELD_IDS)
@@ -379,15 +387,13 @@ def test_the_row_of_a_call_is_the_same_whatever_its_withheld_text_holds(
     keeps a digest of the PIN's text or of the call, or names the field other than by its
     length; or when a mark that withholds only high text withholds a plain one. In a
     restricted namespace, whose redaction removes every text first and keeps no length,
-    fails when the row differs with the PIN or keeps a digest of it: a field withheld with
-    a text the redaction removed (a write's `relations`) must leave too."""
+    fails when the row differs with the PIN or keeps a digest of it (a write's
+    `relations`, which the redaction keeps)."""
     if restricted:
         monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda o, n: True)
 
     def sent(text: str) -> dict[str, Any]:
-        # A field withheld with the value is sent beside it.
-        value = {"value": text} if kind == "value" else {}
-        return {**_SCOPE, "agent": "a", **value, field: _shaped(op_name, field, text)}
+        return {**_SCOPE, "agent": "a", field: _shaped(op_name, field, text)}
 
     def body(pin: str) -> dict[str, Any]:
         return sent(_SECRET.format(pin=pin))
@@ -411,11 +417,9 @@ def test_a_text_too_long_to_read_is_withheld_unread(stored: Stored) -> None:
     length loses it."""
 
     def row(chars: int) -> dict[str, str]:
-        return stored(
-            "memory.set", {**_SCOPE, "agent": "a", "memory_key": "k", "value": "a" * chars}
-        )
+        return stored("conversation.append", {**_SCOPE, "agent": "a", "content": "a" * chars})
 
-    assert row(WITHHELD_READ_CHARS + 1)[WITHHELD_KEY] == f"value={WITHHELD_READ_CHARS + 1}"
+    assert row(WITHHELD_READ_CHARS + 1)[WITHHELD_KEY] == f"content={WITHHELD_READ_CHARS + 1}"
     assert WITHHELD_KEY not in row(WITHHELD_READ_CHARS)
 
 
@@ -429,7 +433,7 @@ def test_a_check_that_fails_withholds_the_text(
         raise RuntimeError("unreadable")
 
     monkeypatch.setattr(models_common, "value_reads_high", broken)
-    row = stored("memory.set", {**_SCOPE, "agent": "a", "memory_key": "k", "value": _PLAIN[0]})
+    row = stored("learnings.review", {**_SCOPE, "decision": "rewrite", "value": _PLAIN[0]})
     assert row[WITHHELD_KEY] == f"value={len(_PLAIN[0])}"
 
 
@@ -499,32 +503,79 @@ def test_an_answer_hash_is_kept_for_skill_get_alone(stored: Stored, op_name: str
     assert op_name == "skill.get" or full not in row.values()
 
 
+def _members(annotation: Any) -> list[Any]:
+    """The types `annotation` allows, out of `Annotated` and unions, None left out."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _members(get_args(annotation)[0])
+    if origin in (Union, UnionType):
+        return [m for a in get_args(annotation) if a is not type(None) for m in _members(a)]
+    return [annotation]
+
+
+def _held_models(annotation: Any) -> Iterator[tuple[type[BaseModel], tuple[str, ...]]]:
+    """Each model `annotation` holds, with the steps to it: `[]` an item of a list, `{}`
+    a value of an object."""
+    for member in _members(annotation):
+        origin = get_origin(member)
+        if origin in (list, tuple, set, frozenset):
+            for model, steps in _held_models(get_args(member)[0]):
+                yield model, ("[]", *steps)
+        elif origin is dict:
+            for model, steps in _held_models(get_args(member)[1]):
+                yield model, ("{}", *steps)
+        elif isinstance(member, type) and issubclass(member, BaseModel):
+            yield member, ()
+
+
+def _hash_paths(
+    model: type[BaseModel], seen: tuple[type[BaseModel], ...] = ()
+) -> Iterator[tuple[str, ...]]:
+    """The path to each field named for a SHA-256 that `model` reads, at any depth."""
+    for name, info in model.model_fields.items():
+        if name.endswith("sha256"):
+            yield (name,)
+            continue
+        for inner, steps in _held_models(info.annotation):
+            if inner not in seen:
+                for rest in _hash_paths(inner, (*seen, model)):
+                    yield (name, *steps, *rest)
+
+
+def _sent_at(path: tuple[str, ...], sha: str) -> Any:
+    """A call's JSON holding `sha` at `path`."""
+    if not path:
+        return sha
+    step, *rest = path
+    inner = _sent_at(tuple(rest), sha)
+    return [inner] if step == "[]" else {"k": inner} if step == "{}" else {step: inner}
+
+
 _HASH_ARGUMENTS = sorted(
-    (op.name, name)
-    for op in ALL_OPERATIONS
-    for name in op.input_model.model_fields
-    if name.endswith("sha256")
+    (op.name, path) for op in ALL_OPERATIONS for path in _hash_paths(op.input_model)
 )
 
 
 @pytest.mark.parametrize(
-    ("op_name", "field"), _HASH_ARGUMENTS, ids=[":".join(a) for a in _HASH_ARGUMENTS]
+    ("op_name", "path"),
+    _HASH_ARGUMENTS,
+    ids=[f"{op}:{'.'.join(path)}" for op, path in _HASH_ARGUMENTS],
 )
-def test_an_argument_named_for_a_hash_is_left_out(stored: Stored, op_name: str, field: str) -> None:
-    """Fails when the row of a call keeps, or digests, an argument named for a SHA-256
-    (`memory.verify`'s `if_match_sha256` among them): it holds the hash the server answered
-    of a stored text, which a reader who guesses the text computes too."""
+def test_an_argument_named_for_a_hash_is_left_out(
+    stored: Stored, op_name: str, path: tuple[str, ...]
+) -> None:
+    """Fails when the row of a call keeps, or digests, an argument named for a SHA-256 at
+    any depth (`memory.verify`'s `if_match_sha256`, `conflicts.bulk_accept`'s
+    `items[].memory_sha256`): it holds the hash the server answered of a stored text,
+    which a reader who guesses the text computes too."""
 
     def body(pin: str) -> dict[str, Any]:
-        return {
-            **_SCOPE,
-            "agent": "a",
-            "memory_key": "door",
-            field: sha256_value(_SECRET.format(pin=pin)),
-        }
+        sha = sha256_value(_SECRET.format(pin=pin))
+        return {**_SCOPE, "agent": "a", "memory_key": "door", **_sent_at(path, sha)}
 
     row = stored(op_name, body("4471"))
-    assert field not in row and row == stored(op_name, body("9052"))
+    assert len(path) > 1 or path[0] not in row
+    assert row == stored(op_name, body("9052"))
     assert _confirmed(row, body) == []
 
 
@@ -644,29 +695,59 @@ def test_an_audit_row_keeps_nothing_of_a_marked_field_but_its_length(
         assert subject[field] == {"chars": len(text)}
 
 
+def _value_at(annotation: Any, path: tuple[str, ...], sha: str) -> Any:
+    """A value of `annotation`, models built as `_built` builds them, holding `sha` at
+    `path`: at its end, in a map of ids to hashes (`approved_sha256`) where the field
+    takes one."""
+    if not path:
+        maps = any(get_origin(member) is dict for member in _members(annotation))
+        return {"m1": sha} if maps else sha
+    step, *rest = path
+    for member in _members(annotation):
+        origin = get_origin(member)
+        if step == "[]" and origin in (list, tuple, set, frozenset):
+            return [_value_at(get_args(member)[0], tuple(rest), sha)]
+        if step == "{}" and origin is dict:
+            return {"k": _value_at(get_args(member)[1], tuple(rest), sha)}
+        if (
+            isinstance(member, type)
+            and issubclass(member, BaseModel)
+            and step in member.model_fields
+        ):
+            inner = _value_at(member.model_fields[step].annotation, tuple(rest), sha)
+            return _built(member, {step: inner})
+    raise AssertionError(f"no {step!r} in {annotation!r}")
+
+
 _AUDITED_HASHES = sorted(
-    (op.name, name)
-    for op in ALL_OPERATIONS
-    if op.audit
-    for name in op.input_model.model_fields
-    if name.endswith("sha256")
+    (op.name, path) for op in ALL_OPERATIONS if op.audit for path in _hash_paths(op.input_model)
 )
 
 
 @pytest.mark.parametrize(
-    ("op_name", "field"), _AUDITED_HASHES, ids=[":".join(a) for a in _AUDITED_HASHES]
+    ("op_name", "path"),
+    _AUDITED_HASHES,
+    ids=[f"{op}:{'.'.join(path)}" for op, path in _AUDITED_HASHES],
 )
 def test_an_audit_row_keeps_no_hash_an_argument_or_the_answer_names(
-    op_name: str, field: str
+    op_name: str, path: tuple[str, ...]
 ) -> None:
-    """Fails when the audit subject of an audited op keeps an argument named for a SHA-256
-    (`memory.verify`'s `if_match_sha256`, `memory.proposal_decide`'s `approved_sha256`), a
-    hash of it, or a hash its answer states (`decision.review`'s, a suite result's
-    `content_sha256`): each is the hash of a stored text, which a viewer tests guesses
-    against through `audit.list`."""
-    sha = sha256_value(_SECRET.format(pin="4471"))
-    subject = _audit_subject_of(op_name, {field: sha}, sha)
-    assert subject and not _holds(subject, sha)
+    """Fails when the audit subject of an audited op differs with an argument named for a
+    SHA-256 at any depth (`memory.verify`'s `if_match_sha256`, `conflicts.bulk_accept`'s
+    `items[].memory_sha256`, digested with its list), or with a hash its answer states
+    (`decision.review`'s, a suite result's `content_sha256`), or holds such a hash or a
+    hash of it: each is the hash of a stored text, which a viewer tests guesses against
+    through `audit.list`."""
+    model = OPERATIONS_BY_NAME[op_name].input_model
+
+    def subject(pin: str) -> dict[str, Any]:
+        sha = sha256_value(_SECRET.format(pin=pin))
+        field, *rest = path
+        given = {field: _value_at(model.model_fields[field].annotation, tuple(rest), sha)}
+        return _audit_subject_of(op_name, given, sha)
+
+    assert subject("4471") and subject("4471") == subject("9052")
+    assert not _holds(subject("4471"), sha256_value(_SECRET.format(pin="4471")))
 
 
 def test_a_receipt_keeps_no_hash_of_a_high_row() -> None:

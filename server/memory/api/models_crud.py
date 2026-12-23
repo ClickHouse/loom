@@ -27,7 +27,6 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
-    HIGH_VALUE,
     KNOWN_AS_OF_HELP,
     FileRefs,
     IdentityName,
@@ -67,7 +66,7 @@ from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, WITHHELD_WITH_VALUE
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 from server.operations.reply_shape import ReplyResume
@@ -579,9 +578,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Coarse classification axis (drives procedural memory + tag_registry
     # policy lookups). Prefer `tags` for finer-grained discrimination.
     memory_type: MemoryType = "semantic"
-    # The fact itself: plain text, or a JSON object, list or scalar. When it reads as high
-    # or `sensitivity` is `high`, the ledger row keeps only its length.
-    value: Annotated[dict[str, Any] | list[Any] | str | int | float | bool, HIGH_VALUE]
+    # The fact itself: plain text, or a JSON object, list or scalar. The ledger row keeps
+    # only its length: the row's tier can carry over from a held row the write restates
+    # (`write.py`), which the call alone does not tell.
+    value: Annotated[dict[str, Any] | list[Any] | str | int | float | bool, LEDGER_WITHHELD]
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
@@ -611,7 +611,7 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # behind it. A revision that names a fact keeps it however it is worded; one naming
     # none keeps a fact only while it repeats the old words. A 'high' row's facts, and a
     # proposal's, are not graphed. Not in the MCP listing.
-    relations: Annotated[list[Fact], WITHHELD_WITH_VALUE] = Field(
+    relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
     # The repo files this memory is about (repo-relative path

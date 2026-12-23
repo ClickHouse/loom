@@ -130,14 +130,11 @@ class LedgerWithheld:
     sent (`server.observability.audit.input_subject`). `when` is a pure function of the call,
     so the policy gate, a `policy.check` dry run and the stored row agree; where the call
     cannot tell what the store withholds (a document's screen, which reads the source's
-    settings; a revision, whose tier carries over from the stored row; a record, whose tier
-    reads a statement the server composes), it always holds. `along`: the key of another
-    marked field, which this one is withheld with and only with, as a write's `relations`
-    state facts of its `value`; `when` is not asked. Written `Annotated[T, mark]` on a
-    field of the input model itself, as `LEDGER_HIDDEN` is."""
+    settings; a write or a revision, whose tier can carry over from the stored row; a
+    record, whose tier reads a statement the server composes), it always holds. Written
+    `Annotated[T, mark]` on a field of the input model itself, as `LEDGER_HIDDEN` is."""
 
     when: Callable[[Any, Mapping[Any, Any]], bool]
-    along: str = ""
 
 
 def _always(value: Any, call: Mapping[Any, Any]) -> bool:
@@ -151,8 +148,6 @@ WITHHELD_READ_CHARS = 4 * 1024
 
 # The mark of a field the ledger row keeps only the length of, whatever it holds.
 LEDGER_WITHHELD = LedgerWithheld(_always)
-# The mark of a write's facts of its value (`relations`), withheld with the value.
-WITHHELD_WITH_VALUE = LedgerWithheld(_always, along="value")
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse

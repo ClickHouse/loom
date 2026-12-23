@@ -487,27 +487,36 @@ def _shape(
         if keep:
             subject[name] = value
         elif hashed and not withheld:
-            subject[name] = digest(value)
+            # An entry's hash (`conflicts.bulk_accept`'s `items[].memory_sha256`) would
+            # stay inside the digest of the list that holds it.
+            subject[name] = digest(hashes_as_lengths(value))
         else:
             subject[name] = {"chars": _chars(value)}
     return subject
 
 
-def names_a_hash(name: str) -> bool:
-    """Whether a field's name says it holds a SHA-256 (`if_match_sha256`, `preview_sha256`):
-    a subject keeps such a value as its length alone (`hashes_as_lengths`)."""
-    return name.endswith("sha256")
+def names_a_hash(name: Any) -> bool:
+    """Whether a field's or a key's name says it holds a SHA-256 (`if_match_sha256`,
+    `preview_sha256`): the hash the server answered of a stored text, which a reader who
+    guesses the text computes too. An audit subject keeps such a value as its length alone
+    (`hashes_as_lengths`), and a ledger row leaves it out (`event_args.read_args`)."""
+    return isinstance(name, str) and name.endswith("sha256")
 
 
-def hashes_as_lengths(subject: dict[str, Any]) -> dict[str, Any]:
-    """`subject` with each non-empty value under a name that `names_a_hash` as its length
-    alone, for a subject an op builds from its input itself."""
-    return {
-        key: {"chars": _chars(value)}
-        if names_a_hash(key) and value not in (None, "", [], {})
-        else value
-        for key, value in subject.items()
-    }
+def hashes_as_lengths(value: Any) -> Any:
+    """`value` with what each key that `names_a_hash` holds, at any depth of its objects
+    and lists, as its length alone when not empty: for a subject an op builds from its
+    input itself, and for a value `input_subject` hashes."""
+    if isinstance(value, dict):
+        return {
+            key: {"chars": _chars(item)}
+            if names_a_hash(key) and item not in (None, "", [], {})
+            else hashes_as_lengths(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [hashes_as_lengths(item) for item in value]
+    return value
 
 
 def _withholds(field: FieldInfo) -> bool:
@@ -524,7 +533,7 @@ def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     field marked `LedgerWithheld`, whatever was sent: there it becomes its length alone,
     and so does the field itself unless it holds a model, since an unkeyed hash of a short
     secret confirms a guess of it. A field named for a SHA-256 (`names_a_hash`) keeps its
-    length alone too: it holds such a hash already."""
+    length alone too, at any depth: it holds such a hash already."""
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
 
 
