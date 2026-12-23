@@ -196,9 +196,10 @@ class MemoryConsolidateApplyOutput(BaseModel):
 
 
 class ConsolidationsListInput(_Identity, ReplyResume):
-    """A namespace's consolidation runs, newest first, of every agent and every user;
-    `agent` and `user_id` keep the list to the runs a `memory.consolidate` call made
-    under them."""
+    """A namespace's consolidation runs, newest first.
+
+    Of every agent and every user, unless `agent` or `user_id` keeps the list to the runs
+    a `memory.consolidate` call made under them."""
 
     # Only the runs of this agent; `*` (the default) or `-` lists every agent's.
     agent: str = "*"

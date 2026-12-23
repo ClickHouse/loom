@@ -1351,7 +1351,7 @@ async def handle_consolidations_list(
     input: ConsolidationsListInput,
 ) -> ConsolidationsListOutput:
     """The namespace's runs, newest first, kept to `agent` and `user_id` where they name
-    one: `*`, `-` and '' name none, as on the other memory reads."""
+    one: `*`, `-` and '' name none."""
     rows = await consolidation_runs.runs(
         input.org,
         input.namespace,

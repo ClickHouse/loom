@@ -141,11 +141,11 @@ def _as_read(rows: dict[str, dict[str, Any]], keys: Any) -> dict[str, tuple[str,
 
 
 async def _runs(call: Call, namespace: str, *, count: int) -> list[dict[str, Any]]:
-    """The namespace's consolidation runs once `count` are there: the ledger's insert is
-    not waited for by the write."""
+    """The namespace's consolidation runs, of every agent, once `count` are there: the
+    ledger's insert is not waited for by the write."""
 
     async def _rows() -> list[dict[str, Any]] | None:
-        out = await _ok(call, "consolidations.list", namespace, {"limit": 500})
+        out = await _ok(call, "consolidations.list", namespace, {"agent": "*", "limit": 500})
         return out["rows"] if len(out["rows"]) >= count else None
 
     rows: list[dict[str, Any]] = await eventually(_rows, max_wait=30, description="the runs")
@@ -260,7 +260,8 @@ async def test_a_hash_from_another_namespace_or_agent_applies_nothing(
     for ns in (namespace, other):
         after = await _live(call, ns)
         assert _as_read(after, after) == _as_read(before[ns], before[ns]), ns
-        assert (await _ok(call, "consolidations.list", ns, {}))["rows"] == []
+        # Every agent's runs: the apply under `other` records none either.
+        assert (await _ok(call, "consolidations.list", ns, {"agent": "*"}))["rows"] == []
 
 
 async def test_a_replay_of_an_applied_request_writes_nothing_and_says_already_applied(

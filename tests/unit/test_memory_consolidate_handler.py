@@ -2008,7 +2008,7 @@ async def test_an_unmerged_run_fits_the_ledger_table(
     assert stored["failure_reason"].startswith("merge lost distinguishing values: ") == lossy
 
 
-# The runs `_listed_runs` records, oldest first, each named `<agent>/<user>` by its key.
+# The runs the test below records, oldest first, each named `<agent>/<user>` by its key.
 _LISTED_RUNS = (("a1", "u1"), ("a1", "-"), ("a2", "u1"), ("a2", "u2"))
 
 

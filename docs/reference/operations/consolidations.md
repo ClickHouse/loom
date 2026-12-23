@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `consolidations.list`
 
-A namespace's consolidation runs, newest first, of every agent and every user; `agent` and `user_id` keep the list to the runs a `memory.consolidate` call made under them.
+A namespace's consolidation runs, newest first.
 
 `POST /v1/consolidations.list` · MCP `loom_consolidations_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

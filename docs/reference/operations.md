@@ -325,7 +325,7 @@ Fields for every `consolidations` op: [operations/consolidations.md](operations/
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`consolidations.list`](operations/consolidations.md#consolidationslist) | A namespace's consolidation runs, newest first, of every agent and every user; `agent` and `user_id` keep the list to the runs a `memory.consolidate` call made under them. | viewer | read | no |  |
+| [`consolidations.list`](operations/consolidations.md#consolidationslist) | A namespace's consolidation runs, newest first. | viewer | read | no |  |
 
 ### context
 

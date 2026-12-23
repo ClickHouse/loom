@@ -1696,7 +1696,7 @@ module ClickHouse
       # The `consolidations.*` operations.
       class ConsolidationsOps < OpGroup
         # `consolidations.list` (viewer, read-only, experimental).
-        # A namespace's consolidation runs, newest first, of every agent and every user;
+        # A namespace's consolidation runs, newest first.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)
