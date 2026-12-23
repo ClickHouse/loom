@@ -2285,11 +2285,17 @@ class _Unpublished:
 
 
 async def _restored_before_a_write(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any, prefix: str
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    prefix: str,
+    *,
+    deleted_before: bool = False,
 ) -> _Unpublished:
     """A ClickHouse restore drill of one org: a document written before the point, one
     written after it and published, then the org's ClickHouse rows put back as the
-    backup holds them."""
+    backup holds them. With `deleted_before`, the second address also held a document
+    deleted before the point, whose deleted row the backup holds."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
@@ -2297,6 +2303,10 @@ async def _restored_before_a_write(
     ns, early, late = f"rr-{tag}", f"doc://early-{tag}.md", f"doc://late-{tag}.md"
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(early)
+    if deleted_before:
+        api.add(late)
+        assert api.ok("knowledge.delete", source_uri=late)["deleted"]
+    held = _versions(ch_client, org, ns, late)
     backup = _ch_copy(ch_client, org, (*_CH_TABLES, *_ch_document_tables()))
     point = datetime.now(UTC)
     await asyncio.sleep(1)  # the point is before the write below, at a second's grain
@@ -2309,10 +2319,11 @@ async def _restored_before_a_write(
     assert int(owed) == 0  # the write's own publication finished: the head owes nothing
     before = await _head_and_count(org, ns, late)
     assert before[0] is not None and before[1] == 2
-    (published,) = _versions(ch_client, org, ns, late)
+    published = _newest(_versions(ch_client, org, ns, late) - held)
 
     _ch_put_back(ch_client, org, backup)
-    assert _rows(ch_client, "loom.documents", org, ns, late) == 0
+    restored = _versions(ch_client, org, ns, late)
+    assert restored <= held and bool(restored) == deleted_before  # no row of the head
     assert _rows(ch_client, "loom.documents", org, ns, early) > 0
     return _Unpublished(api, org, ns, early, late, point, written, published, before)
 
@@ -2382,6 +2393,45 @@ async def test_a_delete_before_the_reconcile_is_refused_and_leaves_the_head_a_re
         assert guarded["outcome"] == "conflict" and not guarded["deleted"], guarded
         assert await d.unchanged()
     assert _rows(ch_client, "loom.document_removals", d.org, d.ns, late) == 0
+    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, d.early) == 0
+    assert api.live(d.early)  # a list refused whole deletes none of its sources
+
+    rc = await _reconcile_clickhouse(d.point, stores, d.org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    got = api.ok("knowledge.get", source_uri=late)
+    assert got["found"] and got["content"] == d.written["content"]
+    assert await d.unchanged()
+
+
+@pytest.mark.parametrize("op", ["knowledge.delete", "knowledge.bulk_delete"])
+async def test_a_delete_before_the_reconcile_is_refused_over_the_deleted_row_a_restored_clickhouse_holds(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any, op: str
+) -> None:
+    """A document deleted before the point ClickHouse is restored to and written again
+    after it: ClickHouse holds its deleted row, and the head is live at a version
+    ClickHouse lacks. Before the reconcile the source reads as deleted, and a delete of
+    it, alone or in a list, answers 409, writes no removal record and leaves the head
+    and the org's document count; a delete that names the head's revision answers
+    `conflict`. The reconcile then publishes the head, and the document reads with its
+    text. Fails when the delete answers that the source is deleted already."""
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    d = await _restored_before_a_write(
+        control_plane_url, mint_test_token, ch_client, "restorechredel", deleted_before=True
+    )
+    api, late = d.api, d.late
+    named = {"source_uri": late} if op == "knowledge.delete" else {"source_uris": [late, d.early]}
+    records = _rows(ch_client, "loom.document_removals", d.org, d.ns, late)
+
+    assert not api.live(late)
+    refused = api.call(op, **named)
+    assert refused.status_code == 409, refused.text[:400]
+    assert await d.unchanged()
+    if op == "knowledge.delete":
+        guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
+        assert guarded["outcome"] == "conflict" and not guarded["deleted"], guarded
+        assert await d.unchanged()
+    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, late) == records
     assert _rows(ch_client, "loom.document_removals", d.org, d.ns, d.early) == 0
     assert api.live(d.early)  # a list refused whole deletes none of its sources
 
