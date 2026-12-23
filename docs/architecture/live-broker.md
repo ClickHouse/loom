@@ -644,7 +644,9 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   mirrored copy of an earlier source of the same name, and a `shared` source's mirrored
   copy of a kind whose reader reads no access list (every kind but `gdrive`) read
   `no_binding`, the last with no upstream call, since no list read could admit the
-  caller.
+  caller. A mirrored copy and a `connected` source's copy read as one person, so a read
+  for an audience (`LiveReach.narrowed`), such as a delegated or acting-for read, reads
+  `not_permitted`.
 - **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
   and each is judged on the copy as stored (`read_item.excluded`, through
   `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
@@ -658,6 +660,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   an item that changed upstream into a rule's match reads changed, so its source's sync
   is asked to run, and that sync's gate keeps the item from being stored and notes the
   copy for governance to remove.
+- **A paused source.** A source its admin
+  [paused](document-sources.md#a-paused-source) answers `unavailable` with no leg, so
+  its upstream is not read and no `live.leg` row is filed. The pause is judged after
+  every refusal of the read and after the exclusion rules, none of which reads the
+  upstream (`fresh._reread`): a caller refused for an unpaused source is refused alike
+  for a paused one and learns nothing of the pause, and a copy a rule removes reads
+  `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within

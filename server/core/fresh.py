@@ -27,8 +27,10 @@ from server.core.content_tag import CONTENT
 # not say (a not-found its kind's evidence does not confirm), which is never `gone`.
 FreshState = Literal["present", "gone", "moved", "no_access", "unknown"]
 # no_binding: no reader for the item's kind, address or credential; not_permitted: the
-# caller may not use the source's credential (a connected source of another person);
-# excluded: one of the source's exclusion rules removes the copy, so nothing is read.
+# caller may not read the source's namespace, the source is another person's connected
+# source, or a mirrored copy or a connected source's copy is read for an audience, such
+# as a delegated or acting-for read; excluded: one of the source's exclusion rules
+# removes the copy, so nothing is read.
 FreshUnavailableReason = Literal[
     "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
 ]
