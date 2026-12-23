@@ -1,6 +1,7 @@
 """The routes the server serves, for the tests that read every route: the app's routes
-with each included router's own in its place, the routers a setting attaches included,
-and the declared body of each route that is not an op route."""
+with each included router's own in its place (`flattened`), which hold only the routers
+the test's settings attach, and the declared body of each route that is not an op route,
+the routers a setting attaches included (`route_bodies`)."""
 
 from __future__ import annotations
 

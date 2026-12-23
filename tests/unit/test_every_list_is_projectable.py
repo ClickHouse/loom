@@ -201,13 +201,22 @@ def _projected_rows(output: type[BaseModel]) -> set[type]:
     return rows
 
 
+def _op_inputs() -> dict[str, type[BaseModel]]:
+    """{class name: model} for each op's input model: PROJECTED names the inputs of ops,
+    found by the registry whatever their names."""
+    out: dict[str, type[BaseModel]] = {}
+    for op in ALL_OPERATIONS:
+        name = op.input_model.__name__
+        assert out.get(name, op.input_model) is op.input_model, f"two op inputs named {name}"
+        out[name] = op.input_model
+    return out
+
+
 def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     inputs = _list_inputs()
     # Read from `model_fields`: an inherited field counts, and `fields` of any type does.
     with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
     unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
-    projected = set(PROJECTED)
-    assert projected <= set(inputs), sorted(projected - set(inputs))
     unnamed = sorted(unprojected - set(UNPROJECTED))
     assert not unnamed, (
         f"{unnamed} take limit but not fields: give each the projection "
@@ -218,12 +227,12 @@ def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
 
 
 def test_each_projected_list_pages_rows_of_the_projected_base() -> None:
-    inputs = _list_inputs()
+    inputs = _op_inputs()
     for name, row in PROJECTED.items():
         assert issubclass(row, read_projection.ProjectedRow), row.__name__
+        assert name in inputs, f"no op takes {name}"
         # The row is one the list's op answers with, not a row of another list.
         ops = [op for op in ALL_OPERATIONS if op.input_model is inputs[name]]
-        assert ops, f"no op takes {name}"
         assert all(row in _projected_rows(op.output_model) for op in ops), (
             f"{name}'s op lists no {row.__name__}"
         )
@@ -244,7 +253,7 @@ def test_every_list_of_projected_rows_is_named() -> None:
 
 
 def test_each_projected_input_takes_fields() -> None:
-    inputs = _list_inputs()
+    inputs = _op_inputs()
     for name in PROJECTED:
         # With or without `limit`: the ratchet above reads only the inputs that take one.
         assert "fields" in inputs[name].model_fields, name
