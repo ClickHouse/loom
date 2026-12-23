@@ -17,11 +17,14 @@ takes `ReplyResume`: a server a release behind serves a continuation from the st
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
-    # each were about the document or the term; it names the fields in `ignored_args`.
+    # each were about the document or the term, and with `mirror_purges` the namespace's
+    # rows alone, as though its mirrors held no purge; it names the fields in
+    # `ignored_args`.
     "audit.list": {
         "document": "",
         "document_day": "",
         "document_source": "",
+        "mirror_purges": "",
         "term_kind": "",
         "term_name": "",
     },
@@ -259,12 +262,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
     # no rewrite, the answer a deployment with the rewrite leg off gives. One a release
     # behind serves its hits as last synced, unrechecked, and names `recheck_permissions`.
+    # One a release behind names `expand` in `ignored_args`, and its hits carry no
+    # `linked`, which a hit with no readable link lacks too.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "expand": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -366,7 +372,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind searches its default scope for `namespaces`, and serves the
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked. `recheck_permissions` as for knowledge.search.
+    # read, so they are not checked. `recheck_permissions` and `expand` as for
+    # knowledge.search.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -375,6 +382,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "expand": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",

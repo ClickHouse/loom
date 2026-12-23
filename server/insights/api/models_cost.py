@@ -7,6 +7,7 @@ from typing import Any, Final, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core import turn_labels
 from server.core.naming import declared_id
 from server.operations.reply_shape import ReplyResume
 
@@ -349,6 +350,29 @@ class CostRecordTurnsInput(BaseModel):
     # The turns to record, 1 to 200 per call; a turn re-sent with the same `message_id`
     # replaces its earlier row.
     turns: list[TurnUsage] = Field(min_length=1, max_length=200)
+    # Version of the client's plugin, at most 32 letters, digits, `.`, `+` or `-`; a
+    # malformed one is stored as '', never refused.
+    plugin_version: str = ""
+    # When the client recalled memory by itself: `first`, `topic`, `on` or `off`; any other
+    # word is stored as ''.
+    recall_mode: str = ""
+    # Arm of the client's recall holdout: `on` or `holdout`; any other word is stored as ''.
+    recall_arm: str = ""
+
+    @field_validator("plugin_version", mode="before")
+    @classmethod
+    def _version_or_empty(cls, value: Any) -> str:
+        return turn_labels.plugin_version_text(value)
+
+    @field_validator("recall_mode", mode="before")
+    @classmethod
+    def _mode_or_empty(cls, value: Any) -> str:
+        return turn_labels.mode_word(value)
+
+    @field_validator("recall_arm", mode="before")
+    @classmethod
+    def _arm_or_empty(cls, value: Any) -> str:
+        return turn_labels.arm_word(value)
 
 
 class CostRecordTurnsOutput(BaseModel):

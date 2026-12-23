@@ -23,9 +23,9 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
-from server.core import org_registry
+from server.core import org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -113,6 +113,12 @@ SERVER_CLOSES = frozenset({"idle", *(f"mcp_{r}" for r in get_args(SessionCloseRe
 # sends one), the end time and the length (`_complete`), so the run's page says so. Only
 # the server writes it: one a client sends is dropped.
 CLOSES = "closes"
+# The metadata keys a coding client labels its own recall with, and how each is read.
+_RECALL_LABELS: Final = {
+    "plugin_version": turn_labels.plugin_version_text,
+    "recall_mode": turn_labels.mode_word,
+    "recall_arm": turn_labels.arm_word,
+}
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -156,9 +162,11 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     close, `closes` when it holds a count, which the run's page reads, `retain` when it
     holds a mode, the one a close applied and a row a deferred
     extraction inserts under the run later takes, `session_run` in its session-run form,
-    which ties a run to the reads of the session it was opened in, and a coding plugin's
+    which ties a run to the reads of the session it was opened in, a coding plugin's
     off-the-record mark (`off_record`, `off_record_spans`), by which run.list never folds
-    the run. Every other key goes, `role` and `recalled_keys` included, which the server
+    the run, and what the plugin says of its own recall: the labels, how often it stayed
+    silent and why (`recall_gate`), and the `subagents` it started, null when it does not
+    know. Every other key goes, `role` and `recalled_keys` included, which the server
     also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", CLOSED_BY) if k in meta}
     if closes := _client_closes(meta):
@@ -168,13 +176,26 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
         kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
-    # The mark only in the shapes the plugin sends (a bool is no span count).
+    # The mark only in the shapes the plugin sends.
     if meta.get("off_record") is True:
         kept["off_record"] = True
     spans = meta.get("off_record_spans")
-    if type(spans) is int and 0 <= spans <= 1000:
+    if _whole(spans, 1000):
         kept["off_record_spans"] = spans
+    for label, word in _RECALL_LABELS.items():
+        if said := word(meta.get(label)):
+            kept[label] = said
+    if isinstance(gate := meta.get("recall_gate"), dict):
+        stamps = {k: gate[k] for k in ("v", "since") if _whole(gate.get(k), 2**53)}
+        kept["recall_gate"] = stamps | {"silent": turn_labels.silent_counts(gate)}
+    if "subagents" in meta and (meta["subagents"] is None or _whole(meta["subagents"], 100_000)):
+        kept["subagents"] = meta["subagents"]
     return kept
+
+
+def _whole(value: Any, most: int) -> bool:
+    """A whole number from 0 to `most`; a bool is none."""
+    return type(value) is int and 0 <= value <= most
 
 
 def _client_closes(meta: dict[str, Any]) -> int:

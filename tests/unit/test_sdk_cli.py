@@ -1665,6 +1665,25 @@ def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, 
     assert capsys.readouterr() == ("memory.get\n", "")
 
 
+def test_under_an_audience_no_line_names_the_route_of_an_op_this_sdk_lacks(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the refusal of an unknown name, or the `--list` row of an op this SDK
+    lacks, names `loom call /v1/<name>` while the run carries an audience, under which
+    that route is refused."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    lacks = "cannot be called by its route under an audience until the SDK knows it"
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "loom call: unknown operation 'memory.nosuch': `loom call --list` lists the "
+        f"server's operations; one this SDK lacks {lacks}\n",
+    )
+    wire.body = [{"name": "zeta.newer", "required_role": "ADMIN"}]
+    assert cli.main(["call", "--list"]) == 0
+    assert capsys.readouterr().out == f"{'zeta.newer':<40} admin  not in this SDK: {lacks}\n"
+
+
 def test_list_filters_by_prefix(wire, capsys) -> None:
     """Fails when a word beside `--list` is ignored, when its place on the line matters,
     when a prefix that matches nothing prints a table or fails, or when a field or

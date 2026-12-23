@@ -841,6 +841,7 @@ class _SnapshotMemoryRow(BaseModel):
     confidence: float
     source_trace: str
     pinned: bool
+    pinned_by: str = ""
     expires_at: datetime | None = None
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # Kept so a restore is faithful. `version` and
@@ -854,6 +855,8 @@ class _SnapshotMemoryRow(BaseModel):
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
+    verified_via: str = ""
+    confirmed_at: datetime | None = None
     grounding: str = ""
     evidence: Annotated[str, CONTENT] = ""
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)

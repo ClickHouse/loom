@@ -93,7 +93,11 @@ first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it,
 keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it
 has the session-run form, and a coding-agent plugin's off-the-record mark:
 `off_record` when it is `true` and `off_record_spans` when it is an integer from 0 to
-1,000.
+1,000. It also keeps what a coding client says of its own recall: `plugin_version`,
+`recall_mode` and `recall_arm` when each holds a value
+[`cost.record_turns`](observability/cost-and-usage.md#the-coding-agents-own-spend) takes,
+`recall_gate` cut to `v`, `since` and the counts under `silent`, and `subagents` when it
+is an integer from 0 to 100,000 or `null`.
 
 ## Budgets
 
