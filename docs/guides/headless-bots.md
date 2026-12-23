@@ -498,7 +498,19 @@ follow for a bot:
   registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
   then recorded, and the writer may continue its runs (`run.begin` with `parent_run`).
 - `--declares-derivation` registers a bot that declares what each of its writes derives
-  from.
+  from: its writes may send `derived_from_complete: true` with `derived_from` or `labels`,
+  and are then labelled from those alone. Any other writer that sends it is refused 422
+  `declares_derivation_required`.
+- A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
+  run). Outside a run it labels from what the bot's token read for the same person and
+  audience; inside one, what only the token read is left out and named in the audit row.
+- A read for one person (`audience: "user:<person>"`) makes what the bot writes from it
+  that person's: the row is stored with the person as its `user_id` and served to the
+  person, and to the bot reading for that person alone. Do not mix two people's reads in
+  one run: such a write is refused 422 `label_too_wide` with `cause: persons`.
+- A namespace whose `working_for` names the bot and that has a default label is read as the
+  namespaces its default label names, so a bot's scratch namespace adds nothing of its own
+  to a label.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause.

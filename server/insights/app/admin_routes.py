@@ -1336,6 +1336,7 @@ async def admin_token_mint(
                     scoped=bool(input.ns_roles),
                     ttl_seconds=input.ttl_seconds,
                     is_service_account=True,
+                    credential_kind="service_account",
                 )
                 # Capped at the caller's own grant there; read before anything is saved.
                 roles_on = await token_grants.restricted_roles(
@@ -1358,6 +1359,7 @@ async def admin_token_mint(
                     parent_iats=[],
                     creator="",
                     is_service_account=True,
+                    credential_kind="service_account",
                 )
                 # Every namespace of the token; the grant below keeps only the restricted ones.
                 flat_role = (delegated.roles or ["viewer"])[0]

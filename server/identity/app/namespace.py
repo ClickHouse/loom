@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index, namespace_rows
+from server.auth import identity_index, namespace_labels, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -898,14 +898,16 @@ async def handle_namespace_register(
 
         if existing is not None:
             # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it: the owner completing the registration may not.
+            # an admin changes it, or whether people's writes here are labelled: the owner
+            # completing the registration may not.
             await require_admin_of_existing(
                 existing,
                 input.org,
                 input.namespace,
                 caller,
                 visibility=input.visibility,
-                owner_may_complete=not attribution_settings.changes(input),
+                owner_may_complete=not attribution_settings.changes(input)
+                and input.label_person_writes is None,
             )
             # The check admitted the caller on this namespace: its history rules judge the
             # update before a row is written, and the call's ledger row is filed there. A
@@ -978,6 +980,15 @@ async def handle_namespace_register(
             await _write_registered(
                 ch, input.org, row, types, rule_changed=bool(rule_by) or opt_out is not None
             )
+        if input.label_person_writes is not None:
+            # Its stored label settings with this one changed, every other kept; under the
+            # account lock, so two setting changes never drop each other's.
+            await namespace_labels.put_settings(
+                input.org,
+                input.namespace,
+                set_by=writer_actor(caller) or "",
+                label_person_writes=input.label_person_writes,
+            )
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
@@ -1010,6 +1021,7 @@ async def handle_namespace_register(
         review_policy=review_policy.served(row["review_policy"]),
         document_rules=await _document_rules_set(input, change, setter),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 
@@ -1065,6 +1077,7 @@ def _dry_run(
         visibility="public" if str(stored.get("visibility") or "") == "public" else "private",
         review_policy=review_policy.served(str(stored.get("review_policy") or "")),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 

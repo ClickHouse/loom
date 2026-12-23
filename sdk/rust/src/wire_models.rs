@@ -3375,6 +3375,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
             ("dry_run", ""),
+            ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
@@ -92556,6 +92557,8 @@ pub struct NamespaceRegisterOutput {
     pub document_rules: Option<DocumentRulesOut>,
     #[serde(default = "default_namespace_register_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
+    #[serde(default = "default_namespace_register_output_label_person_writes")]
+    pub label_person_writes: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93310,6 +93313,12 @@ pub struct NamespaceRegisterInput {
         deserialize_with = "present_nullable"
     )]
     pub preview_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub label_person_writes: Option<Option<bool>>,
 }
 impl NamespaceRegisterInput {
     pub fn new(owner_email: impl Into<String>) -> Self {
@@ -93362,6 +93371,7 @@ impl NamespaceRegisterInput {
             attribution_opt_out_remove: None,
             dry_run: None,
             preview_sha256: None,
+            label_person_writes: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -93755,6 +93765,14 @@ impl NamespaceRegisterInput {
     }
     pub fn preview_sha256_null(mut self) -> Self {
         self.preview_sha256 = Some(None);
+        self
+    }
+    pub fn label_person_writes(mut self, label_person_writes: bool) -> Self {
+        self.label_person_writes = Some(Some(label_person_writes));
+        self
+    }
+    pub fn label_person_writes_null(mut self) -> Self {
+        self.label_person_writes = Some(None);
         self
     }
     pub async fn send(
@@ -134035,6 +134053,9 @@ fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_output_attribution_preview() -> Option<AttributionPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_label_person_writes() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_category_output_written() -> Option<bool> {

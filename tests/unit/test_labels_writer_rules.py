@@ -1,0 +1,331 @@
+"""The writer rules of a write's label: each row of `label_cases.WRITER_RULE_CASES` through
+the pure rules, and the app around them (`server.memory.app.labels`) with the run records,
+label state and bot rows faked: a token's credential kind, who may declare a label
+complete, a person's run read where the target labels people's writes, a person audience's
+entry and the row it makes that person's, the audit fields, and a working namespace read
+in place of itself."""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any, get_args
+
+import pytest
+
+from server.auth import authz, machines, namespace_labels
+from server.auth.bot_flags import BotFlags
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core.datetimes import naive_utc_now
+from server.core.errors import DerivationPendingError, DerivationRequiredError, ValidationError
+from server.core.label_scope import GrantFacts
+from server.core.principals import CREDENTIAL_KINDS
+from server.memory.app import labels, run_reads
+from server.memory.domain.labels import (
+    RULE_OF,
+    Claims,
+    LabelSet,
+    WriterKind,
+    compute,
+    principal_of,
+    writer_of,
+)
+from server.memory.domain.run_reads import BeginRow, RunReads, ServedEntry, subjects_of
+from server.observability import run_context
+from tests.unit.label_cases import WRITER_RULE_CASES, Case
+
+ORG = "acme"
+BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
+DELEGATED = principal_of(Claims("p1@example.com", token_id="jti-d", act="sa:x"))
+PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
+AGENT = principal_of(
+    Claims(
+        "sa:p1-a1b2c3",
+        token_id="jti-a",
+        is_service_account=True,
+        creator="p1@example.com",
+        reads_as_creator=True,
+    )
+)
+STABLE = SimpleNamespace(name="memory.set", maturity="stable")
+
+
+@pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in WRITER_RULE_CASES])
+def test_each_writer_rule_case(case: Case) -> None:
+    got = compute(
+        case.evidence,
+        case.target,
+        case.rule,
+        case.kind,
+        max_namespaces=case.max,
+        family=case.family,
+    )
+    assert got == case.expect
+
+
+# --- Credential kind ------------------------------------------------------------------------
+
+
+def test_every_credential_kind_is_a_writer_kind_with_one_rule() -> None:
+    assert set(get_args(WriterKind)) == CREDENTIAL_KINDS == set(RULE_OF)
+
+
+@pytest.mark.parametrize("kind", sorted(CREDENTIAL_KINDS))
+def test_a_named_kind_decides_the_rule(kind: str) -> None:
+    claims = Claims("sa:ci", is_service_account=True, credential_kind=kind)
+    assert writer_of(claims) == (RULE_OF[kind], kind)
+
+
+def test_a_public_client_delegation_follows_the_person_rules_in_the_persons_family() -> None:
+    claims = Claims("p1@example.com", act="sa:app", credential_kind="public_client")
+    p = principal_of(claims)
+    assert p is not None and (p.rule, p.kind, p.family) == (
+        "person",
+        "public_client",
+        claims.subject,
+    )
+
+
+@pytest.mark.parametrize("kind", ["", "person", "registered_bot"])
+def test_a_caller_acting_for_a_person_follows_the_bot_rules(kind: str) -> None:
+    claims = Claims("p1@example.com", impersonated_by="sa:gateway", credential_kind=kind)
+    assert writer_of(claims) == ("bot", "registered_bot")
+
+
+def test_a_delegation_minted_without_a_kind_reads_as_its_bot() -> None:
+    assert writer_of(Claims("p1@example.com", act="sa:x")) == ("bot", "registered_bot")
+
+
+# --- The app ----------------------------------------------------------------------------------
+
+
+def _reads(*names: str, audiences: tuple[str, ...] = ("",), incomplete: bool = False) -> RunReads:
+    return RunReads(
+        run_key="k",
+        begin=None,
+        entries=frozenset(f"{n}#0" for n in names),
+        audiences=frozenset(audiences),
+        chain=("k",),
+        recorded=bool(names),
+        incomplete=incomplete,
+        truncated=False,
+    )
+
+
+class World:
+    def __init__(self) -> None:
+        self.records: dict[str, RunReads] = {}
+        self.begins: dict[str, BeginRow] = {}
+        self.person_writes: set[str] = set()
+        self.working: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+        self.bots: dict[str, dict[str, Any]] = {}
+        self.counted: list[tuple[str, str]] = []
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    w = World()
+    run_reads._families.clear()
+
+    async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+        return dataclasses.replace(w.records.get(key, _reads()), begin=w.begins.get(key))
+
+    async def begin_of(org: str, key: str) -> BeginRow | None:
+        return w.begins.get(key)
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        out = {}
+        for n in names:
+            working_for, default_label = w.working.get(n, ((), ()))
+            out[n] = NamespaceLabelFacts(
+                default_label=default_label,
+                working_for=working_for,
+                label_person_writes=n in w.person_writes,
+            )
+        return out
+
+    async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
+        return GrantFacts(target=target)
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
+        return True
+
+    async def get(name: str, **_: Any) -> dict[str, Any] | None:
+        return w.bots.get(name)
+
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(run_reads, "reads_of", reads_of)
+    monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "grant_facts", grant_facts)
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", ready)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "")
+    for name in ("count_write_token_run_excluded", "count_write_derivation_declared_complete"):
+        monkeypatch.setattr(
+            labels.metrics, name, lambda op, name=name: w.counted.append((name, op))
+        )
+    yield w
+    run_reads._families.clear()
+
+
+def _ctx(p: Any = BOT, *, audience: str = "", auth: Any = None) -> labels.WriteContext:
+    return labels.WriteContext(ORG, "c", STABLE, auth, p, audience)
+
+
+async def _label(p: Any = BOT, *, audience: str = "", auth: Any = None, **declared: Any) -> Any:
+    return await labels.label_for_write(
+        _ctx(p, audience=audience, auth=auth), labels.Declared(**declared)
+    )
+
+
+def _bot_token(**flags: Any) -> Any:
+    return SimpleNamespace(bot_flags=BotFlags(**flags), act="")
+
+
+async def test_a_bot_registered_to_declare_labels_its_write_from_its_declarations(
+    world: World,
+) -> None:
+    world.records["tok:jti-x::"] = _reads("r1", "k")
+    got = await _label(auth=_bot_token(declares_derivation=True), labels=("k",), complete=True)
+    assert (got.entries, got.declaration, got.excluded_reads) == (("k#0",), "complete", ("r1",))
+    assert world.counted == [("count_write_derivation_declared_complete", "memory.set")]
+
+
+@pytest.mark.parametrize(
+    ("p", "auth", "row"),
+    [
+        pytest.param(BOT, _bot_token(), None, id="own token unflagged"),
+        pytest.param(DELEGATED, None, {"org": ORG}, id="delegated bot unflagged"),
+        pytest.param(
+            DELEGATED, None, {"org": "other", "declares_derivation": True}, id="another org's"
+        ),
+        pytest.param(PERSON, None, None, id="person"),
+    ],
+)
+async def test_derived_from_complete_is_refused_from_any_other_writer(
+    world: World, p: Any, auth: Any, row: dict[str, Any] | None
+) -> None:
+    if row is not None:
+        world.bots["x"] = row
+    with pytest.raises(ValidationError) as e:
+        await _label(p, auth=auth, labels=("k",), complete=True)
+    assert e.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": labels.DECLARES_DERIVATION_TEXT,
+        "reason": "declares_derivation_required",
+    }
+
+
+async def test_a_delegated_bot_declares_by_its_row(world: World) -> None:
+    world.bots["x"] = {"org": ORG, "declares_derivation": True}
+    got = await _label(DELEGATED, labels=("k",), complete=True)
+    assert got.declaration == "complete"
+
+
+async def test_a_persons_run_is_read_only_where_the_target_labels_peoples_writes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "p0")
+    world.begins["run:p0"] = BeginRow(PERSON.family, naive_utc_now())
+    world.records["run:p0"] = _reads("r1")
+    assert (await _label(PERSON)).entries == ()
+    world.person_writes.add("c")
+    assert (await _label(PERSON)).entries == ("r1#0",)
+    world.records["run:p0"] = _reads("r1", incomplete=True)
+    with pytest.raises(DerivationPendingError):
+        await _label(PERSON)
+
+
+async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
+    world: World,
+) -> None:
+    world.person_writes.add("c")
+    with pytest.raises(DerivationRequiredError) as e:
+        await _label(AGENT)
+    assert e.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": labels.PERSONAL_AGENT_TEXT,
+        "reason": "derivation_required",
+        "namespaces": [],
+        "setting": "label_person_writes",
+    }
+    world.person_writes.clear()
+    assert (await _label(AGENT)).checked
+
+
+async def test_a_write_for_one_person_is_that_persons_row(world: World) -> None:
+    world.records["tok:jti-x::user:p1"] = _reads("c")
+    got = await _label(audience="user:p1")
+    assert got.entries == ("user:p1/sa:x",) and got.person == "p1"
+    assert labels.person_user(got, "-") == "p1" == labels.person_user(got, "P1")
+    with pytest.raises(ValidationError) as e:
+        labels.person_user(got, "p2")
+    assert e.value.extra == {"reason": "person_entry_user"}
+    assert labels.person_user(LabelSet(("r1#0",), (), "bot", "agent"), "p2") == ""
+
+
+async def test_a_companion_writer_citing_a_person_audience_run_names_the_person_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def companion_of(org: str, parent: str, child: str) -> bool:
+        return (parent, child) == ("sa:y", "sa:x")
+
+    monkeypatch.setattr(run_reads, "companion_of", companion_of)
+    world.begins["run:x0"] = BeginRow("sa:y", naive_utc_now())
+    world.records["run:x0"] = _reads("c", audiences=("user:p1",))
+    assert (await _label(derived_from_run="x0")).entries == ("user:p1",)
+    world.begins["run:x0"] = BeginRow("sa:x", naive_utc_now())
+    run_reads._families.clear()
+    assert (await _label(derived_from_run="x0")).entries == ("user:p1/sa:x",)
+
+
+async def test_a_token_read_the_run_leaves_out_is_audited_and_counted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
+    world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
+    world.records["run:y0"] = _reads("c")
+    world.records["tok:jti-x::"] = _reads("r1")
+    got = await _label()
+    assert (got.entries, got.token_run_excluded) == ((), ("r1",))
+    assert labels.audit_fields(got, [])["token_run_excluded"] == ["r1"]
+    assert world.counted == [("count_write_token_run_excluded", "memory.set")]
+
+
+def test_audit_fields_name_a_public_clients_bot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.auth import context
+
+    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(act="sa:app"))
+    label = LabelSet((), (), "person", "public_client", excluded_reads=())
+    assert labels.audit_fields(label, [])["act"] == "sa:app"
+    assert "act" not in labels.audit_fields(LabelSet((), (), "bot", "registered_bot"), [])
+
+
+async def test_a_working_namespace_passes_on_its_default_label_to_its_bot(world: World) -> None:
+    world.working["w"] = (("x",), ("k",))
+    assert await run_reads.entries_of(ORG, {"w"}, bot="x") == [ServedEntry("k", 0)]
+    assert await run_reads.entries_of(ORG, {"w"}, bot="y") == [
+        ServedEntry("k", 0),
+        ServedEntry("w", 0),
+    ]
+    world.working["w"] = (("x",), ())
+    assert await run_reads.entries_of(ORG, {"w"}, bot="x") == [ServedEntry("w", 0)]
+    assert run_reads.working_bot(BOT) == "x" == run_reads.working_bot(DELEGATED)
+    assert run_reads.working_bot(PERSON) == "" == run_reads.working_bot(None)
+
+
+def test_a_person_entry_row_names_its_person_for_erasure() -> None:
+    def subjects(namespace: str) -> list[str]:
+        return subjects_of(
+            user_id="-", actor="sa:x", family="sa:x", principal_set="sa:x||", namespace=namespace
+        )
+
+    assert subjects("user:P1/sa:x") == ["p1", "sa:x"] == subjects("user:p1")
+    assert subjects("r1") == ["sa:x"]

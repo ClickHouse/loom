@@ -1776,12 +1776,18 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     ]
     ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
     label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
+    # A label that holds a person's entry makes the document that person's.
+    stamp = authorship(input)
+    if person := write_labels.person_user(label, stamp["user_id"]):
+        stamp["user_id"] = person
     await write_labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     store_in = write_labels.store_namespace(input.namespace, label)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
     # A write stored apart answers no hint about the shadow's other documents.
-    out = await handle_knowledge_upsert(body, duplicate_hints=store_in == input.namespace)
+    out = await handle_knowledge_upsert(
+        body, duplicate_hints=store_in == input.namespace, stamp=stamp if person else None
+    )
     if out.written or out.outcome == "draft":
         await audit.emit(
             event_type=KNOWLEDGE_UPSERT,

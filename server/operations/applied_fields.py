@@ -70,6 +70,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
+    # A server that stores `label_person_writes` echoes it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -79,6 +80,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",

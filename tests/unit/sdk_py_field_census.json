@@ -471,6 +471,7 @@
   "namespace.register::dry_run": 1,
   "namespace.register::join_policy": 1,
   "namespace.register::kind": 1,
+  "namespace.register::label_person_writes": 1,
   "namespace.register::preferred_namespaces": 1,
   "namespace.register::preview_sha256": 1,
   "namespace.register::protected_prefixes": 1,

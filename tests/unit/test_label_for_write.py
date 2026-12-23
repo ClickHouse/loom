@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -74,6 +74,8 @@ class World:
         self.companions: set[tuple[str, str]] = set()
         # Whether every live build stores labels, and applies removals.
         self.labels_ready = self.removals_ready = True
+        # The targets whose settings label people's writes.
+        self.person_writes: set[str] = set()
 
 
 @pytest.fixture
@@ -90,7 +92,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def begin_of(org: str, key: str) -> BeginRow | None:
         return w.begins.get(key) if org == ORG else None
 
-    async def entries_of(org: str, names: Any) -> list[ServedEntry]:
+    async def entries_of(org: str, names: Any, *, bot: str = "") -> list[ServedEntry]:
         return [ServedEntry(n, 0) for n in sorted(names)]
 
     async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
@@ -120,6 +122,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(run_reads, "companion_of", companion_of)
     monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
     monkeypatch.setattr(labels.namespace_labels, "grant_facts", grant_facts)
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        if w.fail_state:
+            raise LabelStateUnavailable()
+        return {n: NamespaceLabelFacts(label_person_writes=n in w.person_writes) for n in names}
+
+    monkeypatch.setattr(labels.namespace_labels, "facts", facts)
 
     async def labels_ready() -> bool:
         return w.labels_ready
@@ -327,10 +336,11 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
     world.records["run:s1"] = _reads("c", key="run:s1", incomplete=True)
-    got = await labels._run_reads(_ctx(), BOT)
-    assert got.incomplete and got.entries == frozenset({"c#0"})
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert present and got.incomplete and got.entries == frozenset({"c#0"})
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
-    assert (await labels._run_reads(_ctx(), BOT)).recorded is False
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert got.recorded is False and not present
 
 
 async def test_a_run_of_another_family_labels_nothing(
@@ -339,10 +349,11 @@ async def test_a_run_of_another_family_labels_nothing(
     monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.records["run:y0"] = _reads("r1", key="run:y0")
-    assert (await labels._run_reads(_ctx(), BOT)).recorded is False
+    assert (await labels._run_reads(_ctx(), BOT, person_reads=False))[0].recorded is False
     world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
     run_reads._families.clear()
-    assert (await labels._run_reads(_ctx(), BOT)).entries == frozenset({"r1#0"})
+    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    assert got.entries == frozenset({"r1#0"})
 
 
 @pytest.mark.parametrize(

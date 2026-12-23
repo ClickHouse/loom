@@ -219,14 +219,42 @@ def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
 class AdmitContext:
     """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
     namespaces its effective reach reads now (its caller's, under its delegation and its
-    audience)."""
+    audience); the person it reads as, lower-cased (`reader`: a person's own or personal
+    token, a delegation's or a strict acting-for caller's person; '' for none); the run
+    family of a request that follows the bot rules (`bot`); and the audience it reads for
+    (`audience`, lower-cased; '' for the caller alone)."""
 
     allowed: frozenset[str] = frozenset()
+    reader: str = ""
+    bot: str = ""
+    audience: str = ""
+
+    @property
+    def persons(self) -> tuple[frozenset[str], str]:
+        """The person entries the context holds exactly, and the prefix of the bot forms
+        it holds ('' for none): the person's own entry and every bot's form of it to the
+        person read as, with no audience or with their own; the request's bot form of the
+        person its audience names alone."""
+        exact: set[str] = set()
+        prefix = ""
+        own = f"{PERSON_ENTRY_PREFIX}{self.reader}"
+        if self.reader and self.audience in ("", own):
+            exact.add(own)
+            prefix = f"{own}/"
+        if self.bot and self.audience.startswith(PERSON_ENTRY_PREFIX):
+            exact.add(f"{self.audience}/{self.bot}")
+        return frozenset(exact), prefix
 
 
 def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
-    """Whether `ctx` holds one label entry. A person entry is held by no request yet."""
-    return not is_person_entry(entry) and entry in ctx.allowed
+    """Whether `ctx` holds one label entry. A person entry `user:<P>` is held by P read as
+    with no audience or the audience `user:<P>`; its bot form `user:<P>/<bot>` by those too,
+    and by that bot's request under the audience exactly `user:<P>`, never under no
+    audience, where the bot's answer could reach a group."""
+    if not is_person_entry(entry):
+        return entry in ctx.allowed
+    exact, prefix = ctx.persons
+    return entry in exact or bool(prefix and entry.startswith(prefix))
 
 
 def set_admitted(entries: Iterable[str], ctx: AdmitContext) -> bool:
@@ -385,16 +413,32 @@ def _shadow_term(
         params[ids_name] = ids
         ids_sql = f"{{{ids_name}:Array(UInt64)}}"
         return f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN {ids_sql})"
-    params[f"{ids_name}_org"], params[f"{ids_name}_a"] = scope.org, sorted(held.allowed)
-    rule = f"arrayAll(e -> has({{{ids_name}_a:Array(String)}}, e), input_namespaces)"
+    params[f"{ids_name}_org"] = scope.org
+    rule = _admitted_sql(held, params, f"{ids_name}_a")
     if withheld:
         assert scope.admit is not None  # checked above
-        params[f"{ids_name}_r"] = sorted(scope.admit.allowed)
-        rule += f" AND NOT arrayAll(e -> has({{{ids_name}_r:Array(String)}}, e), input_namespaces)"
+        rule += f" AND NOT {_admitted_sql(scope.admit, params, f'{ids_name}_r')}"
     return (
         f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN (SELECT label_set_id"
         f" FROM loom.label_sets FINAL WHERE org = {{{ids_name}_org:String}}"
         f" AND namespace = {{{shadow_name}:String}} AND removed = 0 AND {rule}))"
+    )
+
+
+def _admitted_sql(ctx: AdmitContext, params: dict[str, Any], name: str) -> str:
+    """`set_admitted` over a label set's `input_namespaces`, for `ctx`, each value bound in
+    `params` under a name that starts with `name`: every entry a namespace entry `ctx`
+    holds, or a person entry it holds exactly or by its bot-form prefix."""
+    exact, prefix = ctx.persons
+    params[name], params[f"{name}_pe"], params[f"{name}_pp"] = (
+        sorted(ctx.allowed),
+        sorted(exact),
+        prefix,
+    )
+    return (
+        f"arrayAll(e -> has({{{name}:Array(String)}}, e) OR has({{{name}_pe:Array(String)}}, e)"
+        f" OR ({{{name}_pp:String}} != '' AND startsWith(e, {{{name}_pp:String}})),"
+        " input_namespaces)"
     )
 
 

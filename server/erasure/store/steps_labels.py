@@ -7,8 +7,10 @@ A namespace's rows go with it: the namespace scope names each target's shadow to
 (`loom.namespace_label_settings`, no content), so a later owner of the name inherits none;
 its incarnation (`loom.namespace_incarnations`) outlives it. A user's label sets are
 those that hold the user's person entry (`user:<subject>`); a removal entry names a
-namespace, never a person, so the user scope holds none. The user predicate is the census's
-too (`server/erasure/store/census.py`), so the two never drift.
+namespace, never a person, so the user scope holds none. A person entry is plain
+(`user:<subject>`) or in a bot's form (`user:<subject>/<bot>`), the form a bot's write made
+for that one person carries. The user predicate is the census's too
+(`server/erasure/store/census.py`), so the two never drift.
 """
 
 from __future__ import annotations
@@ -23,8 +25,12 @@ from server.erasure.store.predicates import NS_EQ
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
 LABEL_SETTINGS: Final = "loom.namespace_label_settings"
-# A label set that holds the user's person entry.
-LABEL_SET_USER: Final = "has(input_namespaces, concat('user:', {uid:String}))"
+# A label set that holds the user's person entry, plain or in a bot's form, in any case.
+LABEL_SET_USER: Final = (
+    "arrayExists(e -> lowerUTF8(e) = concat('user:', lowerUTF8({uid:String}))"
+    " OR startsWith(lowerUTF8(e), concat('user:', lowerUTF8({uid:String}), '/')),"
+    " input_namespaces)"
+)
 
 
 async def delete_label_state_by_namespace(

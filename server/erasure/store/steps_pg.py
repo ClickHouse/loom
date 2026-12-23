@@ -1486,7 +1486,13 @@ WITH gone AS (
 )
 SELECT count(*) FROM gone
 """
-_LABEL_SET_OF_USER = "('user:' || $2) = ANY(input_namespaces)"
+# A set that holds the user's person entry, plain (`user:<P>`) or in a bot's form
+# (`user:<P>/<bot>`), in any case.
+_LABEL_SET_OF_USER = (
+    "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v)"
+    " WHERE lower(e.v) = 'user:' || lower($2::text)"
+    " OR starts_with(lower(e.v), 'user:' || lower($2::text) || '/'))"
+)
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:

@@ -36,7 +36,7 @@ def test_a_set_is_readable_only_with_every_entry_at_its_incarnation() -> None:
     assert not label_scope.set_admitted(["r1#0"], _ctx("r1#1"))
 
 
-def test_no_request_holds_a_person_entry_yet() -> None:
+def test_reach_alone_holds_no_person_entry() -> None:
     person = "user:ana@example.com/notes"
     assert not label_scope.entry_admitted(person, _ctx(person))
 

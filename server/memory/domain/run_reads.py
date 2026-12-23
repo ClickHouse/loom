@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
+from server.core.label_scope import PERSON_ENTRY_PREFIX, is_person_entry
+
 READ: Final = "read"
 PARENT: Final = "parent"
 BEGIN: Final = "begin"
@@ -61,13 +63,18 @@ class RunReads:
 
 
 def entry_text(e: ServedEntry) -> str:
-    """A label entry: '<namespace>#<incarnation>'."""
-    return f"{e.namespace}#{e.incarnation}"
+    """A label entry: '<namespace>#<incarnation>', or a person entry whole."""
+    return e.namespace if is_person_entry(e.namespace) else f"{e.namespace}#{e.incarnation}"
 
 
-def subjects_of(*, user_id: str, actor: str, family: str, principal_set: str) -> list[str]:
+def subjects_of(
+    *, user_id: str, actor: str, family: str, principal_set: str, namespace: str = ""
+) -> list[str]:
     """A row's `subjects`: the sorted distinct lower-cased values of the end user, the
-    actor, the family and each '|' part of the principal set, without '' and '-'. A user
-    erasure finds the row through `hasAny(subjects, spellings)` alone."""
-    named = (user_id, actor, family, *principal_set.split("|"))
+    actor, the family, each '|' part of the principal set and, for a row whose namespace
+    is a person entry (`user:<P>`, `user:<P>/<bot>`), its person; without '' and '-'. A
+    user erasure finds the row through `hasAny(subjects, spellings)` alone."""
+    named = [user_id, actor, family, *principal_set.split("|")]
+    if is_person_entry(namespace):
+        named.append(namespace.removeprefix(PERSON_ENTRY_PREFIX).partition("/")[0])
     return sorted({s.lower() for s in named} - _NO_SUBJECT)

@@ -122,12 +122,32 @@ def claims_of(auth: AuthInfo) -> Claims:
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.narrowing()),
         person=own_namespace.person_behind(auth),
+        credential_kind=str(auth.credential_kind or ""),
     )
 
 
 def principal(auth: AuthInfo | None) -> Principal | None:
     """The writer of a request; None with auth off."""
     return labels.principal_of(None if auth is None else claims_of(auth))
+
+
+def credential_kind(auth: AuthInfo) -> str:
+    """The kind of credential a request's token is: the kind it names, else the kind its
+    other claims show (`labels.writer_of`)."""
+    return auth.credential_kind or labels.writer_of(claims_of(auth))[1]
+
+
+def bot_family(auth: AuthInfo) -> str:
+    """The run family of a request that follows the bot rules, '' for a person's: the bot
+    a person entry of its label names (`namespace_labels.install`)."""
+    p = principal(auth)
+    return p.family if p is not None and p.rule == "bot" else ""
+
+
+def working_bot(p: Principal | None) -> str:
+    """The registered bot whose working namespaces a request reads in place of themselves
+    (`entries_of`): its bot's name when it follows the bot rules, else ''."""
+    return p.bot_name if p is not None and p.rule == "bot" else ""
 
 
 def gate() -> Gate:
@@ -201,7 +221,7 @@ async def record_reply(
     if not names:
         return
     try:
-        entries = await entries_of(org, names)
+        entries = await entries_of(org, names, bot=working_bot(p))
         if label_held := await label_entries(org, served):
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
     except namespace_labels.LabelStateUnavailable as e:
@@ -327,17 +347,21 @@ async def _keys(
     return keys, begin_rows
 
 
-async def entries_of(org: str, names: Iterable[str]) -> list[ServedEntry]:
+async def entries_of(org: str, names: Iterable[str], *, bot: str = "") -> list[ServedEntry]:
     """Each of `names` (the namespaces a reply served, or those a write's label names)
-    with its incarnation, and each namespace its default label names with that one's."""
+    with its incarnation, and each namespace its default label names with that one's. A
+    working namespace of `bot` (its `working_for` names the bot, and it has a default
+    label) passes on its default label in place of itself: its rows' own labels are
+    recorded beside it (`label_entries`)."""
     facts: dict[str, Any] = dict(await namespace_labels.facts(org, names))
-    labelled = {k for f in facts.values() for k in f.default_label} - set(facts)
-    if labelled:
-        facts.update(await namespace_labels.facts(org, labelled))
-    out: dict[tuple[str, int], ServedEntry] = {}
-    for name, f in facts.items():
-        out[(name, int(f.incarnation))] = ServedEntry(name, int(f.incarnation))
-    return sorted(out.values(), key=lambda e: (e.namespace, e.incarnation))
+    labelled = {k for f in facts.values() for k in f.default_label}
+    wanted = labelled | {
+        n for n, f in facts.items() if not (bot and bot in f.working_for and f.default_label)
+    }
+    if missing := labelled - set(facts):
+        facts.update(await namespace_labels.facts(org, missing))
+    out = {ServedEntry(n, int(facts[n].incarnation)) for n in wanted}
+    return sorted(out, key=lambda e: (e.namespace, e.incarnation))
 
 
 async def label_entries(org: str, served: Served) -> set[ServedEntry]:
@@ -456,6 +480,7 @@ def _row(
             actor=ident.actor,
             family=p.family,
             principal_set=p.principal_set,
+            namespace=namespace,
         ),
         "first_read_at": now,
         "expires_at": expires,

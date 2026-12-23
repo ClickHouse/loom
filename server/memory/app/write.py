@@ -183,10 +183,13 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
 async def write_label(input: MemorySetInput, op: str) -> LabelSet:
     """The label of a memory.set or memory.pin write (`labels.label_for_write`), its label
     set and removal entries stored first unless the write is a dry run
-    (`labels.record_write`)."""
+    (`labels.record_write`). A label that holds a person's entry makes the row that
+    person's (`user_id`)."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+    if person := labels.person_user(label, input.user_id):
+        input.user_id = person
     if not input.dry_run:
         await labels.record_write(
             input.org, input.namespace, label, actor=app_provenance.writer_actor() or ""

@@ -554,6 +554,7 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         ttl_seconds=_JWT_TTL_SECONDS,
         is_service_account=False,
         issued_at=issued_at,
+        credential_kind="person",
     )
     expires_at = datetime.fromtimestamp(issued_at + _JWT_TTL_SECONDS, UTC).replace(tzinfo=None)
     return LoginOutput(

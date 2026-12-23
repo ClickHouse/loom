@@ -134,6 +134,14 @@ from server.identity.app.namespace_validate import handle_namespace_validate
 from server.identity.app.namespace_worklist import handle_namespace_worklist
 from server.operations.base import Operation, Role
 
+
+def _register_person_fields(i: NamespaceRegisterInput) -> tuple[str, ...]:
+    """The fields of a registration that decide about people, which MCP refuses: the
+    attribution opt-out lists and `label_person_writes`."""
+    label = ("label_person_writes",) if i.label_person_writes is not None else ()
+    return (*attribution_person_fields(i), *label)
+
+
 namespace_register = Operation(
     name="namespace.register",
     input_model=NamespaceRegisterInput,
@@ -146,7 +154,7 @@ namespace_register = Operation(
     required_role=Role.VIEWER,
     audit=True,
     audit_subject=attribution_audit_subject,
-    person_fields=attribution_person_fields,
+    person_fields=_register_person_fields,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )
