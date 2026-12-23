@@ -65,11 +65,23 @@ const PATH =
 
 const hash8 = (text) => createHash("sha1").update(text).digest("hex").slice(0, 8);
 
-// A line a tool printed: a place in a file, a stack frame, a test runner's or a logger's mark.
-// A frame ends in its line and a summary's count is followed by another one or a time:
-// people open a line with "at most two" and "3 failed payments".
-const PRINTED =
-  /^[ \t]*(?:[\w./@-]+:\d+[:)]|at .*:(?:line )?\d+\)?[ \t]*$|File ".*", line \d|E {2,}\S|-->|\d+ (?:failing|failed|passing|passed)(?=[ \t]*(?:$|[,(][ \t]*\d|in \d))|(?:FAILED|FAIL|PASSED|ERROR|WARN|WARNING|INFO|Traceback)[ :]).*(?:\n.*\S.*)*/gm;
+// What follows the "at " of a stack frame, to the end of its line: people open one with "at
+// most two", and may end it in a place ("at startup it hangs, see src/boot.py:88").
+const FRAME = [
+  /(?:async )?\S+:\d+/, // Node and Rust: a place alone
+  /(?:(?:async|new|get|set) )?\S+ (?:\[as \S+\] )?\((?:.*:\d+|<anonymous>|index \d+)\)/, // Node
+  /[^\s(]+\([^()\n]*\)(?: in .*:line \d+)?/, // Java and .NET, with or without the place
+  /[^(\n]*[^\s(]\([^\s()]+:\d+\)/, // a Kotlin test's name has spaces
+]
+  .map(({ source }) => source)
+  .join("|");
+// A line a tool printed: a place in a file, a stack frame (a Java logger adds the jar, Node
+// the "{" of the error's fields), a test runner's or a logger's mark. A summary's count is
+// followed by another one or a time: people write "3 failed payments".
+const PRINTED = new RegExp(
+  String.raw`^[ \t]*(?:[\w./@-]+:\d+[:)]|at (?:${FRAME})(?:[ \t]+(?:~?\[\S*\]|\{))?[ \t]*$|File ".*", line \d|E {2,}\S|-->|\d+ (?:failing|failed|passing|passed)(?=[ \t]*(?:$|[,(][ \t]*\d|in \d))|(?:FAILED|FAIL|PASSED|ERROR|WARN|WARNING|INFO|Traceback)[ :]).*(?:\n.*\S.*)*`,
+  "gm",
+);
 /** What was typed: no fenced block, quoted line, link or output, which runs from a PRINTED
  *  line to the next empty one. */
 const typed = (text) =>
@@ -82,13 +94,11 @@ const typed = (text) =>
 
 /** A path's keys: its file name, then its last two parts, each hashed. A prompt's path is
  *  looked up by its last key, so `billing/export.py` is not the read `reports/export.py`.
- *  An `@` before it is how a prompt mentions a file. */
+ *  An `@` before it is how a prompt mentions a file, so no part keeps one (`@types/`). */
 export function pathKeys(file) {
   const parts = file
-    .replace(/^@/, "")
-    .replace(/\\/g, "/")
     .toLowerCase()
-    .split("/")
+    .split(/(?:^|[\\/])@*/)
     .filter((part) => part && !/^(?:~|\.{1,2})$/.test(part));
   return [parts.slice(-1), parts.slice(-2)]
     .filter((key, i) => key.length === i + 1)

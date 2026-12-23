@@ -71,6 +71,11 @@ test("a file the session read or edited is no new topic, whichever way it is nam
     assert.equal(why(`fix ${named} totals rounding`, { seenPaths }), "same_topic", named);
   }
   assert.equal(why("fix src/reports/export.py totals rounding", { seenPaths }), "path");
+  // A folder's own `@` is not told from the one of a mention.
+  const seenTypes = { seenPaths: () => pathKeys("/w/src/@types/global.d.ts") };
+  for (const named of ["@types/global.d.ts", "@@types/global.d.ts", "@src/@types/global.d.ts"]) {
+    assert.equal(why(`fix ${named} totals rounding`, seenTypes), "same_topic", named);
+  }
   topicStep("no file is named here", newTopic(), { seenPaths: () => assert.fail("asked for a prompt with no file") });
 });
 
@@ -84,7 +89,16 @@ test("pasted text is not read as the person's words", () => {
     `src/other/worker.py:12: warning\n${output}`,
     '  File "src/other/worker.py", line 12, in drain\n    raise ConnectionPoolExhausted(partition)',
     "    at moveToDlq (/w/src/queue/dlq.ts:19:31)",
+    "    at async file:///w/src/queue/dlq.ts:19:31",
+    "    at async Queue.drain [as onTick] (/w/src/queue/dlq.ts:19:31)",
+    "    at Socket.afterConnect (/w/src/queue/dlq.ts:19:31) {\n  code: 'ECONNREFUSED'",
+    "    at JSON.parse (<anonymous>)",
+    "\tat com.acme.billing.InvoiceService.create(InvoiceService.java:42)",
+    "\tat com.acme.billing.InvoiceService.create(InvoiceService.java:42) ~[classes/:na]",
+    "\tat java.base/java.lang.Object.wait(Native Method)",
+    "\tat com.acme.billing.InvoiceTest.charges the customer twice(InvoiceTest.kt:42)",
     "   at Shop.Cart.Remove(Item item) in C:\\w\\Cart.cs:line 77",
+    "   at Shop.Cart.Remove(Item item)",
     "3 failed, 12 passed in 1.2s",
   ]) {
     assert.deepEqual(topicStep(`still failing\n${paste}`, newTopic()).state.terms.length, 0, paste);
@@ -92,7 +106,12 @@ test("pasted text is not read as the person's words", () => {
   // Output ends at an empty line.
   assert.equal(topicStep(`ERROR: disk full\n\nrotate the archive`, newTopic()).state.terms.length, 2);
   // A sentence that opens as output does is typed.
-  for (const said of ["at most two lines, then an ellipsis", "3 failed payments were charged twice"]) {
+  for (const said of [
+    "at most two lines, then an ellipsis",
+    "at startup the scheduler drains partitions twice, see src/scheduler/boot.py:88",
+    "at startup the scheduler drains partitions twice (src/scheduler/boot.py:88)",
+    "3 failed payments were charged twice",
+  ]) {
     assert.notDeepEqual(topicStep(said, newTopic()).state.terms, [], said);
   }
 });
@@ -151,7 +170,8 @@ test("the gate recalls at most changes of topic and at few follow-ups", (t) => {
 test("a prompt of 2,000 characters takes under 5 ms", () => {
   const prompt = "Round the totals in src/billing/export.py and retry each parse_header call. ".repeat(30);
   // Runs that a backtracking expression would read again and again.
-  for (const text of [prompt, "a+".repeat(1000), "a/".repeat(1000), "a.".repeat(1000), "```\n".repeat(500)]) {
+  const runs = ["a+", "a/", "a.", "```\n"].map((run) => run.repeat(READ_CHARS / run.length));
+  for (const text of [prompt, ...runs, `at frame (${":1) [".repeat(398)}`]) {
     assert.ok(text.length >= READ_CHARS);
     const times = Array.from({ length: 200 }, () => {
       const start = performance.now();
