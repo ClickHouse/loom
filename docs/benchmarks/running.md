@@ -615,6 +615,13 @@ knows the two runs cannot measure:
   `--param prefer` naming `recent` and a recency weight above 0, over passages of
   different ages.
 
+A refusal names every condition the recorded params and settings show unmet, so the
+rerun it asks for is not refused in turn: fusion weights in runs of one leg whose change
+a hybrid run would not fuse either are refused with the runs that would fuse it, and a
+half-life arm with the fixes for each of its three conditions. A recorded
+`search_fusion_weights` that is not a string the server serves, as only a hand-edited
+report holds, is refused by name.
+
 Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
 server does, a leg not named weighing 1, so two spellings of one set of weights are one
 arm. It refuses a change that weighs only legs the runs do not fuse, and names the knob
@@ -627,8 +634,8 @@ leg without `literal: "auto"`, the default of `search.query` but not of
 It checks no other setting, nor what the queries or the corpus decide: a weight for the
 exact-key or literal leg when no query names a key or an identifier,
 `search_prior_max_boost` on documents that no source grade, replacement or archive tells
-apart, as in either harness's corpus, or `search_prior_recent_half_life_days` on passages
-of one age, changes no hit and still passes. So does a change that multiplies the weight of
+apart, as in either harness's corpus, or `search_prior_recent_half_life_days` or the
+`recency` weight on passages of one age, changes no hit and still passes. So does a change that multiplies the weight of
 every leg the runs fuse by one factor: it moves no hit in them, though it weighs those legs
 against the others anew, such as against the literal leg that `search.query` fuses by
 default.

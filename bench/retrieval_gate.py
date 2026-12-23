@@ -16,10 +16,11 @@ arm the gate knows its reports cannot measure (`unmeasurable`): the default rera
 under a sent `rerank`; a reranker's settings in runs that rerank nothing; its timeout
 under an operator endpoint, which may carry its own; the rewrite switch, which a field
 arm measures; the rewrite leg's model timeout; the fusion's weights and k in runs that
-rank by one leg; the bound of the `current` and `authoritative` priors, and the recency
-half-life, in runs whose `prefer` asks for none of them; and, once both runs recorded
-it, a change of the fusion weights that moves only legs the runs do not fuse
-(`unfused_weights`). It checks no other setting.
+rank by one leg; the bound of the priors in runs whose `prefer` names neither `current`
+nor `authoritative`; the recency half-life in runs whose `prefer` does not name
+`recent`, that rank by one leg, or whose recorded fusion weights weigh the recency leg
+0; and, once both runs recorded it, a change of the fusion weights that moves only legs
+the runs do not fuse (`unfused_weights`). It checks no other setting.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -154,17 +155,34 @@ def served_fusion_weights(value: str) -> dict[str, float]:
     return {leg: w for leg, w in parse_fusion_weights(value).items() if w != 1}
 
 
+def recorded_fusion_weights(value: Any) -> dict[str, float]:
+    """The weights a report's recorded `FUSION_WEIGHTS_SETTING` serves
+    (`served_fusion_weights`); SystemExit naming a value that is not the string
+    `settings.list` serves, or one the server would refuse, as only a hand-edited report
+    holds."""
+    if not isinstance(value, str):
+        raise SystemExit(
+            f"a recorded {FUSION_WEIGHTS_SETTING} is not the string settings.list serves: {value!r}"
+        )
+    try:
+        return served_fusion_weights(value)
+    except (ValueError, AttributeError) as e:  # bad JSON, or JSON that is no object
+        raise SystemExit(
+            f"a recorded {FUSION_WEIGHTS_SETTING} is not one the server serves: {value!r} ({e})"
+        ) from None
+
+
 def _as_served(value: Any, arm: str | None = None) -> Any:
     """A knob's or a recorded setting's value with a string stripped, as the server strips
     `rerank` and `knowledge_search_rerank_default`; a default reranker (`arm`
     `QUERY_RERANK_SETTING`) as `served_default_reranker` reads it, and fusion weights
-    (`FUSION_WEIGHTS_SETTING`) as `served_fusion_weights` does."""
+    (`FUSION_WEIGHTS_SETTING`) as `recorded_fusion_weights` does."""
+    if arm == FUSION_WEIGHTS_SETTING:
+        return recorded_fusion_weights(value)
     if not isinstance(value, str):
         return value
     if arm == QUERY_RERANK_SETTING:
         return served_default_reranker(value)
-    if arm == FUSION_WEIGHTS_SETTING:
-        return served_fusion_weights(value)
     return value.strip()
 
 
@@ -230,25 +248,16 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
-    changes may be fused. Any one of the runs named is enough, so a run whose conditions
-    hold another's is left out. SystemExit when either value is not a string, which is how
-    `settings.list` serves this setting."""
-    if not isinstance(one, str) or not isinstance(other, str):
-        raise SystemExit(
-            f"a recorded {FUSION_WEIGHTS_SETTING} is not the string settings.list serves:"
-            f" {one!r}, {other!r}"
-        )
-    a = served_fusion_weights(one)
-    b = served_fusion_weights(other)
+    changes may be fused, or when the two serve the same weights. Any one of the runs named
+    is enough, so a run whose conditions hold another's is left out. SystemExit naming a
+    value the server would not serve (`recorded_fusion_weights`)."""
+    a = recorded_fusion_weights(one)
+    b = recorded_fusion_weights(other)
     changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
-    if not set(changed) <= _unfused_legs(report):
+    if not changed or not set(changed) <= _unfused_legs(report):
         return None
     needs = [LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS]
-    runs: list[str] = []
-    for need in needs:
-        run = " and ".join(need)
-        if run not in runs and not any(set(other) < set(need) for other in needs):
-            runs.append(run)
+    runs = [" and ".join(need) for need in needs if not any(set(n) < set(need) for n in needs)]
     why = f"they change only legs their requests do not fuse ({', '.join(changed)})"
     if not runs:
         return f"{why}: no document search fuses live, so no harness run measures it"
@@ -257,7 +266,9 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     return f"{why}: run each arm with one of: {'; '.join(runs)}"
 
 
-def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
+def unmeasurable(
+    setting: str, report: Mapping[str, Any], values: tuple[Any, Any] | None = None
+) -> str | None:
     """Why two of the harness's reports with `report`'s params and recorded settings cannot
     measure the runtime setting `setting`, and what would measure it, if anything; None
     when the gate knows no reason. A `knowledge.search` report always sends `rerank`
@@ -268,7 +279,14 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     timeout cut off. The priors and the recency leg apply only as a request's `prefer`
     asks (`hit_priors.apply_priors`); the fusion's weights and k, and the recency leg, only
     in a fused ranking (`_fused`, `hit_priors.served`); and the recency leg's half-life
-    only under a recency weight above 0, which scales its term."""
+    only under a recency weight above 0, which scales its term. A run of one leg that asks
+    for `prefer` `recent` fails in the harness, which refuses a preference served off, so
+    for the half-life the one-leg condition guards a hand-built report, and otherwise
+    names what a rerun that asks for `recent` also needs. Each refusal names every
+    condition the recorded params and settings show unmet, so the rerun it asks for is
+    not refused in turn: `values`, the arm's two recorded values when both runs recorded
+    it, let a refusal of fusion weights in a ranking of one leg name the runs that a
+    hybrid ranking would still need (`unfused_weights`)."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
     # A sent rerank is never empty (the harness refuses one), so this reads it as sent.
@@ -306,37 +324,52 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
             " off gives no answer, so the leg is served off and the run fails: no harness run"
             " measures it"
         )
+    if setting in (FUSION_WEIGHTS_SETTING, FUSION_K_SETTING) and not _fused(report):
+        why = "their requests rank by one leg, and only a fused ranking reads it"
+        hybrid = {**report, "params": {**params, "search_mode": "hybrid"}}
+        if (
+            setting == FUSION_WEIGHTS_SETTING
+            and values
+            and (more := unfused_weights(*values, hybrid))
+        ):
+            return f"{why}, and in search_mode hybrid {more}"
+        return f"{why}: run each arm in search_mode hybrid, the default"
     prefer = _ran_at(report, "prefer")
-    fused_only = (FUSION_WEIGHTS_SETTING, FUSION_K_SETTING, RECENCY_HALF_LIFE_SETTING)
-    if setting in fused_only and not _fused(report):
-        unasked = setting == RECENCY_HALF_LIFE_SETTING and "recent" not in prefer
-        return (
-            "their requests rank by one leg, and only a fused ranking reads it: run each arm"
-            " in search_mode hybrid, the default"
-            + (", with --param prefer naming recent" if unasked else "")
-        )
     if setting == PRIOR_BOOST_SETTING and not any(p in prefer for p in PRIORS):
         return (
             "it bounds the priors of prefer current and authoritative, which their requests do"
             " not ask for: run each arm with --param prefer naming current or authoritative,"
             " over documents that a source grade, a replacement or an archive tells apart"
         )
-    if setting == RECENCY_HALF_LIFE_SETTING and "recent" not in prefer:
-        return (
-            "only the recency leg of prefer recent reads it, which their requests do not ask"
-            " for: run each arm with --param prefer naming recent, over passages of different"
-            " ages"
+    if setting == RECENCY_HALF_LIFE_SETTING:
+        recorded = report.get("settings", {})
+        weighed = FUSION_WEIGHTS_SETTING not in recorded or (
+            recorded_fusion_weights(recorded[FUSION_WEIGHTS_SETTING]).get("recency", 1.0) > 0
         )
-    weights = report.get("settings", {}).get(FUSION_WEIGHTS_SETTING)
-    if (
-        setting == RECENCY_HALF_LIFE_SETTING
-        and isinstance(weights, str)
-        and served_fusion_weights(weights).get("recency") == 0
-    ):
-        return (
-            f"their recorded {FUSION_WEIGHTS_SETTING} weighs the recency leg 0, which scales"
-            " its term to nothing: run each arm with a recency weight above 0"
-        )
+        unmet = [
+            (lack, fix)
+            for lack, fix, met in (
+                (
+                    "their requests do not ask for it",
+                    "--param prefer naming recent",
+                    "recent" in prefer,
+                ),
+                ("their requests rank by one leg", "search_mode hybrid", _fused(report)),
+                (
+                    f"their recorded {FUSION_WEIGHTS_SETTING} weighs the leg 0",
+                    "a recency weight above 0",
+                    weighed,
+                ),
+            )
+            if not met
+        ]
+        if unmet:
+            return (
+                "only the recency leg of prefer recent reads it, in a fused ranking under a"
+                f" recency weight above 0, and {'; '.join(lack for lack, _ in unmet)}: run each"
+                f" arm with {' and '.join(fix for _, fix in unmet)}, over passages of different"
+                " ages"
+            )
     return None
 
 
@@ -368,8 +401,11 @@ def check_pair(
     # The params, and the settings outside the arm, are equal, so the baseline speaks for
     # both; asked before the arm's own values, so no run is repeated only to record a
     # setting it cannot measure.
-    if arm_setting is not None and (cannot := unmeasurable(arm_setting, baseline)):
-        raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
+    if arm_setting is not None:
+        recorded = all(arm_setting in r.get("settings", {}) for r in (baseline, treatment))
+        values = arm_values(baseline, treatment, arm_setting=arm_setting) if recorded else None
+        if cannot := unmeasurable(arm_setting, baseline, values):
+            raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
     if arm_field is not None:
         missing = _sides(_unnamed(one), _unnamed(other))
