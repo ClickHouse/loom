@@ -9146,6 +9146,10 @@ type ErasureSpeakerPreviewOutput struct {
 	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
 	SearchForms         *[]string                 `json:"search_forms,omitempty"`
 	DerivedLine         *string                   `json:"derived_line,omitempty"`
+	DecisionsReach      *string                   `json:"decisions_reach,omitempty"`
+	OutsideRows         *[]SpeakerOutsideRow      `json:"outside_rows,omitempty"`
+	OutsideRowsMore     *int64                    `json:"outside_rows_more,omitempty"`
+	OutsideLine         *string                   `json:"outside_line,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
@@ -9215,6 +9219,9 @@ type ErasureStatusOutput struct {
 	HeldDerived                   Optional[[]HeldDerived]          `json:"held_derived,omitempty"`
 	HeldSentence                  Optional[string]                 `json:"held_sentence,omitempty"`
 	DerivedLine                   Optional[string]                 `json:"derived_line,omitempty"`
+	ReachedNamespaces             Optional[[]string]               `json:"reached_namespaces,omitempty"`
+	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
+	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -27833,6 +27840,17 @@ type SpeakerNamingDecision struct {
 	Namespace   string  `json:"namespace"`
 	Outcome     string  `json:"outcome"`
 	SourceClass *string `json:"source_class,omitempty"`
+}
+
+// SpeakerOutsideRow is a model used by Loom operations.
+type SpeakerOutsideRow struct {
+	Kind      string  `json:"kind"`
+	Namespace string  `json:"namespace"`
+	Key       string  `json:"key"`
+	Agent     *string `json:"agent,omitempty"`
+	UserID    *string `json:"user_id,omitempty"`
+	SessionID *string `json:"session_id,omitempty"`
+	Basis     string  `json:"basis"`
 }
 
 // SpeakerPreviewDocument is a model used by Loom operations.

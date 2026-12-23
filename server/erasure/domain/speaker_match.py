@@ -612,6 +612,16 @@ def _run_prefix(org: str) -> str:
     return f"{key_prefix(org)}quote_run:"
 
 
+def quote_hashes(org: str, texts: Iterable[str]) -> frozenset[str]:
+    """Keyed hashes of whole texts, their words with spacing and case ignored: what a
+    record keeps of a decision's quote of the person's turn, which may hold fewer than
+    QUOTE_RUN words, matched against each whole text of the decision later."""
+    prefix = f"{key_prefix(org)}quote:"
+    return frozenset(
+        sha256_text(prefix + " ".join(words)) for t in texts if (words := refusals.tokens(t))
+    )
+
+
 def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bool:
     """Whether a text holds one of the person's runs of QUOTE_RUN words."""
     if not runs:
@@ -645,6 +655,16 @@ def text_run_hashes(org: str, texts: Sequence[str]) -> frozenset[str]:
     """`quote_run_hashes` of every run of QUOTE_RUN words of `texts`: what a derived
     row's text is matched against a preview record's keyed runs with."""
     return quote_run_hashes(org, quote_runs(texts))
+
+
+def matched_hashes(org: str, texts: Sequence[str], hashes: Collection[str]) -> frozenset[str]:
+    """The hashes of `hashes` the texts hold, as a run of QUOTE_RUN words or as a whole
+    text (a decision's quote of the person's turn): what a record of a row left outside
+    an erasure's reach keeps, everything a later judgement of the same texts can meet, a
+    few hashes however long the row's sources."""
+    if not hashes:
+        return frozenset()
+    return (text_run_hashes(org, texts) | quote_hashes(org, texts)).intersection(hashes)
 
 
 def basis_of(
@@ -1084,6 +1104,7 @@ __all__ = [
     "labels_by_id",
     "leaked_windows",
     "match_turn_map",
+    "matched_hashes",
     "mention_count",
     "names_person",
     "on_head",
@@ -1091,6 +1112,7 @@ __all__ = [
     "passages_of",
     "preview_namespace_sha256",
     "preview_sha256",
+    "quote_hashes",
     "quote_run_hashes",
     "quote_runs",
     "quotes_person",

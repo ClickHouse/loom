@@ -19926,6 +19926,10 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     unchecked_namespaces: NotRequired[list[str]]
     search_forms: NotRequired[list[str]]
     derived_line: NotRequired[str]
+    decisions_reach: NotRequired[Literal["org", "scope"]]
+    outside_rows: NotRequired[list["SpeakerOutsideRow"]]
+    outside_rows_more: NotRequired[int]
+    outside_line: NotRequired[str]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -20079,6 +20083,18 @@ class SpeakerDerivedRow(TypedDict, total=False):
     summary: Required[str]
 
 
+class SpeakerOutsideRow(TypedDict, total=False):
+    "A row an earlier erasure of this person left outside its reach."
+
+    kind: Required[Literal["decision", "document", "memory", "shadow"]]
+    namespace: Required[str]
+    key: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    basis: Required[Literal["quotes", "names"]]
+
+
 class ErasureStatusInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20148,6 +20164,9 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
     held_sentence: NotRequired[Optional[str]]
     derived_line: NotRequired[Optional[str]]
+    reached_namespaces: NotRequired[Optional[list[str]]]
+    outside_left: NotRequired[Optional[int]]
+    outside_line: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):

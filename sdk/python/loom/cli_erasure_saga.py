@@ -304,7 +304,7 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     if n("decisions_outside_scope"):
         lines.append(
             "Decisions in namespaces this erasure could not reach: "
-            f"{n('decisions_outside_scope'):,} (an org admin's erasure deletes them)"
+            f"{n('decisions_outside_scope'):,} ({_left_how(s, 'deletes')})"
         )
     if holders := s.get("upstream_holders"):
         lines.append(
@@ -316,7 +316,25 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
     for key in ("unattributed", "scope_sentence"):
         if s.get(key):
             lines.append(_line(s.get(key)))
-    return lines + _derived_lines(s)
+    if reached := s.get("reached_namespaces") or []:
+        lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
+    return lines + _derived_lines(s) + _outside_lines(s)
+
+
+def _left_how(s: Mapping[str, Any], verb: str) -> str:
+    """What becomes of the copies the erasure left outside its reach: recorded for a later
+    preview when the receipt counts them in `outside_left`, else left for an org admin's
+    erasure (a receipt whose saga recorded none, or a server a release behind)."""
+    if s.get("outside_left") is not None:
+        return "left, and recorded for a later preview"
+    return f"an org admin's erasure {verb} them"
+
+
+def _outside_lines(s: Mapping[str, Any]) -> list[str]:
+    """Who erases the copies the erasure left outside its reach: the receipt's line, shown
+    when it left one. Nothing from a server a release behind."""
+    line = s.get("outside_line")
+    return [_line(line)] if line and int(s.get("outside_left") or 0) else []
 
 
 # A derived row's kind -> its noun, one and many, in the order the CLI lists the kinds.
@@ -351,7 +369,7 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
     if outside := int(s.get("derived_outside_scope") or 0):
         lines.append(
             f"Derived records in namespaces this erasure could not reach: {outside:,} "
-            "(an org admin's erasure reaches them)"
+            f"({_left_how(s, 'reaches')})"
         )
     if held := s.get("held_derived") or []:
         where = ", ".join(

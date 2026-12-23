@@ -96,6 +96,7 @@ from server.erasure.store import (
     census,
     derived_rows,
     hold_waits,
+    outside_rows,
     removal_markers,
     speaker_code_rows,
     speaker_items,
@@ -2638,6 +2639,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A labelled write stores a removal entry again unless the summary holds it live.
     "removal entries of a labelled write": lambda c: label_sets.removal_entries(
         "acme", "c", [("e1", 0, "everyone")]
+    ),
+    # The copies earlier person erasures left that a confirmation erases, and which of
+    # them it marks judged.
+    "outside rows a confirmation erases": lambda c: outside_rows.for_person(
+        "acme",
+        ["ops"],
+        ["a" * 64],
+        kinds=["decision"],
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outside rows a confirmation marks": lambda c: outside_rows.mark_removed(
+        "acme",
+        [("ops", '["ops","extractor","-","-","k1"]', "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4")],
+        "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ch=c,  # type: ignore[arg-type]
     ),
 }
 
