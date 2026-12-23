@@ -11,8 +11,8 @@ all of one migration head (`restorable_set`). KeeperMap tables and the migration
 The retention ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
 `loom.retention_tables`) are content tables that record writes to the tables of every
 group, each backed up at its own point. A restore therefore resets each ledger entry
-written after the oldest point it took, so none records a write the restored rows lack,
-and the workers apply it again (`retention_state.reset_after_restore`).
+written after the point of its table's group, so none records a write the restored rows
+lack, and the workers apply it again (`retention_state.reset_after_restore`).
 
 A table joins a group in the change that creates it and never leaves it, even once a
 migration drops it. A restore takes each group's tables from the lists of the build that
@@ -193,8 +193,15 @@ def truncate_statement(table: str) -> str:
 
 def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
     """One group's `RESTORE` into the emptied tables of a fresh database, sent async and
-    polled by id."""
-    return f"RESTORE {_table_list(tables)} FROM {dest} SETTINGS id = '{restore_id}' ASYNC"
+    polled by id. Each table keeps the definition the restore's migrate to the backup's head
+    gave it, whose columns are the backup's. The TTL clauses the retention settings put on a
+    running deployment's tables are not, so the restore takes a definition that differs
+    (`allow_different_table_def`), and the restored deployment's retention pass puts its
+    TTLs back."""
+    return (
+        f"RESTORE {_table_list(tables)} FROM {dest}"
+        f" SETTINGS id = '{restore_id}', allow_different_table_def = 1 ASYNC"
+    )
 
 
 # A backup's path names what a restore needs and the backup cannot hold: its group, its

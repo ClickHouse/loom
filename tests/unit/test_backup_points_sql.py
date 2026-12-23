@@ -2,8 +2,9 @@
 table: the oldest replay start the governance journal's key retirement measures from
 (`backup_points.oldest_replay_start`, `governance_journal_keys.retire_data_keys`), and
 whether a backup of a table group runs (`backup_points.backup_running`), which pauses the
-retention restamp of that group's tables. Each attempt is written as `loom backup run`
-writes it: a `running` row at its point, then its ending row."""
+retention restamp of that group's tables, and the attempts a run picks its base from
+(`backup_points.attempts`). Each attempt is written as `loom backup run` writes it: a
+`running` row at its point, then its ending row."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import pytest
 
 from server.core import backup_points
 from server.core import governance_journal_store as journal_store
-from server.core.backup_groups import GROUPS
+from server.core.backup_groups import FULL_EVERY, GROUPS
 from server.core.backup_points import PointRow, PointStatus
 from server.core.datetimes import iso_utc_ms, naive_utc_now_seconds
 from server.core.governance_journal_keys import retire_data_keys
@@ -119,3 +120,20 @@ async def test_a_backup_runs_while_its_newest_row_is_a_recent_running_one(
     assert [g for g in GROUPS if await backup_points.backup_running(g, ch=ch)] == []
     await _attempt(ch, "content", now - timedelta(hours=2), "running")
     assert [g for g in GROUPS if await backup_points.backup_running(g, ch=ch)] == ["content"]
+
+
+async def test_the_attempts_read_stops_at_its_bound_newest_first(tmp_path: Path) -> None:
+    """A run's base is at most FULL_EVERY old, so it reads the group's attempts from there
+    on: an older one, another group's and one whose last status differs are left out."""
+    ch = KeptCH(tmp_path, ddl("backup_points"))
+    now = naive_utc_now_seconds()
+    for days in (9, 7, 2):
+        await _attempt(ch, "memory", now - timedelta(days=days), "running", "completed")
+    await _attempt(ch, "memory", now - timedelta(days=1), "running", "failed")
+    await _attempt(ch, "content", now - timedelta(days=1), "running", "completed")
+    since = now - FULL_EVERY
+    read = await backup_points.attempts("memory", "completed", since=since, ch=ch)
+    assert [(a.table_group, a.point) for a in read] == [
+        ("memory", now - timedelta(days=2)),
+        ("memory", now - timedelta(days=7)),
+    ]

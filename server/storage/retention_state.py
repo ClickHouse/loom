@@ -7,18 +7,21 @@ lengthened is held in that clause at its new value until the restamp of its rows
 table has finished (`loom.retention_restamps.done_changed_at`). `loom.retention_tables`
 holds, per table, the default its installed TTL carries and when its restamp runs started.
 Only the supervisor-lease holder writes the run times. A restore of the native backups
-resets each entry written after the oldest point it took (`reset_after_restore`).
+resets each entry written after the point it took of its table's group
+(`reset_after_restore`).
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg_org_retention, pg_registry
+from server.core.backup_groups import GOVERNANCE_TABLES, GROUPS, MEMORY_TABLES, Group
 from server.core.replicas import REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
@@ -329,23 +332,34 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
         )
 
 
+# The cut of an entry: the time after which it may record a write that the restored rows
+# of its table lack, by the table's group (`server/core/backup_groups.py`).
+_CUT = (
+    "multiIf(has({governance_tables:Array(String)}, table_name), {cut_governance:DateTime64(3)},"
+    " has({memory_tables:Array(String)}, table_name), {cut_memory:DateTime64(3)},"
+    " {cut_content:DateTime64(3)})"
+)
+
+
 def _reset_sql(table: str, kept: str) -> str:
-    """The statement that writes each entry of `table` written after `since` again with
+    """The statement that writes each entry of `table` written after its cut again with
     only the `kept` columns: every other one reads its default, as in an entry never run.
     Its version is later than the one it replaces whatever clock stamped that one."""
     return (
         f"INSERT INTO {table} ({kept}, updated_at)"
         f" SELECT {kept}, greatest(now64(3), updated_at + toIntervalMillisecond(1))"
-        f" FROM {table} FINAL WHERE updated_at > {{since:DateTime64(3)}}"
+        f" FROM {table} FINAL WHERE updated_at > {_CUT}"
         " SETTINGS select_sequential_consistency = 1"
     )
 
 
 # A native backup takes these ledgers with the content group and the rows they describe
-# with every group, each at its own point (`server/core/backup_groups.py`), so an entry
-# written after the oldest point a restore took may record a restamp, a backfill walk or a
-# TTL recalculation that the restored rows lack. A table keeps the default its TTL carries,
-# so a lowered one is recalculated again.
+# with every group, each at its own point, so an entry written after the point of its
+# table's group may record a restamp, a backfill walk or a TTL recalculation that the
+# restored rows lack. An entry of a content table is as new as the table's own rows. A row
+# records when it last changed, not when its recalculation finished, so a recalculation
+# that ran across its group's point is reset with the rest of the row. A table keeps the
+# default its TTL carries, so a lowered one is recalculated again.
 RESTORE_RESETS = (
     _reset_sql("loom.retention_restamps", "org, namespace, table_name"),
     _reset_sql("loom.retention_backfills", "table_name, stamp"),
@@ -353,12 +367,18 @@ RESTORE_RESETS = (
 )
 
 
-async def reset_after_restore(ch: Any, since: datetime) -> None:
+async def reset_after_restore(ch: Any, cuts: Mapping[Group, datetime]) -> None:
     """After `loom backup restore`, before any worker runs: every ledger entry written
-    after `since` reads as never run, so the workers write its stamps, markers and TTL
-    recalculations again over the restored rows. Each of those writes is idempotent."""
+    after the cut of its table's group (`cuts`) reads as never run, so the workers write its
+    stamps, markers and TTL recalculations again over the restored rows. Each of those
+    writes is idempotent."""
+    params: dict[str, Any] = {
+        "governance_tables": sorted(GOVERNANCE_TABLES),
+        "memory_tables": sorted(MEMORY_TABLES),
+        **{f"cut_{group}": cuts[group] for group in GROUPS},
+    }
     for sql in RESTORE_RESETS:
-        await ch.execute(sql, params={"since": since})
+        await ch.execute(sql, params=params)
 
 
 async def lightweight_tables(ch: Any) -> frozenset[str]:

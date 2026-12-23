@@ -167,14 +167,15 @@ def _attempt(r: Mapping[str, Any]) -> Attempt:
 
 
 async def attempts(
-    group: Group, status: PointStatus, *, ch: _CHClient | None = None
+    group: Group, status: PointStatus, *, since: datetime = EPOCH, ch: _CHClient | None = None
 ) -> list[Attempt]:
-    """The group's attempts whose last status is `status`, newest point first."""
+    """The group's attempts with a point at or after `since` whose last status is
+    `status`, newest point first."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT * FROM ({_LAST}) WHERE table_group = {{g:String}} AND s = {{s:String}}"
-        " ORDER BY point DESC",
-        params={"g": group, "s": status},
+        " AND point >= {since:DateTime64(3)} ORDER BY point DESC",
+        params={"g": group, "s": status, "since": since},
     )
     return [_attempt(r) for r in rows]
 

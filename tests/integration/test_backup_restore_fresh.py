@@ -12,7 +12,11 @@ appends its watermark row.
 An erasure's mutation held in flight (merges stopped on `loom.memory`) holds no backup
 back: the path names its creation, where the restore says the replay starts. A patch left
 in a partition the mutation has still to do fails the run at once and names it, since the
-patch's fold would run only after the mutation."""
+patch's fold would run only after the mutation.
+
+The retention pass of a running deployment puts a TTL on tables no migration gives one,
+`loom.read_receipts` among them. The restore takes the backup's rows into the table its
+migrate created, and the restored deployment's retention pass puts the TTL back."""
 
 from __future__ import annotations
 
@@ -29,7 +33,8 @@ from server.core.backup_groups import GROUPS, parse_path, tables_of
 from server.core.ch_names import database
 from server.core.datetimes import iso_utc_ms
 from server.core.retention_stamps import read_time
-from server.storage import retention_state
+from server.settings import settings
+from server.storage import retention_overrides, retention_state
 from tests.integration._backup_database import OwnDatabase, own_database  # noqa: F401 — a fixture
 
 pytestmark = [pytest.mark.recovery]
@@ -213,3 +218,20 @@ async def test_a_mutation_in_flight_starts_the_replay_and_a_fold_behind_it_fails
     ) in restored.stdout
     # The backup holds the row the mutation deletes: the replay from its start removes it.
     assert await _memory_keys(ch) == ["k1", "k2"]
+
+
+@pytest.mark.asyncio
+async def test_a_table_the_retention_pass_put_a_ttl_on_restores_into_the_migrated_one(
+    own_database: OwnDatabase,  # noqa: F811 — the fixture
+) -> None:
+    own, ch = own_database, own_database.ch
+    await retention_overrides.apply(settings, ch=ch, leader=True)
+    ttl = await retention_overrides.current_ttl(ch, "loom.read_receipts")
+    assert ttl, "retention_read_receipts_days puts a TTL on loom.read_receipts"
+    await _memory(ch, "k1")
+
+    await asyncio.to_thread(own.fold_probe_backup_restore, "memory")
+    assert await _memory_keys(ch) == ["k1"]
+    assert await retention_overrides.current_ttl(ch, "loom.read_receipts") == ""
+    await retention_overrides.apply(settings, ch=ch, leader=True)
+    assert await retention_overrides.current_ttl(ch, "loom.read_receipts") == ttl

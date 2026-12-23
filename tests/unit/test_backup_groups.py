@@ -199,9 +199,10 @@ def test_the_statements_name_each_table_and_the_id() -> None:
     )
     based = bg.backup_statement(tables_, dest, backup_id="loom-2", base="Disk('backups', 'b/')")
     assert based.endswith("SETTINGS id = 'loom-2', base_backup = Disk('backups', 'b/') ASYNC")
+    # A table keeps the definition the restore's migrate gave it, without the backup's TTL.
     assert bg.restore_statement(tables_, dest, restore_id="r-1") == (
         "RESTORE TABLE loom.chunks, TABLE loom.documents FROM Disk('backups', 'content/x/') "
-        "SETTINGS id = 'r-1' ASYNC"
+        "SETTINGS id = 'r-1', allow_different_table_def = 1 ASYNC"
     )
 
 

@@ -245,10 +245,12 @@ With `--apply` it:
 5. empties each group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under), then records every `running` backup row the governance group brought
-   back as failed. The retention ledgers (`loom.retention_restamps`,
+   back as failed. Each table keeps the definition the migration gave it, so a TTL the
+   retention settings put on the source's tables comes back at the restored deployment's
+   first retention pass. The retention ledgers (`loom.retention_restamps`,
    `loom.retention_backfills`, `loom.retention_tables`) come back with the content group
    but describe the rows of every group, whose points may be older: each ledger entry
-   written after the oldest point of the paths is reset, so the restamp, backfill and
+   written after the point of its table's group is reset, so the restamp, backfill and
    recalculation workers apply it again over the restored rows;
 6. starts the views again and prints the next step from the earliest replay start of the
    paths: the `loom reconcile` command under the Postgres authority, else the time after

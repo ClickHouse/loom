@@ -615,9 +615,8 @@ async def _other_backups(cluster: str, ch: Any) -> bool:
 async def _base(group: Group, point: datetime, ch: Any) -> Attempt | None:
     """The group's newest full backup within FULL_EVERY on this destination, or None for a
     full one."""
-    for attempt in await backup_points.attempts(group, "completed", ch=ch):
-        if attempt.point < point - FULL_EVERY:
-            return None
+    since = point - FULL_EVERY
+    for attempt in await backup_points.attempts(group, "completed", since=since, ch=ch):
         path = str(attempt.detail.get("path") or "")
         if (
             attempt.base_point == EPOCH
@@ -777,11 +776,15 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     return lines
 
 
-def _ledger_cut(parsed: dict[Group, BackupPath]) -> datetime:
-    """The time after which an entry of the retention ledgers, backed up with the content
-    group, may record a write that the restored rows of a group lack: the oldest point of
-    the paths, less the margin between a Loom process's clock and the server's."""
-    return min(p.point for p in parsed.values()) - timedelta(seconds=CLOCK_MARGIN_S)
+def _ledger_cuts(parsed: dict[Group, BackupPath]) -> dict[Group, datetime]:
+    """Per group, the time after which an entry of the retention ledgers, backed up with
+    the content group, may record a write that the restored rows of the group's tables
+    lack: the group's point, less the margin between a Loom process's clock and the
+    server's. A group not restored holds only what the migrate wrote, and takes the oldest
+    point."""
+    oldest = min(p.point for p in parsed.values())
+    margin = timedelta(seconds=CLOCK_MARGIN_S)
+    return {g: (parsed[g].point if g in parsed else oldest) - margin for g in GROUPS}
 
 
 def restore_groups(
@@ -870,9 +873,10 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
         )
         if group == "governance":
             print("would record each restored running row of loom.backup_points as failed")
+    cuts = ", ".join(f"{g} {iso_utc_ms(t)}" for g, t in _ledger_cuts(parsed).items())
     print(
-        "would reset each retention ledger entry written after "
-        f"{iso_utc_ms(_ledger_cut(parsed))}, so the workers apply it again"
+        f"would reset each retention ledger entry written after the cut of its table's group "
+        f"({cuts}), so the workers apply it again"
     )
     print(
         f"would send, for each refreshable view: {start} loom.<view> ({coordinated_start} "
@@ -1027,7 +1031,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
                 now = await _server_now(ch)
                 for running in await backup_points.open_running(ch=ch):
                     await _record_end(running, "restored copy", now, ch)
-        await retention_state.reset_after_restore(ch, _ledger_cut(parsed))
+        await retention_state.reset_after_restore(ch, _ledger_cuts(parsed))
     for view in views:
         await ch.execute(f"{start} loom.{view}")
     return 0
@@ -1057,13 +1061,6 @@ async def _restore_group(
             f"loom backup restore: {group}: the backup holds no table {m[1]}: set "
             f"LOOM_CH_DATABASE to the database the backup was taken from, DROP DATABASE {db} "
             "SYNC, and run the restore again",
-            file=sys.stderr,
-        )
-    elif "different definition" in error:
-        print(
-            f"loom backup restore: {group}: {error}: the backup's tables differ from this "
-            f"build's schema at migration head {p.head}: restore with the Loom build that "
-            "took the backup",
             file=sys.stderr,
         )
     else:

@@ -224,8 +224,14 @@ class _World:
     async def open_running(self, *, ch: Any = None) -> list[Attempt]:
         return list(self.running)
 
-    async def attempts(self, group: str, status: str, *, ch: Any = None) -> list[Attempt]:
-        return [a for a in self.completed if a.table_group == group and a.status == status]
+    async def attempts(
+        self, group: str, status: str, *, since: datetime = EPOCH, ch: Any = None
+    ) -> list[Attempt]:
+        return [
+            a
+            for a in self.completed
+            if a.table_group == group and a.status == status and a.point >= since
+        ]
 
     async def migration_head(self, ch: Any = None) -> int:
         return HEAD
@@ -351,9 +357,11 @@ def test_the_base_is_the_newest_full_backup_within_seven_days_at_this_destinatio
     # A full backup taken to another destination is no base.
     world.completed = [later, replace(full, destination_digest="0" * 64)]
     assert base() is None
-    # Nor is one older than seven days: the run takes a full one.
+    # Nor is one older than seven days, which the read leaves out: the run takes a full one.
     world.completed = [_full(NOW - timedelta(days=8))]
     assert base() is None
+    world.completed = [_full(NOW - timedelta(days=7))]
+    assert base() == world.completed[0]
 
 
 def test_full_takes_a_backup_with_no_base(world: _World) -> None:
@@ -916,7 +924,7 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "migrate None",
     ]
     restores = [s for s in ch.sent if s.startswith("RESTORE")]
-    assert all(s.endswith("' ASYNC") for s in restores)
+    assert all(s.endswith(", allow_different_table_def = 1 ASYNC") for s in restores)
     coded = {"enable_quantized_codec": 1, "allow_suspicious_codecs": 1}
     assert [ch.settings[s] for s in restores] == [coded, coded]
     assert ch.reads[:2] == [
@@ -936,12 +944,17 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
     assert "memory: mutations were in flight from 2026-06-01T11:40:00.000Z" in out
 
 
-def test_a_restore_resets_the_retention_ledger_entries_after_its_oldest_point(
+def _cut(minutes: int) -> datetime:
+    return NOW - timedelta(minutes=minutes, seconds=CLOCK_MARGIN_S)
+
+
+def test_a_restore_resets_the_retention_ledger_entries_after_their_group_point(
     offline: _World,
 ) -> None:
     """The ledgers come back with the content group. A content point newer than the memory
     one brings back entries that record restamps the restored memory rows lack: each entry
-    written after the memory point, less the clock margin, is reset before a worker runs."""
+    of a table is reset when written after the point of the table's group, less the clock
+    margin, before a worker runs."""
     paths = [
         ("governance", _path("governance", 10)),
         ("memory", _path("memory", 35)),
@@ -951,10 +964,28 @@ def test_a_restore_resets_the_retention_ledger_entries_after_its_oldest_point(
     sent = offline.ch.sent
     resets = [sql for sql in sent if sql in retention_state.RESTORE_RESETS]
     assert resets == list(retention_state.RESTORE_RESETS)
-    cut = NOW - timedelta(minutes=35, seconds=CLOCK_MARGIN_S)
-    assert [offline.ch.params[sql] for sql in resets] == [{"since": cut}] * 3
+    params = {
+        "governance_tables": sorted(bg.GOVERNANCE_TABLES),
+        "memory_tables": sorted(bg.MEMORY_TABLES),
+        "cut_governance": _cut(10),
+        "cut_memory": _cut(35),
+        "cut_content": _cut(5),
+    }
+    assert [offline.ch.params[sql] for sql in resets] == [params] * 3
     last_restore = max(i for i, sql in enumerate(sent) if sql.startswith("RESTORE"))
     assert last_restore < sent.index(resets[0]) < sent.index("migrate None")
+
+
+def test_a_group_the_restore_does_not_take_cuts_its_ledger_entries_at_the_oldest_point(
+    offline: _World,
+) -> None:
+    """A group with no path keeps what the migrate wrote: its tables' entries are reset
+    after the oldest point taken."""
+    paths = [("governance", _path("governance", 10)), ("memory", _path("memory", 35))]
+    assert backup.restore_groups(paths, apply=True) == 0
+    (sql, *_) = [s for s in offline.ch.sent if s in retention_state.RESTORE_RESETS]
+    cuts = {k: v for k, v in offline.ch.params[sql].items() if k.startswith("cut_")}
+    assert cuts == {"cut_governance": _cut(10), "cut_memory": _cut(35), "cut_content": _cut(35)}
 
 
 @pytest.mark.parametrize(
@@ -1128,7 +1159,8 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     assert "loom.backup_points" in governance_tables and "loom.memory" in memory_tables
     restores = [
         f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
-        f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, with "
+        f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>', "
+        "allow_different_table_def = 1 ASYNC, with "
         "enable_quantized_codec = 1 and allow_suspicious_codecs = 1 where this user may turn "
         "them on"
         for group, path, tables in (
@@ -1145,8 +1177,9 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "would record each restored running row of loom.backup_points as failed",
         *(f"would send: TRUNCATE TABLE {t}" for t in memory_tables),
         restores[1],
-        "would reset each retention ledger entry written after 2026-06-01T11:54:00.000Z, so "
-        "the workers apply it again",
+        "would reset each retention ledger entry written after the cut of its table's group "
+        "(governance 2026-06-01T11:54:00.000Z, memory 2026-06-01T11:54:00.000Z, content "
+        "2026-06-01T11:54:00.000Z), so the workers apply it again",
         "would send, for each refreshable view: SYSTEM START VIEW loom.<view> (SYSTEM START "
         "REPLICATED VIEW on a Replicated or Shared database)",
         "next: loom reconcile --restored clickhouse --point 2026-06-01T11:50:00.000Z",

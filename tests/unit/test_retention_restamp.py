@@ -276,39 +276,45 @@ def _ledger_state(table: str, done: datetime) -> TableState:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.asyncio
-async def test_a_restore_resets_each_ledger_entry_written_after_its_oldest_point(
+async def test_a_restore_resets_each_ledger_entry_written_after_its_group_point(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An entry written after the oldest point a restore took may record a write that the
+    """An entry written after the point of its table's group may record a write that the
     restored rows lack: it reads as never run, and its table keeps the default its TTL
-    carries, so a lowered one is due again. An entry written before stays."""
+    carries, so a lowered one is due again. An entry written before stays. The content
+    point here is an hour newer than the memory one, so a content table's entry written
+    between them is no newer than its rows: its table, recalculated a day before, whose run
+    times moved after the memory point, is not due again."""
     ledgers = ("retention_restamps", "retention_backfills", "retention_tables")
     ch = KeptCH(tmp_path, *(ddl(t) for t in ledgers))
     done = NOW - timedelta(days=1)
-    for table, minutes in (("loom.kept", -1), ("loom.reset", 1)):
+    written = {"loom.memory": -1, "loom.read_receipts": 1, "loom.chunks": 1, "loom.documents": 61}
+    for table, minutes in written.items():
         _written_at(monkeypatch, NOW + timedelta(minutes=minutes))
         entry = _entry("o", "a", 1_440, done_changed_at=done, recalc_lowered_at=done)
         await ledger.record(table, [entry], ch=ch)
         marker = backfill_store.Marker(table, RETENTION, done, done, next_org="o")
         await backfill_store.write_marker(marker, ch=ch)
         await retention_state.write_table_state(ch, _ledger_state(table, done))
-    await retention_state.reset_after_restore(ch, NOW)
+    cuts = {"governance": NOW, "memory": NOW, "content": NOW + timedelta(hours=1)}
+    await retention_state.reset_after_restore(ch, cuts)
+    reset = {"loom.read_receipts", "loom.documents"}
 
     rows = await ch.query_all(
-        "SELECT table_name, done_changed_at, recalc_lowered_at"
-        " FROM loom.retention_restamps FINAL ORDER BY table_name"
+        "SELECT table_name, done_changed_at, recalc_lowered_at FROM loom.retention_restamps FINAL"
     )
-    assert [tuple(r.values()) for r in rows] == [
-        ("loom.kept", done, done),
-        ("loom.reset", EPOCH, EPOCH),
-    ]
+    assert {r["table_name"]: (r["done_changed_at"], r["recalc_lowered_at"]) for r in rows} == {
+        t: (EPOCH, EPOCH) if t in reset else (done, done) for t in written
+    }
     markers = await backfill_store.markers(ch=ch)
-    assert markers[("loom.kept", RETENTION)].finished
-    assert markers[("loom.reset", RETENTION)] == backfill_store.Marker("loom.reset", RETENTION)
+    assert {t for t in written if not markers[(t, RETENTION)].finished} == reset
+    assert all(markers[(t, RETENTION)] == backfill_store.Marker(t, RETENTION) for t in reset)
     states = await retention_state.table_states(ch)
-    assert states["loom.kept"] == _ledger_state("loom.kept", done)
-    assert states["loom.reset"] == TableState("loom.reset", 30, default_lowered_at=done)
-    assert states["loom.reset"].default_due
+    assert states == {
+        t: TableState(t, 30, default_lowered_at=done) if t in reset else _ledger_state(t, done)
+        for t in written
+    }
+    assert {t for t, state in states.items() if state.default_due} == reset
 
 
 class _Inserts:
