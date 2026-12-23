@@ -5,6 +5,7 @@ the caller may see, and a page that goes out without them when they cannot be re
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -13,10 +14,12 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.auth import authz
+from server.code.domain.index import remote
 from server.core import ch, pg
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput, MemoryListInput
 from server.memory.api.models_procedure import ProcedureListInput
+from server.memory.api.ops_crud import memory_get_by_id
 from server.memory.app import code_link_reads, code_state, handlers, procedure, query
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -26,11 +29,13 @@ from server.observability.budget_shape import (
     current_budget_shape,
     note_budget_shape,
 )
+from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 _WHO = {"org": "o", "namespace": "n", "agent": "a"}
 _SHA = "a" * 64
 _COMMIT = "c0ffee" * 6 + "c0ff"
+_NAMESPACE_FOR = code_link_reads.code_namespace_for  # which `links` replaces
 
 
 def _mid(n: int) -> str:
@@ -179,6 +184,35 @@ async def test_a_bounded_read_waits_for_no_pool_slot(links, monkeypatch) -> None
     assert list(await code_state.page_states("o", [_row("k", 1)], within_s=None)) == [_mid(1)]
 
 
+@pytest.mark.asyncio
+async def test_a_page_derives_the_tag_of_each_repository_once(links, monkeypatch) -> None:
+    """Each row asks every entry for its tag, on the event loop, and a page holds up to
+    1,000 rows."""
+    names = ("a", "b", "c")
+    remotes = [f"https://github.com/acme/{x}.git" for x in names]
+    entries = [
+        {"org": "o", "namespace": f"code-{x}", "repo": f"acme/{x}", "git_remote": r}
+        for x, r in zip(names, remotes, strict=True)
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    for module in (code_state, code_link_reads):
+        monkeypatch.setattr(module, "code_namespace_for", _NAMESPACE_FOR)
+    tag, derived = remote.repo_tag(remotes[-1]), []
+
+    def repo_tag(value: str, of: Any = remote.repo_tag) -> str:
+        derived.append(value)
+        return of(value)
+
+    remote.entry_tag.cache_clear()
+    monkeypatch.setattr(remote, "repo_tag", repo_tag)
+    made_from = code_link_reads.inputs_hash(_SHA, ["src/a.py"], "code-c", "-")
+    ids = range(1, 51)
+    links.rows = [_link(n, "fresh", code_namespace="code-c", inputs_hash=made_from) for n in ids]
+    states = await code_state.page_states("o", [_row(f"k{n}", n, tags=[tag]) for n in ids])
+    assert sorted(states) == [_mid(n) for n in ids]
+    assert derived == remotes
+
+
 # ---- the ops ---------------------------------------------------------------------------
 
 
@@ -247,7 +281,7 @@ async def _bulk(**over: Any) -> Any:
 
 
 async def _by_id() -> Any:
-    return await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org="o", memory_id=_mid(1)))
+    return await handlers.handle_memory_get_by_id_op(MemoryGetByIdInput(org="o", memory_id=_mid(1)))
 
 
 def _coded(entry: Any) -> dict[str, Any]:
@@ -289,6 +323,16 @@ async def test_get_by_id_says_what_memory_get_says(links, stored, monkeypatch) -
     got = await handlers.handle_memory_get(MemoryGetInput(**_WHO, memory_key="changed"))
     assert _coded(got) == _CHANGED and [c.state for c in got.code] == ["changed", "fresh"]
     assert current_budget_shape() == ""  # its budget prices the links
+
+
+@pytest.mark.asyncio
+async def test_only_the_get_by_id_op_reads_links(links, stored, monkeypatch) -> None:
+    """A correction and a removal request read a memory by the plain handler."""
+    assert memory_get_by_id.handler.__wrapped__ is handlers.handle_memory_get_by_id_op  # type: ignore[attr-defined]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    out = await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org="o", memory_id=_mid(1)))
+    assert out.found and _coded(out) == {}
+    assert (links.reads, current_budget_shape()) == ([], "")
 
 
 @pytest.mark.asyncio

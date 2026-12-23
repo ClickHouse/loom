@@ -1078,9 +1078,10 @@ The links are read where the code is:
   `changed_since`, with no `rev` and no day. A memory with no link the caller may see
   carries neither field, and nothing says that a link was left out. One statement reads the
   links of a whole page, and none runs when no row names an indexed repository. All but
-  `memory.get` wait at most 250 ms for it: past that, or when the read fails, the rows are
-  served without a state and `degraded` names `code_links_dropped`. A read at another
-  time, a `count_only` list, an `unchanged` answer and `procedure.list` read no link.
+  `memory.get` read them only when a ClickHouse pool slot is free and wait at most 250 ms:
+  with no free slot, past that wait, or when the read fails, the rows are served without a
+  state and `degraded` names `code_links_dropped`. A read at another time, a `count_only`
+  list, an `unchanged` answer and `procedure.list` read no link.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

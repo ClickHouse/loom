@@ -72,9 +72,10 @@ async def page_states(
 ) -> dict[str, CodeStateOut]:
     """By memory_id, the code state of each of `rows` that has a link the caller may see:
     one statement for them all, and none when no row names an indexed repository. Raises
-    `LinksUnread` when the links cannot be read. The read starts only with a free pool slot
-    and is cut after `within_s` (None: no bound); it then notes the request's shape as
-    `SHAPE`, so an op that makes it prices that shape and makes it after its other notes."""
+    `LinksUnread` when the links cannot be read. With a bound (`within_s`; None: none) the
+    request's shape is noted as `SHAPE` first, so an op prices that shape and calls this
+    after its other notes; the read then starts only with a free pool slot and is cut after
+    `within_s`."""
     try:
         with derived_once():  # each memory is asked for its trunk, and the gate for each link's
             heads = [head_of(r) for r in rows] if code.code_namespaces() else []

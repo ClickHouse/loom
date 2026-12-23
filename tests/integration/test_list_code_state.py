@@ -116,7 +116,7 @@ async def _assert_the_reads_agree(
     }
     for key, out in got.items():
         by_id = MemoryGetByIdInput(org=org, memory_id=out.memory_id)
-        one = await tagged(key, handlers.handle_memory_get_by_id(by_id))
+        one = await tagged(key, handlers.handle_memory_get_by_id_op(by_id))
         assert _coded(one) == want[key], key
     unlinkable = link_reads.pop("untagged")
     assert set(link_reads.values()) == {1}, link_reads

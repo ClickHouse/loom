@@ -7,6 +7,7 @@ import ipaddress
 import posixpath
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Annotated
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -680,6 +681,8 @@ def entry_host_owner_name(git_remote: str, repo: str) -> str:
     return host_owner_name(_entry_remote(git_remote, repo))
 
 
+# A read asks each entry for its tag once per memory of a page.
+@lru_cache(maxsize=4096)
 def entry_tag(git_remote: str, repo: str) -> str:
     """The `repo:<id>` tag of the registry entry `repo` fetched from `git_remote`: 10 hex
     of sha256 over its `entry_host_owner_name`, '' when it has none. It is the one

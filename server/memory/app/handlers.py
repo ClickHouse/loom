@@ -2302,9 +2302,12 @@ def _not_served() -> MemoryGetByIdOutput:
     return MemoryGetByIdOutput(found=False)
 
 
-async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+async def handle_memory_get_by_id(
+    input: MemoryGetByIdInput, *, code_states: bool = False
+) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned). Returns found=False if no row matches."""
+    non-tombstoned), with the state of the code it is linked to under `code_states`.
+    Returns found=False if no row matches."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
 
@@ -2380,5 +2383,12 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes_more=upstream_read.more,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
-    set_states([out], await read_states("memory.get_by_id", input.org, [row]))
+    if code_states:
+        set_states([out], await read_states("memory.get_by_id", input.org, [row]))
     return out
+
+
+async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+    """The memory.get_by_id op: `handle_memory_get_by_id` with the memory's code state.
+    Only the op serves it: a correction and a removal request read the row alone."""
+    return await handle_memory_get_by_id(input, code_states=True)
