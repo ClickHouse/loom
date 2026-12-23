@@ -80,8 +80,9 @@ async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     assert await _decide(repo, org, ns, inheritance.YES)
     after = await _stored(repo, org, ns)
     # Every other column is kept: `created_at` orders the branch against a trunk added
-    # from the page, so a decision that reset it would cut the branch off that trunk.
-    rewritten = {"inherits_trunk_access", "version", "updated_at"}
+    # from the page, so a decision that reset it would cut the branch off that trunk, and
+    # `updated_at` orders the row against its directory row for the registrar.
+    rewritten = {"inherits_trunk_access", "version"}
     assert {k: v for k, v in after.items() if k not in rewritten} == {
         k: v for k, v in before.items() if k not in rewritten
     }
