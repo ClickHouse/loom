@@ -198,10 +198,16 @@ export class Delegation {
     return this.#serial(opts.person, () => this.#redeem(opts.code, opts.person, opts.audience));
   }
 
-  async #tokenFor({ person, audience, clientState = "", refused = "" }: TokenForOptions): Promise<DelegatedToken> {
+  async #tokenFor({
+    person,
+    audience: asked,
+    clientState = "",
+    refused = "",
+  }: TokenForOptions): Promise<DelegatedToken> {
+    const audience = normalAudience(asked);
     const held = this.#tokens.get(person);
-    const cached = held?.get(audience ?? "");
-    if (cached && cached.accessToken === refused) held?.delete(audience ?? "");
+    const cached = held?.get(audience);
+    if (cached && cached.accessToken === refused) held?.delete(audience);
     else if (cached && cached.expiresAt - this.#now() >= REUSE_MIN_MS) return cached;
     if (!this.#returnUrl)
       throw new LoomError(
@@ -239,7 +245,8 @@ export class Delegation {
     return this.#issued(person, audience, res, body, `token for ${person}`);
   }
 
-  async #redeem(code: string, person: string, audience?: string): Promise<void> {
+  async #redeem(code: string, person: string, asked?: string): Promise<void> {
+    const audience = normalAudience(asked);
     const verifier = await this.#store.get(`verifier:${person}`);
     if (!verifier)
       throw new AuthError(
@@ -322,14 +329,15 @@ export class Delegation {
   }
 
   /**
-   * Stores a (re-signed) grant the answer carries and caches its access token for `audience`.
+   * Stores a (re-signed) grant the answer carries and caches its access token for `audience`
+   * (`normalAudience`).
    * Throws `NotAppliedError`, caching nothing, when `audience` was asked and the token is not
    * bound to it: a server a release behind ignores `aud_principal` and mints a token that reads
    * as the person for any audience.
    */
   async #issued(
     person: string,
-    audience: string | undefined,
+    audience: string,
     res: Response,
     body: Record<string, unknown>,
     what: string,
@@ -348,8 +356,7 @@ export class Delegation {
     if (typeof body.refresh_token === "string" && body.refresh_token)
       await this.#store.put(`grant:${person}`, body.refresh_token);
     const bound = typeof body.aud_principal === "string" ? body.aud_principal : "";
-    // The server binds the audience in the spelling it parses: trimmed, lower-cased.
-    if (audience && bound !== audience.trim().toLowerCase())
+    if (audience && bound !== audience)
       throw new NotAppliedError(
         `oauth/token: this server does not support aud_principal; it answered a token bound to ${bound || "no audience"}, not ${audience}`,
         ["aud_principal"],
@@ -363,7 +370,7 @@ export class Delegation {
       bound,
     );
     const held = this.#tokens.get(person) ?? new Map<string, DelegatedToken>();
-    this.#tokens.set(person, held.set(audience ?? "", issued));
+    this.#tokens.set(person, held.set(audience, issued));
     return issued;
   }
 
@@ -376,6 +383,14 @@ export class Delegation {
     });
     return next;
   }
+}
+
+/**
+ * `audience` in the spelling the server parses and binds, trimmed and lower-cased, so each
+ * spelling of one audience shares its cached token; "" for none.
+ */
+function normalAudience(audience: string | undefined): string {
+  return (audience ?? "").trim().toLowerCase();
 }
 
 async function pkceChallenge(verifier: string): Promise<string> {

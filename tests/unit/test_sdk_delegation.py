@@ -290,6 +290,16 @@ def test_a_bound_token_is_asked_for_by_aud_principal_and_kept_per_audience(agent
     assert len(endpoint.sent) == 2
 
 
+def test_each_spelling_of_one_audience_shares_its_cached_token(agent, endpoint) -> None:
+    store = MemoryGrantStore()
+    store.put(f"grant:{PERSON}", "grant-1")
+    client = _client(agent, store)
+    endpoint.answers(200, _issued("at-eng", aud_principal="group:eng"))
+    eng = asyncio.run(client.token_for(PERSON, audience=" Group:ENG "))
+    assert asyncio.run(client.token_for(PERSON, audience="group:eng")) is eng
+    assert [f["aud_principal"] for f in endpoint.sent] == ["group:eng"]
+
+
 def test_a_consent_that_no_longer_holds_drops_the_token_of_every_audience(agent, endpoint) -> None:
     store = MemoryGrantStore()
     store.put(f"grant:{PERSON}", "grant-1")

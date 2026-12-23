@@ -747,6 +747,28 @@ def test_a_refusal_asks_again_for_the_audiences_the_lapsed_consent_bound(bed: Be
     assert _state(r.json()["consent_link"]).audiences == BOTH
 
 
+def test_a_refusal_whose_audiences_alone_make_the_link_too_long_asks_for_the_bots_own_link(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, audiences=BOTH, revoked=True)
+    fits, _ = consent.link(
+        "acme",
+        "helpdesk",
+        hint="ada",
+        return_url=RETURN,
+        client_state="s-9",
+        code_challenge=CHALLENGE,
+        now=datetime.now(UTC),
+    )
+    monkeypatch.setattr(consent, "STATE_MAX", len(fits) + 8)
+    r = _exchange(bed, grant, **_with_link())
+    said = _refused(r)
+    assert r.json()["reason"] == "delegation_required" and "consent_link" not in r.json()
+    assert "the audiences it bound make a consent link" in said
+    assert "ask delegation.consent_link for a link" in said
+
+
 def test_a_renewal_link_keeps_the_consent_and_asks_no_audience_again(bed: Bed) -> None:
     ends = datetime.now(UTC) + timedelta(days=3)
     bed.consent = replace(bed.consent, audiences=("group:eng",), expires_at=ends)

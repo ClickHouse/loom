@@ -2477,14 +2477,17 @@ and the older build would serve a bound token as a bearer token, without its pro
 across the rollback: they get bearer tokens again.
 
 Before rolling back to a build older than the release that binds delegation tokens to an
-audience, set `auth_delegation_enabled` to false and wait 15 minutes, the longest a
-delegation token lives. That build mints the tokens of a consent that names audiences with
-no audience, so they read as the person for any audience the bot names. Revoking such
-consents first is not enough: until that build serves alone, the newer build still signs
-links that ask for audiences, and a person can approve one for
-`auth_delegation_link_ttl_s` after it is signed. With the setting off, no build signs or
-approves a link or mints a token. Once the older build serves alone, list the live
-consents that name an audience:
+audience, set `auth_delegation_enabled` to false, and keep it off until the older build
+serves alone and an hour has passed. That build mints the tokens of a consent that names
+audiences with no audience, so they read as the person for any audience the bot names, and
+it approves a link the newer build signed with audiences as one that names none. An hour
+is the longest a consent link lives, whatever `auth_delegation_link_ttl_s` (at most 3600
+seconds) was when it was signed, and longer than the 15 minutes a delegation token lives.
+With the setting off, no build signs or approves a link or mints a token, so once the hour
+has passed no link that asks for audiences is left to approve. Revoking such consents
+before then is not enough: a person can still approve a link the newer build signed. Once
+the older build serves alone and the hour has passed, list the live consents that name an
+audience:
 
 ```sql
 SELECT org, consent_id, bot_id, person_id, audiences FROM loom.delegation_consents FINAL

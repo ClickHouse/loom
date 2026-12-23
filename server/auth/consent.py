@@ -61,6 +61,7 @@ is a decision statement with sequential consistency.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import secrets
@@ -515,21 +516,35 @@ async def last_used(org: str, consent_ids: Sequence[str]) -> dict[str, datetime]
 
 # Whom an audience other than a group names, in the words a person reads.
 _AUDIENCE_WORDS: Final = {"everyone": "everyone in the org", "public": "anyone outside the org"}
+# A group in the person's list when the groups' names could not be read.
+UNREAD_GROUP: Final = "a group whose name could not be read"
 
 
-async def audience_words(org: str, audiences: Iterable[str]) -> dict[str, str]:
+async def audience_words(
+    org: str, audiences: Iterable[str], *, listing: bool = False
+) -> dict[str, str]:
     """Each of `audiences` in the words the consent page and the person's list say: a group
     by its display name, never its id, one with none as `a group with no name`, one gone
     since as `a group no longer in the org`, and `everyone` and `public` in words. One read
-    of the groups' names, none without a group; ConsentUnavailable when it fails."""
+    of the groups' names, none without a group. When it fails, the page, which records what
+    the person approves, gets ConsentUnavailable; the list (`listing`) says each group as
+    `UNREAD_GROUP` and answers, so the person still sees each consent and can revoke it."""
     wanted = set(audiences)
     groups = sorted(a.removeprefix("group:") for a in wanted if a.startswith("group:"))
-    with unavailable("read the groups"):
-        names = await sharing.group_names(org, groups) if groups else {}
+    names: dict[str, str] | None
+    try:
+        with unavailable("read the groups"):
+            names = await sharing.group_names(org, groups) if groups else {}
+    except LoomServerError:
+        if not listing:
+            raise
+        names = None
 
     def said(audience: str) -> str:
         if words := _AUDIENCE_WORDS.get(audience):
             return words
+        if names is None:
+            return UNREAD_GROUP
         name = names.get(audience.removeprefix("group:"))
         if name is None:
             return "a group no longer in the org"
@@ -1384,25 +1399,32 @@ def _link_url(
 ) -> str:
     """The page at `origin` of a consent link for the grant's person and bot `m`, signed for
     the exchange's refusal with the bot's `params` and the `audiences` the lapsed consent
-    bound; `invalid_request` when they and the person's address make it longer than a
+    bound; '' when the link fits without those audiences but not with them, since the bot's
+    own `delegation.consent_link` names its own hint and may ask for fewer. Otherwise
+    `invalid_request` when the bot's fields and the person's address make it longer than a
     sign-in carries, naming the bot's state when it sent one."""
+    sign = functools.partial(
+        link,
+        m["org"],
+        m["name"],
+        hint=grant.person,
+        return_url=params.return_url,
+        client_state=params.client_state,
+        code_challenge=params.code_challenge,
+        now=now,
+    )
     try:
-        state, _ = link(
-            m["org"],
-            m["name"],
-            hint=grant.person,
-            return_url=params.return_url,
-            client_state=params.client_state,
-            code_challenge=params.code_challenge,
-            now=now,
-            audiences=audiences,
-        )
+        state, _ = sign(audiences=audiences)
     except LinkTooLong as e:
-        field = "consent_client_state" if params.client_state else "consent_return_url"
-        raise _invalid(
-            f"{field}: with the person's address it makes the link longer than a sign-in "
-            "carries; send a shorter one"
-        ) from e
+        try:
+            sign(audiences=())
+        except LinkTooLong:
+            field = "consent_client_state" if params.client_state else "consent_return_url"
+            raise _invalid(
+                f"{field}: with the person's address it makes the link longer than a sign-in "
+                "carries; send a shorter one"
+            ) from e
+        return ""  # it fits without the audiences
     return page_url(origin, state)
 
 
@@ -1417,21 +1439,23 @@ def _required(
     its own expiry: the person must approve again, through `consent_link` when the bot sent
     what a consent link needs and the server names an address of its own for it to open
     (`page_origin`), which asks for the audiences the `lapsed` consent bound, so a new
-    approval binds as the last one did. Counted as a refusal."""
+    approval binds as the last one did. Without it the bot asks `delegation.consent_link`
+    for a link, told so when those audiences made the link too long. Counted as a refusal."""
     extra = {"reason": DELEGATION_REQUIRED}
     origin = page_origin(m["org"])
+    audiences = lapsed.audiences if lapsed is not None else ()
+    ask = "ask delegation.consent_link for a link and show it to them alone"
     if params is None or not origin:
-        description = (
-            "the person's consent for this bot is not live: ask delegation.consent_link for "
-            "a link and show it to them alone"
-        )
-    else:
-        audiences = lapsed.audiences if lapsed is not None else ()
-        extra["consent_link"] = _link_url(
-            m, grant, params, origin=origin, now=now, audiences=audiences
-        )
+        description = f"the person's consent for this bot is not live: {ask}"
+    elif url := _link_url(m, grant, params, origin=origin, now=now, audiences=audiences):
+        extra["consent_link"] = url
         description = (
             "the person's consent for this bot is not live: show them consent_link, to them alone"
+        )
+    else:
+        description = (
+            "the person's consent for this bot is not live, and the audiences it bound make a "
+            f"consent link with their address longer than a sign-in carries: {ask}"
         )
     return _counted_refusal(description, extra=extra)
 

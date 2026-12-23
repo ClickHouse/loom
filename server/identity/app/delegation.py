@@ -366,9 +366,11 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
     # A consent cut to the view answers no last use: a token issued under it can serve a
     # read in a namespace the caller does not see, and its time moves with that read.
     whole = [c.consent_id for c, seen in shown if len(seen) == len(c.namespaces)]
-    used = await consent.last_used(input.org, whole)
+    used, words = await asyncio.gather(
+        consent.last_used(input.org, whole),
+        consent.audience_words(input.org, [a for c in consents for a in c.audiences], listing=True),
+    )
     last = used or {}
-    words = await consent.audience_words(input.org, (a for c in consents for a in c.audiences))
     now = datetime.now(UTC)
     return DelegationListOutput(
         org=input.org,

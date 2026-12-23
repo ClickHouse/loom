@@ -138,7 +138,8 @@ class DelegationClient:
         `client_state` rides through the approval to the return URL. Raises
         `NotAppliedError` when the server answers a token not bound to `audience`, as one
         a release behind does."""
-        key = (person, audience or "")
+        audience = _normal_audience(audience)
+        key = (person, audience)
         cached = self._tokens.get(key)
         if cached is not None and cached.access_token == refused:
             del self._tokens[key]
@@ -219,6 +220,7 @@ class DelegationClient:
         verifier of the link that person approved. `audience`: the one to bind the first
         token to, needed when the consent names several; `NotAppliedError` when the server
         does not bind it."""
+        audience = _normal_audience(audience)
         verifier = self._store.get(f"verifier:{person}")
         if not verifier:
             raise AuthInvalid(
@@ -238,9 +240,7 @@ class DelegationClient:
             **({"aud_principal": audience} if audience else {}),
         }
         r = await self._post(login, form)
-        self._issued(
-            (person, audience or ""), _body(r, f"bot {login.profile!r}: code for {person}")
-        )
+        self._issued((person, audience), _body(r, f"bot {login.profile!r}: code for {person}"))
         # The next link gets a new verifier.
         self._store.drop(f"verifier:{person}")
 
@@ -268,10 +268,10 @@ class DelegationClient:
 
     def _issued(self, key: tuple[str, str], body: dict[str, Any]) -> DelegatedToken:
         """Store a (re-signed) grant the answer carries and cache its access token under
-        `key`, the person and the audience asked. NotAppliedError, caching nothing, when an
-        audience was asked and the token is not bound to it: a server a release behind
-        ignores `aud_principal` and mints a token that reads as the person for any
-        audience."""
+        `key`, the person and the audience asked (`_normal_audience`). NotAppliedError,
+        caching nothing, when an audience was asked and the token is not bound to it: a
+        server a release behind ignores `aud_principal` and mints a token that reads as the
+        person for any audience."""
         person, audience = key
         token, expires_in = body.get("access_token"), body.get("expires_in")
         if not isinstance(token, str) or not token:
@@ -282,8 +282,7 @@ class DelegationClient:
         if isinstance(grant, str) and grant:
             self._store.put(f"grant:{person}", grant)
         bound = str(body.get("aud_principal") or "")
-        # The server binds the audience in the spelling it parses: stripped, lower-cased.
-        if audience and bound != audience.strip().lower():
+        if audience and bound != audience:
             raise NotAppliedError(
                 f"oauth/token: this server does not support aud_principal; it answered a "
                 f"token bound to {bound or 'no audience'}, not {audience}",
@@ -298,6 +297,12 @@ class DelegationClient:
         )
         self._tokens[key] = issued
         return issued
+
+
+def _normal_audience(audience: str | None) -> str:
+    """`audience` in the spelling the server parses and binds, stripped and lower-cased, so
+    each spelling of one audience shares its cached token; '' for none."""
+    return (audience or "").strip().lower()
 
 
 def _challenge(verifier: str) -> str:

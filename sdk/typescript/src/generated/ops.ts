@@ -6514,7 +6514,7 @@ export interface DelegationRow {
   namespaces: string[];
   /** The audiences each token of it is bound to one of; empty: none, unbound. */
   audiences?: string[];
-  /** Each of `audiences` in words: a group by its display name, never its id. */
+  /** Each of `audiences` in words: a group by its display name, never its id, or as `a group whose name could not be read` when the group names could not be read. */
   audience_names?: string[];
   /** When it was approved (UTC). */
   granted_at: string; // date-time

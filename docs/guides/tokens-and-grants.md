@@ -1369,7 +1369,7 @@ outright or by a cutoff after the sign-in, gets 403 with `reason: revoked`, and 
 recorded. A link's state is at most 2048 characters, which a sign-in at an identity provider
 can carry, and the `platform_user_hint`, the return URL, the `client_state` and the
 audiences share it: `delegation.consent_link` answers 422 with `reason: link_too_long` when
-they make it longer.
+they make it longer, with `field: audiences` when the link fits without the audiences.
 
 ### A consent bound to audiences
 
@@ -1467,14 +1467,15 @@ expiry, answers 400 with `reason` beside the OAuth error:
 }
 ```
 
-`consent_link` is a fresh consent link for the same person. The server cannot make up the
-PKCE challenge or the return URL a link needs, so it signs one only when the exchange sends
-them: `consent_code_challenge` (the S256 challenge of a verifier the bot keeps for the
-person), `consent_return_url` (one of the bot's registered redirect URIs) and optionally
-`consent_client_state`. Without them the refusal carries `reason` alone, and the bot asks
-`delegation.consent_link` itself. A malformed challenge, an unregistered return URL or a
-state over 512 characters answers `invalid_request` naming the field. The SDK helper below
-always sends them.
+`consent_link` is a fresh consent link for the same person, asking for the audiences the
+lapsed consent bound. The server cannot make up the PKCE challenge or the return URL a link
+needs, so it signs one only when the exchange sends them: `consent_code_challenge` (the
+S256 challenge of a verifier the bot keeps for the person), `consent_return_url` (one of
+the bot's registered redirect URIs) and optionally `consent_client_state`. Without them the
+refusal carries `reason` alone, and the bot asks `delegation.consent_link` itself, as it
+does when those audiences would make the link longer than a sign-in carries. A malformed
+challenge, an unregistered return URL or a state over 512 characters answers
+`invalid_request` naming the field. The SDK helper below always sends them.
 
 The exchange also answers `invalid_grant`, with no `reason`, for a code that is spent,
 expired, another bot's or sent with another verifier or return URL, and for a refresh grant
@@ -1543,6 +1544,8 @@ longer read, or a restricted namespace an org admin holds no grant on, is not na
 cut this way answers `last_used_at` null, and a consent the caller's view reaches none of
 is not listed. When the last uses cannot be read within 150 ms, which an org with millions
 of exchanges in 30 days can take, `last_use_unread` is true and every row answers null.
+When the group names cannot be read, each group is named `a group whose name could not be
+read`, and the rows are still listed.
 
 Both ops answer only a sign-in session of the person, an MCP client's included, or an org
 admin; a token a bot holds to read as the person gets 403 `AUTH_INSUFFICIENT`.

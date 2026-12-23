@@ -166,7 +166,10 @@ them, the page says in words who may see what the bot reads (a group by its disp
 name, or as a group with no name when it has none, never by its id), and the approval
 stores them in the consent's `audiences` column and its audit row.
 A renewal keeps them, as it keeps the namespaces. The person's list in the dashboard names
-them in the page's words (`delegation.list` `audience_names`).
+them in the page's words (`delegation.list` `audience_names`), read beside the last uses.
+When the group names cannot be read, the page answers 503, since the person approves what
+it says, while the list names each group as one whose name could not be read and still
+shows every consent and its Revoke.
 
 A consent that names no audience is the widest: its tokens may read for any audience a
 request names. So the governance journal records a consent's first audience as a
@@ -257,13 +260,15 @@ consents and refresh grants wait for the newer build
 ([rolling upgrades](rolling-upgrades.md), rule 627).
 
 A build before `351_consent_audiences.sql`, which adds the consent's `audiences` column,
-mints every consent's tokens unbound, reading as the person for any audience. So a
-consent link that asks for audiences answers 503 `rollout_incomplete`, and a redemption
-or exchange that would bind a token 503 `temporarily_unavailable`, until every live
-process runs that migration. A rollback below it turns delegation off first, since the
-newer build signs links that ask for audiences until the older one serves alone, and has
-such consents revoked before turning it on again
-([rolling upgrades](rolling-upgrades.md), rule 672).
+mints every consent's tokens unbound, reading as the person for any audience, and approves
+a link that asks for audiences as one that names none. So a consent link that asks for
+audiences answers 503 `rollout_incomplete`, and a redemption or exchange that would bind
+a token 503 `temporarily_unavailable`, until every live process runs that migration. A
+rollback below it turns delegation off first and keeps it off until the older build
+serves alone and an hour has passed, the longest a consent link lives
+(`auth_delegation_link_ttl_s` is at most 3600 seconds): the newer build signs links that
+ask for audiences until the setting is off. Such consents are then revoked before the
+setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 672).
 
 ## Rejected alternatives
 

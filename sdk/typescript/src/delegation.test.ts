@@ -270,6 +270,14 @@ describe("Delegation audiences", () => {
     expect(JSON.stringify(eng)).toMatch(/"audPrincipal":"group:eng"/);
   });
 
+  it("shares one cached token among the spellings of one audience", async () => {
+    const s = server([issued("at-eng", { aud_principal: "group:eng" })]);
+    const d = new Delegation(bot(s.fetch), { store: withGrant(), returnUrl: RETURN, fetch: s.fetch });
+    const eng = await d.tokenFor({ person: PERSON, audience: " Group:ENG " });
+    expect(await d.tokenFor({ person: PERSON, audience: "group:eng" })).toBe(eng);
+    expect(s.forms.map((f) => f.aud_principal)).toEqual(["group:eng"]);
+  });
+
   it("asks a person with no grant for the token's audience", async () => {
     const s = server();
     const d = new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch });

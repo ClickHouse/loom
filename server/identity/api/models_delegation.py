@@ -140,7 +140,10 @@ class DelegationRow(BaseModel):
     )
     audience_names: list[str] = Field(
         default_factory=list,
-        description="Each of `audiences` in words: a group by its display name, never its id.",
+        description=(
+            "Each of `audiences` in words: a group by its display name, never its id, or as "
+            "`a group whose name could not be read` when the group names could not be read."
+        ),
     )
     granted_at: datetime = Field(description="When it was approved (UTC).")
     expires_at: datetime = Field(description="When it ends unless renewed (UTC).")

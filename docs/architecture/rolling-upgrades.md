@@ -15346,10 +15346,12 @@ in ClickHouse as before.
      `aud_principal` field, which N refuses with `invalid_target` for a consent that names
      no audience. N's reply to a consented bot's own read for a person under that person's
      audience carries `coverage.delegation: "absent"`, a key N-1 does not send and clients
-     read as unknown. A rollback turns `auth_delegation_enabled` off first, since N signs
-     links that ask for audiences, each approvable for `auth_delegation_link_ttl_s`, until
-     N-1 serves alone; once it does, the consents that name audiences are revoked before
-     the setting is turned on again, as `docs/operations/upgrades.md` says.
+     read as unknown. A rollback turns `auth_delegation_enabled` off first and keeps it off
+     until N-1 serves alone and an hour has passed, the longest a consent link lives
+     (`auth_delegation_link_ttl_s` is at most 3600 seconds): N signs links that ask for
+     audiences until the setting is off, and N-1 approves such a link as a consent that
+     names none. Then the consents that name audiences are revoked before the setting is
+     turned on again, as `docs/operations/upgrades.md` says.
      `tests/unit/test_consent_audiences.py`, `tests/unit/test_consent_exchange.py` and
      `tests/unit/test_delegation_page.py` check N's side; the mixed-version gate checks N's
      503 for a link with audiences while N-1 serves, the link without them, which N-1
