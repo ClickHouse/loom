@@ -1967,7 +1967,8 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     under the placeholder hash of a row written before hashes, which names no text to
     follow, and when the copy's head is a touch's copy of the first, which the store's
     redaction scrubbed as a copy. A `memory.redact` of the first on the restored store,
-    whose record carried no redaction, scrubs the tombstone too."""
+    whose record carried no redaction, scrubs the tombstone too. The second version, which
+    the store never redacted, keeps its text in the copy's history, as in the store's."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2026,6 +2027,8 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
         for table in ("memory", "memory_versions"):
             held = _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET)
             assert (held > 0) is after, (table, out)
+        second = secret.format(table="memory_versions")
+        assert _count(ch_client, second, o.org, s="the second head") >= 1, out
     if after:
         assert (await o.call("memory.redact", scrub))["redacted"]
         for table in ("memory", "memory_versions"):

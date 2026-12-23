@@ -246,6 +246,17 @@ _REDACTED_ROWS = (
     " OR (version > {v:UInt64} AND version <= {last:UInt64} AND " + _UNSCRUBBED + ")))"
     " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
+# And, under the ClickHouse authority, the tombstones `loom restore-carry apply` wrote over
+# the version or a copy, each by its own version (`_carried_over`).
+_CARRIED_ROWS = (
+    "("
+    + _REDACTED_ROWS
+    + ")\n  OR (org = {org:String} AND "
+    + _KEY
+    + " AND has({carried:Array(UInt64)}, version) AND "
+    + _UNSCRUBBED
+    + ")"
+)
 
 
 @dataclass(frozen=True)
@@ -698,12 +709,14 @@ async def redact_versions(
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
         await pg.wait_out(leases)
+        carried: list[int] = []
         mark = _MARK_FIRST_REDACTED
     else:
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
         held = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
         copies = later_copies([v for v, _, _ in held], version, live=live)
-        copies = sorted({*copies, *_carried_over(held, {version, *copies}, live=live)})
+        # By their own versions: one past a version of other text leaves that version.
+        carried = sorted(_carried_over(held, {version, *copies}, live=live) - set(copies))
         mark = _MARK_REDACTED
     params = {
         "org": org,
@@ -714,16 +727,20 @@ async def redact_versions(
         "key": memory_key,
         "mid": memory_id,
         "v": version,
+        # The copies that follow it, each its text: no version of other text lies between.
         "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
     }
+    rows = _REDACTED_ROWS
+    if carried:
+        rows, params["carried"] = _CARRIED_ROWS, carried
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
         await ch.execute(
-            f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
+            f"{update}{mark}\nWHERE {rows}\nSETTINGS mutations_sync = 2",
             params=params,
         )
-    return copies
+    return sorted({*copies, *carried})
 
 
 async def _key_history(

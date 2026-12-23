@@ -707,6 +707,47 @@ async def test_the_later_copies_of_a_redacted_version_are_scrubbed(
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("trace_over", [1, 2])
+async def test_an_apply_s_tombstone_over_the_version_is_scrubbed_and_other_text_between_kept(
+    trace_over: int,
+) -> None:
+    """A backup that copied loom.memory while v1 was the head and the history once v2, of
+    other text, had landed holds the tombstone an apply wrote over v1 at v3, which copies
+    v1's text past v2: the redaction of v1 scrubs it by its own version, and v2, which the
+    store never redacted, keeps its text. A tombstone over v2 is no copy of v1's text."""
+    from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.store import redaction
+
+    trace = restore_carry_trace("2026-01-01T00:00:00+00:00", 3, None, trace_over, {})
+    ch = _StatefulLocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _version("memory_versions", 1, "A"),
+        _version("memory_versions", 2, "B"),
+        _version("memory_versions", 3, "A", deleted=True),
+        f"ALTER TABLE loom.memory_versions UPDATE source_trace = '{trace}' WHERE version = 3 "
+        "SETTINGS mutations_sync = 2",
+    )
+    scrubbed = await redaction.redact_versions(
+        ("o", "n", "a", "u1", "-", "k"),
+        _SECRET,
+        1,
+        when=datetime(2026, 1, 2),
+        reason_blob="pii|t",
+        head=None,
+        profiles=[],
+        ch=ch,
+    )
+    carried = [3] if trace_over == 1 else []
+    assert scrubbed == carried
+    rows = await ch.query_all(
+        "SELECT version FROM loom.memory_versions WHERE value = '\"[REDACTED]\"' ORDER BY version"
+    )
+    assert [int(r["version"]) for r in rows] == [1, *carried]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 async def test_the_redacted_version_names_its_own_key() -> None:
     """A namespace restored into itself under another agent holds the memory's id under a
     second key, at newer versions: the redaction of a version acts on the key that wrote
