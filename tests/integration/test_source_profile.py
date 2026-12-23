@@ -224,7 +224,7 @@ async def _expanded(org: str, uri: str) -> list[LinkedItem]:
         reads=reads,
     )
     hit: dict[str, Any] = {"namespace": NS, "source_uri": uri}
-    leg = await links_expand.decorate(org, NS, expanding, [hit])
+    leg = await links_expand.decorate(org, NS, expanding, [hit], op="knowledge.search")
     assert leg is not None and leg.state == "searched", leg
     return list(hit.get("linked") or [])
 
