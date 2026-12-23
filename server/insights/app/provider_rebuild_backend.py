@@ -31,6 +31,9 @@ from server.memory.domain.vector_index import INDEX_SPECS
 # The rows a publication empties: what names an `ivf` scope's centroid generation, and
 # its coded copy's completeness.
 IVF_SLOTS = (methods.GENERATION_SLOT, methods.COPY_SLOT)
+# The rows a publication empties before it swaps the tables: no copy reads as complete
+# to a search that reads the state again once the copy is published empty.
+COPY_SLOTS = (methods.COPY_SLOT,)
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
 
@@ -152,6 +155,12 @@ class ClickHouseRebuildBackend:
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
+        # A search that finds a clustered read short reads the copy's row again
+        # (`vector_index_read`): from the swap on it must not say `ready`. A fill walk
+        # begun since writes no `ready` before its settle wait.
+        await index_state.clear_slots(
+            DOCUMENT_INDEX, COPY_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
+        )
         for table in manifest.tables:
             assert table.prepared_uuid is not None
             await publish_prepared_table(

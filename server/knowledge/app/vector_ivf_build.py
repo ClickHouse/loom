@@ -189,8 +189,8 @@ class _Turn:
         generation the `generation` row served last, which the row keeps when a user
         erasure names no generation in it any more; None for a copy never clustered,
         or read as one cluster again."""
-        slot = self.env.slot(self.org, self.namespace, methods.GENERATION_SLOT)[1]
-        ids = slot.get(methods.FILED_IDS)
+        served = self.env.slot(self.org, self.namespace, methods.GENERATION_SLOT)[1]
+        ids = served.get(methods.FILED_IDS)
         return (int(ids[0]), int(ids[1])) if ids else None
 
     async def write(self, value: str, *stamp: str) -> str:
@@ -357,8 +357,8 @@ async def _train(t: _Turn) -> str | None:
             matrix = await asyncio.to_thread(ivf.recentre, sample, cids, ids)
             sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
             rows = [sizes.get(int(c), 0) for c in ids]
-            slot = env.slot(org, namespace, methods.GENERATION_SLOT)[1]
-            capped = slot.get(methods.CLUSTERS_CAPPED_BY) or None
+            served = env.slot(org, namespace, methods.GENERATION_SLOT)[1]
+            capped = served.get(methods.CLUSTERS_CAPPED_BY) or None
     else:
         total = int(d.get("rows") or 0)
         k, capped = ivf.clusters_for(total, settings.vector_ivf_target_cluster_rows, env.dim)
@@ -750,7 +750,9 @@ async def read_candidates(
 ) -> list[dict[str, Any]]:
     """The clustered read the check measures, as a search reads (`ivf.probe_ids`): the
     query's nearest `probes` clusters, clamped, with the fresh tier and the emptied ids."""
-    cids, _clamped = ivf.probe_ids(vector, cents, probes, thresholds.scan_rows(_CLASS))
+    cids, _clamped = await asyncio.to_thread(
+        ivf.probe_ids, vector, cents, probes, thresholds.scan_rows(_CLASS)
+    )
     return await copy_repo.candidates_ivf(
         org,
         namespace,

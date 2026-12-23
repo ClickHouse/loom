@@ -1929,7 +1929,9 @@ of the table, and no statement updates the vector.
 At an embedding rebuild's publication the table is published empty at the new width
 (`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)),
 `vector_centroids` empty beside it, and the namespaces' `generation` and `copy/documents`
-state rows are cleared, so each clustered namespace fills and trains again.
+state rows are cleared, so each clustered namespace fills and trains again. The
+`copy/documents` rows are cleared before the tables are swapped too, so a search that
+reads them again finds no copy complete once the copy is empty.
 
 ### Clusters of the coded copy
 
@@ -2010,11 +2012,13 @@ The statement reads codes first, rescoring `max(LOOM_VECTOR_IVF_CODES_MULTIPLIER
 build's)` times its candidates, under the request's label scope, within the time limit
 of the index's candidate statement (`SEARCH_READ_SECONDS`). A clamp is named in the
 answer's `applied` (`field: "probes"`, `setting: "vector_method_threshold_documents"`).
-A failed statement, one past its limit, a page short of rows the clusters still held,
-or a namespace that returned no candidate and whose `copy/documents` row, read again, no
-longer says `ready` (an embedding rebuild's publication empties the copy before that
-row, and a process's cached state says `ready` until it reads the state again) is
-answered by the scan, and the process skips the namespace's clustered read for 30 s.
+A failed statement, one past its limit, or a page short of rows the clusters still held
+is answered by the scan, and the process skips the namespace's clustered read for 30 s.
+A process's cached state says `ready` until it reads the state again, while an embedding
+rebuild's publication empties the copy, which then holds only the rows written since.
+So the `copy/documents` rows of the namespaces whose read came back with fewer
+candidates than it asked for are read again, in one statement, and each that no longer
+says its copy of the query's model is complete is scanned as `building`, with no skip.
 A filtered request or one that sends `brute_force: true` is scanned, as for an index.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
@@ -2032,6 +2036,14 @@ training samples the chunk rows while the copy is not complete, and the step run
 the user's chunk rows are deleted. Searches scan the copy as one cluster until the
 retrain, which keeps those ids and moves each centroid to the mean of the rows left,
 passes its check and serves a new generation; a retrain that fails leaves none.
+
+The step does not keep the old generation serving until one trained on the rows left
+replaces it: the old centroids can hold the erased vectors, and training and checking a
+generation take a build's turns, which the saga does not wait for. The cost falls on
+reads. A clustered namespace is past the scan threshold, the size where a read of the
+whole copy misses the latency bar, so until the retrain serves, such a read mostly
+passes the 1 s limit: its searches are answered by the chunk scan, and the process
+skips the namespace's clustered read for 30 s at a time, naming it `failed`.
 
 Under a legal hold, a namespace erasure's `chunk_ivf.delete` does the same before it
 deletes the copy rows the hold does not keep, and so does the release that later deletes

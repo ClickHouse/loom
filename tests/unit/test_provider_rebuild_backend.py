@@ -88,6 +88,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     backend, manifest, effects, barrier, writes, current = setup
 
     async def publish(names, original, prepared, **kwargs):
+        # no copy reads as complete to a search that reads the state again from the swap on
+        assert [c.args[1] for c in effects["clear_slots"].await_args_list] == [("copy/documents",)]
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -129,9 +131,10 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
         (spec, "reembed") for spec in INDEX_SPECS
     ]
     # no read routes by a generation, or reads a coded copy as complete, of the old model
-    effects["clear_slots"].assert_awaited_once_with(
-        DOCUMENT_INDEX, ("generation", "copy/documents"), actor="process:embedding-rebuild", ch=None
-    )
+    assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
+        ((DOCUMENT_INDEX, slots), {"actor": "process:embedding-rebuild", "ch": None})
+        for slots in (("copy/documents",), ("generation", "copy/documents"))
+    ]
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
 

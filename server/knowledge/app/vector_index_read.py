@@ -40,14 +40,14 @@ NAMESPACES_AT_ONCE of them at once: the clusters nearest the query, the clusters
 build emptied and the fresh tier, or the whole copy as one cluster while the namespace
 has no serving centroids. A probe set whose rows would pass the scan threshold is
 clamped (`ivf.clamp`), and the answer's `applied` names it. The keyed read of the hits
-is the index read's. A failed statement, a page short of rows the probed clusters still
-held, or a namespace that returned no candidate and whose `copy/documents` row, read
-again, no longer says `ready`, is answered by the scan: an embedding rebuild's
-publication empties the copy before that row, and the cached state says `ready` until
-it is read again. An `ivf` namespace the scan ranks is named with its reason, as an
-`hnsw` one is: its copy is not complete (`building`), it holds a withheld copy
-(`filtered`), its clustered read failed in the last `INDEX_SKIP_SECONDS` (`failed`), or
-the request reads no index.
+is the index read's. A failed statement, or a page short of rows the probed clusters
+still held, is answered by the scan. So is a namespace whose read came back short and
+whose `copy/documents` row, read again in one statement for all such namespaces, no
+longer says its copy is complete: an embedding rebuild's publication clears that row
+and empties the copy, while the cached state says `ready` until it is read again. An
+`ivf` namespace the scan ranks is named with its reason, as an `hnsw` one is: its copy
+is not complete (`building`), it holds a withheld copy (`filtered`), its clustered read
+failed in the last `INDEX_SKIP_SECONDS` (`failed`), or the request reads no index.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -176,6 +176,14 @@ class Plan(NamedTuple):
     def ivf_failed(self) -> Plan:
         """The plan once the read through the clusters failed: the scan ranks them."""
         return self._replace(ivf=(), skipped=self.skipped | dict.fromkeys(self.ivf, vi.SKIP_FAILED))
+
+    def ivf_emptied(self, namespaces: tuple[str, ...]) -> Plan:
+        """The plan once the read through the clusters found the copies of `namespaces`
+        no longer complete: the scan ranks them, as it ranks a copy being filled."""
+        return self._replace(
+            ivf=tuple(ns for ns in self.ivf if ns not in namespaces),
+            skipped=self.skipped | dict.fromkeys(namespaces, vi.SKIP_BUILDING),
+        )
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
@@ -458,6 +466,18 @@ async def page(
     return hits[: int(q.top_k)]
 
 
+class ClusteredPage(NamedTuple):
+    """What a read through clusters answers."""
+
+    # The page; None when the scan answers for every namespace read but `emptied`.
+    hits: list[search.ChunkHit] | None
+    # The probes asked for and read of each namespace whose probes were clamped.
+    clamped: dict[str, tuple[int, int]]
+    # The namespaces whose copy, read again, is no longer complete: the scan ranks them,
+    # `building`.
+    emptied: tuple[str, ...] = ()
+
+
 async def _clustered_candidates(
     q: search.HybridSearchQuery, namespace: str, count: int, ch: search._CHClient
 ) -> tuple[list[dict[str, Any]], tuple[int, int] | None]:
@@ -469,7 +489,9 @@ async def _clustered_candidates(
     clamped = None
     if cents is not None:
         multiplier = max(multiplier, cents.codes_multiplier)
-        cids, clamped = ivf.probe_ids(
+        # A product over every centroid, up to tens of MB: off the event loop.
+        cids, clamped = await asyncio.to_thread(
+            ivf.probe_ids,
             q.query_vec,
             cents,
             max(settings.vector_ivf_probes, cents.probes),
@@ -490,66 +512,61 @@ async def _clustered_candidates(
 
 
 async def _ivf_whole_page(
-    q: search.HybridSearchQuery,
-    namespaces: tuple[str, ...],
-    ch: search._CHClient,
-    clamped: dict[str, tuple[int, int]],
-) -> list[search.ChunkHit] | None:
+    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient
+) -> ClusteredPage:
     """The live chunks among the nearest candidates of `namespaces`' clusters, nearest
-    first; None when the page is short of rows the probed clusters still held, or a
-    namespace that returned no candidate has no complete copy now. The namespaces whose
-    probes were clamped go into `clamped`."""
+    first; no page when it is short of rows the probed clusters still held. A namespace
+    whose read came back short is left to the scan when its `copy/documents` row, read
+    now, no longer says its copy is complete: an embedding rebuild's publication empties
+    the copy and clears that row, while a process's cached state says `ready` until it
+    reads the state again, and the rows written since are few."""
     limit = int(q.top_k)
     count = vi.candidate_count(limit)
     read = await bounded_gather(
         NAMESPACES_AT_ONCE, [_clustered_candidates(q, ns, count, ch) for ns in namespaces]
     )
-    merged: list[dict[str, Any]] = []
-    empty: list[str] = []
-    for namespace, (rows, cut) in zip(namespaces, read, strict=True):
-        merged += rows
-        if not rows:
-            empty.append(namespace)
-        if cut is not None:
-            clamped[namespace] = cut
-    # A copy that returned no candidate may have been emptied since the cached state said
-    # it was complete, as an embedding rebuild's publication empties it before its
-    # `copy/documents` row: that row, read now, decides.
-    states = await asyncio.gather(*(vector_copy_fill.copy_state(q.org, ns) for ns in empty))
-    if any(value != vi.READY for value, _detail, _age in states):
-        return None
-    full = any(len(rows) >= count for rows, _ in read)
-    merged.sort(key=lambda r: float(r["distance"]))
+    of = dict(zip(namespaces, read, strict=True))
+    short = [ns for ns, (rows, _cut) in of.items() if len(rows) < count]
+    complete = await vector_copy_fill.complete_copies(q.org, short, model=q.embedding_model)
+    emptied = tuple(ns for ns in short if ns not in complete)
+    kept = tuple(ns for ns in namespaces if ns not in emptied)
+    if not kept:
+        return ClusteredPage([], {}, emptied)
+    clamped = {ns: cut for ns in kept if (cut := of[ns][1]) is not None}
+    merged = sorted((r for ns in kept for r in of[ns][0]), key=lambda r: float(r["distance"]))
     # A key is read twice while the build moves its row into its cluster.
     nearest, more = nearest_unretired(
         ({**r, "retired": False} for r in merged), limit + CANDIDATE_SPARE_KEYS
     )
-    hits = await _keyed(q, namespaces, nearest, ch)
+    hits = await _keyed(q, kept, nearest, ch)
+    full = len(short) < len(namespaces)  # a namespace's read came back with every candidate
     if len(hits) < limit and (more or full):
-        return None
-    return hits
+        return ClusteredPage(None, clamped, emptied)
+    return ClusteredPage(hits, clamped, emptied)
 
 
 async def ivf_page(
     q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient
-) -> tuple[list[search.ChunkHit] | None, dict[str, tuple[int, int]]]:
+) -> ClusteredPage:
     """The request's page over `namespaces`, read through their clusters: the top-K live
-    chunks by cosine distance, then by key, and the probes asked for and read of each
-    namespace whose probes were clamped. No page when a statement failed or passed its
-    time limit, or the page is short; the process then skips those namespaces'
-    clustered reads for `INDEX_SKIP_SECONDS`, and the caller scans."""
-    clamped: dict[str, tuple[int, int]] = {}
+    chunks by cosine distance, then by key, of every namespace but those whose copy it
+    found emptied. No page when a statement failed or passed its time limit, or the
+    page is short; the process then skips the clustered reads of those namespaces but
+    the emptied ones for `INDEX_SKIP_SECONDS`, and the caller scans them."""
+    if not namespaces:
+        return ClusteredPage([], {})
     try:
-        hits = await _ivf_whole_page(q, namespaces, ch, clamped)
+        page = await _ivf_whole_page(q, namespaces, ch)
     except Exception as e:  # noqa: BLE001 — a failed clustered read is answered by the scan
         log.warning(
             "ivf read failed for org %s; its namespaces are scanned: %s",
             log_value(q.org),
             error_summary(e),
         )
-        hits = None
-    if hits is None:
+        page = ClusteredPage(None, {})
+    if page.hits is None:
         for ns in namespaces:
-            _skips.put((q.org, ns), True)
-        return None, {}
-    return hits[: int(q.top_k)], clamped
+            if ns not in page.emptied:
+                _skips.put((q.org, ns), True)
+        return ClusteredPage(None, {}, page.emptied)
+    return page._replace(hits=page.hits[: int(q.top_k)])

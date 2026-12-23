@@ -34,7 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any, Final
 
 from server.core import ch_params, instances
@@ -87,6 +87,21 @@ async def copy_state(org: str, namespace: str) -> tuple[str, dict[str, Any], int
     if not rows:
         return "", {}, 0
     return str(rows[0]["value"]), rows[0]["detail"], int(rows[0]["age_ms"])
+
+
+async def complete_copies(org: str, namespaces: Collection[str], *, model: str) -> set[str]:
+    """Those of `namespaces` whose `copy/documents` row, read now, says their copy of
+    `model` is complete: one read of the org's rows of that slot, none for no namespace."""
+    if not namespaces:
+        return set()
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.COPY_SLOT], org=org)
+    return {
+        str(r["namespace"])
+        for r in rows
+        if r["namespace"] in namespaces
+        and r["value"] == vi.READY
+        and r["detail"].get("model") == model
+    }
 
 
 async def _write(

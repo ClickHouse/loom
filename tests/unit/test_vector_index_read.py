@@ -12,7 +12,8 @@ distance order; an answer that does not name the method or the reason; a fallbac
 counted against a provider; a distance that differs between the two tables; an index
 that lost rows since its build counted them served as a whole page; a rescoring bound
 checked for fewer candidates than the read asks for; a fleet read for every org; and a
-coded copy emptied since the cached state said it was complete served as an empty page.
+coded copy emptied since the cached state said it was complete served as a short page,
+or read again one statement a namespace, or skipped as failed.
 """
 
 from __future__ import annotations
@@ -180,6 +181,43 @@ def _clean() -> Any:
     index_state.reset_cache()
     vector_index_read.reset_skips()
     degradations.begin()
+
+
+class _StateNow:
+    """The org's `copy/documents` rows as a read of the state finds them now: those the
+    cached state holds, of `MODEL`, until a test sets `rows`. Counts the reads."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] | None = None
+        self.reads = 0
+
+    async def read_slots(self, spec: Any, slots: Any, *, org: Any = None, **kw: Any) -> Any:
+        assert (spec, list(slots), org, kw) == (DOCUMENT_INDEX, ["copy/documents"], ORG, {})
+        self.reads += 1
+        if self.rows is not None:
+            return self.rows
+        _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
+        return [
+            _copy_row(r["namespace"], r["value"])
+            for r in held.rows
+            if r["slot"] == "copy/documents"
+        ]
+
+
+def _copy_row(namespace: str, value: str, model: str = MODEL) -> dict[str, Any]:
+    return {
+        "namespace": namespace,
+        "slot": "copy/documents",
+        "value": value,
+        "detail": {"model": model},
+    }
+
+
+@pytest.fixture(autouse=True)
+def state_now(monkeypatch: pytest.MonkeyPatch) -> _StateNow:
+    now = _StateNow()
+    monkeypatch.setattr(index_state, "read_slots", now.read_slots)
+    return now
 
 
 @pytest.fixture
@@ -1027,32 +1065,77 @@ async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
 
 
 @pytest.mark.parametrize(
-    ("now", "scanned"), [("", True), (vi.BACKFILLING, True), (vi.READY, False)]
+    ("value", "model", "scanned"),
+    [
+        ("", MODEL, True),
+        (vi.BACKFILLING, MODEL, True),
+        (vi.READY, "old-model", True),
+        (vi.READY, MODEL, False),
+    ],
 )
-async def test_a_copy_emptied_since_the_cached_state_is_scanned(
-    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, now: str, scanned: bool
+async def test_a_copy_emptied_since_the_cached_state_is_scanned_as_building(
+    clock: ManualClock, state_now: _StateNow, value: str, model: str, scanned: bool
 ) -> None:
-    """An embedding rebuild's publication empties the coded copy, then its
-    `copy/documents` row, while the cached state still says `ready`: a clustered read
-    that returns no candidate reads that row again, and the scan answers unless the
-    row still says `ready`, as for a copy that is empty or holds no row the reader may
-    read."""
-    from server.knowledge.app import vector_copy_fill
-
-    async def copy_state(org: str, namespace: str) -> tuple[str, dict[str, Any], int]:
-        assert (org, namespace) == (ORG, "kb")
-        return now, {"total": 40}, 0
-
-    monkeypatch.setattr(vector_copy_fill, "copy_state", copy_state)
+    """An embedding rebuild's publication empties the coded copy and clears its
+    `copy/documents` row while the cached state still says `ready`, and the rows written
+    since are few: a clustered read that comes back short reads that row again, and the
+    scan answers, `building`, with no skip and nothing noted, unless the row still says
+    the copy of the query's model is complete, as for a reader who may read few rows."""
+    state_now.rows = [_copy_row("kb", value, model)]
     _hold()
     _hold_clustered("kb")
-    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
+    ch = _CH(
+        clustered=[_candidate("doc://new", 0.1, namespace="kb")],
+        scan=[_scanned("doc://k", 0.3, "kb")],
+    )
 
     hits, report = await _search(_q(namespaces=("kb",)), ch)
 
-    assert [h.source_uri for h in hits] == (["doc://k"] if scanned else [])
-    assert ch.kinds() == (["clustered", "scan"] if scanned else ["clustered"])
-    assert report.ranked == {"kb": vi.BRUTE_FORCE if scanned else vi.IVF}
+    assert state_now.reads == 1
+    if scanned:
+        assert [h.source_uri for h in hits] == ["doc://k"]
+        assert ch.kinds() == ["clustered", "scan"]
+        assert report.ranked == {"kb": vi.BRUTE_FORCE}
+        assert report.vector_index_skipped() == [("kb", vi.SKIP_BUILDING)]
+        assert len(vector_index_read._skips) == 0 and degradations.current() == []
+    else:
+        assert [h.source_uri for h in hits] == ["doc://new"]
+        assert ch.kinds() == ["clustered", "keyed"]
+        assert report.ranked == {"kb": vi.IVF} and report.vector_index_skipped() == []
+
+
+async def test_only_short_reads_read_the_copy_state_again_in_one_statement(
+    clock: ManualClock, state_now: _StateNow
+) -> None:
+    """A full clustered read reads no state; the short ones read their rows in one
+    statement, and an emptied namespace is scanned beside the clustered page of one whose
+    copy is still complete."""
+    count = vi.candidate_count(3)
+    full = [_candidate(f"doc://w{i}", 0.2 + i / 1000, namespace="wiki") for i in range(count)]
+    _hold()
+    _hold_clustered("kb", "notes", "wiki")
+    ch = _CH(clustered=full)
+    await _search(_q(namespaces=("wiki",), top_k=3), ch)
+    assert state_now.reads == 0
+
+    state_now.rows = [_copy_row("kb", ""), _copy_row("notes", vi.READY), _copy_row("wiki", "")]
+    ch = _CH(
+        clustered=[
+            *full,
+            _candidate("doc://k", 0.1, namespace="kb"),
+            _candidate("doc://n", 0.15, namespace="notes"),
+        ],
+        scan=[_scanned("doc://k-chunk", 0.05, "kb")],
+    )
+
+    hits, report = await _search(_q(namespaces=("kb", "notes", "wiki"), top_k=3), ch)
+
+    assert state_now.reads == 1
+    assert [h.source_uri for h in hits] == ["doc://k-chunk", "doc://n", "doc://w0"]
+    assert report.ranked == {"kb": vi.BRUTE_FORCE, "notes": vi.IVF, "wiki": vi.IVF}
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_BUILDING)]
+    assert ch.of("scan")[1]["nss"] == ["kb"]
+    assert ch.of("keyed")[1]["nss"] == ["notes", "wiki"]
 
 
 async def test_a_copy_not_yet_complete_or_a_refused_request_is_scanned(

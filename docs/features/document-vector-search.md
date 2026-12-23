@@ -276,9 +276,11 @@ Method: ivf (Clusters of the coded copy)
 ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 
-An erasure of a user deletes the centroids of each namespace it touched, whose searches
-scan the coded copy as one cluster until its centroids are trained again from the rows
-left; an erasure of a namespace deletes its centroids. Under a legal hold, the erasure
+An erasure of a user deletes the centroids of each namespace it touched, as they can
+hold the erased vectors. Those namespaces' searches scan the coded copy as one cluster
+until the centroids are trained again from the rows left; past the threshold such a read
+mostly passes its time limit, so the searches are answered by the scan of the chunks
+until then. An erasure of a namespace deletes its centroids. Under a legal hold, the erasure
 and the release of the held documents delete the namespace's centroids too, and its
 build trains again from the documents the hold keeps
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
