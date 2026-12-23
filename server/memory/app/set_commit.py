@@ -43,6 +43,7 @@ from server.memory.app import after_write, pg_admission, restates, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
+from server.memory.app.graph_holders import states_graph_facts
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
@@ -1127,7 +1128,7 @@ async def _set_merge(
     # No row was inserted, so this is the outcome that separates "still
     # ingesting" from "only ever hearing the same things again".
     count_write("merged")
-    return MemorySetOutput(
+    out = MemorySetOutput(
         advisories=advisories,
         retyped_from=retyped_from,
         version=version,
@@ -1145,6 +1146,11 @@ async def _set_merge(
         # and nothing was written.
         noop=True,
     )
+    # Its relations are stated on the writer's own row it merged into.
+    out._states_facts = (
+        bool(input.relations) and own_row is not None and states_graph_facts(own_row.model_dump())
+    )
+    return out
 
 
 def _set_dry_run_answer(

@@ -149,7 +149,8 @@ def test_documents_grants_name_no_text_column() -> None:
 
 
 def test_the_pins_come_after_every_policy_and_before_every_grant() -> None:
-    # An older profile keeps the log off while a policy may still hold the pads in clear.
+    # A pin this build drops holds until no older policy is left, and a new pin is in
+    # force before the grant it guards.
     pins = next(
         i for i, s in enumerate(SQL) if s.startswith("ALTER SETTINGS PROFILE `loom_analyst`")
     )
@@ -477,9 +478,21 @@ def test_a_key_literal_is_cut_out_of_a_policy_escaped_or_not() -> None:
             assert spelling.lower() not in cut, spelling
 
 
+def test_a_key_literal_a_syntax_error_cuts_short_is_cut_out() -> None:
+    # ClickHouse quotes 160 characters of a statement it cannot parse, then "...".
+    pad = boundary.key_spellings(KEY)[1]
+    text = (
+        "Code: 62. DB::Exception: Syntax error: failed at position 36 (=): = hex(SHA256("
+        f"concat(decrypt('aes-256-ecb', encrypt('aes-256-ecb', unhex('{pad[:87]}... "
+        "Expected one of: CAST operator. (SYNTAX_ERROR)"
+    )
+    cut = boundary.KEY_LITERAL.sub("unhex(…)", text)
+    assert pad[:16] not in cut and "unhex(…)... Expected one of" in cut
+
+
 def test_policy_reads_every_setting_as_a_string() -> None:
-    # A typed override (SQL_loom_ns = 5) would make the policy throw, and the
-    # error would quote the policy, key included.
+    # A typed override (SQL_loom_ns = 5) reads nothing, as a changed scope does,
+    # rather than make the policy throw an error that quotes it.
     policy = _policies(boundary.POLICY_NAME)["memory"]
     assert policy.count("getSetting(") == policy.count("toString(getSetting(")
 

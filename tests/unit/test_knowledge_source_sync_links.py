@@ -103,7 +103,7 @@ def stored(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert ns == NS
         return list(seen["pending"][:limit])
 
-    async def _caught_up(org: str, ns: str, uris: list[str]) -> int:
+    async def _caught_up(org: str, ns: str, uris: list[str], **_: Any) -> int:
         seen["caught_up"].append(uris)
         return len(uris)
 

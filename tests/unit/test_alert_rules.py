@@ -160,6 +160,8 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             recording_stall_probe=dict,
             permission_recheck_probe=dict,
             backup_probe=dict,
+            restore_drill_probe=dict,
+            replicas_probe=dict,
             search_leg_probe=dict,
         )
         yield meter.made

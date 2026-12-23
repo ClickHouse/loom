@@ -373,6 +373,61 @@ GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
 A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
 left, before the call or while it ran, which the alert leaves out.
 
+## LoomReplicaDown
+
+For 2 minutes, a ClickHouse replica of the deployment's tables has not been active: Keeper
+holds no session for it. The workers-lease holder reads `system.replicas` for the read
+receipts' table and exports `loom.clickhouse.replicas_inactive`; one server and shared
+storage always read 0. While one replica is down, restrictive changes and removals are in
+force on the live one: a removal's mutations wait for every active replica, and a quorum
+insert on two replicas waits for both, so reads that must commit their receipts are refused
+until it returns ([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+1. Note when the replica stopped: the alert's start less its 2 minutes, less the replica's
+   last `absolute_delay` in `system.replicas`. An earlier time only makes more again in step
+   3.4.
+2. Bring the stopped replica back as usual. It catches up from the live one, and nothing
+   else is needed.
+3. If the live replica is lost before the stopped one returns, keep every Loom server and
+   worker stopped, then:
+   1. Start the returning replica.
+   2. On it, for each Loom database, `LOOM_CH_DATABASE` and `LOOM_CH_TELEMETRY_DATABASE`,
+      drop the lost replica from every replicated table, then from the `Replicated` database
+      itself ([replicated MergeTree tables](deployment.md#replicated-mergetree-tables)):
+
+      ```sql
+      SYSTEM DROP REPLICA '<lost replica>' FROM DATABASE <database>;
+      SYSTEM DROP DATABASE REPLICA '<lost replica>' FROM SHARD '<shard>' FROM DATABASE <database>;
+      ```
+
+      Until the second runs, every DDL on that database, a migration's included, waits for
+      the lost replica until `distributed_ddl_task_timeout` and then fails, and the cluster
+      the database names still lists it. Each statement refuses the replica's own name, so
+      a mistyped name fails rather than dropping the live replica's metadata.
+   3. Remove the lost host from the cluster `LOOM_CH_CLUSTER` names, in the returning
+      replica's configuration, and wait until `system.clusters` no longer lists it: Loom
+      reads every replica of that cluster and skips none, so while it lists the lost host
+      every Loom command fails as it ends. Wait until `system.replication_queue` holds no
+      fetch of a part only the lost replica had.
+   4. Run `loom reconcile --restored clickhouse --point <time from step 1> --report r.json`,
+      read the report, then run it again with `--apply` and another `--report`
+      ([replaying the governance journal](backup-and-recovery.md#replaying-the-governance-journal)).
+      It exits 3 when the report lists a change to make again (`re-issue`): under the
+      ClickHouse authority, a token revocation or a memory deletion is one.
+   5. In the report, `journal.last_record_committed_at` marks where the journal ends. A
+      change committed after it and before the loss was not drained and is lost. Under the
+      Postgres authority its outbox row is in Postgres and was replayed.
+   6. Start one Loom process against the returning replica with
+      `LOOM_BACKGROUND_WORKERS=off`, on an address no client uses, and make again through it
+      each change the report lists to make again and each lost one from step 5 (the
+      report's checklist). Then start the workers and serve.
+   7. Add a new replica in place of the lost one: an empty ClickHouse, under the lost
+      replica's name or another, on which you create both Loom databases as on the first
+      install. Each takes its tables from the live replica, and each table its parts. Add it
+      back to the `LOOM_CH_CLUSTER` cluster once `system.replicas` counts it active.
+
+The alert clears once every replica is active again.
+
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
@@ -1939,6 +1994,66 @@ table's group fails at once and names the mutation, and the restamp writes no pa
 into that partition. Otherwise `loom backup run` folds the group's tables itself before it
 backs them up, so the backups stay whole while the worker is behind.
 
+## LoomRestoreDrillFailed
+
+The newest restore drill that `loom restore-drill record` wrote to `loom.backup_points`
+failed ([the restore drill](backup-and-recovery.md#the-restore-drill)): a restore of the
+deployment's backups at its capacity class would not be back in service within the recovery
+time, or would serve something it should not. A deployment that never recorded a drill has
+no series.
+
+First step: run `loom doctor` and read its `restore_drill` line, which names each reason
+from the drill's report; the report file and its `.reconcile.json` hold the step times.
+
+- `total … is past the … recovery time`: the restore, the reconcile, the index rebuild or
+  the warm-up took too long. The report's `timings` names the step: a slow restore wants
+  a faster path to the backup destination. A rebuild too slow at production's
+  `vector_index_memory_budget_bytes` and `vector_index_builds_in_flight` means production's
+  own recovery is that slow: raise `vector_index_builds_in_flight`, or the budget, on
+  production, set the drill deployment's to match, and run the drill again.
+- `the reconcile exited …`: read the `.reconcile.json` report's reasons, then fix and run
+  the drill again.
+- `the erasure residue census found … rows in scope`: an erasure run again left rows; a
+  real restore would serve them. File it as a bug with the report.
+- `… reset scopes not rebuilt` or `… failed their build`: the report's `scopes_not_ready`
+  names each such index (`<class>:<org>/<namespace>`) with `failed` or `not rebuilt`, and
+  its `errors` name a build pass that failed. Indexes not rebuilt within the recovery time
+  on a drill deployment smaller than production want its `vector_index_memory_budget_bytes`
+  and `vector_index_builds_in_flight` at production's. An index named `failed before the
+  drill` or `held before the drill` was so before the restore, and one named `switched off`
+  or `org takes no work` is one no worker would build; none of them fails a drill.
+- `every index is switched off on the drill deployment, and production builds … of the
+  indexes left to build`: the drill ran with `vector_index_memory_budget_bytes` at 0 while
+  the restored builds show production builds indexes, so it timed no rebuild. Set the
+  drill deployment's budget to production's and run the drill again.
+- A step's error: `the restore exited …`, `the connection failed: …`,
+  `the reconcile failed: …`, `the index rebuild failed: …`,
+  `the <class> build pass failed: …` or `… noted failures: …`, `the warm-up failed: …`, or
+  `the centroid check failed: …`. The step raised or noted a failure, and the reason names
+  its error type and code, never a value; the drill's error output holds the message. After
+  `the restore exited 1`, it names what stopped the restore: a group's `RESTORE` error,
+  which means backups that do not restore, or the migrate or the view that failed. Each
+  would stop a real restore too, unless the drill deployment caused it, such as its
+  ClickHouse or Keeper going away during the restore: then fix the drill deployment, run
+  the drill again on a new one and record that run. For another step's error, once the
+  store it names is reachable, run the drill again on a new drill deployment.
+- `the warm-up stopped at the recovery time with ready indexes not loaded: …`: the steps
+  before the warm-up spent the recovery time; the `total` reason names the slow step.
+- `a ready vector index did not load its graphs or reads past the rescoring bound`: the
+  drill's error output names the index whose load failed; otherwise a graph index's files
+  did not restore with its parts. Check that the backup destination keeps every file of a
+  part.
+- `a ready ivf index lacks the centroids of the generation it serves`: the drill's error
+  output names each such index and the generation its `generation` state row serves, which
+  `loom.vector_centroids` does not hold, so a real restore would read it as one cluster, a
+  scan of its whole copy. Under the Postgres authority, which holds that row, the reconcile
+  resets every `ivf` index and the drill checks only those it built again, so a build that
+  served no centroids caused it: file it as a bug with the report. With no Postgres
+  authority the row and the centroids restore from the content group's backups: check that
+  those hold `loom.vector_centroids`.
+
+The alert clears once a passing drill is recorded.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its
@@ -2126,6 +2241,51 @@ refused meanwhile logs a `not_ready_refusal` error line with its request id.
   field the app reads, and the check clears once every Loom replica serves the new one.
 - `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
   replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
+
+## LoomRunLabelUnavailable
+
+For 10 minutes, Loom refused content calls or `run.begin` calls with 503
+`BACKEND_UNAVAILABLE`, reason `run_label_unavailable`: the run's record of the namespaces
+a call served could not be stored, so nothing the call found was sent
+([run reads](../features/runs.md#run-reads-and-parent-runs)).
+
+- A bot that can write is refused before its call runs, or once a read answered, an
+  audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
+  included. A call that writes is refused only before it writes; one whose record fails
+  after it wrote is served, its run marked incomplete.
+- A person's call is served, its run marked incomplete. It is refused only when the run
+  the request names cannot be read, or when no marker lands either. Under `fleet_unread`
+  nothing is written for persons, since an older release may be serving.
+
+`loom.run.label_refusals` counts the refusals of bots and persons alike, by `reason`:
+
+- `store_unavailable`: the record's waited insert failed, or the run a request names could
+  not be read, or the record's quorum inserts queued past their wait. Its insert waits for
+  a majority of the table's replicas, so on two ClickHouse replicas one replica down is
+  enough; `run.begin` is refused then too, a person's included, and counted here.
+- `label_state`: the namespaces' label state could not be read.
+- `served_unknown`: the namespaces an answer served from could not be read.
+- `answer_too_large`: a bot's answer held more items than Loom reads to name their
+  namespaces. The call is refused with 422 `SCOPE_TOO_LARGE`, which a narrower call
+  clears, so the alert leaves this reason out.
+- `fleet_unread`: the record had begun in the deployment, or the process could not read
+  whether it had, and the process could not read which releases its replicas run.
+- `store`: a person's read whose incomplete marker failed too: the store took no write.
+
+First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
+stored, and `clickhouse_reachable` whether ClickHouse answers.
+
+Then:
+
+- On two ClickHouse replicas, bring the stopped replica back; the refusals end once both
+  take writes. To serve through the next outage, configure the Postgres authority
+  (`LOOM_PG_DSN`) or add a third replica in a third zone, so a majority survives one
+  replica.
+- With `label_state`, read the `label_state_unavailable` refusals of the same window: the
+  label state's read fails for every op, not only this one.
+- With `served_unknown`, the server log names the answer whose items could not be read.
+- With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
+  live replicas, and whether the record has begun, from the same store.
 
 ## Related
 

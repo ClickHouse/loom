@@ -43,8 +43,9 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -95,6 +96,8 @@ TYPE_KINDS = ("class", "struct", "interface", "enum", "type", "trait", "record")
 # not a setting: a coding agent's hook asks after each edit and stops waiting after a few
 # seconds; the parse one ask leaves running is kept for the next
 WORKING_PARSE_WINDOW_S = 1.0
+# The budget shape of a request that sends a working tree (OP_SHAPE_BUDGETS_P99_MS)
+WORKING_SHAPE = "working_tree"
 _CACHE_MAX = 64
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -105,8 +108,8 @@ NO_MERGE_BASE = "no_merge_base"
 NOT_REACHED = "not reached"
 # There too: the changed files' index rows did not read, so their calls are the parsed ones
 INDEX_ROWS_UNREAD = "index rows of the changed files unread; a call may be missing"
-# What starts a part of the note that says what only the edges lack
-_EDGES_ONLY = ("calls of ", "callers of ")
+# What starts a part of the note a brief's verdict does not rest on
+_NOT_IN_BRIEF = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
 NOT_PARSED = "not_parsed"  # no text, or its parse, its calls or their binding failed
@@ -146,9 +149,10 @@ def note_may_change(note: str) -> bool:
 
 
 def brief_note(note: str) -> str:
-    """An `overlay_note` without what only the edges of a live overlay lack: a brief judges the
-    lines the PR changes, and names the changed files it did not read by its own caps."""
-    return "; ".join(p for p in note.split("; ") if not p.startswith(_EDGES_ONLY))
+    """An `overlay_note` without what only the edges of a live overlay, or a working tree's
+    `overlay_changes`, lack: a brief judges the lines the PR changes, and names the changed
+    files it did not read by its own caps."""
+    return "; ".join(p for p in note.split("; ") if not p.startswith(_NOT_IN_BRIEF))
 
 
 @dataclass(frozen=True)
@@ -205,7 +209,7 @@ class PrOverlay:
     # The ids of the definitions the PR removes, which calls from other files still name
     gone: frozenset[str] = frozenset()
     changes: tuple[OverlayChange, ...] = ()  # of the calls in `replaced`, by path and line
-    changes_known: bool = False  # the replaced files were compared with their index rows
+    changes_known: bool = False  # each file in `replaced` was compared with its index rows
     # replaced path -> its calls that the extractor or the index declined
     misses: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
@@ -341,6 +345,17 @@ def posted(pr_number: int) -> PostImage | None:
     return img if img is not None and img.kind == "pr" and img.pr_number == int(pr_number) else None
 
 
+@contextmanager
+def index_alone() -> Iterator[None]:
+    """Reads inside answer from the index alone: those of a namespace that the text this
+    request sent is not of."""
+    token = _POSTED.set(None)
+    try:
+        yield
+    finally:
+        _POSTED.reset(token)
+
+
 def has_working() -> bool:
     """Whether this request sent a working tree."""
     img = _POSTED.get()
@@ -431,7 +446,7 @@ def reads_post_image[H: Callable[..., Awaitable[Any]]](handler: H) -> H:
             _POSTED.reset(token)
             if img.kind == "working":
                 # last: a parse outweighs the shape the handler notes for its answer
-                note_budget_shape("working_tree")
+                note_budget_shape(WORKING_SHAPE)
 
     return run  # type: ignore[return-value]
 
@@ -1525,9 +1540,14 @@ async def _merge_index(
     ov.changes = tuple(
         sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
     )
-    ov.changes_known = True
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
-    return []
+    # a deleted file past DELETED_MAX, or whose merge raised, stays hidden and its removed
+    # calls are not in `changes`, which only a working tree's answer lists
+    unlisted = len(ov.replaced - changed.keys() - set(moved.values()) - merged.keys())
+    ov.changes_known = not unlisted
+    if not unlisted or ov.kind != "working":
+        return []
+    return [f"calls of {unlisted} deleted file(s) not listed as removed"]
 
 
 async def _declined_calls(
@@ -1558,8 +1578,9 @@ def _merged_files(
     moved: Mapping[str, str],
     ov: PrOverlay,
 ) -> dict[str, FileMerge]:
-    """`merge_file` of each replaced file but those it raised for. One not in `changed` is
-    deleted, so it has no text; one in `moved` has its rows under the old path given there."""
+    """`merge_file` of each replaced file whose index rows were read, but those it raised for.
+    One not in `changed` is deleted, so it has no text; one in `moved` has its rows under the
+    old path given there."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}
@@ -1580,7 +1601,7 @@ def _merged_files(
                 sites=(f.facts.sites or ()) if f else (),
                 missed=f.edges.misses if f else (),
                 declined=declined.get(at, ()),
-                was=[_indexed_definition(r) for r in defined],
+                was=[row_definition(r) for r in defined],
                 now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
                 text=f.facts.text if f else SentText(),
                 lost=ov.gone,
@@ -1591,7 +1612,8 @@ def _merged_files(
     return out
 
 
-def _indexed_definition(r: Mapping[str, Any]) -> Definition:
+def row_definition(r: Mapping[str, Any]) -> Definition:
+    """The definition a symbol row is of: an index row, or a `SentFile.row`."""
     return Definition(
         name=norm(str(r["qualified_name"])),
         symbol_id=str(r["symbol_id"]),
@@ -1652,7 +1674,7 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     over the size cap, a parse past its limits or one that raised, and calls the extractor
     could not list, fail the same way for the same content: an overlay with only those is
     cached with this note, and `degraded` does not list them. A file not reached keeps the
-    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_EDGES_ONLY`
+    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_NOT_IN_BRIEF`
     is not in a brief's note (`brief_note`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 

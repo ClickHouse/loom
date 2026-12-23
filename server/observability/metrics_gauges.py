@@ -511,6 +511,35 @@ def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) 
     )
 
 
+def _register_restore_drill_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """Whether the newest restore drill failed, which `LoomRestoreDrillFailed` reads. No
+    probe, no gauge; a deployment with no drill row has no series. Cached one minute."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.restore_drill.failed",
+        callbacks=[_cached_series(_TTLCache(60.0, probe), "restore_drill_failed")],
+        description="1 when the newest restore drill recorded in loom.backup_points failed, "
+        "0 when it passed; no point while none is recorded",
+        unit="1",
+    )
+
+
+def _register_replica_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The ClickHouse replicas that are not active, which `LoomReplicaDown` reads. No
+    probe, no gauge. Cached 30 seconds."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.clickhouse.replicas_inactive",
+        callbacks=[_cached_series(_TTLCache(30.0, probe), "replicas_inactive")],
+        description="ClickHouse replicas of the read receipts' table that Keeper does not "
+        "count active: 0 on one server and on shared storage; no point when the layout "
+        "cannot be read",
+        unit="{replica}",
+    )
+
+
 def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """Each search leg's searches of the last ten minutes and the median and 95th
     percentile of their ClickHouse CPU seconds. No probe, no gauges. Cached one minute."""
@@ -1151,6 +1180,19 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
         "or ready, when searches rescore from the copy",
         unit="{namespace}",
+    )
+
+    def _fresh_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import fresh_rows
+
+        return [Observation(n, attributes={"class": k}) for k, n in fresh_rows().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_ivf.fresh_rows",
+        callbacks=[_fresh_cb],
+        description="The largest fresh tier of a clustered coded copy at the last count: rows "
+        "of no cluster, which every search of the namespace reads, by vector class",
+        unit="{row}",
     )
 
 
@@ -2056,6 +2098,8 @@ def register_state_gauges(
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
     backup_probe: Callable[[], CodeSeries] | None = None,
+    restore_drill_probe: Callable[[], CodeSeries] | None = None,
+    replicas_probe: Callable[[], CodeSeries] | None = None,
     search_leg_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
@@ -2079,6 +2123,12 @@ def register_state_gauges(
     `backup_probe` feeds each table group's backup age and recovery point, from one read
     of `loom.backup_points` on the lease holder.
 
+    `restore_drill_probe` feeds whether the newest restore drill failed, from its status
+    in `loom.backup_points` on the lease holder.
+
+    `replicas_probe` feeds the ClickHouse replicas that are not active, from
+    `system.replicas` on the lease holder.
+
     `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
     one `system.query_log` read over every replica on the lease holder.
     """
@@ -2097,6 +2147,8 @@ def register_state_gauges(
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backup_gauges(meter, backup_probe)
+        _register_restore_drill_gauge(meter, restore_drill_probe)
+        _register_replica_gauges(meter, replicas_probe)
         _register_search_leg_gauges(meter, search_leg_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

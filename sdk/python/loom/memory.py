@@ -444,6 +444,7 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "pinned": (409, "PINNED_CONFLICT", "the key is pinned"),
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
     "locked": (423, "LOCKED", "the key is locked read_only"),
+    "memory_protected": (423, "LOCKED", "only a person can change the memory the key holds"),
     "blacklisted": (422, "BLACKLISTED", "value matches a blacklist pattern"),
     "checks_required": (
         409,
@@ -470,9 +471,11 @@ def _refusal_detail(
     row: dict[str, Any], status: int, code: str, message: str
 ) -> tuple[int, dict[str, Any]]:
     """The error detail for a refused coalesced entry. A pinned refusal names the
-    blocker and the peers, as memory.set does; the row carries no lock or blacklist
-    pattern, so those name the key only."""
+    blocker and the peers, and a protected memory's its reason, as memory.set does; the
+    row carries no lock or blacklist pattern, so those name the key only."""
     detail: dict[str, Any] = {"code": code, "message": message, "memory_key": row["memory_key"]}
+    if row["conflict_verdict"] == "memory_protected":
+        detail["reason"] = "memory_protected"
     if code == "PINNED_CONFLICT":
         blocker = str(row.get("pinned_blocker_id") or "")
         peer_ids = [str(p.get("memory_id") or "") for p in row.get("peers") or []]
@@ -586,6 +589,9 @@ class MemorySearchHit:
     # row was written or last confirmed, and the newest such change; None otherwise.
     upstream_changed: bool | None = field(default=None, kw_only=True)
     upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
+    # True when only a person may change the row: they pinned or verified it, and its
+    # namespace's `memory_protection` is `people`.
+    protected: bool = field(default=False, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -888,6 +894,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
         upstream_change=r.get("upstream_change"),
+        protected=bool(r.get("protected") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
@@ -1191,6 +1198,13 @@ class MemoryClient:
         `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
         (true when nothing was written).
 
+        `ontology_notes`, present when there is one, lists each verb in
+        `relations` the namespace's vocabulary does not hold as written: an
+        alias (stored under its verb, `stored_as`), a verb it holds pending or
+        retired (stored as written), or one it does not register (stored as
+        written, with the closest registered verb in `suggest`). A note never
+        means the write failed; nothing needs retrying.
+
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
         hash; `version` is 0 and `noop` is true.
@@ -1466,8 +1480,10 @@ class MemoryClient:
         confidence down) or anonymize (replace the value with a marker).
 
         Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key) and "touched_count".
-        `touched=False` means the key doesn't exist (or is tombstoned).
+        with `memory_keys`, also "results" (one per key), "touched_count" and
+        "skipped_protected" (the keys only a person may end sooner).
+        `touched=False` means the key doesn't exist (or is tombstoned), or is one
+        of those.
         """
         payload = self._identity(user_id, session_id)
         if memory_keys:
@@ -1807,8 +1823,10 @@ class MemoryClient:
         `confirm_subject` must equal a concrete value (or one of them, when
         both are set) — defense against accidental clears.
 
-        Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped}`;
-        locked rows stay and are counted in `locked_skipped`.
+        Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped,
+        skipped_protected}`; locked rows stay and are counted in `locked_skipped`, and so
+        do those only a person may change (`skipped_protected`), but on a person's own
+        call.
         History remains, but restoration and re-writing refused content are
         blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.
@@ -2399,7 +2417,9 @@ class MemoryClient:
         `relations`: the facts the new value states, as `set()` takes them.
         `entities`: the entities the new value names, as `set()` takes them
         (`[]` names none); unset, the row keeps its entities the new value
-        still names.
+        still names. An update that lands answers the `ontology_notes` of its
+        `relations`, as `set()` does. A note never means the write failed;
+        nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2458,7 +2478,9 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities`: as `update_by_id()` takes them.
+        `run_scope`'s. `entities`: as `update_by_id()` takes them. An update
+        that lands answers the `ontology_notes` of its `relations`, as `set()`
+        does. A note never means the write failed; nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2627,19 +2649,25 @@ class MemoryClient:
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
         not written and why — `skipped_pinned` (a pinned row holds the key in
         its scope: the writer's own, the same user's under another agent or
-        session, or a shared one), `skipped_locked` (the live row is locked),
+        session, or a shared one), `skipped_protected` (a person pinned or verified
+        the memory, and the namespace's `memory_protection` lets only a person change
+        it), `skipped_locked` (the live row is locked),
         `skipped_blacklisted`, `merged`, `rejected_pinned`, and
         `skipped_checks_required` (entries whose text a required regression
         suite holds, each with its suite and the `content_sha256` to record
         results under). A row not written has version 0, and its
         `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked` (too
         long for this request's blacklist regexes: send it in a smaller
-        request), `pinned`, `locked`, `rejected` (close to
-        a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
-        `rejected`), `checks_required` or `review_required`. Where the
-        namespace requires independent review, a service account's batch also
-        answers `proposed` (the keys stored as a proposal an admin accepts) and
-        `skipped_review_required` (the keys that hold a fact, not written).
+        request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
+        a pinned row; `pinned_blocker_id` names the row that refused the entry for
+        `pinned`, `memory_protected` and `rejected`), `checks_required` or
+        `review_required`. Where the namespace requires independent review, a
+        service account's batch also answers `proposed` (the keys stored as a
+        proposal an admin accepts) and `skipped_review_required` (the keys that
+        hold a fact, not written).
+        Each `written` entry carries the `ontology_notes` of its `relations`,
+        as `set()` answers them. A note never means the write failed; nothing
+        needs retrying.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2748,7 +2776,11 @@ class MemoryClient:
         `refused: list[{memory_key, verdict}]` (the extracted facts the write
         refused: a blacklisted, pinned or locked key, or a pinned row close
         by), `tokens_in`, `tokens_out`, `llm_provider`, `llm_model` (or
-        `deferred: True, queue_id` when deferred).
+        `deferred: True, queue_id` when deferred). `ontology_notes` lists each
+        verb and entity type the extracted facts used that the namespace's
+        vocabulary does not hold as written, once, as `set()` answers them,
+        and `ontology_warnings` the text of each but an alias's. A note never
+        means the write failed; nothing needs retrying.
         """
         payload: dict[str, object] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id

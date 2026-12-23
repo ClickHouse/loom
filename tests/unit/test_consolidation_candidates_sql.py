@@ -79,6 +79,7 @@ def _candidates(
         "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "guarded": 0,
         "ids": list(ids),
         "keys": list(keys),
     }

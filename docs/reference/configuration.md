@@ -225,6 +225,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` | `int` | `7` | live | Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none. |
 | `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
+| `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
 
 ### Timeouts, budgets and caches
 
@@ -461,7 +462,7 @@ Resource limits (rlimits) for each process of a sandboxed repository job (clone,
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_GIT_DIR` | `str` | `''` |  | Bare clone the ingest worker fetches into (created by `loom code init`). Empty = derived from code_repo: `var/code_repos/<name>.git`. |
-| `LOOM_CODE_GIT_REMOTE` | `str` | `''` |  | The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. |
+| `LOOM_CODE_GIT_REMOTE` | `str` | `''` |  | The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A URL with a user name under `https://`, or a password under `https://` or `ssh://`, is refused: a token goes in `code_github_token`. |
 | `LOOM_CODE_GIT_BRANCH` | `str` | `'main'` |  | The scalar entry's branch: the one the ingest worker fetches and indexes. |
 | `LOOM_CODE_GIT_EXTRA_BRANCHES` | `str` | `''` |  | Comma-separated fnmatch globs of extra remote branches the mirror fetches besides the configured one (`release/*` = release branches, `backport/*` = backport staging). Refs are never pruned. Empty = the configured branch only. |
 | `LOOM_CODE_GIT_FETCH_LEDGER_MERGES` | `bool` | `True` |  | Fetch ledger merge commits no branch reaches by sha and pin them under refs/loom/merges/&lt;sha>: one ledger page and at most `code_git_ledger_merge_batch` shas per entry per pass; the cursor wraps. Off = branches only. |
@@ -1390,7 +1391,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_HOPS` | `int` | `3` | live | The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_SEEDS` | `int` | `50` | live | The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. |
 | `LOOM_KNOWLEDGE_EXTRACTORS_PER_SOURCE_MAX` | `int` | `64` | live | The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`. |
-| `LOOM_KNOWLEDGE_EXTRACTOR_MATCHES_PER_ITEM_MAX` | `int` | `500` | live | The distinct extractor matches one item keeps across its extractors, in profile order, 10 to 10,000; the rest are counted per item and extractor (`capped`). |
+| `LOOM_KNOWLEDGE_EXTRACTOR_MATCHES_PER_ITEM_MAX` | `int` | `500` | live | The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its extractors with a link or mention output share one allowance, the rest counted per item and extractor (`capped`), and those with a key output share another, the rest giving no key and counted in a dry run's totals (`key_capped`). |
 
 ## Live
 

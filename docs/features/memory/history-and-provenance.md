@@ -811,8 +811,8 @@ memory uses the name when it writes it, or an identifier with it as a whole part
 more than 20 live memories of the namespace use it, or when another live decision, written
 or confirmed after the replacement, still does.
 
-**What clears it.** Undoing the replacement, deleting or redacting the decision, *Still
-true* (`memory.verify`) or a corrected text of the memory: each at the next read, because
+**What clears it.** Undoing the replacement, deleting or redacting the decision, _Still
+true_ (`memory.verify`) or a corrected text of the memory: each at the next read, because
 the mark is computed at the read and never stored. A new replacement shows within about a
 minute. A server process lists a namespace's replaced decisions at its first such read; one
 that cannot be listed or confirmed in time leaves the marks out and names
@@ -824,7 +824,7 @@ for ten minutes. A memory that uses more of them gets the marks of the first eig
 same entry stands for a mark whose texts could not all be read; the other marks are served.
 
 Replacements made before the upgrade count too: an older note can be marked at its first
-read. *Still true* or a corrected text clears it.
+read. _Still true_ or a corrected text clears it.
 
 Not found:
 
@@ -835,8 +835,9 @@ Not found:
 - "gone" said in another language than English;
 - a memory imported after the replacement: it counts as written at its import;
 - a decision that was moved to another key, or deleted with nothing in its place;
-- all but the newest 2,000 replaced decisions of a namespace
-  (`loom.memory.names_replaced.cut`, in [telemetry](../observability/telemetry.md#retrieval-quality));
+- a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
+  dropped a name (`loom.memory.names_replaced.cut`, in
+  [telemetry](../observability/telemetry.md#retrieval-quality));
 - a name past the first 4,000 characters of either text.
 
 How often a mark is worth a look is measured on a labelled set:
@@ -1254,7 +1255,9 @@ checkpoints chain the log. See [audit](../observability/audit.md).
 - **The record clock is the version history.** A read or a search at a record time
   reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
-- **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
+- **A rollback does not restore hard-deleted keys** (`skipped_no_head`), and an agent's
+  leaves [protected memories](./conflicts-and-refusal.md#protected-memories) as they are
+  (`skipped_protected`). `truncated` says that more keys it can change remain.
 
 ## Related
 

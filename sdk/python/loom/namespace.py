@@ -51,6 +51,7 @@ class NamespaceClient:
         tag_registry: list[dict[str, Any]] | None = None,
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
+        memory_protection: Literal["off", "people"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
         proposal_policy: dict[str, Any] | None = None,
@@ -94,6 +95,11 @@ class NamespaceClient:
         when the server that answered does not keep the switch);
         `coverage_sweep` turns the extraction coverage sweep on or off.
 
+        `memory_protection` — `people` lets only a person, on their own call,
+        change a memory a person pinned or verified; `off` lets any writer.
+        Only a signed-in person who administers the namespace changes it.
+        Raises `NotAppliedError` when the server that answered does not keep it.
+
         `document_review` — `agent_drafts` holds an agent's text edit of a
         published document as a draft a person publishes or rejects, and
         refuses its other changes to one; `off` publishes them. Only a
@@ -122,6 +128,7 @@ class NamespaceClient:
             "default_conflict_policy": default_conflict_policy,
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
+            "memory_protection": memory_protection,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,
             "proposal_policy": proposal_policy,
@@ -133,14 +140,19 @@ class NamespaceClient:
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)
 
-    async def get(self, namespace: str | None = None) -> dict[str, Any] | None:
-        result = await self._agent.transport.post(
-            "/v1/namespace.get",
-            {
-                "org": self._agent.org,
-                "namespace": namespace or self._agent.namespace,
-            },
-        )
+    async def get(
+        self, namespace: str | None = None, *, protected_counts: bool = False
+    ) -> dict[str, Any] | None:
+        """The namespace's row, or None when it is not registered. With
+        `protected_counts` an administrator is also answered how many memories
+        `memory_protection` covers."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+        }
+        if protected_counts:
+            payload["protected_counts"] = True
+        result = await self._agent.transport.post("/v1/namespace.get", payload)
         if not result.get("found"):
             return None
         return result

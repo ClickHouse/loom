@@ -671,6 +671,7 @@ _STORED_ROW = {
     "response_headers": None,
     "row_namespace": None,
     "handler_checks": None,
+    "served_namespaces": None,
 }
 
 
@@ -707,7 +708,7 @@ async def test_a_stored_answer_is_sealed_under_its_orgs_key_after_the_claim_lock
     from server.core.seal import unseal_content
 
     body = {"memory_id": "m", "value": "the written value"}
-    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {})
+    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, ())
     conn = answers["conn"]
     (lock, lock_args), (make, make_args), (read, read_args), (update, args) = conn.sent
     assert "pg_advisory_xact_lock_shared(hashtextextended('loom.idempotency/'" in lock
@@ -732,7 +733,7 @@ async def test_a_claim_with_no_key_stores_nothing(answers: dict[str, Any]) -> No
     from server.core import idempotency
 
     answers["conn"] = conn = _AnswerConn(None)
-    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {})
+    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, ())
     assert [sql for sql, _ in conn.sent][1:] == [
         idempotency._MAKE_ANSWER_KEYS,
         idempotency._READ_ANSWER_KEYS,

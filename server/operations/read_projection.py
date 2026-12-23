@@ -7,11 +7,12 @@ with reason `unknown_field`, never a silent drop), stores the set on the respons
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
 every reader relies on (`found` / `unchanged`, and `resolved_from`, `next` and `audience`
 when set, on a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
-`instruction_refs`, the scope fields and the code state on a list entry; the address, what
-says which answer it is, the span, the class and `audience` on a document read). Unset,
-`_projection` is None and the payload is byte-identical to what every existing client
-sees. The search ops' `fields` names hit fields, which the transport projects once the
-receipts of the whole hits are committed (`server.transport.reply_shaping`).
+`instruction_refs`, `protected`, the scope fields and the code state on a list entry; the
+address, what says which answer it is, the span, the class and `audience` on a document
+read). Unset, `_projection` is None and the payload is byte-identical to what every
+existing client sees. The search ops' `fields` names hit fields, which the transport
+projects once the receipts of the whole hits are committed
+(`server.transport.reply_shaping`).
 """
 
 from __future__ import annotations
@@ -33,9 +34,10 @@ GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
-# `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`, the `fact_scope*`
-# fields and the code state come with every list entry rather than by name: a reader that
-# asked for one by name would get a 422 from a replica still on a build without the field.
+# `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `instruction_refs`, the
+# `fact_scope*` fields and the code state come with every list entry rather than by name: a
+# reader that asked for one by name would get a 422 from a replica still on a build without
+# the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
@@ -45,6 +47,7 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
         "said_by",
         "stage",
         "kind_state",
+        "protected",
         "instruction_refs",
         "fact_scope",
         "fact_branch",
