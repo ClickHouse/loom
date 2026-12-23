@@ -68,7 +68,7 @@ export function relativeForLookup(root, filePath, cwd) {
 
 /** Files of one call that are looked up; a shell command can read more. */
 export const READ_FILES_PER_CALL = 3;
-/** Lookups reads start in one session; past it a file's memory arrives at its edit. */
+/** Answered lookups of reads in one session; past it a file's memory arrives at its edit. */
 export const READ_LOOKUPS_PER_SESSION = 40;
 /** How long a read's result waits for the lookups it started. */
 export const READ_LOOKUP_TIMEOUT_MS = 1000;

@@ -16080,17 +16080,20 @@ in ClickHouse as before.
      leaves it, and no later erasure finds the row, which then names no person. The
      plugins send the end of a file's path in the checkout as the cause, whatever build
      answers. So hold the erasure of a user or a speaker until every replica runs N, or
-     remove `recall_cause` afterwards from the rows N-1's erasure scrubbed. Each build
-     writes its own rows and none is rewritten. So while both serve, the usage pages show
-     a part of a session's calls under it, and a history rule keyed on session misses the
-     calls the other build filed: a `count_within` counts low, and a `require` of an
-     earlier call can refuse a call whose earlier one the other build served, until every
-     replica runs N and the leaf's window has passed. A
-     `breadth_within` leaf reads what it read on N-1, except that N also reads the marked
-     calls filed under the conversation. N-1 reads the rows N wrote as rows of a session
-     those calls named, so a rollback needs no step where no client sent a cause. Where
-     one did, remove `recall_cause` from the `args` of `loom.agent_events` and
-     `loom.agent_events_private` before N-1 runs an erasure.
+     clear afterwards the causes that N-1's erasure left: in `loom.agent_events` and
+     `loom.agent_events_private`, on the rows where `user_id`, `subject` or `audience`
+     is `<erased>` and `args['recall_cause']` is neither empty nor `<erased>`, write
+     `<erased>` over `args['recall_cause']`. Each build writes its own rows and none is
+     rewritten. So while both serve, the usage pages show a part of a session's calls
+     under it, and a history rule keyed on session misses the calls the other build
+     filed: a `count_within` counts low, and a `require` of an earlier call can refuse a
+     call whose earlier one the other build served, until every replica runs N and the
+     leaf's window has passed. A `breadth_within` leaf reads what it read on N-1, except
+     that N also reads the marked calls filed under the conversation. N-1 reads the rows
+     N wrote as rows of a session those calls named. A rollback needs a step wherever a
+     plugin, or another client that sends a cause, called N: N-1's erasure leaves the
+     cause on N's rows too, so clear it on the same rows of both tables after each
+     erasure of a user or a speaker N-1 runs.
      `tests/unit/test_transport_ledger_identity.py`, `tests/unit/test_policy_gate.py`,
      `tests/unit/test_policy_row_namespace.py` and
      `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version

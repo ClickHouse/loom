@@ -111,17 +111,18 @@ export function recallCounts(sessionId, now = Date.now()) {
   return { ...counts, pausedUntil: until > now ? until : 0 };
 }
 
-/** Why a prompt got no memory, in the status's words. */
+/** Why a prompt got no memory, in the status's words. An HTTP error is `no_answer` here,
+ *  while the pause counts it as an answer. */
 const SILENT_WORDS = {
   same_topic: "on the same topic",
   not_confident: "not confident",
   limit: "past the limit",
   asked: "after 8 lookups",
   too_soon: "too soon after the last recall",
-  nothing_new: "already shown",
+  nothing_new: "with nothing new to add",
   no_task: "with nothing to look up",
   paused: "during a pause",
-  no_answer: "without an answer",
+  no_answer: "without a usable answer",
 };
 
 const counted = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;

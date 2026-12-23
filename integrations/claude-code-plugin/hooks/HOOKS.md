@@ -588,10 +588,10 @@ arrives during a pause ends it. The hooks that count are the session start
 (its pack), the prompt recall, the subagent recall and the file context; the
 prompt's rows and its `namespace.try_ontology` request obey the pause and
 count nothing. During a pause a prompt still gets the vocabulary terms matched
-on this machine, and under `first` the first prompt after it gets the recall.
-A resumed or compacted session's primer comes without stored text: no pack,
-saved briefs, user corrections or workstream pointer. `run.intent` and
-everything that records the session go on.
+on this machine, and under `first` a first prompt leaves the session's recall
+for the next prompt. A resumed or compacted session's primer comes without
+stored text: no pack, saved briefs, user corrections or workstream pointer.
+`run.intent` and everything that records the session go on.
 
 The gate's log holds times, counts and reasons, no text of a prompt, a path
 or a memory. The status check (`bin/loom-client-status.mjs`, the `recall`
@@ -602,12 +602,12 @@ after the start, the prompts that got none and why, and the pauses.
 carries the session's run (`X-Loom-Run-Id`) and what started it
 (`X-Loom-Recall-Trigger`): `session_start`, or `compaction` for the start
 after one, `first_prompt` or `prompt`, `subagent` or `file`. A file's lookup
-adds its path in the checkout (`X-Loom-Recall-Cause`, the last 80
-characters), unless the path has a character outside printable ASCII or the
-redaction finds a secret in it; a file outside the checkout sends none. The
-three hooks that ask for a pack name each repository the checkout answers to
-(`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most 16), and none
-outside one. A server that does not read a header ignores it.
+adds the last 80 characters of its path in the checkout
+(`X-Loom-Recall-Cause`), unless they include one outside printable ASCII or
+the redaction finds a secret in the path; a file outside the checkout sends
+none. The three hooks that ask for a pack name each repository the checkout
+answers to (`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most 16), and
+none outside one. A server that does not read a header ignores it.
 
 A prompt that reads as a bug report also gets the lines of three memory rows
 of the checkout's repository, the test cost line, the command conventions
@@ -1263,8 +1263,9 @@ in.
   issue search the code hook judges looks the checkout up before a shell
   command: 1 s for its first request and what is left of it, 0.5 s at
   least, for its second, ahead of the request's own bound. A
-  read whose renewal and request together pass its 2 s leaves the file
-  unseen, and its next read asks with the renewed lookup.
+  read's request then has what is left of the read's 2 s, less 0.25 s: one
+  it cuts short leaves the file unseen, and its next read asks with the
+  renewed lookup.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (the result is held no longer than 2 s
   whatever hangs: the script ends its process by then, and the launcher
@@ -1647,7 +1648,8 @@ in.
   (**What a prompt gets**, above) the hook sends no request, and a first prompt
   leaves the session's one recall for the next. A prompt whose recall was due
   and that got no record notes why in the gate's log: nothing to look up, not
-  confident, every record already shown, no answer, or the pause.
+  confident, nothing new to add, no usable answer (none in time, or an HTTP
+  error), or the pause.
   Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
   qualifying prompt of a session, with `namespace_scope: "taken_up"`, so the

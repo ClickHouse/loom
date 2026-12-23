@@ -1208,8 +1208,8 @@ its file, unless it is a decision or a constraint. What that hook does not cover
 - a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
   no line, and neither does a read through a Loom code tool, whose answer can carry the
   record as a linked lesson instead;
-- the hook looks up 40 files a session at most, and none while the session's recall is
-  [paused](#what-a-prompt-gets);
+- the hook looks up 40 files a session at most, not counting those the server did not
+  answer, and none while the session's recall is [paused](#what-a-prompt-gets);
 - a subagent's read puts the line in the subagent's context.
 
 A record is shortened to that one line only in a checkout of a repository this Loom

@@ -202,9 +202,10 @@ const DOCS = docSettings();
 // for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const NO_DOCUMENTS = { documents: [], edits: "", notice: [], systemMessage: "" };
-// What a read leaves of READ_EXIT_MS after its last checkout git call, to print
-// and keep the answer; and the time an edit's checkout comparison has.
-const CHECKOUT_MARGIN_MS = 250;
+// What a read leaves of READ_EXIT_MS after its request and its last checkout git
+// call, to note, print and keep the answer; and the time an edit's checkout
+// comparison has.
+const READ_MARGIN_MS = 250;
 const CHECKOUT_EDIT_MS = 1000;
 
 /** Mark `keys` seen and `records` (unheld's) held, and add to the session's `reads`, on
@@ -303,9 +304,9 @@ function diskPath(abs) {
  *  shell command, so a session that works through other shell commands lets
  *  the shared entry lapse, and with it the team namespace of this request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
  *  what is left of it, half a second at least, for its second, ahead of the
- *  request's own bound: a read whose lookup and request together pass
- *  READ_EXIT_MS leaves its file unseen, and the next read asks with the
- *  renewed entry. */
+ *  request's own bound. A read's request has what the lookup leaves of
+ *  READ_EXIT_MS: one it cuts short leaves the file unseen, and the next read
+ *  asks with the renewed entry. */
 async function renewRepoEntry(root) {
   if (!CODE || !root || readCache(root)) return;
   await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS });
@@ -510,7 +511,11 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     const documents = documentsAsked(sessionId);
     const ends = [];
     const ask = { scope, tokenBudget: TOKENS, entry, repoIds, documents, post: postBoundedResult, ends };
-    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
+    // Over before the process ends, so that a miss is noted and counts towards the
+    // pause; above 0, which postBoundedResult reads as no bound given.
+    const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
+    const timeoutMs = Math.max(1, Math.min(READ_LOOKUP_TIMEOUT_MS, deadline - Date.now()));
+    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs };
     const answers = await Promise.all(
       unseen.map(({ rel }) => {
         const headers = recallHeaders(payload, { trigger: "file", cause: rel });
@@ -526,7 +531,7 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
       .filter((f) => f.answer && (counts(f) || f.answer.repositoryDocuments));
     const probe = await documentsProbe(payload, root, replied, Infinity, {
       own: ownRepository(scope, repoIds),
-      deadline: started + READ_EXIT_MS - CHECKOUT_MARGIN_MS,
+      deadline,
     });
     // A file of an answer the launcher no longer waits for stays unseen too: the
     // session is not shown it. Nothing waits after this check, so what is

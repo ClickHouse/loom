@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { READ_LOOKUPS_PER_SESSION, READ_LOOKUP_TIMEOUT_MS, heldLine } from "../lib/file-context.mjs";
 import { PAUSE_MS, noteCall, recallCounts } from "../lib/recall-gate.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { appendLog } from "../lib/session-log.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
@@ -47,17 +48,19 @@ function sandbox(more = []) {
 }
 
 /** A fake Loom: `mode` is ok | hang | error. `asked` lists the paths looked up,
- *  `causes` the cause each lookup names.
+ *  `causes` the cause each lookup names, and `urls` every request's.
  *  `files` is what memory.for_file answers by path, `pack` what context.pack
  *  answers, and an answer comes `delayMs` after its request. */
 async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: RENDERED } }, pack, delayMs = 0 } = {}) {
   const asked = [];
   const causes = [];
+  const urls = [];
   const srv = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const body = raw ? JSON.parse(raw) : {};
+      urls.push(req.url);
       if (req.url === "/v1/memory.for_file") {
         asked.push(body.path);
         causes.push(req.headers["x-loom-recall-cause"]);
@@ -74,6 +77,7 @@ async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: R
   return {
     asked,
     causes,
+    urls,
     url: `http://127.0.0.1:${srv.address().port}`,
     close: () => {
       srv.closeAllConnections();
@@ -290,6 +294,28 @@ test("a server that never answers holds a read for the lookup bound, and after t
       assert.ok(r.ms < READ_LOOKUP_TIMEOUT_MS, `waited ${r.ms} ms for nothing`);
     }
     assert.deepEqual(srv.asked, ["src/a.py", "src/b.py"]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a read that renews the repository entry first still notes its miss in time, and two pause the recall", async () => {
+  const box = sandbox();
+  const srv = await loom("hang");
+  // The checkout has no remote: the variable names the repository the renewal asks about.
+  const renewingRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, { LOOM_CODE_REPO: "o/x" });
+  try {
+    for (const f of ["src/a.py", "src/b.py"]) {
+      assert.equal((await renewingRead(f)).context, "");
+      // The unresolved entry lapses after a minute: the next read renews it again.
+      fs.rmSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }));
+    }
+    const { calls, pauses } = counts(box);
+    assert.deepEqual([calls, pauses.length], [2, 1]);
+    const sent = srv.urls.length;
+    await renewingRead("docs/c.md");
+    assert.deepEqual([srv.asked, srv.urls.length], [["src/a.py", "src/b.py"], sent], "a paused read sends nothing");
   } finally {
     srv.close();
     box.done();

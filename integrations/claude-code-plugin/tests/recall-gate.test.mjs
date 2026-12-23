@@ -139,8 +139,8 @@ test("the status sentence", () => {
     [
       // Reasons of one count keep the table's order.
       { notes: 1, errors: 2, silent: { no_answer: 1, paused: 1, nothing_new: 1 } },
-      "Recall this session: 1 note added, 2 errors looked up, 3 prompts silent (1 already shown, " +
-        "1 during a pause, 1 without an answer).",
+      "Recall this session: 1 note added, 2 errors looked up, 3 prompts silent (1 with nothing new to add, " +
+        "1 during a pause, 1 without a usable answer).",
     ],
     [
       { notes: 1, silent: { no_task: 1 }, pauses: [[at(9, 5), at(9, 15)], pause] },

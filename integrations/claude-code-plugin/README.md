@@ -758,7 +758,8 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
 in a row without an answer, no hook of the session asks for memory for 10
 minutes: not at a prompt, a subagent's start, a file read or edit, nor for the
 stored text of a resumed or compacted session's primer. The next one after
-that asks, and an answer ends the pause. An HTTP error is an answer.
+that asks: an answer ends the count, and one more call without one starts the
+next pause. An HTTP error is an answer.
 `/clickhouse-loom:loom-status` says in one line what the recall did in the
 session: the notes it added after the start, the prompts that got none and
 why, and the pauses.
