@@ -544,21 +544,33 @@ there. The gate reads the rule from the org's classification snapshot, read befo
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names
-it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
+it, which the gate's refusal answers (`namespace_membership.kept_from`): a near name or a
 branch spelling resolves past it. A missing name's suggestions leave a closed or
 restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`). A code call that names no namespace,
+`code.repos` (`namespace_resolve.suggestable`). Only a code read of a missing name that is
+near no suggestion is offered such a namespace: the repository of its own connection
+(`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
+(`source.resolve_code_source`). A code call that names no namespace,
 where the deployment sets no default one, is refused naming the code namespaces the
 caller reads in the org the call acts in: the entries `code.repos` lists to it as
 readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
 The directory is read for that org's entries alone: no statement of the lookup names
 another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
 draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
-caller and in that org (`gates.code_names_rate_limit`). With those empty, or the
+caller and in that org (`source.code_names_rate_limit`). With those empty, or the
 limiter failing, nothing is read: the refusal points to `code.repos` and carries no
-`namespaces`, where an empty list says the caller reads none.
+`namespaces`, where an empty list says the caller reads none. For an MCP connection that
+says nothing of its checkout the same lookup, under the same buckets, also gives the
+repositories its startup instructions name and the only readable one, which answers its
+code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
+subject, never when it is empty or a read of it failed, and decides no access: the gate
+authorizes each call on the namespace it gives, so a grant revoked since is refused. What
+is kept is the caller's own. A call for an audience is never answered from the only
+readable repository, and its refusal looks up the namespaces both the caller and the
+audience read. A token bound to an audience, and a bot that must name one, are told of no
+repository at startup.
 
-So no refusal offers a remedy that would not admit the call, with two windows. The note
+So no refusal offers a remedy that would not admit the call, with three windows. The note
 and the join hint read a namespace's kind from this process's snapshot
 (`_is_code_namespace`), while the gate reads a repository from the registry
 (`directory().is_repository`). A repository registered since the snapshot last refreshed
@@ -567,6 +579,9 @@ join hint until the snapshot holds it. And the join hint reads the closed rule f
 classification snapshot, which refreshes on its TTL while reads succeed and stays the
 last good one while they fail: a repository closed since it was read can still get the
 hint, though the join answers it as a missing name, and one opened since then gets none.
+And the refusal of an MCP connection that says nothing of its checkout names namespaces
+from the list kept for 60 seconds: one whose grant was revoked within that time can still
+be named, and the gate refuses it.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim
@@ -1428,8 +1443,10 @@ exist:
   `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
   `audit.summary` naming no namespace do not ask for it.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
-  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
-  name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
+  for a code read an answer that is no error), and a code read that names no namespace
+  from a checkout of it is answered as one from a checkout Loom does not index. The near
+  name resolves past it (`namespace_membership.kept_from`), as a `<repository>@<branch>`
   spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
   `code.repos` keeps it: unless its directory row is active and its rule resolves to
   approval or the caller holds a grant or a request there. The screen reads the directory
@@ -1439,11 +1456,14 @@ exist:
   ran, and a branch spelling reads for it only where another repository could take the
   name. So while the gate's check or one of these reads fails, a name or branch spelling
   that another configured repository could take, readable or not, is refused and counted
-  as the server's, instead of answered as it would be without the hidden namespace.
+  as the server's, instead of answered as it would be without the hidden namespace. A code
+  read that names no namespace keeps the answer of a checkout Loom does not index, and is
+  counted as the server's.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
-  namespace the refusal may suggest.
+  namespace the refusal may suggest. A code read's answer, which is no refusal, may also
+  offer the connection's own repository to a caller who is told of it.
 - `memory.provenance` serves the namespace, id and key a copy was made from only to a
   caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
   source) and `knowledge.citations.check` answer a reference into a namespace the caller

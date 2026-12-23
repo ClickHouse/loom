@@ -21,9 +21,10 @@ from server.code.domain.index.repos import RepoConfig
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_python_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# the path-list filter is real; the converter and the identity query are stubbed
+# the path-list filter and the window config are real; the converter and the identity
+# query are stubbed
 case "$1" in
-  *utf8_paths.py) exec python3 "$@" ;;
+  *utf8_paths.py | *pyright_window.py) exec python3 "$@" ;;
   -c) exec "$REAL_PYTHON" "$@" ;;
 esac
 if [[ "$1" == "-" ]]; then

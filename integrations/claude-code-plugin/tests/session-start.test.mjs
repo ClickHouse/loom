@@ -61,6 +61,7 @@ import {
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
+import { noteCall } from "../lib/recall-gate.mjs";
 import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
@@ -1524,6 +1525,88 @@ test("the session's first hook and its MCP headers helper, started together, ask
 // the client that loads it: `X-Loom-Repo` names the repository by the tag the
 // captures carry, `X-Loom-Client` the coding agent.
 const XY_REPO = `repo:${repoIdentity("git@github.com:x/y.git").id}`;
+
+test("a paused compaction start prints the primer without stored text", async (t) => {
+  const { home, dir } = checkout(t);
+  const brief = { brief_key: "auto/x/main", revision: 2, age_seconds: 60, goal: "move the parser" };
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: "<pinned>Deploys go out on Tuesdays.</pinned>", vocabulary_manifest: MANIFEST }),
+    answers: { "session.brief_list": () => ({ briefs: [brief] }) },
+  });
+  t.after(loom.close);
+  const ENV = { ...PLUGIN, LOOM_SESSION_BRIEF_PRIMER: "on" };
+  const STORED = ["context.pack", "session.brief_list", "memory.user_corrections.list"];
+  const start = async (source) => {
+    const before = loom.ops.length;
+    const out = await startSession(loom.url, dir, home, { env: ENV, source });
+    return { out, stored: STORED.filter((op) => loom.ops.slice(before).includes(op)) };
+  };
+  const open = await start("compact");
+  assert.deepEqual(open.stored, STORED);
+  assert.match(open.out, /Deploys go out on Tuesdays[^]*move the parser/);
+  assert.equal(loom.headers["context.pack"]["x-loom-recall-trigger"], "compaction");
+  const vocabulary = () => withTmpdir(home, () => readVocabularyMatch("s1"));
+  const kept = vocabulary();
+  assert.ok(kept);
+  withTmpdir(home, () => [1, 2].forEach(() => noteCall("s1", { kind: "prompt", answered: false })));
+  const paused = await start("compact");
+  assert.deepEqual(paused.stored, []);
+  assert.doesNotMatch(paused.out, /Deploys go out|move the parser|loom-recalled-data/);
+  assert.ok(paused.out.includes(SWITCHES_LINE), "the primer's other lines");
+  assert.deepEqual(vocabulary(), kept, "the session's vocabulary stays");
+  // A new session has its own log, and its pack names each remote of the checkout.
+  const upstream = "git@github.com:acme/y.git";
+  execFileSync("git", ["remote", "add", "upstream", upstream], { cwd: dir });
+  const fresh = await startSession(loom.url, dir, home, {
+    env: PLUGIN,
+    payload: { session_id: "s2" },
+    source: "startup",
+  });
+  assert.match(fresh, /Deploys go out on Tuesdays/);
+  const {
+    "x-loom-recall-trigger": trigger,
+    "x-loom-run-id": run,
+    "x-loom-repo-ids": repos,
+  } = loom.headers["context.pack"];
+  assert.deepEqual([trigger, run], ["session_start", "cc-s2"]);
+  assert.deepEqual(repos.split(",").sort(), [XY_REPO, `repo:${repoIdentity(upstream).id}`].sort());
+});
+
+test("the holdout says so once, to the person, and the start reads no stored text", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({ pack: () => ({ rendered: "<pinned>Deploys go out on Tuesdays.</pinned>" }) });
+  t.after(loom.close);
+  const line =
+    "Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=100). Loom tools still answer.";
+  const start = (source, { env = {}, ...more } = {}) =>
+    startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, LOOM_RECALL_HOLDOUT: "100", LOOM_SESSION_BRIEF_PRIMER: "on", ...env },
+      source,
+      ...more,
+    });
+  for (const source of ["startup", "resume", "clear"]) {
+    const { systemMessage, hookSpecificOutput } = JSON.parse(await start(source));
+    assert.equal(systemMessage, line, source);
+    assert.ok(hookSpecificOutput.additionalContext.includes(SWITCHES_LINE), "the primer's other lines");
+    assert.doesNotMatch(hookSpecificOutput.additionalContext, /holdout|Deploys go out/);
+  }
+  // The session went on: nothing new to say.
+  assert.doesNotMatch(await start("compact"), /holdout/);
+  assert.deepEqual(
+    ["context.pack", "session.brief_list", "memory.user_corrections.list"].filter((op) => loom.ops.includes(op)),
+    [],
+  );
+  // Another notice due at the start follows it.
+  const both = JSON.parse(await start("startup", { shown: false })).systemMessage.split("\n");
+  assert.deepEqual([both[0], both.length], [line, 2]);
+  // The primer off: the person is still told. Elsewhere it is the primer's first line.
+  const bare = await start("startup", { env: { LOOM_INJECT_CONTEXT: "false" } });
+  assert.deepEqual(JSON.parse(bare), { systemMessage: line });
+  assert.ok((await start("startup", { client: "codex" })).startsWith(`${line}\n\n`));
+  // A session with no memory plane loses the offer of a pull request's decisions, so it is told.
+  const code = { CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "code") };
+  assert.equal(JSON.parse(await start("startup", { env: code })).systemMessage, line);
+});
 
 test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {
   const loom = await fakeLoom();

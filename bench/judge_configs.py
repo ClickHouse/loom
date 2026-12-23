@@ -288,6 +288,14 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         prompts=("_JUDGE_SYSTEM",),
         scoring=("_judge",),
     ),
+    "stale_memory": JudgeSpec(
+        "bench.stale_memory",
+        models=("PINNED_JUDGE",),
+        prompts=("JUDGE_SYSTEM", "JUDGE_USER", "CONTROL_SYSTEM", "CONTROL_USER", "FAILED_ANSWER"),
+        budgets=(("attempts", "ATTEMPTS"), ("max_output_tokens", "REPLY_TOKENS")),
+        scoring=("judge", "complete", *_ACHAT_WIRE, "bench.beam:parse_json_object", "verdicts"),
+        constants=_ACHAT_CONSTANTS,
+    ),
     "supersession_audit": JudgeSpec(
         "bench.supersession_audit",
         models=("DEFAULT_JUDGE",),

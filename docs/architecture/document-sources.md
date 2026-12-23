@@ -1872,6 +1872,15 @@ source, so `system.query_log` gives the rows a turn read, per source; its start'
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends every statement with an empty `log_comment`.
 
+A turn whose read holds an item's copy under another address (a full listing's copy of
+the same file id) writes the item at its new address and retires the old copy once the
+write lands. Before the fetch, the new address takes a `moved` alias of the old address
+and of each address the old one had moved from (`item_links_write.record_move`), so a
+link that names any earlier address still reaches the item after the old copy is
+retired. A failed alias write fails the turn, so the next pass meets the move again;
+before every replica runs the link writers no alias is written
+([links](links.md#profiles-and-trust)).
+
 A source assigned to a worker holds at most 200,000 documents whatever the setting
 (`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its
 copies to the end of its addresses, and each new document's upload counts them, so its
@@ -2682,7 +2691,10 @@ the public fallback. No reranking provider receives the provisional pools.
   with agent and operation `-`. `sql_v1_agent_events` and the signed
   `analysis_agent_events` view mask every field that can depend on an admitted item
   before predicates run: model, tokens, cost, work, `llm_calls`, success, error code
-  and status class. Trusted budget and history-policy reads cover both streams too.
+  and status class, and the view's `returned_items` and `error_class`, which it computes
+  from the masked argument map and which read NULL and '' on a marked row; the view's
+  `mirror_marked` names the row as marked. Trusted budget and history-policy reads cover
+  both streams too.
   User erasure scrubs both stores under `agent_events.scrub`; the private store has
   the ordinary ledger's retention and tiering policy. The
   [storage cutover](rolling-upgrades.md#analyst-event-storage-cutover) preserves
