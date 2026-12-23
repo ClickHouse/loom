@@ -329,8 +329,7 @@ def shared_stored_vectors(
     stored vector, under `label` as the leg reads (`shared_vector_leg`). The namespace
     names, the copies' identity, model and keys narrow the read in `PREWHERE`, a prefix of
     the table's order; the namespace condition and the version are tested after `FINAL`,
-    as the leg tests them. A served copy passed the search's type filter already, and
-    answers once."""
+    as the leg tests them. A served copy passed the search's type filter already."""
     agent, user_id, session_id = SHARED_IDENTITY
     params: dict[str, Any] = {
         "org": org,
@@ -357,7 +356,6 @@ def shared_stored_vectors(
              AND e.embedding_model = {{model:String}} AND e.memory_key IN {{keys:Array(String)}}
         WHERE {names} AND e.embedding_dim > 0 AND e.tombstoned_at IS NULL
           AND (e.memory_key, e.version) IN {{pairs:Array(Tuple(String, UInt64))}}
-        LIMIT 1 BY e.memory_key
         LIMIT {{leg_limit:UInt32}}
         """
     return sql, params

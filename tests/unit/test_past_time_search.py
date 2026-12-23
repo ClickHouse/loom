@@ -497,10 +497,10 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_version_in_the_namespace_and_its_shadow_answers_once() -> None:
     """On clickhouse-local: `same` is in the namespace and in its shadow under a readable
-    label set, with one text; `then` is in the shadow alone and sorts after both. The read
-    answers each of the two once, so `same`'s second row takes no place of the
-    `leg_limit` one per version asked. Fails when the read has no `LIMIT 1 BY`: `same`'s
-    two rows fill the limit, and `then` keeps no similarity."""
+    label set, with one text; `then` is in the shadow alone; `none` has no stored vector.
+    The read answers `same` and `then` once each. Fails when the read has no `LIMIT 1 BY`:
+    the three rows fit the limit of one per version asked, in any order the read takes,
+    and `same` answers twice, where a fuller page would lose another version's row."""
 
     def put(key: str, ns: str) -> str:
         return (
@@ -516,7 +516,7 @@ def test_a_version_in_the_namespace_and_its_shadow_answers_once() -> None:
 
     setup = [*clickhouse_local.EMBEDDINGS, put("same", "n"), put("same", _SHADOW)]
     setup.append(put("then", _SHADOW))
-    held = [(("a", "-", "-", key), "h") for key in ("same", "then")]
+    held = [(("a", "-", "-", key), "h") for key in ("same", "then", "none")]
     sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
     rows = clickhouse_local.run(setup, sql, params)
     assert sorted(r["memory_key"] for r in rows) == ["same", "then"]
