@@ -48,12 +48,17 @@ function sandbox(more = []) {
 }
 
 /** A fake Loom: `mode` is ok | hang | error. `asked` lists the paths looked up,
- *  `causes` the cause each lookup names, and `urls` every request's.
- *  `files` is what memory.for_file answers by path, `pack` what context.pack
- *  answers, and an answer comes `delayMs` after its request. */
-async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: RENDERED } }, pack, delayMs = 0 } = {}) {
+ *  `causes` the cause each lookup names, `teams` its extra namespaces, and
+ *  `urls` every request's. `files` is what memory.for_file answers by path,
+ *  `pack` what context.pack and `repos` what code.repos answers, and an answer
+ *  comes `delayMs` after its request. */
+async function loom(
+  mode = "ok",
+  { files = { "src/a.py": { total: 1, rendered: RENDERED } }, pack, repos, delayMs = 0 } = {},
+) {
   const asked = [];
   const causes = [];
+  const teams = [];
   const urls = [];
   const srv = http.createServer((req, res) => {
     let raw = "";
@@ -64,12 +69,13 @@ async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: R
       if (req.url === "/v1/memory.for_file") {
         asked.push(body.path);
         causes.push(req.headers["x-loom-recall-cause"]);
+        teams.push(body.extra_namespaces);
         assert.equal(req.headers["x-loom-recall-trigger"], "file");
       }
       if (mode === "hang") return;
       res.statusCode = mode === "error" ? 500 : 200;
       res.setHeader("content-type", "application/json");
-      const answer = req.url === "/v1/context.pack" ? pack : files[body.path];
+      const answer = { "/v1/context.pack": pack, "/v1/code.repos": repos }[req.url] || files[body.path];
       setTimeout(() => res.end(JSON.stringify(answer || { total: 0, rendered: "" })), delayMs);
     });
   });
@@ -77,6 +83,7 @@ async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: R
   return {
     asked,
     causes,
+    teams,
     urls,
     url: `http://127.0.0.1:${srv.address().port}`,
     close: () => {
@@ -394,6 +401,28 @@ test("a repository lookup that git left no time to send is not kept: the file's 
     assert.deepEqual([srv.urls, kept, counts(box).calls], [[], false, 0]);
     assert.ok((await hook(box, srv.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
     assert.deepEqual(srv.urls, ["/v1/code.repos", "/v1/memory.for_file"]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a repository named too late to ask its status is kept: the next read asks its team rules", SLOW_GIT, async () => {
+  const box = sandbox();
+  const row = { org: "o", namespace: "code-x-1", repo: "o/x", branch: "main", primary_namespace: "code-x" };
+  const srv = await loom("ok", { repos: { repos: [row] }, delayMs: 700 });
+  addRemote(box);
+  // The lookup's own call, before its first request: with the answer's delay, 1.5 s of the read's 1.75 s.
+  const env = slowGit(box, { "*refs/remotes/[*]/HEAD": 0.8 });
+  const org = { LOOM_ORG: "o" };
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, { ...env, ...org });
+    const kept = fs.readFileSync(cachePathFor(box.dir, box.tmp, { serverUrl: srv.url, token: TOKEN }), "utf8");
+    const { indexed, status } = JSON.parse(kept);
+    assert.deepEqual([srv.urls, indexed, status, counts(box).calls], [["/v1/code.repos"], true, null, 0]);
+    const next = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, org);
+    assert.ok(next.context.includes(RENDERED));
+    assert.deepEqual([srv.urls, srv.teams], [["/v1/code.repos", "/v1/memory.for_file"], [["code-x"]]]);
   } finally {
     srv.close();
     box.done();
