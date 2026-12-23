@@ -2,25 +2,26 @@
 measurement, a baseline and a treatment arm, judged per query class on nDCG@10.
 
 It reads two reports in the shape `bench/knowledge_retrieval.py --out` and
-`bench/beir_knowledge.py --out` write: `instrument`, `params`, `settings` and `queries`
-rows with `id`, `metrics` and, when present, `kind` and `cluster`. A row's class is its
-`kind`, else the report's dataset (`instrument["dataset"]`), else `all`. The two reports
-must be one measurement (the same `instrument`) and differ in the arm alone: a request
-knob both carry in `params` (`--arm-field`), or a runtime setting changed between the
-two runs (`--arm-setting`), whose value in force each run recorded in `settings` (the
-harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
-changed, or had not reached the server, never passes as a treatment; two fusion weight
-values that serve the same weights are one arm. A field arm that a report left out, or
-sent blank or null, is refused too: that knob ran at the op's default. So is a setting
-arm the gate knows its reports cannot measure (`unmeasurable`): the default reranker
-under a sent `rerank`; a reranker's settings in runs that rerank nothing; its timeout
-under an operator endpoint, which may carry its own; the rewrite switch, which a field
-arm measures; the rewrite leg's model timeout; the fusion's weights and k in runs that
-rank by one leg; the bound of the priors in runs whose `prefer` names neither `current`
-nor `authoritative`; the recency half-life in runs whose `prefer` does not name
-`recent`, that rank by one leg, or whose recorded fusion weights weigh the recency leg
-0; and, once both runs recorded it, a change of the fusion weights that moves only legs
-the runs do not fuse (`unfused_weights`). It checks no other setting.
+`bench/beir_knowledge.py --out` write: `instrument`, `params`, `settings`, `literal_ran`
+(the queries whose literal passes ran) and `queries` rows with `id`, `metrics` and, when
+present, `kind` and `cluster`. A row's class is its `kind`, else the report's dataset
+(`instrument["dataset"]`), else `all`. The two reports must be one measurement (the same
+`instrument`) and differ in the arm alone: a request knob both carry in `params`
+(`--arm-field`), or a runtime setting changed between the two runs (`--arm-setting`),
+whose value in force each run recorded in `settings` (the harness's `--setting NAME`).
+Two runs of one arm are refused, so a setting that was not changed, or had not reached
+the server, never passes as a treatment; two fusion weight values that serve the same
+weights are one arm. A field arm that a report left out, or sent blank or null, is
+refused too: that knob ran at the op's default. So is a setting arm the gate knows its
+reports cannot measure (`unmeasurable`): the default reranker under a sent `rerank`; a
+reranker's settings in runs that rerank nothing; its timeout under an operator endpoint,
+which may carry its own; the rewrite switch, which a field arm measures; the rewrite
+leg's model timeout; the fusion's weights and k in runs that rank by one leg; the bound
+of the priors in runs whose `prefer` names neither `current` nor `authoritative`; the
+recency half-life in runs whose `prefer` does not name `recent`, that rank by one leg, or
+whose recorded fusion weights weigh the recency leg 0; and, once both runs recorded it, a
+change of the fusion weights that moves only legs the runs do not fuse
+(`unfused_weights`). It checks no other setting.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -253,8 +254,8 @@ LEG_RUNS: Final[dict[str, tuple[_Condition, ...]]] = {
 
 
 def _unmet(report: Mapping[str, Any], leg: str) -> tuple[str, ...]:
-    """The conditions of the runs that fuse `leg` (`LEG_RUNS`) that `report`'s knobs do
-    not meet, as a refusal names them."""
+    """The conditions of the runs that fuse `leg` (`LEG_RUNS`) that `report` does not
+    meet, as a refusal names them."""
     return tuple(text for text, met in LEG_RUNS[leg] if not met(report))
 
 
@@ -267,7 +268,7 @@ def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
 
 
 def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | None:
-    """Why two runs with `report`'s knobs cannot measure a change of
+    """Why two runs like `report` cannot measure a change of
     `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
@@ -293,25 +294,25 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
 def unmeasurable(
     setting: str, report: Mapping[str, Any], values: tuple[Any, Any] | None = None
 ) -> str | None:
-    """Why two of the harness's reports with `report`'s params and recorded settings cannot
-    measure the runtime setting `setting`, and what would measure it, if anything; None
-    when the gate knows no reason. A `knowledge.search` report always sends `rerank`
-    (`none` for an arm that leaves it out), and a `search.query` report records the
-    default reranker its requests that leave `rerank` out ran at. A run whose `rewrite:
-    "on"` is served off fails in the harness, so no pair of its reports that reads the
-    rewrite switch holds two values of it, and no report holds a rewrite model call its
-    timeout cut off. The priors and the recency leg apply only as a request's `prefer`
-    asks (`hit_priors.apply_priors`); the fusion's weights and k, and the recency leg, only
-    in a fused ranking (`_fused`, `hit_priors.served`); and the recency leg's half-life
-    only under a recency weight above 0, which scales its term. A run of one leg that asks
-    for `prefer` `recent` fails in the harness, which refuses a preference served off, so
-    for the half-life the one-leg condition guards a hand-built report, and otherwise
-    names what a rerun that asks for `recent` also needs. Each refusal names every
-    condition the recorded params and settings show unmet, so the rerun it asks for is
-    not refused in turn. `values`, the arm's two recorded values when both runs recorded
-    it, let it refuse fusion weights that change only legs the runs do not fuse
-    (`unfused_weights`), and in a ranking of one leg name the runs that a hybrid ranking
-    would still need."""
+    """Why two of the harness's reports with `report`'s params, recorded settings and
+    `literal_ran` cannot measure the runtime setting `setting`, and what would measure
+    it, if anything; None when the gate knows no reason. A `knowledge.search` report
+    always sends `rerank` (`none` for an arm that leaves it out), and a `search.query`
+    report records the default reranker its requests that leave `rerank` out ran at. A
+    run whose `rewrite: "on"` is served off fails in the harness, so no pair of its
+    reports that reads the rewrite switch holds two values of it, and no report holds a
+    rewrite model call its timeout cut off. The priors and the recency leg apply only as
+    a request's `prefer` asks (`hit_priors.apply_priors`); the fusion's weights and k,
+    and the recency leg, only in a fused ranking (`_fused`, `hit_priors.served`); and
+    the recency leg's half-life only under a recency weight above 0, which scales its
+    term. A run of one leg that asks for `prefer` `recent` fails in the harness, which
+    refuses a preference served off, so for the half-life the one-leg condition guards a
+    hand-built report, and otherwise names what a rerun that asks for `recent` also
+    needs. Each refusal names every condition the recorded params, settings and
+    `literal_ran` show unmet, so the rerun it asks for is not refused in turn. `values`,
+    the arm's two recorded values when both runs recorded it, let it refuse fusion
+    weights that change only legs the runs do not fuse (`unfused_weights`), and in a
+    ranking of one leg name the runs that a hybrid ranking would still need."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
     # A sent rerank is never empty (the harness refuses one), so this reads it as sent.

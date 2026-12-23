@@ -743,11 +743,16 @@ def test_a_one_leg_weight_refusal_names_what_a_hybrid_rerun_still_needs(
             {"literal": "off"},
             r"\(literal\): run each arm with --param literal=auto$",
         ),
+        (
+            (0, 0),
+            {"search_mode": "semantic", "rewrite": "on"},
+            r"\(literal\): run each arm with search_mode hybrid$",
+        ),
         ((0, 4), {}, None),
         ((4, 4), {}, None),
         ((None, None), {}, None),
     ],
-    ids=["none-ran", "passes-off", "one-ran", "both-ran", "unrecorded"],
+    ids=["none-ran", "passes-off", "fused-not-hybrid", "one-ran", "both-ran", "unrecorded"],
 )
 def test_a_literal_weight_arm_whose_queries_ran_no_literal_pass_is_refused(
     ran: tuple[int | None, int | None], params: dict[str, Any], why: str | None
