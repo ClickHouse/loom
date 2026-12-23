@@ -71,6 +71,8 @@ The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit 
 | `status`                           | `active` → `stable`, `conflicted` → `draft`, anything else → `deprecated`                                                                                                                                                                                                                                                                                                                                  |
 | `expires_at`                       | `stale_after`, a review-by date                                                                                                                                                                                                                                                                                                                                                                            |
 | `source_resource_id`               | `sources: [{resource}]`                                                                                                                                                                                                                                                                                                                                                                                    |
+| `pinned`                           | `loom.pinned: true`, on a pinned memory only                                                                                                                                                                                                                                                                                                                                                               |
+| `files`                            | `loom.files`, the repository files the memory is about; left out when it names none                                                                                                                                                                                                                                                                                                                        |
 | everything Loom-specific           | the `loom:` block, including `source_class`, `sensitivity`, `superseded_by`, `valid_to` and `content_sha256`, with `body_sha256`, the hash of what a reader gets back from the body, when that differs: the body drops a value's outer whitespace and writes line breaks as `\n`, and a reader strips a value's own leading `# <title>` line or `# Related` section and reads a fenced JSON string as JSON |
 
 **Links.** Edges someone authored (the namespace's typed `memory.link` edges, read with
@@ -164,7 +166,8 @@ Before writing, the import reads the live rows and pending proposals it may writ
 `--agent` identity's, or every writer's without it) and skips every concept whose row
 already holds what the write would send: the value (`content_sha256`), type, tags,
 confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
-else `imported`), and the entities when the bundle carries them. The
+else `imported`), and, when the bundle carries them, the entities, the pin and the files
+(in any order and case). The
 [tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
 neither side, because the target drops them from a write and keeps its own: a copy carries
 no record status or set-aside from the source, and no `decision:owner:` or
@@ -196,6 +199,16 @@ A row an import wrote (an `okf:` trace) is the bundle's copy: the next import pu
 file back over an edit made to it in Loom that keeps the trace (the dashboard's edit,
 `memory.apply`). A `memory.set` gives the row the writer's trace, after which it is a row
 no import wrote.
+
+An import adds pins and never removes one. `loom.pinned: true` pins the row it writes; a
+file without that mark leaves a pinned row pinned, and when its text differs from the
+row's, the target refuses it (409 `PINNED_CONFLICT`) and the run counts it as failed.
+Concepts that pin are written last, because a
+[pinned row refuses](../memory/conflicts-and-refusal.md#pinned-facts) another writer's row
+of its key. `loom.files` replaces the row's files, and `[]` clears them; without it, a
+write takes the files the text names, or keeps the row's when it names none. When the body
+was edited after the export, the files its text names are added to the list, so to drop a
+file, edit `loom.files`.
 
 The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`

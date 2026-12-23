@@ -24,7 +24,8 @@ Typed edges travel: export pages the namespace's live
 as `relates_to` frontmatter; import re-creates them with `memory.link`
 (`--no-links` skips either side). Provenance travels: the
 `loom:` block carries `source_class`, `sensitivity`, `superseded_by` and
-`valid_to`; `sensitivity: high` rows stay home unless `--include-high`.
+`valid_to`; `sensitivity: high` rows stay home unless `--include-high`. Pins and files
+travel: an import adds a pin the bundle marks and never takes one away.
 
 Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
 to conflict detection. A concept whose live row or pending proposal already holds
@@ -80,6 +81,7 @@ from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for
 from server.memory.domain.provenance import class_from_trace
@@ -121,6 +123,7 @@ _LIVE_FIELDS = [
     # a pending proposal is named among the keys that wait for a review, and a changed
     # concept is written to it as a proposal (`_set_body`)
     "status",
+    "pinned",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
@@ -1204,6 +1207,12 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
     """The memory.set body for one concept, identity included."""
     # A blank org (no token) is the one the server fills: unknown here, not a name.
     payload = okf.concept_to_memory(c, target_org=org or None, target_namespace=args.namespace)
+    # memory.set detects no file beside a list it is sent, so one that only the edited body
+    # names is added here.
+    if payload.get("files") and okf_lint.edited_since_export({"title": c.title}, c.body, c.loom):
+        payload["files"] = normalize_files(
+            [*payload["files"], *detect_value_files(payload["value"])]
+        )
     bundle_actor = okf.human_verified_actor(c)
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
@@ -1237,12 +1246,13 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 
 async def _live_rows(
-    client: _Client, org: str, args: argparse.Namespace, planned: set[Row]
+    client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
 ) -> dict[Row, dict[str, Any]]:
     """The live rows and pending proposals the import may write in the target namespace, by
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
     every writer's. A `planned` row also carries every field memory.set writes that a read
-    returns; the rest only what the listing returns, which is all prune reads."""
+    returns, `files` only `with_files`; the rest only what the listing returns, which is all
+    prune reads."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1285,6 +1295,7 @@ async def _live_rows(
             break
         offset += len(entries)
 
+    fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
     by_writer: dict[tuple[str, str, str], list[str]] = {}
     for a, u, sid, key in sorted(rows.keys() & planned):
         by_writer.setdefault((a, u, sid), []).append(key)
@@ -1299,13 +1310,13 @@ async def _live_rows(
                     "user_id": u,
                     "session_id": sid,
                     "memory_keys": keys[i : i + _BULK],
-                    "fields": _BULK_FIELDS,
+                    "fields": fields,
                 },
             )
             for key, g in (got.get("results") or {}).items():
                 if g.get("resolved_from"):
                     continue  # another row answered (the listed one is gone): not its fields
-                rows[(a, u, sid, key)].update({f: g.get(f) for f in _BULK_FIELDS})
+                rows[(a, u, sid, key)].update({f: g.get(f) for f in fields})
     return rows
 
 
@@ -1403,7 +1414,18 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         and _when(row.get("valid_at")) == _when(payload.get("valid_at"))
         and _when(row.get("valid_to")) == _when(payload.get("valid_to"))
         and _stored_class_matches(row, payload, home=home)
+        # An import never takes a pin away: a bundle without the mark says nothing of it.
+        and (not payload.get("pinned") or bool(row.get("pinned")))
+        # Without `files` the target keeps its own, detected from the text.
+        and (
+            "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
+        )
     )
+
+
+def _file_names(files: list[str] | None) -> set[str]:
+    """What two lists of files are compared by: neither order nor case is a change."""
+    return {f.lower() for f in normalize_files(files or [])}
 
 
 def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home: bool) -> bool:
@@ -1451,9 +1473,11 @@ async def _import_concepts(
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
     `waiting`, as does the key of a pending proposal that already holds the concept. A
-    changed concept whose row is a pending proposal is written as one (`_set_body`)."""
+    changed concept whose row is a pending proposal is written as one (`_set_body`). Pinned
+    concepts go last: a pinned row refuses a later write of its key or of a close text that
+    does not pin, so the bundle's own pins would keep its other rows out."""
     n: Counter[str] = Counter()
-    for c, payload in planned:
+    for c, payload in sorted(planned, key=lambda p: "pinned" in p[1]):
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
@@ -2011,7 +2035,8 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live = await _live_rows(client, org, args, keep)
+                with_files = any("files" in payload for _, payload in planned)
+                live = await _live_rows(client, org, args, keep, with_files=with_files)
                 if links and not args.no_links:
                     edges, _ = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}

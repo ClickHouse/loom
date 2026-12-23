@@ -24,6 +24,7 @@ from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import RETYPE_TAG, retype_for
 from server.memory.domain.proposal_review import enforce_review
@@ -272,6 +273,8 @@ class _FakeLoom:
                 status=status,
                 actor=self.actor,
                 entities=canonical_entities(body.get("entities") or []),
+                pinned=body.get("pinned", False),
+                files=files_for_set(body.get("files"), body["value"], str(body["value"]), None),
                 content_sha256=sha256_value(body["value"]),
                 # The target labels a value it reads as a secret high, as memory.set does.
                 sensitivity="high" if "test-secret" in str(body["value"]) else "",
@@ -1854,7 +1857,7 @@ def test_a_complete_export_carries_rows_the_source_marked_duplicate(
     assert pointer["complete"] is True and pointer["concepts"] == 2
 
 
-_LIST = ["memory_type", "source_trace", "tags", "confidence", "valid_at"]
+_LIST = ["memory_type", "source_trace", "tags", "confidence", "valid_at", "pinned"]
 _BULK = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
@@ -1867,7 +1870,7 @@ def test_a_field_the_import_does_not_read_would_rewrite_every_row(
     tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch, read: str, field: str
 ) -> None:
     # The fake returns only the fields asked for, so the reads must name each one compared.
-    entry = _entry("a", valid_to="2026-12-01T00:00:00", source_class="derived")
+    entry = _entry("a", valid_to="2026-12-01T00:00:00", source_class="derived", pinned=True)
     root = _bundle(tmp_path / "b", [entry])
     assert _run(root) == 0
     loom.calls.clear()
@@ -1877,6 +1880,62 @@ def test_a_field_the_import_does_not_read_would_rewrite_every_row(
     loom.calls.clear()
     assert _run(root) == 0
     assert loom.writes() == ["memory.set"]
+
+
+def test_a_second_import_of_a_pinned_bundle_writes_nothing(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a", pinned=True, files=["src/retry.py", "Makefile"])])
+    assert _run(root) == 0
+    row = loom.rows[("okf-sync", "-", "a")]
+    assert (row["pinned"], row["files"]) == (True, ["src/retry.py", "Makefile"])
+    row["files"] = ["makefile", "src/retry.py"]  # order and case are no change
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+    row["pinned"] = False
+    assert _run(root) == 0
+    assert loom.writes() == ["memory.set"]
+
+
+def test_a_bundle_without_the_mark_leaves_the_pin(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    assert _run(root) == 0
+    loom.rows[("okf-sync", "-", "a")].update(pinned=True, files=["src/retry.py"])
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+
+
+def test_files_are_asked_for_only_when_the_bundle_has_them(tmp_path: Path, loom: _FakeLoom) -> None:
+    def asked(root: Path) -> bool:
+        assert _run(root) == 0  # writes the row the next run reads
+        loom.calls.clear()
+        assert _run(root) == 0
+        (read,) = [b for op, b in loom.calls if op == "memory.bulk_get"]
+        return "files" in read["fields"]
+
+    assert not asked(_bundle(tmp_path / "1", [_entry("a")]))
+    assert asked(_bundle(tmp_path / "2", [_entry("a", files=["src/retry.py"]), _entry("b")]))
+
+
+def test_an_edited_body_adds_the_file_it_names(tmp_path: Path, loom: _FakeLoom) -> None:
+    value = "Retries stop after 3 attempts."
+    entry = _entry("a", value=value, content_sha256=sha256_value(value), files=["src/retry.py"])
+    root = _bundle(tmp_path / "b", [entry])
+    concept = root / "semantic" / "a.md"
+    concept.write_text(concept.read_text().replace("3 attempts", "3 attempts, see src/backoff.py"))
+    assert _run(root) == 0
+    assert loom.rows[("okf-sync", "-", "a")]["files"] == ["src/retry.py", "src/backoff.py"]
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+
+
+def test_pinned_concepts_are_written_last(tmp_path: Path, loom: _FakeLoom) -> None:
+    # A pinned row refuses a later write of its key by another agent that does not pin.
+    rows = [_entry("a", agent="first", pinned=True), _entry("a", agent="second"), _entry("b")]
+    assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
+    pins = [b.get("pinned", False) for op, b in loom.calls if op == "memory.set"]
+    assert pins == [False, False, True]
 
 
 def test_a_concept_with_a_source_is_written_on_every_run(tmp_path: Path, loom: _FakeLoom):

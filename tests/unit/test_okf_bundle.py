@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from server.memory.domain import okf_bundle as okf
+from server.memory.domain.files import MAX_FILES
 
 _NOW = datetime(2026, 9, 11, 12, 0, tzinfo=UTC)
 
@@ -234,6 +235,49 @@ def test_round_trip_json_value() -> None:
     files = okf.plan_bundle([_entry(value=v)], namespace="ns", exported_at=_NOW)
     c = okf.parse_concept("semantic/deploy_window.md", files["semantic/deploy_window.md"])
     assert okf.concept_to_memory(c)["value"] == v
+
+
+def _written_and_read(**over: Any) -> okf.Concept:
+    """The concept a reader gets of the file an export of one entry writes."""
+    path = "semantic/deploy_window.md"
+    files = okf.plan_bundle([_entry(**over)], namespace="ns", exported_at=_NOW)
+    return okf.parse_concept(path, files[path])
+
+
+def test_pin_and_files_survive_the_round_trip() -> None:
+    c = _written_and_read(pinned=True, files=["src/retry.py", "Makefile"])
+    assert (c.loom["pinned"], c.loom["files"]) == (True, ["src/retry.py", "Makefile"])
+    back = okf.concept_to_memory(c)
+    assert (back["pinned"], back["files"]) == (True, ["src/retry.py", "Makefile"])
+
+    # A row with neither, and a bundle written before both, say nothing of them.
+    plain = _written_and_read(pinned=False, files=[])
+    assert not {"pinned", "files"} & (set(plain.loom) | set(okf.concept_to_memory(plain)))
+
+
+@pytest.mark.parametrize("mark", [False, "yes", 1])
+def test_only_yaml_true_is_a_pin(mark: object) -> None:
+    c = _written_and_read(pinned=True)
+    c.loom["pinned"] = mark
+    assert "pinned" not in okf.concept_to_memory(c)
+
+
+@pytest.mark.parametrize(
+    ("edited", "sent"),
+    [
+        ([], []),  # clears the target's
+        ("src/retry.py", None),
+        (["src/retry.py", 7], None),
+        ([f"src/f{i}.py" for i in range(40)], [f"src/f{i}.py" for i in range(MAX_FILES)]),
+    ],
+    ids=["none", "a string", "a number in the list", "too many"],
+)
+def test_an_edited_files_list_is_sent_as_memory_set_takes_it(
+    edited: object, sent: list[str] | None
+) -> None:
+    c = _written_and_read(files=["src/retry.py"])
+    c.loom["files"] = edited
+    assert okf.concept_to_memory(c).get("files") == sent
 
 
 def test_foreign_okf_concept_maps_by_type_and_folder() -> None:

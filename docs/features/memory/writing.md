@@ -473,7 +473,8 @@ recorded by then) from the version history, with what the answer covers
   keeps the row's entities, so the worker reads only changed text; the one case that
   keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
-  before an edit. Unset, files are detected from the value. The coding plugins' file block
+  before an edit, and `memory.get` and `memory.bulk_get` return the list. Unset, files are
+  detected from the value. The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
   (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
   without that tag is not in the block. The plugins' own captures carry the tag, and a

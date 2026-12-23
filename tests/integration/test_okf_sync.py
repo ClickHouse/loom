@@ -6,10 +6,11 @@ other writers put in the target, under another agent or under the import's own a
 stay; a link removed at the source leaves the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
-coming home to the namespace it was exported from; a copy deleted at the target, which
-stays deleted and fails no run, beside a rejected one, which is written again; a raw chunk
-that quotes the deleted copy, which is left out while the chunk beside it is written; rows
-the target stores with other tags or another type than the bundle sends, which are written
+coming home to the namespace it was exported from; a pinned row with files and an older
+row of its key, copied to another namespace; a copy deleted at the target, which stays
+deleted and fails no run, beside a rejected one, which is written again; a raw chunk that
+quotes the deleted copy, which is left out while the chunk beside it is written; rows the
+target stores with other tags or another type than the bundle sends, which are written
 once; and the commands with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
@@ -409,6 +410,39 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert all(before.values())
     assert "0 written" in _loom(url, writer, "import", str(repo), "--org", dst_org)
     assert {row: versions(*row) for row in rows} == before
+
+
+def test_pins_and_files_reach_the_other_namespace(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A pinned row with a file its text does not name, and another agent's older row of
+    the same key, which the pin refuses once it is in: a copy into an empty namespace holds
+    both as they were and serves the first for its file; a second import writes nothing."""
+    url, org = control_plane_url, unique_org("okfpins")
+    src, dst = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("pins", "pins-copy"))
+    token = mint_test_token(org=org, namespaces=[src, dst], subject="copier")
+    key, path = "retry-rule", "src/retry.py"
+    rows: dict[str, tuple[str, bool, list[str]]] = {
+        "codex": ("The retry queue drains in ten minutes.", False, []),
+        "claude": ("Never raise the attempts above 3.", True, [path]),
+    }
+    for agent, (value, pinned, files) in rows.items():
+        row = {"agent": agent, "memory_key": key, "value": value, "pinned": pinned, "files": files}
+        _op(url, token, org, "memory.set", {"namespace": src, **row})
+
+    bundle = str(tmp_path / "bundle")
+    _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
+    to = ["--org", org, "--namespace", dst]
+    assert "2 written, 0 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+    for agent, row_was in rows.items():
+        body = {"namespace": dst, "agent": agent, "memory_key": key}
+        got = _op(url, token, org, "memory.get", body)
+        assert (got["value"], got["pinned"], got.get("files", [])) == row_was
+    about = _op(url, token, org, "memory.for_file", {"namespace": dst, "path": path})["hits"]
+    assert [(h["agent"], h["pinned"], h["matched_files"]) for h in about] == [
+        ("claude", True, [path])
+    ]
+    assert "0 written, 2 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
 
 
 def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(

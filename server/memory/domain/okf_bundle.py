@@ -41,7 +41,8 @@ symmetric) so the bundle has a graph an OKF validator can walk. Concepts
 that link to nothing remain orphans, which the CLI reports rather than
 hides. The `loom:` block also carries the row's provenance tier
 (`source_class`), `sensitivity`, `superseded_by` and `valid_to` so a round
-trip cannot launder an inference into a first-hand fact.
+trip cannot launder an inference into a first-hand fact, and `pinned` and
+`files` so a copy keeps its pin and its place in `memory.for_file`.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ import yaml  # stubs: types-PyYAML (dev extra)
 from server.core.hashing import sha256_value
 from server.knowledge.domain.section_split import frontmatter_block
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import normalize_files
 from server.memory.domain.sensitivity import LEVELS, is_high
 
 OKF_VERSION = "0.2"
@@ -267,7 +269,7 @@ def memory_to_concept(
     `entry` keys read: memory_key, memory_type, value, tags, agent, created_at,
     updated_at, status, expires_at, valid_at, confidence, content_sha256,
     memory_id, namespace, entities, source_resource_id, source_trace,
-    verified_by, verified_at, verification. Missing keys fall back.
+    verified_by, verified_at, verification, pinned, files. Missing keys fall back.
     """
     memory_key = str(entry["memory_key"])
     memory_type = str(entry.get("memory_type") or "").strip() or "semantic"
@@ -337,6 +339,10 @@ def memory_to_concept(
     loom_extra["superseded_by"] = str(entry.get("superseded_by") or "")
     if entry.get("valid_to"):
         loom_extra["valid_to"] = _iso(entry["valid_to"])
+    if entry.get("pinned"):
+        loom_extra["pinned"] = True
+    if entry.get("files"):
+        loom_extra["files"] = [str(f) for f in entry["files"]]
     # Empty identity fields say nothing and churn diffs; drop them.
     loom_extra = {k: v for k, v in loom_extra.items() if v not in ("", None, [])}
 
@@ -605,6 +611,11 @@ def concept_to_memory(
         payload["entities"] = [str(e) for e in loom["entities"]]
     if loom.get("valid_at"):
         payload["valid_at"] = str(loom["valid_at"]).rstrip("Z")
+    if loom.get("pinned") is True:
+        payload["pinned"] = True
+    files = loom.get("files")
+    if isinstance(files, list) and all(isinstance(f, str) for f in files):
+        payload["files"] = normalize_files(files)
     return payload
 
 
