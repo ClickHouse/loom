@@ -160,8 +160,9 @@ is JSON on stdin.
 - **It keeps its state in `$TMPDIR`** (`lib/tmp-state.mjs`,
   `loom-<kind>-<sha1(key)[0:12]>`). Losing a state file only makes the next
   run behave like the first. The list of shown records (`shown-records`,
-  below) is a log, `.jsonl`, to which each process of a session appends a
-  line (`lib/session-log.mjs`): processes that run side by side lose none of
+  below) and what the session's automatic recall did (`recall-gate`, **What a
+  prompt gets**) are logs, `.jsonl`, to which each process of a session appends
+  a line (`lib/session-log.mjs`): processes that run side by side lose none of
   each other's entries. A log of 256 KB takes no more lines.
 - **It does not recurse.** A Stop gate blocks at most once per distinct
   state and never when `stop_hook_active` is set. No hook calls a tool, and
@@ -562,18 +563,51 @@ hand-wired client) sets the variable.
 | `vocabulary`       | `LOOM_VOCABULARY`       | on      | Off: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read. Prompts are matched on this machine. Sent to `namespace.try_ontology` (the first 2,000 characters, secrets removed): with `prompt_recall` off, each subagent's task; and, when the session's manifest was cut or its start could not read it, each prompt whose recall did not match its terms, which under `first` is every prompt after the first. Needs the memory plane. Codex reads `vocabulary` in `~/.loom/config.json`.    |
 | `no_recall_agents` | `LOOM_NO_RECALL_AGENTS` | empty   | Subagent types that get no memory, separated by commas (`code-reviewer,verifier`); `all` for every subagent. Such a subagent gets no recall and no team vocabulary at its start, no memory, document section or vocabulary term on its file reads and edits, and no offer of a pull request's decisions; the warning about another run's edits stays. A type is compared whole, in any case, a plugin's with its prefix (`my-plugin:reviewer`). Empty: subagents follow `prompt_recall`. `none` in the variable clears the option. |
 
-`loom-prompt-recall`, `loom-prompt-rows`, `loom-subagent-recall` and
-`loom-file-context` ask one gate before they read memory (`mayRecall`,
-`lib/recall-gate.mjs`): the install's mode, the off-the-record and
-`loom: no-recall` switches, `prompt_context` (not for a file's memory) and
-`no_recall_agents`. Each hook then reads the switch of its own lookup.
-`loom-pr-offer`, which runs in every mode, asks for `no_recall_agents` alone
-(`memoryFree`, the same file).
-`loom-session-start` asks neither: a session starts in the main thread,
-which no agent type makes memory-free. Claude Code names the subagent at its
+`loom-session-start`, `loom-prompt-recall`, `loom-prompt-rows`,
+`loom-subagent-recall` and `loom-file-context` ask one gate before they read
+memory (`mayRecall`, `lib/recall-gate.mjs`): the install's mode, the
+off-the-record switch, `loom: no-recall` (not for a session's start),
+`prompt_context` (not for a session's start or a file's memory),
+`no_recall_agents` and the pause below. Each hook then reads the switch of its
+own lookup. `loom-pr-offer`, which runs in every mode, asks for
+`no_recall_agents` alone (`memoryFree`, the same file).
+A session starts in the main thread, which no agent type makes memory-free.
+Claude Code names the subagent at its
 start and in its tool events (`agent_id`, `agent_type`); a payload with a type
 and no id is the main thread's, started as that agent, and keeps its memory.
 Codex names no subagent in a tool event, so the list has no effect there.
+
+**The pause.** After two automatic calls in a row that the server did not
+answer, no hook of the session asks for memory for 10 minutes. The next one
+then asks: an answer ends the count, and one more unanswered call starts the
+next pause. A call is what one hook asks at one event, so the three files of
+one read are one call, answered when one of them was. An HTTP error is an
+answer. A request the hook did not send (no token, off the record) is no
+call. Two calls that run side by side can both miss, and an answer that
+arrives during a pause ends it. The hooks that count are the session start
+(its pack), the prompt recall, the subagent recall and the file context; the
+prompt's rows and its `namespace.try_ontology` request obey the pause and
+count nothing. During a pause a prompt still gets the vocabulary terms matched
+on this machine, and under `first` the first prompt after it gets the recall.
+A resumed or compacted session's primer comes without stored text: no pack,
+saved briefs, user corrections or workstream pointer. `run.intent` and
+everything that records the session go on.
+
+The gate's log holds times, counts and reasons, no text of a prompt, a path
+or a memory. The status check (`bin/loom-client-status.mjs`, the `recall`
+line) prints it as one sentence for the session it runs in: the notes added
+after the start, the prompts that got none and why, and the pauses.
+
+**What a recall's request names.** Each request of the four hooks that count
+carries the session's run (`X-Loom-Run-Id`) and what started it
+(`X-Loom-Recall-Trigger`): `session_start`, or `compaction` for the start
+after one, `first_prompt` or `prompt`, `subagent` or `file`. A file's lookup
+adds its path in the checkout (`X-Loom-Recall-Cause`, the last 80
+characters), unless the path has a character outside printable ASCII or the
+redaction finds a secret in it; a file outside the checkout sends none. The
+three hooks that ask for a pack name each repository the checkout answers to
+(`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most 16), and none
+outside one. A server that does not read a header ignores it.
 
 A prompt that reads as a bug report also gets the lines of three memory rows
 of the checkout's repository, the test cost line, the command conventions
@@ -1218,8 +1252,8 @@ in.
   file already asked about is
   not asked about again, and costs no git call and no request. Before an
   edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
-  not asked about again; an edit lookup the server did not answer counts for
-  the file's edits alone, so a read of it still asks. An empty answer counts
+  not asked about again; one the server did not answer for stays unseen, so its
+  next edit or read asks. An empty answer counts
   as asked, except while the checkout's last repository lookup is one the
   server did not answer: the request then lacks the id of a fork's parent
   that only the server names, so the file's next read or edit asks again.
@@ -1235,7 +1269,8 @@ in.
   side and given up after 1 s (the result is held no longer than 2 s
   whatever hangs: the script ends its process by then, and the launcher
   stops waiting for its answer);
-  40 per session; and none after three the server did not answer. A file
+  40 per session, those the server did not answer not counted. None is asked
+  while the session's recall is paused (**What a prompt gets**, above). A file
   past those bounds, whose lookup was not answered, or whose answer came
   after the launcher stopped waiting for it, stays unseen, so its
   next read or its edit asks. The block's size is the server's: rows other
@@ -1608,7 +1643,11 @@ in.
   field ignores it.
   The request names the session's run in its body and in `X-Loom-Run-Id`, as
   the subagent's recall does: the search inside the pack takes the run of its
-  exposure rows from the header alone.
+  exposure rows from the header alone. While the session's recall is paused
+  (**What a prompt gets**, above) the hook sends no request, and a first prompt
+  leaves the session's one recall for the next. A prompt whose recall was due
+  and that got no record notes why in the gate's log: nothing to look up, not
+  confident, every record already shown, no answer, or the pause.
   Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
   qualifying prompt of a session, with `namespace_scope: "taken_up"`, so the

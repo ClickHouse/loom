@@ -159,6 +159,14 @@ end of this section are the exceptions. The plugin sends:
   (`LOOM_RUN_LEDGER=off` stops all of it). `run.begin` also says whether the run shares
   its presence, which is on only after the session start told you who sees it
   ([who sees a run](../runs.md#who-sees-a-run); `run_presence=false` turns it off);
+- with each automatic recall, in headers, what started it
+  (`X-Loom-Recall-Trigger`: `session_start`, `compaction`, `first_prompt`, `prompt`,
+  `subagent` or `file`) and, for a file, the last 80 characters of its path in the
+  checkout (`X-Loom-Recall-Cause`), none when the redaction finds a secret in the path or
+  the file is outside the checkout; and with the pack at a session's start, a prompt and a
+  subagent's start, `repo:<id>` for each repository the checkout's remotes name
+  (`X-Loom-Repo-Ids`). The server keeps the first two on the request's ledger row
+  ([automatic recalls by trigger](../observability/cost-and-usage.md#automatic-recalls-by-trigger));
 - the files the session changes, to `run.intent`, where the server serves it: the
   checkout-relative path of each file an edit changes, once per run, before the file's
   first edit or, where the server's `run_intent_hook` is off, after it, and the files a
@@ -1200,8 +1208,8 @@ its file, unless it is a decision or a constraint. What that hook does not cover
 - a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
   no line, and neither does a read through a Loom code tool, whose answer can carry the
   record as a linked lesson instead;
-- the hook looks up 40 files a session at most, and stops after three lookups the server
-  did not answer;
+- the hook looks up 40 files a session at most, and none while the session's recall is
+  [paused](#what-a-prompt-gets);
 - a subagent's read puts the line in the subagent's context.
 
 A record is shortened to that one line only in a checkout of a repository this Loom
@@ -1289,8 +1297,9 @@ one that does not is added whole. An empty answer does not count while the check
 last repository
 lookup is one the server did not answer: a fork whose parent only the server names is
 then asked for by its own id alone, so the file is looked up again at its next read or
-edit. Reads look up at most three files per call and 40 per session, and stop
-after three lookups the server did not answer.
+edit. Reads look up at most three files per call and 40 per session, not counting those
+the server did not answer, and none is looked up while the session's recall is
+[paused](#what-a-prompt-gets).
 
 Every lookup of a file in the checkout also asks for the document sections that cover it
 (`include_documents` on `memory.for_file`) and names the client in `X-Loom-Client`, so a
@@ -2051,6 +2060,23 @@ index, so the switches act as follows:
 - `mode=memory` keeps the lines, as does a checkout that no index holds;
 - `prompt_context` off removes the lines too, and with them the count;
 - `test_report` off removes the lines and leaves the two lookups as they are.
+
+**A server that does not answer pauses the recall.** After two automatic calls in a row
+without an answer (a refused connection, a timeout), no hook of the session asks for
+memory for 10 minutes: not at a prompt, a subagent's start, a file read or edit, nor for
+the stored text of a resumed or compacted session's primer, whose other lines still
+come. The next one after that asks: an answer ends the count, and one more call without
+one starts the next pause. The files of one read or edit are one call, and an HTTP error
+is an answer. Under `first`, a first prompt during a pause leaves the session's recall
+for the next prompt. Capture, the run's record and `run.intent` go on.
+
+`/clickhouse-loom:loom-status` says in one line what the recall did in the session it
+runs in: the notes added after the start, the prompts that got none and why, and the
+pauses.
+
+```text
+Recall this session: 3 notes added, 4 prompts silent (3 not confident, 1 during a pause), paused 11:20 to 11:30 (server did not answer).
+```
 
 `prompt_pack` has three values:
 
@@ -3686,7 +3712,8 @@ answer a question on the dashboard or with `loom questions answer`.
   to that server, whether the token is accepted and can write the namespace, capture
   batches that never reached the server, whether the checkout's instruction file
   holds [the instruction block](#the-instruction-block) where it needs one, why a prompt in this checkout
-  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)), and
+  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)), what
+  the automatic recall did in this session ([the `recall` line](#what-a-prompt-gets)), and
   the `code hook: …` lines: the index the code hook matched for the checkout, whether it
   can tell which files are unchanged since the indexed commit, and the events waiting to
   be posted ([a wrong answer from the index](../../guides/code-hook-wrong-answer.md)), and

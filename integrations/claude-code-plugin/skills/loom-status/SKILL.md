@@ -46,7 +46,7 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    prints JSON `checks` in this order, each where it applies: `server`,
    `server version`, `session search`, `token`, `source`, `auth`,
    `namespace`, `out-of-date checks`, `capture review`, `flush`,
-   `instructions`, `hooks`, `pointers`, `prompt recall`,
+   `instructions`, `hooks`, `pointers`, `recall`, `prompt recall`,
    `memory-free subagents`, `repository rules`, `native memory`,
    `decisions block offers` (`ok` is false when `server`, `token`, `auth` or
    `namespace` fails).

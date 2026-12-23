@@ -15,6 +15,7 @@ import path from "node:path";
 import {
   FILE_TOOLS,
   git,
+  okBody,
   patchFiles,
   patchText,
   pathUnder,
@@ -23,15 +24,14 @@ import {
   shuntCachePath,
 } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
-import { sessionRunId } from "./run-hook.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The session state the hook keeps: {seen: {[key]: ts}, held: {[key]: ts},
- *  reads, unanswered}. `seen` are the files asked about, each under seenKey;
- *  `held` are the records handed whole with a prompt, each under seenKey, and
- *  the lines handed in a file's block, each under heldLine; the counts are the
- *  read lookups started and those the server did not answer. */
+ *  reads}. `seen` are the files asked about, each under seenKey; `held` are the
+ *  records handed whole with a prompt, each under seenKey, and the lines handed
+ *  in a file's block, each under heldLine; `reads` counts the read lookups that
+ *  got an answer of the server, an error's too. */
 export const FILE_CONTEXT_STATE = "file-context";
 
 /** The paths a file-editing tool call names its target files by, each once,
@@ -63,15 +63,13 @@ export function relativeForLookup(root, filePath, cwd) {
 
 // --- reads ---------------------------------------------------
 // A session reads far more files than it edits, and `memory.for_file` scans the
-// namespace, so the lookups a read starts are bounded three ways: per call, per
-// session, and by a server that stops answering.
+// namespace, so the lookups a read starts are bounded per call and per session. A
+// server that stops answering pauses every automatic read (lib/recall-gate.mjs).
 
 /** Files of one call that are looked up; a shell command can read more. */
 export const READ_FILES_PER_CALL = 3;
 /** Lookups reads start in one session; past it a file's memory arrives at its edit. */
 export const READ_LOOKUPS_PER_SESSION = 40;
-/** Unanswered lookups after which reads start no more in the session. */
-export const READ_UNANSWERED_PER_SESSION = 3;
 /** How long a read's result waits for the lookups it started. */
 export const READ_LOOKUP_TIMEOUT_MS = 1000;
 
@@ -115,9 +113,7 @@ export function seenKey(agentId, abs) {
 
 /** How many more lookups reads may start in a session with this state. */
 export function readLookupsLeft(state) {
-  const s = state || {};
-  if (Number(s.unanswered || 0) >= READ_UNANSWERED_PER_SESSION) return 0;
-  return Math.max(0, READ_LOOKUPS_PER_SESSION - Number(s.reads || 0));
+  return Math.max(0, READ_LOOKUPS_PER_SESSION - Number(state?.reads || 0));
 }
 
 /**
@@ -542,14 +538,27 @@ function memoryPart(res) {
  * whether the server marks it a team row, a decision or a constraint; none
  * from a server that does not list them), then the documents fields as the
  * server names them (lib/doc-context.mjs prints them): empty from a server
- * without them. null when the server did not answer — this hook never errors.
- * `post` is injectable for tests.
+ * without them. null when the server gave no usable answer — this hook never
+ * errors. `post` is postBoundedResult, injectable for tests; `ends`, when given,
+ * takes its result.
  */
-export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, documents, post, bound = {} }) {
+export async function lookupFileContext({
+  scope,
+  rel,
+  tokenBudget,
+  entry,
+  repoIds,
+  documents,
+  post,
+  ends,
+  bound = {},
+}) {
   // The server leaves out what the checkout's instruction file already says,
   // and offers no section of a file the client named here loads by itself.
   const opts = { ...bound, headers: { ...bound.headers, ...repoHeader(scope) } };
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds, documents), opts);
+  const sent = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds, documents), opts);
+  ends?.push(sent);
+  const res = okBody(sent);
   if (!res) return null;
   const rendered = memoryPart(res);
   const printed = rendered && Array.isArray(res.printed) ? res.printed : [];
@@ -574,15 +583,6 @@ export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoId
     anchoredMore: objectOf(res.anchored_more),
     repositoryDocuments: objectOf(res.repository_documents),
   };
-}
-
-/** The header that files what a hook's read serves (`memory.for_file`, and a
- *  recall's `context.pack`) under the session's run (the ledger's run label,
- *  never a read filter); {} without a session or a run. */
-export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
-  if (!String(sessionId || "").trim()) return {};
-  const runId = runIdOf(sessionId);
-  return runId ? { "x-loom-run-id": runId } : {};
 }
 
 /** The session primer's one line naming the trunk code namespace `ns`

@@ -16077,13 +16077,15 @@ in ClickHouse as before.
      receipts and spans of an MCP call. N keeps the declared `hook_event`,
      `recall_trigger` and `recall_cause` in the `args` of the ledger row; N-1 leaves them
      out. N's erasure of a user or a speaker writes `<erased>` over `recall_cause`. N-1's
-     leaves it, and no later erasure finds the row, which then names no person. So a
-     client sends `X-Loom-Recall-Cause` only once every replica runs N; the plugins do
-     not send it. Each build writes its own rows and none is rewritten. So while both
-     serve, the usage pages show a part of a session's calls under it, and a history rule
-     keyed on session misses the calls the other build filed: a `count_within` counts
-     low, and a `require` of an earlier call can refuse a call whose earlier one the
-     other build served, until every replica runs N and the leaf's window has passed. A
+     leaves it, and no later erasure finds the row, which then names no person. The
+     plugins send the end of a file's path in the checkout as the cause, whatever build
+     answers. So hold the erasure of a user or a speaker until every replica runs N, or
+     remove `recall_cause` afterwards from the rows N-1's erasure scrubbed. Each build
+     writes its own rows and none is rewritten. So while both serve, the usage pages show
+     a part of a session's calls under it, and a history rule keyed on session misses the
+     calls the other build filed: a `count_within` counts low, and a `require` of an
+     earlier call can refuse a call whose earlier one the other build served, until every
+     replica runs N and the leaf's window has passed. A
      `breadth_within` leaf reads what it read on N-1, except that N also reads the marked
      calls filed under the conversation. N-1 reads the rows N wrote as rows of a session
      those calls named, so a rollback needs no step where no client sent a cause. Where

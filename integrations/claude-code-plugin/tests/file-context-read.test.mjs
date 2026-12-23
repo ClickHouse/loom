@@ -11,12 +11,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  READ_LOOKUPS_PER_SESSION,
-  READ_LOOKUP_TIMEOUT_MS,
-  READ_UNANSWERED_PER_SESSION,
-  heldLine,
-} from "../lib/file-context.mjs";
+import { READ_LOOKUPS_PER_SESSION, READ_LOOKUP_TIMEOUT_MS, heldLine } from "../lib/file-context.mjs";
+import { PAUSE_MS, noteCall, recallCounts } from "../lib/recall-gate.mjs";
+import { appendLog } from "../lib/session-log.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -49,17 +46,23 @@ function sandbox(more = []) {
   return { dir, tmp, done: () => [dir, tmp].forEach((d) => fs.rmSync(d, { recursive: true, force: true })) };
 }
 
-/** A fake Loom: `mode` is ok | hang | error. `asked` lists the paths looked up.
+/** A fake Loom: `mode` is ok | hang | error. `asked` lists the paths looked up,
+ *  `causes` the cause each lookup names.
  *  `files` is what memory.for_file answers by path, `pack` what context.pack
  *  answers, and an answer comes `delayMs` after its request. */
 async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: RENDERED } }, pack, delayMs = 0 } = {}) {
   const asked = [];
+  const causes = [];
   const srv = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const body = raw ? JSON.parse(raw) : {};
-      if (req.url === "/v1/memory.for_file") asked.push(body.path);
+      if (req.url === "/v1/memory.for_file") {
+        asked.push(body.path);
+        causes.push(req.headers["x-loom-recall-cause"]);
+        assert.equal(req.headers["x-loom-recall-trigger"], "file");
+      }
       if (mode === "hang") return;
       res.statusCode = mode === "error" ? 500 : 200;
       res.setHeader("content-type", "application/json");
@@ -70,6 +73,7 @@ async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: R
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   return {
     asked,
+    causes,
     url: `http://127.0.0.1:${srv.address().port}`,
     close: () => {
       srv.closeAllConnections();
@@ -122,6 +126,8 @@ const edit = (box, rel, extra = {}) => ({
   ...extra,
 });
 const state = (box) => JSON.parse(fs.readFileSync(sessionStatePath("file-context", "s1", { tmp: box.tmp }), "utf8"));
+/** What the session's recall did, from the state in the box. */
+const counts = (box) => withTmpdir(box.tmp, () => recallCounts("s1"));
 
 test("the first read of a file with memory carries its block; a later read or edit of it asks nothing", async () => {
   const box = sandbox();
@@ -220,7 +226,7 @@ test("a compaction forgets what was shown, not what the session has spent", asyn
   try {
     assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context);
     assert.equal((await hook(box, srv.url, "PreCompact", { trigger: "auto" })).context, "");
-    assert.deepEqual(state(box), { seen: {}, reads: 1, unanswered: 0 });
+    assert.deepEqual(state(box), { seen: {}, reads: 1 });
     assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context.includes(RENDERED));
     assert.deepEqual(srv.asked, ["src/a.py", "src/a.py"]);
     assert.equal(state(box).reads, 2);
@@ -265,37 +271,43 @@ test("past the session's read lookups a read asks nothing, and the edit still as
   }
 });
 
-test("a server that never answers holds a read for the lookup bound, and reads stop asking after a few", async () => {
+test("a server that never answers holds a read for the lookup bound, and after two such calls nothing asks", async () => {
   const box = sandbox();
   const srv = await loom("hang");
   try {
-    const files = ["src/a.py", "src/b.py", "docs/c.md"];
-    assert.ok(files.length >= READ_UNANSWERED_PER_SESSION);
-    for (const f of files.slice(0, READ_UNANSWERED_PER_SESSION)) {
+    for (const f of ["src/a.py", "src/b.py"]) {
       const r = await hook(box, srv.url, "PostToolUse", read(box, f));
       assert.equal(r.context, "");
       assert.ok(r.ms >= READ_LOOKUP_TIMEOUT_MS - 100, `gave up after ${r.ms} ms`);
       assert.ok(r.ms < 2 * READ_LOOKUP_TIMEOUT_MS + 1000, `held the read ${r.ms} ms`);
     }
-    assert.deepEqual(state(box), { reads: 3, unanswered: 3 }, "an unanswered file stays unseen");
-    const asked = srv.asked.length;
-    const r = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
-    assert.equal(srv.asked.length, asked, "no more lookups from reads in this session");
-    assert.ok(r.ms < READ_LOOKUP_TIMEOUT_MS, `waited ${r.ms} ms for nothing`);
+    assert.deepEqual(state(box), {}, "an unanswered file stays unseen and spends no lookup");
+    for (const call of [
+      ["PostToolUse", read(box, "docs/c.md")],
+      ["PreToolUse", edit(box, "src/a.py")],
+    ]) {
+      const r = await hook(box, srv.url, ...call);
+      assert.ok(r.ms < READ_LOOKUP_TIMEOUT_MS, `waited ${r.ms} ms for nothing`);
+    }
+    assert.deepEqual(srv.asked, ["src/a.py", "src/b.py"]);
   } finally {
     srv.close();
     box.done();
   }
 });
 
-test("a server that answers with an error leaves the file unseen, so its edit asks again", async () => {
+test("three files in one read are one call", async () => {
   const box = sandbox();
-  const down = await loom("error");
+  const down = await loom("hang");
   const up = await loom();
   try {
-    assert.equal((await hook(box, down.url, "PostToolUse", read(box, "src/a.py"))).context, "");
-    assert.deepEqual(state(box), { reads: 1, unanswered: 1 });
-    assert.ok((await hook(box, up.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
+    const three = bash("cat src/a.py; cat src/b.py; cat docs/c.md");
+    assert.equal((await hook(box, down.url, "PostToolUse", three)).context, "");
+    assert.equal(down.asked.length, 3);
+    assert.deepEqual([counts(box).calls, counts(box).pauses], [1, []], "three unanswered files do not pause");
+    assert.ok((await hook(box, up.url, "PostToolUse", three)).context.includes(RENDERED));
+    assert.equal(counts(box).calls, 2);
+    assert.equal(state(box).reads, 3, "only what the server answered counts");
   } finally {
     down.close();
     up.close();
@@ -303,18 +315,58 @@ test("a server that answers with an error leaves the file unseen, so its edit as
   }
 });
 
-test("an edit lookup the server did not answer is not repeated at the next edit, and the file stays unseen for a read", async () => {
+test("after a pause the next read and the next edit ask again", async () => {
+  const box = sandbox();
+  const srv = await loom();
+  try {
+    // Two unanswered calls whose pause has just ended.
+    const ended = Date.now() - PAUSE_MS;
+    withTmpdir(box.tmp, () => {
+      for (const t of [ended - 1000, ended]) appendLog("recall-gate", "s1", { t, e: "call", k: "file", a: 0 });
+    });
+    assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context.includes(RENDERED));
+    await hook(box, srv.url, "PreToolUse", edit(box, "src/b.py"));
+    assert.deepEqual(srv.asked, ["src/a.py", "src/b.py"]);
+    // The answer ended the row of misses: one more does not pause.
+    withTmpdir(box.tmp, () => noteCall("s1", { kind: "file", answered: false }));
+    await hook(box, srv.url, "PostToolUse", read(box, "docs/c.md"));
+    assert.equal(srv.asked.length, 3);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a path is the cause, a secret is not", async () => {
+  const secret = `keys/ghp_${"a1B2".repeat(9)}.py`;
+  const box = sandbox([secret]);
+  const srv = await loom();
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
+    await hook(box, srv.url, "PreToolUse", edit(box, "src/b.py"));
+    await hook(box, srv.url, "PostToolUse", read(box, secret));
+    // A file outside the checkout has no path in it.
+    const outside = path.join(box.tmp, "notes.txt");
+    await hook(box, srv.url, "PreToolUse", { tool_name: "Edit", tool_input: { file_path: outside } });
+    assert.deepEqual(srv.asked, ["src/a.py", "src/b.py", secret, "notes.txt"]);
+    assert.deepEqual(srv.causes, ["src/a.py", "src/b.py", undefined, undefined]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("an answer with an error is an answer: the file stays unseen, its next edit and read ask, and nothing pauses", async () => {
   const box = sandbox();
   const down = await loom("error");
   const up = await loom();
   try {
-    assert.equal((await hook(box, down.url, "PreToolUse", edit(box, "src/a.py"))).context, "");
-    assert.equal((await hook(box, down.url, "PreToolUse", edit(box, "src/a.py"))).context, "");
-    assert.deepEqual(down.asked, ["src/a.py"], "one edit lookup per file within the window");
-    const r = await hook(box, up.url, "PostToolUse", read(box, "src/a.py"));
-    assert.ok(r.context.includes(RENDERED), "no block was shown, so the read asks");
-    assert.equal((await hook(box, up.url, "PreToolUse", edit(box, "src/a.py"))).context, "", "the read showed it");
-    assert.deepEqual(up.asked, ["src/a.py"]);
+    assert.equal((await hook(box, down.url, "PostToolUse", read(box, "src/a.py"))).context, "");
+    assert.deepEqual(state(box), { reads: 1 });
+    for (const _ of [1, 2]) await hook(box, down.url, "PreToolUse", edit(box, "src/a.py"));
+    assert.equal(down.asked.length, 3);
+    assert.ok((await hook(box, up.url, "PreToolUse", edit(box, "src/a.py"))).context.includes(RENDERED));
+    assert.equal((await hook(box, up.url, "PostToolUse", read(box, "src/a.py"))).context, "", "the edit showed it");
   } finally {
     down.close();
     up.close();
@@ -505,7 +557,7 @@ test("a compaction forgets the records the session held: they are printed again"
     // The prompt's record whole, and the line the block printed.
     assert.deepEqual(Object.keys(state(box).held), [`${LESSONS}/whole`, heldLine(`${LESSONS}/shared`, head("shared"))]);
     assert.equal((await hook(box, srv.url, "PreCompact", { trigger: "auto" })).context, "");
-    assert.deepEqual(state(box), { seen: {}, reads: 1, unanswered: 0 });
+    assert.deepEqual(state(box), { seen: {}, reads: 1 });
     // The prompt's record and the first file's block went with the context.
     assert.deepEqual(printedIn((await hook(box, srv.url, "PostToolUse", cat("two.py", "one.py"))).context), {
       "two.py": ["shared"],
