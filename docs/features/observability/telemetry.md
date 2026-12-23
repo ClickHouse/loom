@@ -249,8 +249,9 @@ recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
 `session_id` is the session the call names or its token is pinned to, else the
 conversation its client declared (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP
 call's `_meta.loom`), else `-`. `prompt_id` and `tool_call_id` name the turn a row served,
-as the caller declared it: the `X-Loom-Prompt-Id` and `X-Loom-Tool-Call-Id` headers over
-HTTP, or `prompt_id` and `tool_call_id` in an MCP call's `_meta.loom`. Each is up to 128
+as the caller declared it: the `X-Loom-Prompt-Id` and `X-Loom-Tool-Call-Id` headers, on an
+HTTP call or the MCP connection, or `prompt_id` and `tool_call_id` in an MCP call's
+`_meta.loom`, which win. Each is up to 128
 characters of letters, digits, `_`, `.`, `:` and `-`; a malformed id reads `''` and the
 call goes on. The worker row of a pass a request runs or starts carries that request's
 ids, also when the pass ends after the request has returned. `bot` and `audience` name the

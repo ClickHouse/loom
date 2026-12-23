@@ -313,8 +313,9 @@ In the SDKs the same entry is the `loom` key of `mcp_servers` (Python) or `mcpSe
 (TypeScript), with `mcp__loom__*` in `allowed_tools` or `allowedTools`.
 
 > **Warning:** gate on the connection. The `system/init` message lists `mcp_servers[]` with a
-> `status` each. Trust the run only when `loom` is `connected`; otherwise the model ran
-> without memory.
+> `status` each. Trust the run only when `loom` is `connected`, or `pending` while it still
+> connects; otherwise the model ran without memory
+> ([a check for a CI job](#check-that-loom-connected)).
 
 Pick the tool listing with `?toolset=`; the toolsets are listed in
 [MCP toolsets](../reference/mcp.md#toolsets).
@@ -351,6 +352,121 @@ comes from the environment. An SDK session with an empty setting-sources list lo
 prompt preset. Nothing captures a bare session, so the bot writes what should outlive it
 (section 4), and the [grep shim](../features/integrations/grep-shim.md) stands in for the
 code shunt.
+
+### Read-only and token-budgeted runners
+
+For a job that reads and never saves, such as a pull request reviewer, mount one entry on
+`?toolset=context` and add the read-only block. Save the entry as `loom.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "type": "http",
+      "url": "https://<loom>/mcp?toolset=context",
+      "headers": {
+        "Authorization": "Bearer ${LOOM_API_KEY}",
+        "X-Loom-Code-Scope": "<org>/<code-namespace>",
+        "X-Loom-Prompt-Id": "<ci-job-id>"
+      }
+    }
+  }
+}
+```
+
+- **`Authorization`.** The client reads `${LOOM_API_KEY}` from its environment, so the file
+  holds no secret. A token with `viewer` on the team's and the code namespace is enough.
+- **`X-Loom-Code-Scope`** names the repository of a code call that names no namespace, and
+  adds that repository's documents and decisions to `loom_search`.
+- **`X-Loom-Prompt-Id`** labels every call of the job with an id you choose, or a variable
+  such as `${GITHUB_RUN_ID}`: up to 128 letters, digits, `_`, `.`, `:` and `-`. It grants
+  nothing.
+
+From a clone of the Loom repository, write
+[the read-only block](../features/integrations/agent-instructions.md#the-read-only-block) to
+a file and replace its `<team-namespace>` and `<code-namespace>`:
+
+````bash
+awk '/^## Loom: read-only memory and code index$/{f=1} f&&/^```$/{exit} f' \
+  docs/features/integrations/agent-instructions.md > loom-instructions.md
+````
+
+Then run the job in [bare mode](#bare-mode) and keep its output for the two checks below:
+
+```bash
+claude --bare -p "Review this change against what the team decided." \
+  --mcp-config loom.mcp.json --strict-mcp-config \
+  --append-system-prompt-file loom-instructions.md \
+  --allowedTools "mcp__loom__*" \
+  --output-format stream-json --verbose > run.jsonl
+```
+
+The listing has four tools: `loom_search`, `loom_fetch`, `loom_query` and `loom_op`. Code
+ops and the other reads go through `loom_op`; `loom_search` has no code part. A write
+answers `UNKNOWN_OP` and changes nothing
+([what the bot reads on a `context` connection](#what-the-bot-reads-on-a-context-connection)).
+The connection makes no startup recall, so the block asks for `context.pack` first.
+
+**Another listing.** Mount `?toolset=coding` for a bot that writes or mostly navigates code,
+and `?toolset=core+context` for one that writes and also reads documents. `coding+context`
+is larger than `coding`; the [footprint table](../reference/mcp.md#tool-schema-footprint) has
+each listing's size. A bot that writes takes
+[the full block](../features/integrations/agent-instructions.md#the-block) instead.
+
+#### Check that Loom connected
+
+This check fails the job when the model ran without Loom:
+
+```bash
+jq -se '[.[] | select(.type=="system" and .subtype=="init") | .mcp_servers[]?
+    | select(.name=="loom") | .status]
+  | length > 0 and all(. == "connected" or . == "pending")' run.jsonl > /dev/null \
+  || { echo "Loom did not connect"; exit 1; }
+```
+
+`pending` means that the client was still connecting when the run started, for example
+because it had the tool list cached; the next check shows whether the calls then worked. An
+entry the client skipped as invalid is absent from `mcp_servers` and named in the same
+message's `mcp_server_errors`.
+
+#### Check that Loom answered
+
+A small change can need nothing from Loom, so this check warns and never fails the job. The
+`::warning::` prefix is GitHub Actions' form of a warning:
+
+```bash
+jq -rs '
+  def answer: .content | if type=="array" then map(.text? // "") | join("") else . end
+    | (fromjson? | objects) // {};
+  def nothing: .abstain==true or .total==0 or .section_count==0
+    or ([.[] | objects | select(has("results"))]
+      | length > 0 and all(.abstain==true or .results==[]));
+  [.[] | select(.type=="assistant") | .message.content[]?
+    | select(.type=="tool_use" and (.name | startswith("mcp__loom__"))) | .id] as $calls
+  | [.[] | select(.type=="user") | .message.content[]?
+    | select(.type=="tool_result" and (.tool_use_id | IN($calls[])))] as $answers
+  | ($answers | map(select(.is_error==true)) | length) as $failed
+  | ($answers | map(select(.is_error!=true and (answer | nothing))) | length) as $empty
+  | "\($calls | length) \($failed) \($empty)"' run.jsonl |
+while read -r calls failed empty; do
+  if [ "$calls" -eq $((failed + empty)) ]; then
+    echo "::warning::Loom connected but gave nothing: $calls calls, $failed failed, $empty found nothing"
+  fi
+done
+```
+
+A run with no call warns too. An answer found nothing when it abstains or holds no item; a
+`loom_search` found nothing when that is true of every section. The plugin's tools are named
+`mcp__plugin_clickhouse-loom_loom__<tool>`, so change the prefix for a run that loads the
+plugin.
+
+In the output of `codex exec --json`, Loom's calls are the lines that
+`select(.type=="item.completed" and .item.type=="mcp_tool_call" and .item.server=="loom")`
+keeps, and `.item.status` says whether each one failed.
+
+For what one job cost Loom, call `cost.summary` with `group_by: ["prompt_id"]` and no
+`namespace`: the job is the row whose `prompt_id` is `<ci-job-id>`
+([spend by turn](../features/observability/cost-and-usage.md#spend-by-turn-run-and-session)).
 
 ### Codex `codex exec`
 
@@ -567,6 +683,9 @@ that does not:
 
 ### What the bot reads on a `context` connection
 
+The entry, the instruction block and the checks for such a bot are in
+[read-only and token-budgeted runners](#read-only-and-token-budgeted-runners).
+
 On `?toolset=context`, as over HTTP, a search with no `namespaces` reads the namespaces
 the bot's roles name, up to the
 [fan-out limits](../features/unified-search.md#which-namespaces-it-reads) its coverage
@@ -683,6 +802,14 @@ own line:
 | 401 on every call                     | The token expired or was rotated                                                                    |
 | 403 on every write                    | The token is a `viewer` on the namespace the bot writes to                                          |
 | Captures never appear                 | Nothing sent them: stranded `loom-flush-*.json` or `loom-record-*.json` files in the temp directory |
+
+`loom doctor` does not report these two; the run's output shows them
+([the checks](#check-that-loom-connected)):
+
+| Symptom                                                                                        | Cause                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connected, no Loom calls                                                                       | No instruction names Loom: bare mode reads no `CLAUDE.md`. Pass the [read-only block](#read-only-and-token-budgeted-runners) with `--append-system-prompt-file`. A small change can also need nothing |
+| Every code answer says that the repository is not indexed, or that no code namespace was given | The call names no namespace and `X-Loom-Code-Scope` is missing, or the namespace named is not in `code.repos` for this token                                                                          |
 
 ## Related
 
