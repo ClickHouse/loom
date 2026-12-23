@@ -1,7 +1,8 @@
 """Extraction keeps a relation verb and an operand's predicate as the model wrote them, and
 the writers stem each once, as they stem a point write's: a stem stemmed again can change
 ("founded by" -> "found_by" -> "find_by"), so an extracted fact and a write of the same
-fact store one relation, and the ontology warnings compare verbs in that stored form."""
+fact store one relation, graph-mode search asks for that relation, and the ontology
+warnings compare verbs in that stored form."""
 
 from __future__ import annotations
 
@@ -120,14 +121,15 @@ async def test_an_extracted_ended_verb_moves_before_a_dated_value_as_a_point_wri
         ("uses", "requests", "references"),
     ],
 )
-async def test_an_extracted_verb_types_a_code_facet_edge_as_a_point_writes(
+async def test_an_extracted_verb_types_a_code_facet_edge_as_a_bulk_writes(
     verb: str, concept: str, edge: str
 ) -> None:
+    # A point write carries no code concepts, so only a bulk entry mints a facet edge.
     triple = ("acme", verb, "ann")
     from_extraction = await _stored(_extracted(triple), [None], [concept])
-    from_point_write = await _stored(_stated(triple), [None], [concept])
+    from_bulk_write = await _stored(_stated(triple), [None], [concept])
     assert [t["relation"] for t in from_extraction if t["subject"] == "coder"] == [edge]
-    assert from_extraction == from_point_write
+    assert from_extraction == from_bulk_write
 
 
 def test_parse_keeps_the_verb_as_written_and_drops_one_that_stores_as_nothing() -> None:
@@ -135,6 +137,24 @@ def test_parse_keeps_the_verb_as_written_and_drops_one_that_stores_as_nothing() 
     assert relations == [("acme", "Founded By", "ann")]
     for verb in ("is", "has", "!!", "x"):
         assert _extracted(("acme", verb, "ann")) == [[]], verb
+
+
+def test_parse_keeps_one_triple_per_stored_triple() -> None:
+    # Both spellings store `user live_in paris`: one relation, so the fact is keyed by it.
+    spellings = [
+        {"s": "user", "v": "lives in", "o": "paris"},
+        {"s": "the user's", "v": "lives_in", "o": "Paris"},
+    ]
+    reply = {
+        "key": "home",
+        "value": "User lives in Paris.",
+        "entities": ["user", "paris"],
+        "relations": spellings,
+    }
+    (fact,) = _parse_fact_list(json.dumps({"facts": [reply]}))
+    assert fact.relations == [("user", "lives in", "paris")]
+    (keyed,) = apply_relation_keys([fact])
+    assert keyed.memory_key == "user_lives_in"
 
 
 def test_parse_drops_a_triple_by_its_canonical_ends_as_a_point_write_refuses_it() -> None:
@@ -255,6 +275,51 @@ async def test_a_first_pass_and_a_backfilled_fact_key_a_single_valued_verb_alike
     # not its stem (`user_live_in`).
     keyed = apply_relation_keys([first_pass, backfilled])
     assert [f.memory_key for f in keyed] == ["user_lives_in", "user_lives_in"]
+
+
+class _QueryLLM:
+    """States one query triple with `verb` and fails the verb-synonym call, so each verb
+    set holds the triple's own verb alone."""
+
+    def __init__(self, verb: str) -> None:
+        self.verb = verb
+
+    async def complete(self, system: str = "", user: str = "", **_: Any) -> LLMResult:
+        if user.startswith("verb:"):
+            raise RuntimeError("synonym call failed")
+        text = json.dumps([{"s": "Acme", "v": self.verb, "o": "?"}])
+        return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="t", model="t")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "extracted"),
+    [("founded_by", "founded by"), ("released", "releases"), ("raises", "raised")],
+)
+async def test_a_graph_query_verb_asks_for_the_relation_an_extraction_stores(
+    monkeypatch: pytest.MonkeyPatch, asked: str, extracted: str
+) -> None:
+    import server.core.ch as ch_mod
+    import server.llm.client as llm_client
+    from server.memory.app.search.graph import _run_triple_matching
+
+    (row,) = await _stored(_extracted(("acme", extracted, "ann")), [None])
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _QueryLLM(asked))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    # No request org is bound, so neither LLM cache is read or stored.
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(org="o", query="q", search_mode="graph"),
+        llm_free=False,
+        actual_work={},
+        search_budget=SimpleNamespace(note_llm_call=lambda n: None),
+        query_triples=[],
+        namespaces=["ns"],
+        triple_matched_by_ns={},
+    )
+    await _run_triple_matching(ctx)
+    (match,) = [c for c in ch.calls if "rels0" in c.params]
+    assert (match.params["sub0"], match.params["rels0"]) == (row["subject"], [row["relation"]])
 
 
 @pytest.mark.parametrize(

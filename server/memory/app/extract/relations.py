@@ -13,7 +13,8 @@ from server.llm import customer
 from server.llm.client import LLMResult, get_llm_client
 from server.llm.json_text import strip_code_fence
 from server.memory.app.extract.models import ExtractedFact
-from server.memory.app.extract.parse import relation_triple, stored_triple
+from server.memory.app.extract.parse import relation_triple
+from server.memory.domain.triples_follow_rows import Triple
 from server.observability import degradations
 from server.observability.genai import llm_stage
 
@@ -100,7 +101,7 @@ async def _backfill_relations(
     # Per fact, each triple as written under the triple the writer stores, so two
     # spellings of one triple are one entry (`acme's` and `acme`, `founded by` and
     # `founded_by`).
-    gained: dict[int, dict[tuple[str, str, str], tuple[str, str, str]]] = {}
+    gained: dict[int, dict[Triple, Triple]] = {}
     for rel in raw:
         if not isinstance(rel, dict):
             continue
@@ -108,11 +109,11 @@ async def _backfill_relations(
             n = int(rel.get("i", -1))
         except (TypeError, ValueError):
             continue
-        if not 0 <= n < len(todo) or (triple := relation_triple(rel)) is None:
+        if not 0 <= n < len(todo) or (pair := relation_triple(rel)) is None:
             continue
         bucket = gained.setdefault(todo[n], {})
         if len(bucket) < 4:
-            bucket.setdefault(stored_triple(*triple), triple)
+            bucket.setdefault(*pair)
     if not gained:
         return facts, result, 0
     out = list(facts)

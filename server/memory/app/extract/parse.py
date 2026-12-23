@@ -18,8 +18,9 @@ from server.memory.app.extract.models import (
 from server.memory.app.extract.scope_parse import parse_scope
 from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
-from server.memory.domain.graph_quality import canonical_entity_text, lemma_relation
+from server.memory.domain.graph_quality import canonical_entity_text, stored_triple
 from server.memory.domain.search_text import canonicalize_verb
+from server.memory.domain.triples_follow_rows import Triple
 
 
 def reply_payload(text: str) -> dict[str, Any]:
@@ -37,27 +38,18 @@ def reply_payload(text: str) -> dict[str, Any]:
     return payload
 
 
-def stored_triple(s: str, v: str, o: str) -> tuple[str, str, str]:
-    """A triple as the triple writer stores it: the subject and object canonical
-    (articles, possessives and punctuation dropped: `the x` is `x`), the verb stemmed
-    once."""
-    return canonical_entity_text(s), lemma_relation(v), canonical_entity_text(o)
-
-
-def relation_triple(rel: dict[str, Any]) -> tuple[str, str, str] | None:
-    """One `{"s", "v", "o"}` relation of a reply as a triple, or None where the triple
-    writer drops it, as a point write refuses it: a stored subject under two characters,
-    a stored verb under two (a copula stores as nothing) or no stored object. The subject
-    and object are lower-cased; the verb is kept as written, whitespace normalised, since
-    the triple writer stems it once, as it does a point write's, and a stem stemmed again
-    can change (found -> find)."""
+def relation_triple(rel: dict[str, Any]) -> tuple[Triple, Triple] | None:
+    """One `{"s", "v", "o"}` relation of a reply as the triple the triple writer stores
+    (`stored_triple`), which two spellings of one triple share, and the triple to pass
+    it; None where the writer drops it, as a point write refuses it. The subject and
+    object are lower-cased; the verb is kept as written, whitespace normalised, since the
+    writer stems it once, as it does a point write's, and a stem stemmed again can change
+    (found -> find)."""
     s = str(rel.get("s", "")).strip().lower()
     v = " ".join(str(rel.get("v", "")).split())
     o = str(rel.get("o", "")).strip().lower()
-    subject, verb, obj = stored_triple(s, v, o)
-    if len(subject) < 2 or len(verb) < 2 or not obj:
-        return None
-    return s, v, o
+    stored = stored_triple(s, v, o)
+    return (stored, (s, v, o)) if stored else None
 
 
 def _parse_fact_list(
@@ -174,11 +166,13 @@ def _parse_fact_list(
             question_topic = " ".join(raw_topic.split())[:120]
 
         raw_relations = raw.get("relations", [])
-        relations: list[tuple[str, str, str]] = []
+        # Each triple as written under the triple the writer stores, so two spellings of
+        # one triple are one relation (`acme's` and `acme`, `founded by` and `founded_by`).
+        relations: dict[Triple, Triple] = {}
         if isinstance(raw_relations, list):
             for rel in raw_relations[:4]:
-                if isinstance(rel, dict) and (triple := relation_triple(rel)):
-                    relations.append(triple)
+                if isinstance(rel, dict) and (pair := relation_triple(rel)):
+                    relations.setdefault(*pair)
 
         # Per-occurrence operands for cross-session count/sum/date-diff. The predicate
         # as written: the derived writer stems it once, as it does a bulk write's, and
@@ -223,7 +217,7 @@ def _parse_fact_list(
                 entity_types=entity_types,
                 linked_keys=linked_keys,
                 source_message_indices=source_message_indices,
-                relations=relations,
+                relations=list(relations.values()),
                 derived=derived,
                 temporal_anchor=temporal_anchor,
                 temporal_confidence=temporal_confidence,

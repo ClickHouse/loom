@@ -438,8 +438,7 @@ async def write_entity_triples(
     the replay lands them. A failed repair raises `TriplesRepairFailed`; its replay
     passes `inserted_at` and `repaired` and only finishes the repair. Both are recorded
     by every caller for replay. Subjects and objects are stored as written."""
-    from server.memory.domain.graph_quality import canonical_relation, facet_triples
-    from server.memory.domain.search_text import canonicalize_verb
+    from server.memory.domain.graph_quality import facet_triples, stored_triple, triple_kept
     from server.settings import settings as _settings
 
     # adapter_name = the extractor model, so an operator can roll back triples
@@ -513,7 +512,7 @@ async def write_entity_triples(
             nonlocal kept
             if kept >= MAX_TRIPLES_PER_ROW:
                 return
-            if len(s) < 2 or len(v) < 2 or len(o) < 1:
+            if not triple_kept(s, v, o):
                 return
             if not provenance:
                 provenance = _tp.classify(s, o, _cn)
@@ -560,13 +559,10 @@ async def write_entity_triples(
                 break
             if not isinstance(rel, (list, tuple)) or len(rel) != 3:
                 continue
-            s = canonical_entity_text(str(rel[0]))
-            # The verb's one stem: extraction and point writes pass it as written.
-            relation = canonical_relation(canonicalize_verb(str(rel[1])))
-            o = canonical_entity_text(str(rel[2]))
-            _append_triple(
-                s, relation.verb, o, min(_conf, relation.confidence), ended_=ended_verb(str(rel[1]))
-            )
+            # The verb's one stem: extraction and point writes pass it as written. A
+            # stated triple's confidence is at most 1; an entry's is unbounded.
+            if stored := stored_triple(str(rel[0]), str(rel[1]), str(rel[2])):
+                _append_triple(*stored, min(_conf, 1.0), ended_=ended_verb(str(rel[1])))
 
         fact_verbs = [str(r[1]) for r in rels if isinstance(r, (list, tuple)) and len(r) == 3]
         facets = facet_triples(input.agent, fact_verbs, entry_files, entry_concepts, entry_topics)

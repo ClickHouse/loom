@@ -229,8 +229,8 @@ def relation_canonical_key(
     if len(rels) != 1:
         return None
     raw_subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
-    # The subject as the triple writer stores it (`I` is `user`), so the key and the
-    # stored triple name one subject.
+    # The subject as the triple writer stores it, so the key and the stored triple name
+    # one subject: every first-person form (`I`, `me`, `the customer`) is `user`.
     subject = canonical_entity_text(raw_subject)
     if not subject or not verb or not obj:
         return None

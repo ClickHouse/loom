@@ -63,21 +63,18 @@ def test_a_refused_relation_names_what_it_was_stored_as(verb, stored):
         ("posse\u0300de", "possèd"),  # the same word typed as e and a combining accent
     ],
 )
-def test_a_relation_in_any_script_keeps_its_letters(verb, stored):
-    import json
-
+@pytest.mark.asyncio
+async def test_a_relation_in_any_script_keeps_its_letters(verb, stored):
     from server.memory.api.models_crud import _relation_verb
-    from server.memory.app.extract.parse import _parse_fact_list
+    from tests.unit.test_relation_verb_stems_once import _extracted, _stated, _stored
 
     for model in _inputs(("Ana", verb, "car")):
         assert model.relations == [("Ana", verb, "car")]
     assert _relation_verb(verb) == stored
-    # An extracted relation keeps the verb as written, so it is stored as a point write's.
-    reply = {
-        "facts": [{"key": "k", "value": "v", "relations": [{"s": "ana", "v": verb, "o": "car"}]}]
-    }
-    (fact,) = _parse_fact_list(json.dumps(reply))
-    assert fact.relations == [("ana", verb, "car")]
+    # An extracted relation is stored as a point write's: the triple writer stems each once.
+    from_extraction = await _stored(_extracted(("Ana", verb, "car")), [None])
+    assert [t["relation"] for t in from_extraction] == [stored]
+    assert from_extraction == await _stored(_stated(("Ana", verb, "car")), [None])
 
 
 @pytest.mark.parametrize(

@@ -165,7 +165,9 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     from server.memory.app.retrieval import fetch_triple_matched_memories
 
     # Expand each distinct verb once for every namespace: a failed expansion
-    # is not cached, so asking again would repeat the slow call.
+    # is not cached, so asking again would repeat the slow call. The expansion
+    # stems the verb as said once, as the triple writer does, so its set holds
+    # the form the triple's own verb is stored in.
     verbs = list(dict.fromkeys(v for (_, v, _) in ctx.query_triples))
     expanded = await asyncio.gather(
         *[expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call) for v in verbs]

@@ -109,10 +109,17 @@ _SINGLE_VALUED_RELATIONS = {
 CODE_EDGE_RELATIONS = frozenset(
     {"imports", "modifies", "fixes", "causes", "blocked_by", "references", "touches"}
 )
-# The stems (`lemma_relation`) of the verbs that read as a fix: fix, resolve and patch, and
-# each form of null-check, as only its head `null` is stemmed (`null checks` is `null_checks`).
-_FIX_STEMS = frozenset(
-    {"fix", "resolv", "patch", "null_check", "null_checks", "null_checked", "null_checking"}
+# The verbs that read as a fix: fix, resolve and patch, whose other forms share their
+# stem, and each form of null-check, since stemming changes only its head `null`
+# (`null checks` is stored as `null_checks`).
+_FIX_VERBS = (
+    "fix",
+    "resolve",
+    "patch",
+    "null_check",
+    "null_checks",
+    "null_checked",
+    "null_checking",
 )
 
 # Code entity-node kinds. A facet string is tagged with one of these when
@@ -194,12 +201,19 @@ def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
         # Heuristic: a fact whose verbs read like a resolution gets 'fixes',
         # otherwise the error is something the work 'causes'/encountered. A verb
         # compares as its stem, so each of its forms counts (`fixing`, `patches`).
-        if any(lemma_relation(v) in _FIX_STEMS for v in verbs):
+        if any(lemma_relation(v) in _fix_stems() for v in verbs):
             return "fixes"
         return "causes"
     if kind == "commit":
         return "references"
     return "references"
+
+
+@cache
+def _fix_stems() -> frozenset[str]:
+    """The stems of `_FIX_VERBS`, built on first use: `lemma_relation` imports the
+    stemmer's module, which imports this one."""
+    return frozenset(lemma_relation(v) for v in _FIX_VERBS)
 
 
 @dataclass(frozen=True)
@@ -759,6 +773,20 @@ def lemma_relation(raw: str) -> str:
     from server.memory.domain.search_text import canonicalize_verb
 
     return canonical_relation(canonicalize_verb(raw)).verb
+
+
+def triple_kept(subject: str, verb: str, obj: str) -> bool:
+    """Whether the triple writer keeps a triple, given in its stored form: a subject and a
+    verb of two characters or more (a copula stores as no verb) and an object."""
+    return len(subject) >= 2 and len(verb) >= 2 and bool(obj)
+
+
+def stored_triple(subject: str, verb: str, obj: str) -> tuple[str, str, str] | None:
+    """A (subject, verb, object) triple as the triple writer stores it, or None where it
+    drops it (`triple_kept`): the subject and object canonical (`the x` is `x`, `I` is
+    `user`), the verb stemmed once (`lemma_relation`)."""
+    triple = canonical_entity_text(subject), lemma_relation(verb), canonical_entity_text(obj)
+    return triple if triple_kept(*triple) else None
 
 
 CARDINALITY_ONE = "one"
