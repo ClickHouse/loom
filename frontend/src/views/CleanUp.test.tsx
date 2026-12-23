@@ -6,7 +6,7 @@ import type { CleanUpGroup, CleanUpRow } from "../api/cleanUp";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ToastViewport } from "../components/Toast";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
-import { useStore } from "../lib/state";
+import { navigationHref, useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { CleanUp } from "./CleanUp";
 
@@ -372,7 +372,7 @@ describe("Clean up", () => {
     report.misleading[""] = { rows: [memory("deploy/window")], total: 3, next_cursor: "c1" };
     const namesake = memory("db/port", { memory_id: "id-other", agent: "codex" });
     report.misleading.c1 = { rows: [namesake, memory("db/port")], total: 3 };
-    window.history.replaceState(null, "", "/clean-up?key=db%2Fport&id=id-db%2Fport&namespace=team");
+    window.history.replaceState(null, "", "/clean-up?clean_up_key=db%2Fport&clean_up_id=id-db%2Fport&namespace=team");
     page();
     const rows = await screen.findAllByRole("button", { name: "db/port" });
     await waitFor(() => expect(rows[1]).toHaveFocus());
@@ -382,7 +382,7 @@ describe("Clean up", () => {
   });
 
   it("opens at the same link again while the page is open", async () => {
-    const query = { key: "db/port", id: "id-db/port" };
+    const query = { clean_up_key: "db/port", clean_up_id: "id-db/port" };
     window.history.replaceState(null, "", `/clean-up?${new URLSearchParams(query)}`);
     page();
     const row = await screen.findByRole("button", { name: "db/port" });
@@ -390,13 +390,13 @@ describe("Clean up", () => {
     act(() => row.blur());
     act(() => useStore.getState().navigate("clean-up", { query }));
     await waitFor(() => expect(row).toHaveFocus());
-    expect(new URLSearchParams(window.location.search).has("key")).toBe(false);
+    expect(new URLSearchParams(window.location.search).has("clean_up_key")).toBe(false);
   });
 
   // The span makes the shell's arrival wait for the row: one left behind holds the focus
   // back from the heading.
   it("says when a linked memory is no longer listed, and lets the arrival go on", async () => {
-    window.history.replaceState(null, "", "/clean-up?key=old%2Fkey&id=id-old");
+    window.history.replaceState(null, "", "/clean-up?clean_up_key=old%2Fkey&clean_up_id=id-old");
     const { container } = page();
     const pending = () => container.querySelector("[data-focus-pending]");
     expect(pending()).toHaveAttribute("data-focus-pending", "clean-up:misleading:id-old");
@@ -408,11 +408,13 @@ describe("Clean up", () => {
   it("keeps a linked memory in the address when a page of the list could not be read", async () => {
     report.misleading[""] = { rows: [memory("deploy/window")], total: 2, next_cursor: "c1" };
     report.misleading.c1 = { degraded: ["memory.clean_up: misleading_unread"] };
-    window.history.replaceState(null, "", "/clean-up?key=db%2Fport&id=id-db%2Fport");
+    window.history.replaceState(null, "", "/clean-up?clean_up_key=db%2Fport&clean_up_id=id-db%2Fport");
     const { container } = page();
     expect(await screen.findByText(/^Couldn't load more/)).toBeInTheDocument();
     expect(container.querySelector("[data-focus-pending]")).toBeNull();
-    expect(window.location.search).toBe("?key=db%2Fport&id=id-db%2Fport");
+    expect(window.location.search).toBe("?clean_up_key=db%2Fport&clean_up_id=id-db%2Fport");
+    // A `key` carried into the Review queue would open it on Proposals.
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?namespace=team");
   });
 
   it("shows a viewer the rows with the actions unavailable", async () => {

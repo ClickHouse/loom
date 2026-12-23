@@ -1,7 +1,8 @@
 // The Clean up page, the Memories section's second tab: the memories agents reported as
 // misleading, never used or were never served, in three groups, each row with why it is
 // listed. A writer expires the selected ones, which can be restored for 14 days, or lowers
-// their confidence. The Review queue opens the page at one memory (`?key=` with its `?id=`).
+// their confidence. The Review queue opens the page at one memory (`?clean_up_key=` with its
+// `?clean_up_id=`).
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -161,8 +162,8 @@ const countOf = (list: CleanUpPage, rows: readonly CleanUpRow[]) =>
 
 /** The link in the address until its lookup ends, and what ends it. */
 function useLink(): [Link | null, (link: Link) => void] {
-  const key = useUrlParam("key");
-  const id = useUrlParam("id");
+  const key = useUrlParam("clean_up_key");
+  const id = useUrlParam("clean_up_id");
   const navSeq = useStore((s) => s.navSeq);
   // An object for each navigation: the same link opened again is looked up again.
   const link = useMemo(() => (key ? { key, id } : null), [key, id, navSeq]);
@@ -299,8 +300,8 @@ function Group({
         } else if (all) setSaid(notListed(link.key));
         // A link whose page could not be read stays in the address, for a reload to look up.
         if (all) {
-          setViewParam("key", null);
-          setViewParam("id", null);
+          setViewParam("clean_up_key", null);
+          setViewParam("clean_up_id", null);
         }
         onLinkEnd(link);
       });

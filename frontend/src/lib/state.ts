@@ -183,8 +183,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Undecided) and its tag filter (`tag`).
   memories: ["memory", "stage", "tag"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
-  // drops once the row has the focus.
-  "clean-up": ["key", "id"],
+  // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
+  // that one, and a navigation keeps the keys its destination owns.
+  "clean-up": ["clean_up_key", "clean_up_id"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the draft reviewed over
   // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
@@ -441,7 +442,8 @@ export const SWITCH_CLEARS = [
   "draft",
   "task",
   "key",
-  "id",
+  "clean_up_key",
+  "clean_up_id",
   "report",
   "correction",
   // The report a list of corrections is filtered to.

@@ -1094,7 +1094,10 @@ describe("Assistant: the worklist card", () => {
     useStore.setState({ navigate });
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("misleading_memory", 1, { settle_op: "memory.apply", settle_role: "writer" })],
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("misleading_memory", 1, { settle_op: "memory.update_by_id", settle_role: "writer" }),
+      ],
       entries: [
         entry({
           kind: "misleading_memory",
@@ -1112,7 +1115,7 @@ describe("Assistant: the worklist card", () => {
     expect(row).toHaveTextContent("waiting since");
     await userEvent.click(within(row).getByRole("button", { name: "Open db/port in Clean up" }));
     expect(navigate).toHaveBeenLastCalledWith("clean-up", {
-      query: { key: "db/port", id: "id-1" },
+      query: { clean_up_key: "db/port", clean_up_id: "id-1" },
       arriveFocus: "clean-up:misleading:id-1",
     });
     expect(await axeViolations(card)).toEqual([]);

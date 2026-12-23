@@ -243,7 +243,7 @@ const KINDS: Record<string, KindSpec> = {
     // Memories → Clean up at the memory, by its id as well: two writers can hold one key.
     link: (e) => ({
       view: "clean-up",
-      query: { key: e.target_key, id: e.ref },
+      query: { clean_up_key: e.target_key, clean_up_id: e.ref },
       name: `Open ${e.label} in Clean up`,
       arriveFocus: `clean-up:misleading:${e.ref}`,
     }),
