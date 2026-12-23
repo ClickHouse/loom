@@ -2906,7 +2906,7 @@ async def test_the_postgres_reconcile_deletes_the_head_written_before_a_purge_wh
     own. Without `--apply` it leaves the head, the delivery, the source's content key
     and the org's document count; with `--apply` it deletes the head, the delivery and
     the key, takes the document from the count and prints the same line."""
-    from server.core import pg
+    from server.knowledge.store import pg_documents
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
     org, tag = unique_org("restorepgbetween"), uuid.uuid4().hex[:6]
@@ -2918,18 +2918,9 @@ async def test_the_postgres_reconcile_deletes_the_head_written_before_a_purge_wh
     point = datetime.now(UTC)
     written = api.ok("knowledge.get", source_uri=uri)
     assert written["found"] and written["doc_id"] != first
-    # The delivery of the second document as ClickHouse has not taken it: owed, held
-    # parked, and no row of the address in ClickHouse.
-    owed = await pg.execute(
-        "UPDATE loom.knowledge_deliveries d SET settled = false, lease_until = 'infinity' "
-        "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
-        "AND (d.org, d.namespace, d.source_uri, d.version) "
-        "= (h.org, h.namespace, h.source_uri, h.version)",
-        org,
-        ns,
-        uri,
-    )
-    assert owed == "UPDATE 1"
+    # The delivery of the second document as ClickHouse has not taken it: owed and held,
+    # and no row of the address in ClickHouse.
+    assert await pg_documents.hold_heads([(org, ns, uri)]) == 1
     ch_client.command(
         "DELETE FROM loom.documents WHERE org = {o:String} AND namespace = {n:String} "
         "AND source_uri = {u:String}",
