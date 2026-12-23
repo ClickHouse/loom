@@ -316,6 +316,24 @@ def test_the_stop_names_the_file_read_though_its_copy_named_another(
     assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
 
 
+def test_the_verify_chain_route_stops_on_a_file_it_cannot_load(
+    cwd: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom compliance verify-chain` reads the server's ClickHouse, so it is no SDK
+    command: it loads the file through the same step as every server command and stops
+    with exit code 2 and the line naming it, rather than read the chain without its keys.
+    Fails when the entry point leaves it to the SDK's path or reads the chain anyway."""
+    from server.cli import _entrypoint, compliance_chain
+
+    def read_chain(_argv: list[str]) -> int:
+        raise AssertionError("the chain was read")
+
+    monkeypatch.setattr(compliance_chain, "main", read_chain)
+    (cwd / ".env").write_bytes(b"ZZ_DOTENV_A=a\x00b\n")
+    assert _entrypoint.main(["compliance", "verify-chain"]) == 2
+    assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
+
+
 def test_a_python_dotenv_whose_reader_moved_raises(
     cwd: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
