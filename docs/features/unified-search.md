@@ -218,7 +218,8 @@ and the text summary names them; a held-back memory row leaves the reader block 
    measured similarity (`matched_on: words`, `similarity` 0: its text has no stored vector, or the search ranked no
    vector) has nothing to be judged by: this step and the next keep it.
 2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
-   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
+   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first; no fact is lifted
+   over a lead, or by a similarity, that was not measured. The response then
    drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
    knowledge hits and the past-session turns after the best two, which quote why the fact holds (`recipe`
    `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
