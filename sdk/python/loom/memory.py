@@ -1810,7 +1810,7 @@ class MemoryClient:
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped,
         tombstoned_at, version}`; locked rows stay and are counted in `locked_skipped`.
         Under the ClickHouse authority `tombstoned_at` is the time each tombstone
-        carries and `version` their version.
+        carries, and each tombstone is at `version` or the one above.
         History remains, but restoration and re-writing refused content are
         blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.

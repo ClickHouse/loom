@@ -1501,12 +1501,15 @@ last delete that removed a procedure (another writer's procedure may record a ru
 key after it and before a later delete of another type, and that run stays), each to its
 second, a later write's in that second too, and the live search rows of a summary built
 from the key that the copy holds tombstoned; the dry run counts them; before it retires
-those of a key the copy holds no row of, it writes the tombstone of the file's newest
-delete of the key into the copy's history alone, with no value, with a sweep's marker for
-a sweep's and with the bound its trace names, so a later export of the copy carries the
-delete and a restore of the same backup again retires them again), retires so, within
+any, it writes the tombstone of the file's newest delete of the key into the copy's
+history alone, with no value, with a sweep's marker for a sweep's and with the bound its
+trace names, at the delete's version, or the one above where the history holds the
+store's tombstone, which no call in a copy's audit log may prove, so a later export of
+the copy carries the delete and a restore of the same backup again retires them again),
+retires so, within
 the delete's own version and time, what a backup that copied the derived tables before a
-delete and `loom.memory` after a later write of the key holds of the deleted value, and
+delete and `loom.memory` after a later write of the key holds of the deleted value,
+keeping the delete's tombstone in the copy's history below that head as above, and
 keeps that later head and its chunks (a `memory.delete_version` removed no write after its
 check, which is put back above its tombstone: under a head between the two, the bound is
 that head's version), retires with a `memory.delete_version` it carries over a head older

@@ -494,29 +494,46 @@ async def keep_history_row(
         await ch.execute(_HISTORY_FROM_HEAD, params)
 
 
-_IDENTITY_PARAMS = (
-    "{org:String}, {ns:String}, {agent:String}, {u:String}, {sid:String}, {key:String}"
-)
-_HISTORY_TOMBSTONE = (
-    "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
-    "memory_key, memory_type, value, memory_id, version, status, tombstoned_at, created_at, "
-    f"updated_at, expire_reason, source_trace) SELECT {_IDENTITY_PARAMS}, {{type:String}}, '', "
-    "{mid:UUID}, {v:UInt64}, 'tombstoned', {at:DateTime}, {at:DateTime}, {at:DateTime}, "
-    "{reason:String}, {trace:String}"
-)
-
-
 _KEY_ROWS = (
     "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
     "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String}"
 )
-_TRACE_HELD = (
-    f"SELECT count() AS n FROM loom.memory_versions WHERE {_KEY_ROWS} "
-    "AND source_trace = {trace:String}"
+# The traces of the key's history tombstones an apply wrote, the versions it holds, and
+# the time of its first write, which every version of it keeps (`created_at`).
+_KEY_HISTORY = (
+    "SELECT groupArrayIf(source_trace, tombstoned_at IS NOT NULL "
+    "AND startsWith(source_trace, {carried:String})) AS traces, "
+    "groupArray(version) AS versions, min(created_at) AS first "
+    f"FROM loom.memory_versions WHERE {_KEY_ROWS}"
 )
-_VERSION_TAKEN = (
-    f"SELECT count() AS n FROM loom.memory_versions WHERE {_KEY_ROWS} AND version = {{v:UInt64}}"
-)
+
+
+async def _kept_key_history(ch: _CHClient, params: dict[str, Any]) -> dict[str, Any]:
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+
+    row = await ch.query_one(_KEY_HISTORY, params | {"carried": RESTORE_CARRY_TRACE})
+    return row or {"traces": [], "versions": [], "first": None}
+
+
+def _kept_row(params: dict[str, Any], at: datetime, first: Any, **cols: Any) -> dict[str, Any]:
+    """A history row `loom restore-carry` keeps of `params`' version: its identity, key,
+    memory id and version, created when the key's first row the copy holds was, else at
+    `at`, the removal's time, from which a namespace's retention counts as from any row's
+    of the key, and `cols`. Inserted, it takes its namespace's retention stamps."""
+    created = first if isinstance(first, datetime) and first.year > 1970 else at
+    return {
+        "org": params["org"],
+        "namespace": params["ns"],
+        "agent": params["agent"],
+        "user_id": params["u"],
+        "session_id": params["sid"],
+        "memory_key": params["key"],
+        "memory_id": params["mid"],
+        "version": int(params["v"]),
+        "created_at": created,
+        "updated_at": at,
+        **cols,
+    }
 
 
 async def keep_history_tombstone(
@@ -533,38 +550,33 @@ async def keep_history_tombstone(
 ) -> None:
     """Write a tombstone of `key` with `trace`, and a sweep's marker as `expire_reason`
     for a sweep's, of `memory_id` at `at` (naive UTC), into loom.memory_versions alone,
-    holding no value, when it holds no row of the key with that trace: `loom restore-carry
-    apply` writes it for the delete of `version` of a key whose deleted value a restored
-    copy holds no live row of, before it retires what the copy holds derived from it, so
-    a later export of the copy reads the delete from it (`restore_carry._DELETES`), whose
-    trace names its version. It is written at `version`, or the one above when the
-    history holds a row there, the store's tombstone that names no removal, which it
-    would replace; with a live head of the key, the write after the delete, only below
-    it (`below`), else not at all. A head in loom.memory would serve nothing either, and
-    its key's next write lands above it."""
+    holding no value, unless it holds the tombstone an apply of any record wrote for the
+    same delete, whose trace names it alike after the record's export time: `loom
+    restore-carry apply` writes it for the delete of `version` of a key whose deleted
+    value a restored copy holds no live row of, before it retires what the copy holds
+    derived from it, so a later export of the copy reads the delete from it
+    (`restore_carry._DELETES`), whose trace names its version. It is written at `version`,
+    or the one above when the history holds a row there, the store's tombstone that names
+    no removal, which it would replace; with a live head of the key, the write after the
+    delete, only below it (`below`), else not at all. A head in loom.memory would serve
+    nothing either, and its key's next write lands above it."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
-    held = await ch.query_one(_TRACE_HELD, params | {"trace": trace})
-    if held is not None and int(held["n"]):
+    history = await _kept_key_history(ch, params)
+    named = trace.rpartition("@")[2]
+    if any(str(t).rpartition("@")[2] == named for t in history["traces"]):
         return
+    taken = {int(v) for v in history["versions"]}
     for v in (version, version + 1):
         if below is not None and v >= below:
             return
-        taken = await ch.query_one(_VERSION_TAKEN, params | {"v": v})
-        if taken is None or not int(taken["n"]):
-            row = {"type": memory_type, "at": at, "reason": expire_reason, "trace": trace}
-            await ch.execute(_HISTORY_TOMBSTONE, params | row | {"v": v})
+        if v not in taken:
+            cols: dict[str, Any] = {"memory_type": memory_type, "value": "", "status": "tombstoned"}
+            cols |= {"tombstoned_at": at, "expire_reason": expire_reason, "source_trace": trace}
+            row = _kept_row(params | {"v": v}, at, history["first"], **cols)
+            await ch.insert("loom.memory_versions", [row])
             return
     raise RuntimeError("the copy's history holds rows of the key at the delete's version and above")
-
-
-_HISTORY_REDACTED = (
-    "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
-    "memory_key, value, memory_id, version, content_sha256, redacted_at, redaction_reason, "
-    f"created_at, updated_at, source_trace) SELECT {_IDENTITY_PARAMS}, {{value:String}}, "
-    "{mid:UUID}, {v:UInt64}, {sha:String}, {at:DateTime}, {reason:String}, {at:DateTime}, "
-    "{at:DateTime}, {trace:String}"
-)
 
 
 async def keep_history_redaction(
@@ -587,9 +599,13 @@ async def keep_history_redaction(
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)
-    if held is None or not int(held["n"]):
-        row = params | {"value": REDACTED_VALUE, "sha": content_sha256, "at": at}
-        await ch.execute(_HISTORY_REDACTED, row | {"reason": reason, "trace": trace})
+    if held is not None and int(held["n"]):
+        return
+    history = await _kept_key_history(ch, params)
+    cols: dict[str, Any] = {"value": REDACTED_VALUE, "content_sha256": content_sha256}
+    cols |= {"redacted_at": at}
+    cols |= {"redaction_reason": reason, "source_trace": trace}
+    await ch.insert("loom.memory_versions", [_kept_row(params, at, history["first"], **cols)])
 
 
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
