@@ -286,6 +286,9 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_this_build_labels_no_write() -> None:
+    # The change that flips this writes `label_sets` and `label_removals`, whose verified
+    # clear re-inserts their keys: it reclassifies both in test_rmt_write_paths.WRITE_PATHS,
+    # where `insert_once` holds only while no build writes a label.
     assert await namespace_labels.capability() == "pending"
 
 

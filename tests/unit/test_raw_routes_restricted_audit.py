@@ -35,6 +35,7 @@ from server.auth.jwt import AuthInfo
 from server.identity.app import token_grants
 from server.memory.domain.trust import actor_for
 from server.operations.base import Role
+from tests.unit.served_routes import flattened
 
 ORG, NS, PLAIN = "acme", "vault", "plain"
 # the real grant write, before a fixture stubs it
@@ -704,22 +705,11 @@ def _names(path: Path) -> set[str]:
     return out
 
 
-def _endpoint_modules(routes: list[Any]) -> set[str]:
-    """The modules of every endpoint, through included routers."""
-    out: set[str] = set()
-    for route in routes:
-        included = getattr(route, "original_router", None)
-        if included is not None:
-            out |= _endpoint_modules(included.routes)
-        elif getattr(route, "endpoint", None) is not None:
-            out.add(route.endpoint.__module__)
-    return out
-
-
 def test_every_raw_route_that_admits_to_a_namespace_writes_the_audit_row() -> None:
     from server.main import app
 
-    modules = _endpoint_modules(app.routes) - _OP_TRANSPORTS
+    endpoints = {getattr(route, "endpoint", None) for route in flattened(app.routes)}
+    modules = {e.__module__ for e in endpoints if e is not None} - _OP_TRANSPORTS
     assert "server.knowledge.app.download_routes" in modules  # the walk sees the raw routes
     missing = []
     for name in sorted(modules):

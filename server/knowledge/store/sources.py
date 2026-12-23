@@ -582,6 +582,31 @@ async def reads_as_rows(
     ]
 
 
+async def source_kinds(
+    org: str,
+    names: Sequence[tuple[str, str]],
+    ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str, str]]:
+    """`(namespace, name, source_id, kind)` of each registration, active or not, that one
+    of `names` (`(namespace, name)`) or of `ids` names, as its latest row records it; one
+    statement."""
+    if not names and not ids:
+        return []
+    if pg.enabled():
+        return await pg_sources.kinds_of(org, names, ids)
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, toString(source_id) AS source_id, kind FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} "
+        "OR toString(source_id) IN {ids:Array(String)})",
+        params={"org": org, "names": [tuple(n) for n in names], "ids": list(ids)},
+    )
+    return [
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in rows
+    ]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:

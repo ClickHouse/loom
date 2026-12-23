@@ -126,7 +126,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 9
+    assert len(out) == 10
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -235,6 +235,7 @@ def test_namespace_retention_preserves_audit_rows() -> None:
     assert tables == [
         "loom.agent_events",
         "loom.agent_events_private",
+        "loom.chunk_ivf",
         "loom.chunks",
         "loom.conversations",
         "loom.documents",
@@ -321,7 +322,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to nine tables and leaves audit rows alone."""
+    """Namespace retention applies to ten tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -331,7 +332,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 9
+    assert n == 10
 
 
 @pytest.mark.asyncio
@@ -687,9 +688,9 @@ def test_reconcile_worker_is_registered_by_default(monkeypatch: pytest.MonkeyPat
 def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> None:
     """Each setting pair reaches exactly its managed physical tables; both event
     streams share the agent-events retention and tiering settings, both receipt stores
-    the receipts' window, a key's version history follows the memory window and the
-    memory vector index the search documents' window, neither with a warm tier. By
-    default only the receipts expire."""
+    the receipts' window, a key's version history follows the memory window, the
+    memory vector index the search documents' window and the chunks' vector copy the
+    chunks' window, none with a warm tier. By default only the receipts expire."""
     from server.settings import Settings
 
     assert [t.table for t, _, _ in retention_overrides.compute_alters(Settings())] == [
@@ -701,6 +702,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         "memory_versions": "memory",
         "memory_vectors": "memory_embeddings",
         "read_receipts_private": "read_receipts",
+        "chunk_ivf": "chunks",
     }
     for target in retention_overrides.TARGETS:
         leaf = target.table.removeprefix("loom.")
@@ -713,12 +715,14 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
             "memory": ["loom.memory", "loom.memory_versions"],
             "memory_embeddings": ["loom.memory_embeddings", "loom.memory_vectors"],
             "read_receipts": ["loom.read_receipts", "loom.read_receipts_private"],
+            "chunks": ["loom.chunks", "loom.chunk_ivf"],
         }.get(source, [target.table])
         assert [t.table for t, _, _ in plan] == expected
         assert all(p["retention_global"] == 30 for _, _, p in plan)
         assert [p["tiering_global"] for _, _, p in plan] == [
             0
-            if t.table in ("loom.memory_versions", "loom.memory_vectors") or not t.per_namespace
+            if t.table in ("loom.memory_versions", "loom.memory_vectors", "loom.chunk_ivf")
+            or not t.per_namespace
             else 7
             for t, _, _ in plan
         ]
@@ -768,23 +772,25 @@ def test_postgres_authority_puts_no_ttl_on_the_tables_it_holds(monkeypatch) -> N
         "loom.memory_embeddings",
         "loom.documents",
     }
-    assert "multiIf" not in planned["loom.chunks"]
-    assert "INTERVAL 7 DAY" not in planned["loom.chunks"]
-    assert "INTERVAL 30 DAY" in planned["loom.chunks"]
+    for chunks in ("loom.chunks", "loom.chunk_ivf"):
+        assert "multiIf" not in planned[chunks]
+        assert "INTERVAL 7 DAY" not in planned[chunks]
+        assert "INTERVAL 30 DAY" in planned[chunks]
 
 
 def test_a_namespace_retention_leaves_chunks_under_postgres(monkeypatch) -> None:
-    """With only a namespace's retention_days set, chunks get no TTL under the Postgres
-    authority (their documents stay), and do under ClickHouse's."""
+    """With only a namespace's retention_days set, chunks and their vector copies get no
+    TTL under the Postgres authority (their documents stay), and do under ClickHouse's."""
     from server.core import pg
 
+    tables = {"loom.chunks", "loom.chunk_ivf", "loom.documents"}
     overrides = [{"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 0}]
     monkeypatch.setattr(pg, "enabled", lambda: False)
     under_ch = retention_overrides.compute_alters(_FakeSettings(), namespace_overrides=overrides)
-    assert {"loom.chunks", "loom.documents"} <= {t.table for t, _, _ in under_ch}
+    assert tables <= {t.table for t, _, _ in under_ch}
     monkeypatch.setattr(pg, "enabled", lambda: True)
     under_pg = retention_overrides.compute_alters(_FakeSettings(), namespace_overrides=overrides)
-    assert not {"loom.chunks", "loom.documents"} & {t.table for t, _, _ in under_pg}
+    assert not tables & {t.table for t, _, _ in under_pg}
 
 
 @pytest.mark.asyncio

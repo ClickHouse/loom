@@ -196,7 +196,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # such a continuation sends, is what it names in `ignored_args`. One before
     # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
     # before `fresh` the stored copy alone (a missing document answers no fresh field
-    # either way). A server that reads several documents answers them in `items`.
+    # either way). A server that reads several documents answers them in `items`. A deleted
+    # document answers no `graph` with `links`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -206,6 +207,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "items": "items",
         "lines": "",
+        "links": "",
         "machine_authored": "",
         "reply_unit": "",
         "turns_cursor": "",

@@ -56,6 +56,8 @@ DEPENDENT_TABLES: Final = frozenset(
         "loom.memory_chunks",
         "loom.conversation_embeddings",
         "loom.memory_record_fields",
+        # the narrow coded copy of each chunk's vector, which a vector scan reads
+        "loom.chunk_ivf",
     }
 )
 # A table that holds every version of a head table carries the head columns too.
