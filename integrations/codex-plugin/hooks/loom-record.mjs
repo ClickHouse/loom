@@ -7,18 +7,17 @@
 // waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
 // bug report's test cost, command conventions and command cost lines, the
-// context, the test line and a PR's decisions block offer after a tool call,
-// the gates at Stop) run in the hook itself,
-// side by side, and what they answer goes to the host as one answer: what has
-// come when the wait for each is over, so one that is still running then has
-// no answer and the others keep theirs. Of those it starts only the ones
-// wired for the call's tool whose plane the install's mode runs, of a
-// prompt's three scripts and the test gate at Stop only the ones the
-// install's options turn on, and after a shell command the tests line only
-// when the command may have written a file, the test report only when it
-// starts a test runner or shows a pytest refusing the report's option, and the
-// offer only when it ran `gh pr create` or `gh pr edit`: where none is, the
-// hook loads no script.
+// context, the note on a code answer, the test line and a PR's decisions block
+// offer after a tool call, the gates at Stop) run in the hook itself, side by
+// side, and what they answer goes to the host as one answer: what has come when
+// the wait for each is over, so one that is still running then has no answer
+// and the others keep theirs. Of those it starts only the ones wired for the
+// call's tool whose plane the install's mode runs, of a prompt's three scripts
+// and the test gate at Stop only the ones the install's options turn on, and
+// after a shell command the tests line only when the command may have written a
+// file, the test report only when it starts a test runner or shows a pytest
+// refusing the report's option, and the offer only when it ran `gh pr create`
+// or `gh pr edit`: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -55,9 +54,9 @@
 // with the scripts' contexts cut to keep the whole within what the host shows.
 // While the session is off the record, and at an `off-record` prompt that
 // runs, the hook starts only the scripts the host waits for that send nothing
-// (`local`), before a compaction loom-file-context, which forgets the records
-// the session was shown, and a copy only at a prompt and at the end, which runs
-// OFF_RECORDERS: the run's mark.
+// (`local`), before a compaction loom-file-context and loom-code-note, which
+// forget the records the session was shown and the files it was told of, and a
+// copy only at a prompt and at the end, which runs OFF_RECORDERS: the run's mark.
 //
 // A hand-off outlives the hook and the host process: the job file is on disk
 // before the hook returns, and the copy runs in its own session with no
@@ -136,7 +135,14 @@ export const RECORDERS = {
   Interrupt: ["loom-run"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
-  PreCompact: ["loom-capture", "loom-working-memory", "loom-session-memory", "loom-session-brief", "loom-file-context"],
+  PreCompact: [
+    "loom-capture",
+    "loom-working-memory",
+    "loom-session-memory",
+    "loom-session-brief",
+    "loom-file-context",
+    "loom-code-note",
+  ],
   Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory", "loom-run"],
   SessionEnd: [
     "loom-capture",
@@ -154,7 +160,7 @@ export const RECORDERS = {
  *  clears or the turn it reopens. At the end capture and session memory send
  *  nothing and remove the session's local state, as they do for a session on
  *  the record. Before a compaction loom-file-context only empties the list of
- *  shown records. */
+ *  shown records, and loom-code-note the one of the files it named. */
 export const OFF_RECORDERS = {
   UserPromptSubmit: ["loom-run"],
   PreToolUse: ["loom-run"],
@@ -163,7 +169,7 @@ export const OFF_RECORDERS = {
   Interrupt: ["loom-run"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
-  PreCompact: ["loom-file-context"],
+  PreCompact: ["loom-file-context", "loom-code-note"],
   Stop: ["loom-run"],
   SessionEnd: ["loom-capture", "loom-run", "loom-session-memory"],
 };
@@ -239,6 +245,14 @@ export const WAITED = {
       tools: "mcp__plugin_clickhouse-loom_loom__.*",
       planes: ["memory", "code"],
       local: true,
+    },
+    // Compared by git alone, and waited for past the script's own stop (its EXIT_MS).
+    {
+      script: "loom-code-note",
+      tools: "mcp__plugin_clickhouse-loom_loom__loom_code_.*",
+      planes: ["code"],
+      local: true,
+      waitMs: 2600,
     },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
     // The test line rides a command that may have written a file. One that only

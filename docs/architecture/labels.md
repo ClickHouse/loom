@@ -263,7 +263,10 @@ its lock's reason, locker or expiry, nor its author or kind. Its pin's refusal, 
 above the head answers too; a lock that refuses every value lets no write land, so its 423
 names no id. A set's `if_match_sha256` holds over such a head for no hash, `absent`
 included: the 409 says that no precondition holds over a row the caller cannot read, and
-its empty `current_sha256` is no hash to retry with.
+its empty `current_sha256` is no hash to retry with. The read of the pinned row that holds
+a write's key under any agent or session (`conflict_candidates.pinned_key_holders`) leaves
+no row out either: one the caller may not read refuses the write, its own text included,
+and its refusal names no id, since no write lands above that row.
 
 The chunks of a long value carry the new version's label columns, and the set's check
 that the key's head still serves them reads every row. A redaction refuses the live

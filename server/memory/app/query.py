@@ -43,6 +43,7 @@ from server.memory.api.models_search import (
     _AggregateRow,
 )
 from server.memory.app import scope_ended, serve_line
+from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
@@ -129,9 +130,12 @@ def _decode_value(raw: Any) -> Any:
         return raw
 
 
-async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
+async def handle_memory_list(
+    input: MemoryListInput, *, code_states: bool = False
+) -> MemoryListOutput:
     """memory.list, then one exposure-ledger row for the keys it returned: the list op is the
-    widest read a token can make. Under Postgres it reads once ClickHouse holds every memory
+    widest read a token can make. With `code_states` each entry of today's list carries the
+    state of the code it is linked to. Under Postgres it reads once ClickHouse holds every memory
     row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
     its commit, and the caller's own write is listed. With a time field the list is read
     from the version history (`past_time_list`), which waits there as every read of
@@ -148,7 +152,7 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     else:
         await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
         with own_write_reads():
-            out = await _handle_memory_list(input)
+            out = await _handle_memory_list(input, code_states=code_states)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
     return out
 
@@ -339,7 +343,9 @@ async def _hidden_under_prefix(
     }
 
 
-async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
+async def _handle_memory_list(
+    input: MemoryListInput, *, code_states: bool = False
+) -> MemoryListOutput:
     """List entries under an identity tuple.
 
     sort_by="score" orders by `evidence_count + recall_count*0.5` DESC with an
@@ -374,7 +380,8 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         ids = await _memory_id_filter(input)
         if ids is None:
             return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
-        return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
+        out = await _list_by_score(input, tag_filter, _served, ids, code_states=code_states)
+        return _project_entries(out, keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -504,16 +511,19 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     )
     want = wanted_trust_fields(input.fields)
     await apply_page_trust(input.org, list(zip(out.entries, rows, strict=True)), want=want)
+    if code_states:
+        set_states(out.entries, await read_states("memory.list", input.org, rows))
     return _project_entries(out, keep)
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `handle_memory_list`, with today's session and branch entries
-    off the request's line marked as ended when they are (`scope_ended.mark_ended`). Under
-    `applies="ended"` every entry is: the filter listed only those. Only the op marks
-    them: procedure.list lists through `handle_memory_list` and serves no such mark. An
-    entry of a list at another time keeps the state it had then."""
-    out = await handle_memory_list(input)
+    """The memory.list op: `handle_memory_list`, with the code state of today's entries
+    (unless only their count is asked), and its session and branch entries off the
+    request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op does both:
+    procedure.list lists through `handle_memory_list` and serves neither. An entry of a
+    list at another time keeps the state it had then."""
+    out = await handle_memory_list(input, code_states=not input.count_only)
     today = [e for e in out.entries if e.verdict is None]
     if input.applies == "ended":
         for e in today:
@@ -638,6 +648,8 @@ async def _list_by_score(
     tag_filter: TagFilter | None,
     served: ServedFlags,
     ids: MemoryIdFilter,
+    *,
+    code_states: bool = False,
 ) -> MemoryListOutput:
     """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
     per-memory_type `quotas` cap; tags match in any case."""
@@ -714,7 +726,7 @@ async def _list_by_score(
             memory_id, memory_key, memory_type, confidence, version,
             created_at, expires_at, valid_at, pinned, status,
             evidence_count, recall_count, last_recalled_at,
-            tags, entities, source_trace, sensitivity,
+            tags, entities, files, source_trace, sensitivity,
             verified_by, verified_sha256, verified_at, confirmed_at, content_sha256,
             agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
@@ -745,19 +757,26 @@ async def _list_by_score(
     )
     return MemoryListOutput(
         total=score_total,
-        entries=await _score_entries(input, rows_dict, refs),
+        entries=await _score_entries(input, rows_dict, refs, code_states=code_states),
         truncated=truncated,
         rows_read=rows_read,
     )
 
 
 async def _score_entries(
-    input: MemoryListInput, rows: list[dict[str, Any]], refs: dict[str, list[InstructionRef]]
+    input: MemoryListInput,
+    rows: list[dict[str, Any]],
+    refs: dict[str, list[InstructionRef]],
+    *,
+    code_states: bool,
 ) -> list[_MemoryListEntry]:
-    """The score list's entries, a decision's with its trust fields."""
+    """The score list's entries, a decision's with its trust fields and, with
+    `code_states`, each with the state of the code it is linked to."""
     entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
     pairs = list(zip(entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    if code_states:
+        set_states(entries, await read_states("memory.list", input.org, rows))
     return entries
 
 
@@ -1135,8 +1154,8 @@ async def handle_memory_bulk_get(
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
     successors = await shown_successors(input.org, input.namespace, rows)
     # Same answer as memory.get, so a bulk reader (the OKF exporter, the dashboard preload)
-    # sees identity, lifecycle, sensitivity and attestation without N gets. The conflict
-    # verdict and code links cost a read per row and are left to memory.get.
+    # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
+    # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
@@ -1193,6 +1212,9 @@ async def handle_memory_bulk_get(
 
     for r in answered.values():
         note_row(r)
+    if wants_states(input.fields):
+        states = await read_states("memory.bulk_get", input.org, list(answered.values()))
+        set_states(results.values(), states)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 

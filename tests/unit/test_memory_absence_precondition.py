@@ -187,8 +187,8 @@ async def test_absent_write_keeps_expired_row_guards(
     async def resolve(inp: Any) -> Any:
         return inp, inp.memory_type, ""
 
-    async def fetch(inp: Any) -> Any:
-        return None, row
+    async def fetch(inp: Any, ch: Any) -> Any:
+        return None, row, None
 
     monkeypatch.setattr(write, "get_client", lambda: object())
     monkeypatch.setattr(write, "_set_resolve_type", resolve)

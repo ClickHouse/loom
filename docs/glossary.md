@@ -177,7 +177,7 @@ other changes (`radius`). Advisory: Loom never locks a file. See
 [intents and overlaps](features/runs.md#intents-and-overlaps).
 
 **Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
-is rejected with `409 PINNED_CONFLICT`.
+is rejected with `409 PINNED_CONFLICT`, whatever agent sends it.
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.
@@ -241,8 +241,9 @@ are computed from it at read time. See [live state](features/runs.md#live-state)
 **Scope** — where a memory applies: everywhere, or one session (`scope:session`), one
 branch of one repository (`scope:branch`) or one person (`scope:person`), from its tags.
 A coding-session capture stores an instruction the user limits to this session or branch
-with that scope, and a write is compared only with rows of its own scope. A session
-memory ends once its session lineage idles, a branch memory once its branch merges.
+with that scope, and so does a save with `only_for`; a write is compared only with rows of
+its own scope. A session memory ends once its session lineage idles, a branch memory once
+its branch merges.
 `memory.apply_everywhere` makes a scoped memory apply everywhere. Scope decides relevance;
 read scope decides what a read can reach.
 
