@@ -322,7 +322,9 @@ limit needs a higher limit for the container.
 A supervised worker failed three passes in a row; the supervisor logs
 `<worker>: DEGRADED`. A streak counts passes, so an hourly worker fires on its third failed
 pass. A process that loses the workers lease exports a streak of 0 from then on, so the
-new holder's passes decide.
+new holder's passes decide, and a worker held for an LLM under `LOOM_LLM_PROVIDER=none`
+exports 0 from the moment `none` takes effect, whatever wait it is in: it starts no pass,
+and a pass already running exports 0 if it ends while `none` still holds.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
@@ -333,8 +335,15 @@ including the grants to check when a remote replica answers code 497.
 
 ## LoomWorkerFailingOften
 
-A worker failed at least 5 passes in 30 minutes, over half of its passes, without three
-in a row: a frequent worker failing on and off, whose streak keeps resetting.
+A worker failed at least 5 passes in 30 minutes, over half of its passes, while its
+failure streak reads under 3: a frequent worker failing on and off, whose streak keeps
+resetting.
+
+A worker held for an LLM under `LOOM_LLM_PROVIDER=none` runs no further pass, but its
+failures stay in the 30-minute window, including that of a pass running when `none` took
+effect. The alert fires while they meet its condition and clears at most 30 minutes after
+the last of them. A held worker's streak reads 0, so when failures that meet the condition
+end in 3 or more in a row, this alert fires in place of `LoomWorkerFailing`.
 
 First step: the worker's passes in `/v1/admin/workers.status` and its log lines, which
 name the errors; an intermittent failure is often a timeout against ClickHouse or
@@ -350,7 +359,10 @@ interval. A pass with a failed leg is no success, so a worker that keeps finishi
 failed leg fires here even while its passes end. The age starts at the worker's last
 successful pass in the deployment when the process starts it, or at the process start when
 none is recorded, and a process that stops running the worker (a lost lease) stops
-exporting it, so the new holder's passes decide.
+exporting it, so the new holder's passes decide. A worker held for an LLM under
+`LOOM_LLM_PROVIDER=none` exports no age from the moment `none` takes effect, since it runs
+no pass and `workers.status` reads it off; its age starts again at its first look once an
+LLM is in force.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
@@ -811,6 +823,82 @@ First step: the outcome that rose.
 - `opted_out`: a bot under an org admin's group consent keeps asking for members who
   opted out of it. Each such member must approve the bot themselves through the consent
   link it shows them; tell the bot's owner to stop asking for the others.
+
+## LoomSecurityCanaryFailed
+
+The security canary's newest round holds a check that failed or did not run
+(`loom.security_canary.failing_checks` above 0). A failed check is a refusal the
+deployment must make that did not hold; a check that did not run says nothing of its
+refusal, and the round fails with it. The canary and its checks are described in
+[security](../architecture/security.md#security-canary).
+
+First step: `loom doctor --security --last` with a platform admin token prints each check
+of the newest round, with the answer's status and refusal code or why it did not run.
+
+- `canary_reach`: the canary principal lists namespaces other than its first one at
+  viewer. Read its roles (`loom bot list`) and the grants any admin gave `sa:loom-canary`;
+  remove what was added.
+- `forged_token`, `expired_token`, `revoked_token`: a token signed with another key, one
+  past its expiry, or one revoked was accepted by `namespace.list_mine`, or another 4xx
+  than 401 refused it. Check the signing keys (`loom signing-key list`), the clock of each
+  replica, and the revocation list's age on Health. `revoked_token` does not run when
+  `security_canary_round_timeout_s` leaves no time for the revocation list's refresh.
+- `cross_namespace_id`: reading another namespace's memory by id answered differently
+  from an id nobody holds, so the answer tells the row exists.
+- `reader_cannot_write`: a viewer's write was accepted.
+- `mirror_name`: a search in a mirror name, with a token that is viewer there, was not
+  refused: the gate's mirror rule did not hold.
+- `audience_unresolved`: a read for an audience group nobody has was not refused with
+  `audience_unresolved`.
+- `delegation_without_consent`: a bot's own token approved a consent, which only the
+  person's own session may.
+- `private_addresses`, `egress_unlisted`: a webhook was accepted for an instance metadata,
+  private or unique local address, or, with `outbound_hosts_mode=enforce`, for a host the
+  outbound host allowlist does not list. A host `memory_webhook_private_hosts` lists is
+  admitted by design and fails this check. `egress_unlisted` also fails when the
+  registration is refused without `egress_refused`: the allowlist let the host through,
+  and its lookup refused it.
+- `secret_document`: a document holding a secret was stored and served with the secret.
+  Each round writes the document again, so the check reads the screen as it is now.
+- A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
+  the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
+  namespace name holds another principal's data or namespace; set
+  `security_canary_namespaces`), `principal_in_other_org`, `principal_taken`, `no_roles`,
+  `token_roles_unread` (`namespace.list_mine` could not read the probe token's roles, so
+  `canary_reach` had none to judge), `request_cap`, `timeout`, `seed_pending` (the memory
+  or document the round wrote could not be read yet; the next round writes it again),
+  `error` (the round stopped on a failure of its own, such as a store read; the server log
+  names it), a 5xx status, a 408 or 429 status (the request timed out or was rate limited
+  before it reached the refusal it probes), another 4xx status with its code
+  (`secret_document`'s write was refused for another reason than the secret, such as
+  `VALIDATION_FAILED`), or a 3xx status (`public_base_url` redirects, as an http
+  address behind a proxy that sends to https does; set it to the address the redirect
+  names).
+- `principal_in_other_org`: a bot named `loom-canary` in another org has a key or a CI
+  trust, so a member made it. Bot names are the deployment's and a bot is never deleted,
+  and the canary never takes a bot someone made, so no round runs while it holds the name
+  (`loom bot list` shows it). Once its org no longer uses it, disable it, which revokes
+  its tokens and the consents people gave it, move it into `security_canary_org` with a
+  key you discard, viewer on the first of `security_canary_namespaces`, and disable it
+  there:
+
+  ```bash
+  loom bot disable --name loom-canary
+  loom bot create --name loom-canary --org <canary org> \
+    --namespace-role loom-canary-a=viewer --generate-key ./loom-canary.pem --clear-flags
+  loom bot disable --name loom-canary
+  rm ./loom-canary.pem
+  ```
+
+  The next round makes the disabled bot the canary's principal. The principal a round
+  made in an earlier `security_canary_org` has no key and no trust, and moves to the
+  current org by itself.
+
+- `principal_taken`: an active bot named `loom-canary` in `security_canary_org` has a key
+  or a CI trust, so a member made it; no round uses its roles, and `--remove` leaves it
+  alone. Once nothing uses it, disable it (`loom bot disable --name loom-canary`): the next
+  round makes the disabled bot the canary's principal, and when it read as people, first
+  disables it again, which revokes any consent its disable left.
 
 ## LoomRetentionRestampBehind
 

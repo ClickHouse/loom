@@ -1412,6 +1412,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "pg_knowledge.delete",
         "chunks.supersede",
         "chunk_terms.erase",
+        "chunk_ivf.delete",
         "chunk_vectors.drop",
         DOCUMENTS_TOMBSTONE_STEP,
         DOCUMENT_PEOPLE_STEP,
@@ -1890,6 +1891,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # loom.chunks, whose rows the step above deleted. The step first waits out a fill
     # statement of the postings worker that began before the step above ended.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_user),
+    # The vector copies of the user's chunks, after the chunks they copy.
+    ("chunk_ivf.delete", memory_steps.delete_chunk_ivf_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
@@ -2079,6 +2082,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunks.supersede", memory_steps.delete_chunks_by_namespace),
     # The postings of the namespace's chunks: the words of the text the step above deleted.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
+    ("chunk_ivf.delete", memory_steps.delete_chunk_ivf_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),

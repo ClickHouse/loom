@@ -78,6 +78,7 @@ async def provision_account(
     tags: list[str] | None = None,
     ch: Any = None,
     index_role: str = "member",
+    owner_grant: bool = True,
 ) -> None:
     """Create a loom.namespaces row + the owner's admin self-grant.
 
@@ -89,7 +90,8 @@ async def provision_account(
     email-to-org index first (`identity_index.account_added`), as `index_role`: `owner`
     for an org's first owner, '' for a caller that posted it already. Under Postgres the
     registry write waits for its mirror row after the grant, or at the end of the caller's
-    `pg_registry.landing()`.
+    `pg_registry.landing()`. `owner_grant=False` writes the row alone: a namespace no
+    subject administers (the security canary's).
     """
     from server.auth import identity_index
 
@@ -119,7 +121,8 @@ async def provision_account(
             "updated_at": now,
         }
         await namespace_rows.write(org, [row], ch=ch)
-    await insert_owner_grant(org, namespace, subject, ch=ch)
+    if owner_grant:
+        await insert_owner_grant(org, namespace, subject, ch=ch)
 
 
 async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any = None) -> None:

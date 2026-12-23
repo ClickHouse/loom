@@ -245,9 +245,19 @@ consent to the bot names audiences: its token would read wider than they consent
 exchange reads that consent (`consent.binding_consent`) before the person's groups and
 answers the same `delegation_required` as for a person no group consent covers, with a
 consent link that asks for those audiences; the consent is the bot's own, so the answer
-says nothing of the person's membership. The bound audience is read from the token, not
-the consent row, so a consent the person approves again with other audiences binds the
-next token; one issued before lives out its few minutes.
+says nothing of the person's membership. The approval of such a consent revokes, before it
+spends the link, the person's opt-out id, which every group-consent token issued for them
+names among its parents, as an opt-out does: a group token issued before ends on every
+replica within the revocation list's refresh (`jwt_revocation_cache_ttl_seconds`, 30 s by
+default) rather than at its own expiry. The revocation holds for the longest a delegation
+token lives (900 s) plus the JWT leeway at its cap (300 s), which a replica whose leeway
+was raised during a roll verifies within. A group token the exchange issues for the person
+while it holds is issued all the same, and each request with it answers 401 `revoked`:
+when their own consent ends that soon, or when the approval does not land (a spend answered
+503 that is not sent again, a link already spent, or a consent write that fails after the
+spend). The bound audience is read from the token, not the consent row, so a consent the
+person approves again with other audiences binds the next token; one issued before lives
+out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
@@ -277,10 +287,11 @@ store; an unreadable row answers 503.
 
 A read that cannot be made answers 503 `AUTH_UNAVAILABLE`, never the request: the checks
 fail closed. The consent row is not read per request, and there is no consents cache:
-everything that ends a consent, an opt-out included, reaches the revocation list first, so
-a cache would only add a copy that can be stale. The row is read, strongly, at each
-exchange, which happens every few minutes. Group membership is read per request because
-nothing that changes it writes the revocation list.
+everything that ends a consent or a person's group-consent tokens, an opt-out and an
+approval that binds audiences included, reaches the revocation list first, so a cache would
+only add a copy that can be stale. The row is read, strongly, at each exchange, which
+happens every few minutes. Group membership is read per request because nothing that
+changes it writes the revocation list.
 
 ## What a write records
 
@@ -361,6 +372,12 @@ setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
 - **Checking membership only at exchange.** A token would then serve a person who left the
   group for up to its lifetime, and nothing that changes a group writes the revocation list;
   the per-request read is the grant cache's, which a group change invalidates.
+- **Letting a group token outlive an approval that binds audiences.** It would read for the
+  person unbound for up to `auth_delegation_token_ttl_s` after they consented to the bot
+  for an audience alone. Their opt-out id is a parent of every such token already, so
+  revoking it ends them with no new claim. The cost: while the revocation holds, a group
+  token issued for them answers 401 `revoked` on each request, should their own consent end
+  that soon or the approval not land.
 - **An op that undoes an opt-out.** It would let anyone who reaches the person's session
   turn the bot back on with no page, and a person's own consent already does it with the
   page that names what the bot reads.

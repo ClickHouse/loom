@@ -78,6 +78,8 @@ _links_refused: Any = None
 _vocabulary_reads: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
+_link_read_seconds: Any = None
+_links_unresolved: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -139,6 +141,7 @@ _audit_windows_unsigned: Any = None
 _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
 _compliance_exports: Any = None
+_security_canary_checks: Any = None
 _compliance_export_bytes: Any = None
 _compliance_export_duration: Any = None
 _auth_refusals: Any = None
@@ -397,7 +400,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
-    global _links_deferred
+    global _links_deferred, _link_read_seconds, _links_unresolved
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -448,6 +451,19 @@ def _init_memory_instruments(meter: Any) -> None:
         description="Links refused at write, by reason",
         unit="1",
     )
+    # A links read of `knowledge.get`, by depth, and per read the share of its served
+    # links of each relation whose other end is an entity no item answers.
+    _link_read_seconds = meter.create_histogram(
+        name="loom.links.read",
+        description="Seconds one links read took, by depth",
+        unit="s",
+    )
+    _links_unresolved = meter.create_histogram(
+        name="loom.links.unresolved_ratio",
+        description="Served links of one relation whose other end is unresolved, per read",
+        unit="1",
+    )
+
     # Link rows an owner's write stored, by relation (a seed relation's name, `other` for
     # a namespace's own) and authority; and the document waves whose links were deferred.
     _links_written = meter.create_counter(
@@ -1057,9 +1073,11 @@ def _init_worker_instruments(meter: Any) -> None:
 
 
 def _init_audit_instruments(meter: Any) -> None:
-    """The audit plane's instruments: the checkpoint chain's and the evidence pack's."""
+    """The audit plane's instruments: the checkpoint chain's, the evidence pack's and the
+    security canary's."""
     _init_audit_chain_instruments(meter)
     _init_compliance_instruments(meter)
+    _init_security_canary_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:
@@ -1081,6 +1099,18 @@ def _init_audit_chain_instruments(meter: Any) -> None:
         name="loom.audit.receipts_sealed",
         description="Read receipts the audit checkpoint chain sealed, erased and revoked ones "
         "included",
+        unit="1",
+    )
+
+
+def _init_security_canary_instruments(meter: Any) -> None:
+    """The security canary's check counter; its two gauges are state gauges
+    (`metrics_gauges.set_security_canary`)."""
+    global _security_canary_checks
+    _security_canary_checks = meter.create_counter(
+        name="loom.security_canary.checks",
+        description="Security canary checks by check and result: pass, fail or not_run (the "
+        "check could not run: no answer, a server error, the round's deadline or request cap)",
         unit="1",
     )
 
@@ -2428,6 +2458,17 @@ def record_receipts_sealed(count: int) -> None:
         pass
 
 
+@public_only
+def record_security_canary_check(check: str, result: str) -> None:
+    """One security canary check's result: `loom.security_canary.checks`. `check` is one of
+    the canary's fixed names. Never raises."""
+    try:
+        if _security_canary_checks is not None:
+            _security_canary_checks.add(1, attributes={"check": check, "result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_compliance_export(result: str, bytes_: int, seconds: float) -> None:
     """One evidence pack export's end: `loom.compliance.exports`, its bytes and its
     duration. `result`: ok, refused or failed. No org. Never raises."""
@@ -2639,6 +2680,17 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
+def record_link_read(seconds: float, *, depth: int) -> None:
+    """Record one links read's time by its depth, a small whole number. Never raises."""
+    if _link_read_seconds is None:
+        return
+    try:
+        _link_read_seconds.record(float(seconds), attributes={"depth": str(int(depth))})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
     """Count stored link rows by (relation, authority), both bounded. Never raises."""
     if _links_written is None:
@@ -2659,6 +2711,19 @@ def record_links_deferred(n: int) -> None:
         return
     try:
         _links_deferred.add(int(n))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_links_unresolved(relation: str, ratio: float) -> None:
+    """Record the unresolved share of one read's served links of `relation`: a relation
+    every namespace starts with, or `other` for one a namespace registered, so the label
+    stays bounded. Never raises."""
+    if _links_unresolved is None:
+        return
+    try:
+        _links_unresolved.record(float(ratio), attributes={"relation": str(relation)[:64]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

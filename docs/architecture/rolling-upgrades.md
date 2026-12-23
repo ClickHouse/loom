@@ -11380,10 +11380,12 @@ in ClickHouse as before.
      upgrade the client, then preview again. N reads a scope N-1
      stored, which has no `preview_id` and lists every selected document, as is. N-1
      reads a scope N stored as unreadable: a saga it resumes fails, and N's
-     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` and
-     `erasure.list` show the erasure only to an org-wide admin, so a namespace admin sees
-     an erasure N started only on N until the rollout ends. Each fails closed and names
-     nothing. A rollback leaves the records to their TTL.
+     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` shows the
+     erasure only to an org-wide admin, so a namespace admin reads its status only on N
+     until the rollout ends. Each fails closed and names nothing. N-1's `erasure.list`
+     reads the namespaces without the parser and lists the erasure, as N does, to an
+     admin of a namespace it names whose view reaches them all. A rollback leaves the
+     records to their TTL.
      `tests/unit/test_speaker_scope.py` and `test_speaker_erasure_request.py` check N's
      side; the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
@@ -15224,6 +15226,10 @@ in ClickHouse as before.
      written or percent-encoded. For any other network remote of an entry, a row of
      the registry or an operator's, N starts no job and shows the fixed reason
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     N reads the remote as the entry holds it, and one that holds a character that
+     does not print (a tab, another control character, a separator other than the
+     space, a zero-width space or another format character, a private-use, surrogate
+     or unassigned code point) starts no job and shows the same reason.
      An entry whose mirror the worker holds records it as the failure of its `fetch`
      tier (kind `egress`), and Health and `loom doctor` name the entry under
      `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
@@ -15232,7 +15238,8 @@ in ClickHouse as before.
      URL, which N reads as rule 649 says, an entry added by path among them, nor of
      an entry another Loom instance indexes, for which neither build starts git.
      N-1, the build before this rule, starts the job or, for a port written with a
-     digit outside ASCII, fails before one. The row, its key, its id
+     digit outside ASCII or with several thousand digits, fails before one. The row,
+     its key, its id
      and its mirror are the same on both builds, and neither build rewrites or
      removes anything. While workers of both builds run passes, a pass on N records
      the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
@@ -15240,7 +15247,9 @@ in ClickHouse as before.
      `egress` with its own fix for that kind. The refusal holds on every host once
      every worker, and every replica that clones or fetches for a read, runs N.
      Before the upgrade an operator rewrites an entry's `git_remote` that N starts
-     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     no job for as a path on the server or as a remote `code.repo.add` takes,
+     written with no character that does not print (percent-encoded where a URL's
+     path holds one). N
      starts no job for a network remote `code.repo.add` does not take, other than an
      `https://` URL it refuses for its user info alone. Among them: `host:path` with
      no login, a `login@host:path` whose login holds a character outside letters,
@@ -15852,6 +15861,53 @@ in ClickHouse as before.
      next attempt. A rollback needs no step: each fence lies inside a lease that ends.
      `tests/unit/test_erasure_document_people_pages.py` and
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+694. **A document chunk's vector is copied into `loom.chunk_ivf` once every replica runs
+     the table's migration** (`361_chunk_ivf.sql`; `vector_copy.COPY_MIGRATION`): the
+     migration adds the table, which no earlier build reads or writes. N writes a
+     chunk's copy row before its index row and the chunk, and only once
+     `instances.every_live_replica_at` says every live replica of the deployment runs
+     migration 361. N-1's erasure has no step for the table, so while N-1 serves, N
+     writes no copy row and an erasure N-1 runs leaves none behind. A process of N that
+     has seen the gate open, or that writes to a namespace whose copy slot is set or
+     whose copy state cannot be read, answers a chunk write it cannot copy with 503
+     `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
+     workers child of N, which reads no replica list, reads it for its chunk writes
+     alone, so its read opens no other gate of the process. N's erasure, legal-hold
+     release, purges and retention reach the table from its first row. N's embedding
+     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
+     each build refuses a rebuild the other planned: change or reset the embedder only
+     once every replica runs N
+     ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
+     Before a rollback, stop the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
+     checks that a document N adds beside N-1 has no copy row and that one N adds once
+     N-1 stops has one for each chunk that carries a vector.
+
+695. **A build reads a speaker scope's namespaces as its parser does, and a later build
+     that changes a scope below the parts the list checks bumps its version** (no
+     migration, no stored form): N's `erasure.list`, the identifier counts it shows and
+     `erasure.suppressions_list`'s requesters read a stored speaker scope through
+     `scopes.SPEAKER_SCOPE_NAMESPACES`, the parser's checks of its shape, `v`, top-level
+     keys, namespaces and identifier kinds. A scope that fails them is listed, and its
+     status and requester served, to an org-wide admin alone: one whose view reaches
+     every namespace its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD_BY_PATH` in
+     the list, `scopes.SPEAKER_SCOPE_HELD` for the requesters), or, when that key cannot
+     be read, one whose view hides nothing. N-1 read the namespaces whatever else the
+     scope held, so it lists a scope with a key it does not know to an admin of a
+     namespace the scope names, and serves that admin the requester; its status serves
+     the scope to an org-wide admin by role, whatever the view. No build writes such a
+     scope, so both serve the same rows. A later build may add a top-level key or an
+     identifier kind as it is: N refuses the scope whole, as its parser does. A later
+     build that changes what a scope holds below those parts, a `decisions_reach` value,
+     a mirror choice, the form of `preview_id`, of an identifier or of a selection,
+     writes a new `v`, which every earlier build refuses whole: the list's SQL reads
+     none of those parts, and status would refuse the scope where the list still names
+     its namespaces. `tests/unit/test_speaker_scope.py`,
+     `tests/unit/test_erasure_list_authz.py` and
+     `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
      does not check this rule.
 
 696. **`memory.get` names the embedding models holding a vector of the row**

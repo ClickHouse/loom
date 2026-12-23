@@ -41,7 +41,7 @@ EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_inter
 
 # Tables a restamp rewrites (an ALTER UPDATE) even with lightweight updates on: a patch
 # part there turns off the codes-first vector read.
-REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks"})
+REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks", "loom.chunk_ivf"})
 
 # Two replicas' clocks can differ by this much: it widens the eligibility delay and the
 # bounds a worker matches a mutation's create_time against.

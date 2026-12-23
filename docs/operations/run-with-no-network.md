@@ -103,6 +103,12 @@ LOOM_LLM_PROVIDER=fake
 | `LOOM_ADOPTION_TELEMETRY_ENABLED=false` | No [adoption report](../features/observability/telemetry.md#self-hosted-adoption) is built. Left on, each pass of its worker sends nothing and Health counts the collector's host as refused. |
 | `LOOM_LLM_PROVIDER=fake`                | The LLM is the fake client, which sends nothing, and Health lists `fake_llm`. Left unset, the provider is inferred from the model's name, then from a provider key present.                   |
 
+`LOOM_LLM_PROVIDER=none` in place of `fake` runs no server-side LLM job at all, and Health
+then reports `llm_jobs_enabled: false` and no `fake_llm` problem. Delete the
+`LOOM_LLM_MODEL` line with it (the stack's `env.example` and the checkout's `.env.example`
+set one), since the server refuses to start with a model beside `none` ([no server-side
+LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
+
 **A saved model setup wins over these lines.** A setup saved in **Settings → Models &
 keys** sets the LLM and the embedder it names over the environment's at every start, and
 its calls to a hosted provider are then refused (`EGRESS_REFUSED`). Choose **Use
@@ -111,12 +117,12 @@ environment configuration** there first, which restores the startup settings
 
 Where the lines go:
 
-| Install              | Startup settings                                                                                                                         |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                           |
-| From source          | the environment, or `.env` in the working directory                                                                                      |
-| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server          |
-| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` for the last, then `helm upgrade`, which rolls the pods |
+| Install              | Startup settings                                                                                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loom Lite            | `loom.env` in the data directory (`~/.loom/lite/loom.env`), or the environment                                                                       |
+| From source          | the environment, or `.env` in the working directory                                                                                                  |
+| The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server                      |
+| The Helm chart       | `env` in the release's values for the first three lines and `llm.provider: fake` (or `none`) for the last, then `helm upgrade`, which rolls the pods |
 
 **The embedder is a setting of its own.** The four lines do not choose it, and a
 provider named in `LOOM_EMBEDDING_PROVIDER` (the chart's `embedding.provider`) is used
@@ -194,12 +200,13 @@ gives both, and what to do before a rollback.
      -H 'Content-Type: application/json' -d '{}' | jq .egress
    ```
 
-3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`. `false` means
-   the line is not in this process's startup settings, or a saved model setup applies
-   over it ([settings](#settings)).
+3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`; under `none`,
+   `llm_jobs_enabled` is `false` instead, and no `fake_llm` problem is listed. Anything
+   else means the line is not in this process's startup settings, or a saved model setup
+   applies over it ([settings](#settings)).
 
    ```bash
-   curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, problems: [.problems[].code]}'
+   curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, llm_jobs_enabled, problems: [.problems[].code]}'
    ```
 
    An `egress_refused` problem means a sender asked for a host that is not listed in the

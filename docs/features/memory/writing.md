@@ -1848,8 +1848,10 @@ before acting on an event.
 in development), and with no user name or password in it. The host must resolve to
 public addresses: loopback, private, link-local (cloud metadata) and multicast targets
 are refused at registration and at every delivery, unless
-`LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` names the host. Each delivery connects to the address
-it checked and follows no redirect.
+`LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` names the host. While `outbound_hosts_mode` is
+`enforce`, a host the outbound host allowlist does not list is refused first, with
+`reason` `egress_refused`. Each delivery connects to the address it checked and follows
+no redirect.
 
 **Delivery.** The write leaves one row per event and webhook in
 `loom.memory_webhook_outbox` and makes no network call; the `memory_webhook_deliver`
