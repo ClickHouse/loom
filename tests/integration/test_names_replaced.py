@@ -287,6 +287,17 @@ async def test_a_redaction_in_between_dates_no_replacement(ns: str) -> None:
     assert replaced == version_time(stands.version).replace(tzinfo=UTC)
 
 
+async def test_a_pinned_note_keeps_its_mark_when_its_first_version_is_redacted(ns: str) -> None:
+    await _decide(ns, REDIS)
+    first = await _set(ns, NOTE, EXPORT)
+    await _decide(ns, POSTGRES)
+    await _set(ns, NOTE, EXPORT, pinned=True)
+    await _listed(ns)
+    assert await _marked(ns) == REDIS_URL
+    await _redact(first)
+    assert await _marked(ns) == REDIS_URL
+
+
 async def test_a_moved_decision_marks_nothing(ns: str) -> None:
     from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app.move import handle_memory_move

@@ -20,8 +20,8 @@ replaced.
 The list is built behind the reads, never on a request's path: at most once a minute a
 process and namespace, from the whole namespace, in its own context. The caller waits
 `COLD_WAIT_S` for the first one. `marks` never raises: a first list that is late or failed,
-or a confirmation that outruns its slice, marks nothing and names `names_replaced_unread` in
-`degraded`.
+or a confirmation that outruns its slice, marks nothing, and a mark that needs a name or a
+text the request did not read is left out. Each names `names_replaced_unread` in `degraded`.
 """
 
 from __future__ import annotations
@@ -606,7 +606,9 @@ async def _namespace_marks(
         linked.setdefault(edge.from_key, set()).add(edge.to_key)
     out = {}
     for ref, found in asked.items():
-        confirmed = _confirmed(ref, found, answers, linked.get(ref.memory_key, set()), held)
+        confirmed, unread = _confirmed(ref, found, answers, linked.get(ref.memory_key, set()), held)
+        if unread:
+            degradations.partial(op, UNREAD, "a name or a text was not read")
         if confirmed:
             out[ref] = RowMarks(
                 tuple(map(_mark, confirmed[:SHOWN_MAX])), max(0, len(confirmed) - SHOWN_MAX)
@@ -626,7 +628,8 @@ def _to_confirm(row: Noted, held: Listed) -> list[Candidate]:
 
 async def _read_uses(org: str, namespace: str, held: Listed, asked: Iterable[Candidate]) -> None:
     """Read into `held` how the namespace uses each name of `asked` that has no young
-    answer: at most `NAMING_MAX` names, newest replacement first."""
+    answer: at most `NAMING_MAX` names, newest replacement first. The next read takes the
+    names after them."""
     newest_first = sorted(asked, key=lambda c: c.replacement.at, reverse=True)
     names = dict.fromkeys(c.name for c in newest_first if _uses_of(held, c.name) is None)
 
@@ -677,25 +680,33 @@ def _ask(ref: RowRef, r: Replacement) -> Ask:
 def _confirmed(
     ref: RowRef,
     found: Iterable[Candidate],
-    answers: Mapping[Ask, Answer],
+    answers: Mapping[Ask, Answer | None],
     linked: Collection[str],
     held: Listed,
-) -> list[Candidate]:
+) -> tuple[list[Candidate], bool]:
     """The candidates of one memory that mark it, one a decision: the name `tells`, the
     memory is older than the replacement and nobody confirmed it since, it is not linked to
-    the decision (which has its own note), and the replacement still stands."""
+    the decision (which has its own note), and the replacement still stands. And whether
+    another may mark it, whose name or texts were not read."""
     out: dict[str, Candidate] = {}
+    unread = False
     for c in found:
         r = c.replacement
-        use = _uses_of(held, c.name)
-        if r.memory_id in out or use is None or not tells(c, use):
+        ask = _ask(ref, r)
+        if r.memory_id in out or ask not in answers:
             continue
         if r.decision.memory_key in linked or r.stands.memory_key in linked:
             continue
-        answer = answers.get(_ask(ref, r))
-        if answer is not None and answer.stood < r.at and _stands(r, answer.change):
+        use, answer = _uses_of(held, c.name), answers[ask]
+        if use is not None and not tells(c, use):
+            continue
+        if answer is not None and not (answer.stood < r.at and _stands(r, answer.change)):
+            continue
+        if use is None or answer is None:
+            unread = True
+        else:
             out[r.memory_id] = c
-    return list(out.values())
+    return list(out.values()), unread
 
 
 def _stands(r: Replacement, change: Change | None) -> bool:

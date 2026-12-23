@@ -218,6 +218,41 @@ async def test_a_redaction_of_an_older_version_moves_no_time(store: Store) -> No
     assert _said(answer.change) == ("revised", "u2", None)
 
 
+async def test_a_copy_of_a_redacted_version_with_its_text_moves_no_time(store: Store) -> None:
+    """Fails when a pin written after the change makes the row stand behind its claim since
+    then: a redaction keeps the hash, which says that the text is the same."""
+    store.versions[NS] = [
+        replace(WRITTEN, redacted_at=T0 + timedelta(minutes=60)),
+        STOOD,
+        REVISED,
+        ver(NOTE, 9, "n1", pinned=True),
+    ]
+    answer = await _still()
+    assert answer is not None and answer.stood == WRITTEN.stamped_at
+    assert _said(answer.change) == ("revised", "u2", None)
+
+
+async def test_a_text_not_read_in_the_rounds_leaves_only_its_own_ask_open(store: Store) -> None:
+    """Fails when one row rewritten often takes the answers of every other row with it."""
+    often = NOTE._replace(memory_key="setup/ci")
+    # A round reads the text of one more version of a run.
+    copies = [ver(often, i - 10, f"c{i}") for i in range(upstream._TEXT_ROUNDS + 2)]
+    store.versions[NS] += copies
+    store.texts = {v.version: f'"Run the{" " * i} tests."' for i, v in enumerate(copies, 1)}
+    asks = [
+        upstream.Ask(ref, DECISION, DECISION.memory_key, STOOD.version, since=STOOD.stamped_at)
+        for ref in (NOTE, often)
+    ]
+    found = await upstream.still_changed("o", asks, scope=WHOLE_NAMESPACE)
+    answer = found[asks[0]]
+    assert answer is not None and _said(answer.change) == ("revised", "u2", None)
+    assert found[asks[1]] is None
+    # One version fewer, and the rounds reach the first.
+    store.versions[NS].remove(copies[0])
+    answer = (await upstream.still_changed("o", asks, scope=WHOLE_NAMESPACE))[asks[1]]
+    assert answer is not None and answer.stood == copies[1].stamped_at
+
+
 async def test_the_two_may_live_in_different_namespaces(store: Store) -> None:
     """A private note about the team's work lies in its owner's own namespace."""
     answer = await _still(NOTE._replace(namespace=OTHER))

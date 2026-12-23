@@ -58,6 +58,7 @@ from server.memory.domain.upstream import (
     SameClaims,
     Successor,
     Version,
+    VersionRef,
     alive,
     changes,
     content_run,
@@ -609,12 +610,13 @@ class _History:
 
 async def still_changed(
     org: str, asks: Collection[Ask], *, scope: ReadFilters
-) -> dict[Ask, Answer]:
+) -> dict[Ask, Answer | None]:
     """Each ask judged as an edge `depends_on` from its row to its upstream, written at
     `since`, would be, except that a redaction moves no time; the edge exists only here. The
     two may live in different namespaces. An ask is absent when its row is not live, is set
     aside, refuted or an event distilled from a run, and when either history is missing or
-    cannot be read whole. Reads as its caller reads and raises a failed read."""
+    cannot be read whole; None when the text rounds ended before every text it compares was
+    read. Reads as its caller reads and raises a failed read."""
     keys: dict[str, set[str]] = {}
     for ask in asks:
         for ref in (ask.row, ask.upstream):
@@ -631,21 +633,40 @@ async def still_changed(
         for ns, read in zip(keys, reads, strict=True)
     }
     now = datetime.now(UTC)
-    for _ in range(_TEXT_ROUNDS + 1):
-        for history in held.values():
-            history.same.missing = set()
-        found = {
-            a: _answer(a, held[a.row.namespace], held[a.upstream.namespace], now) for a in asks
-        }
-        missed = [(ns, history.same) for ns, history in held.items() if history.same.missing]
-        if not missed:
+    found, unread = _answers(asks, held, now)
+    for _ in range(_TEXT_ROUNDS):
+        if not unread:
             break
+        missed = [(ns, history.same) for ns, history in held.items() if history.same.missing]
         await asyncio.gather(*(_read_missing(org, ns, same, scope) for ns, same in missed))
-    else:
-        return {}
-    return await _with_live_successors(
-        org, {ask: answer for ask, answer in found.items() if answer}, scope, now
-    )
+        more, unread = _answers(unread, held, now)
+        found |= more
+    return await _with_live_successors(org, found, scope, now) | dict.fromkeys(unread)
+
+
+def _answers(
+    asks: Iterable[Ask], held: Mapping[str, _History], now: datetime
+) -> tuple[dict[Ask, Answer], list[Ask]]:
+    """The answers of `asks`, and the asks that compare a text not read yet: each history's
+    `same.missing` then holds the texts they miss."""
+    found: dict[Ask, Answer] = {}
+    unread: list[Ask] = []
+    missing: dict[str, set[VersionRef]] = {ns: set() for ns in held}
+    for ask in asks:
+        own, theirs = held[ask.row.namespace], held[ask.upstream.namespace]
+        own.same.missing, theirs.same.missing = set(), set()
+        answer = _answer(ask, own, theirs, now)
+        if answer is None:
+            continue  # whatever its texts say
+        if own.same.missing or theirs.same.missing:
+            unread.append(ask)
+            missing[ask.row.namespace] |= own.same.missing
+            missing[ask.upstream.namespace] |= theirs.same.missing
+        else:
+            found[ask] = answer
+    for ns, history in held.items():
+        history.same.missing = missing[ns]
+    return found, unread
 
 
 def _answer(ask: Ask, own: _History, theirs: _History, now: datetime) -> Answer | None:
@@ -657,9 +678,12 @@ def _answer(ask: Ask, own: _History, theirs: _History, now: datetime) -> Answer 
     states = rows_at(ask.upstream.memory_key, theirs.states).get(ask.upstream_id)
     if not states or theirs.lagging & {ask.upstream[1:], states[-1].identity}:
         return None
-    # `content_run` reads on through a redacted version, which may have said something else.
-    readable = itertools.takewhile(lambda v: v.redacted_at is None, claim.run[1:])
-    stood = stood_since([claim.run[0], *readable], claim.own_start)
+    # `content_run` reads on through a redacted version. One with another hash than the
+    # head's may have said something else; a redaction keeps the hash.
+    known = itertools.takewhile(
+        lambda v: v.redacted_at is None or v.content_sha256 == head.content_sha256, claim.run
+    )
+    stood = stood_since(list(known), claim.own_start)
     if not any(v.version == ask.version and v.redacted_at is None for v in states):
         return Answer(stood, None)  # `changes` would compare the versions beside it
     edge = Edge(ask.row.memory_key, ask.upstream.memory_key, "depends_on", written_at=ask.since)

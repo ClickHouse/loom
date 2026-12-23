@@ -587,6 +587,39 @@ async def test_a_slow_confirmation_marks_nothing_and_says_so(
     assert degraded == [(OP, names_replaced.UNREAD)]
 
 
+async def test_a_read_that_leaves_names_out_says_so_and_the_next_one_reads_them(
+    team: Team, degraded: list
+) -> None:
+    """Fails when the names past the eight a read looks up are left out with no sign of it."""
+    others = ("Kafka", "Grafana", "Jenkins", "Consul", "Nomad", "Vault", "Puppet", "Sentry")
+    assert len(others) == names_replaced.NAMING_MAX
+    for old in others:
+        team.write(f"decisions/{old}", f"The team runs {old}. Alerts of {old} go to a channel.")
+        team.write(f"decisions/{old}", "The team runs Pulsar.")
+    text = " and ".join(f"{name.upper()}_URL" for name in ("Redis", *others)) + " are set in CI."
+    shown = names_replaced.SHOWN_MAX
+    assert (await _marks(text)).more == names_replaced.NAMING_MAX - shown
+    assert degraded == [(OP, names_replaced.UNREAD)]
+    assert (await _marks(text)).more == names_replaced.NAMING_MAX + 1 - shown
+    assert degraded == [(OP, names_replaced.UNREAD)]
+    assert team.sent.count("rows_naming") == names_replaced.NAMING_MAX + 1
+
+
+async def test_a_text_that_cannot_be_read_leaves_out_its_own_mark_only(
+    team: Team, monkeypatch: pytest.MonkeyPatch, degraded: list
+) -> None:
+    queue = "decisions/queue"
+    team.write(queue, "Queues run on Kafka.")
+    team.write(queue, "Queues run on Pulsar.")
+
+    async def version_rows(org: str, ns: str, refs: Any, **_: Any) -> Any:
+        return await team.version_rows(org, ns, [ref for ref in refs if ref[0][3] != queue])
+
+    monkeypatch.setattr(upstream, "version_rows", version_rows)
+    assert await _named("Set REDIS_URL and KAFKA_URL.") == [("REDIS_URL", "Redis")]
+    assert degraded == [(OP, names_replaced.UNREAD)]
+
+
 async def test_a_late_first_list_marks_nothing_and_answers_the_next_read(
     team: Team, monkeypatch: pytest.MonkeyPatch, degraded: list
 ) -> None:

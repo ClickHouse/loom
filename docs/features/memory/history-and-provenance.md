@@ -818,6 +818,11 @@ minute. A server process lists a namespace's replaced decisions at its first suc
 that cannot be listed or confirmed in time leaves the marks out and names
 `names_replaced_unread` in `degraded`.
 
+A read looks up how the namespace uses at most eight names, and the process keeps each answer
+for ten minutes. A memory that uses more of them gets the marks of the first eight, with
+`names_replaced_unread` in `degraded`, and its next read looks up the names after those. The
+same entry stands for a mark whose texts could not all be read; the other marks are served.
+
 Replacements made before the upgrade count too: an older note can be marked at its first
 read. *Still true* or a corrected text clears it.
 
