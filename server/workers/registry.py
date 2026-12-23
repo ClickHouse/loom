@@ -1667,11 +1667,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
+    # The `ivf` pass checks the orgs of the state the `hnsw` pass read; it reads none.
     "knowledge_vector_index": _picks(
+        "server.core.vectors.index.build.run_once",
         (
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
-        )
+        ),
     ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),

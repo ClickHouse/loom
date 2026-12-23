@@ -275,8 +275,9 @@ Method: ivf (Clusters of the coded copy)
 ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 
-An erasure of a user rebuilds the centroids of each clustered namespace it touched from
-the rows left; an erasure of a namespace deletes its centroids
+An erasure of a user deletes the centroids of each namespace it touched, whose searches
+scan the coded copy as one cluster until its centroids are trained again from the rows
+left; an erasure of a namespace deletes its centroids
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Settings

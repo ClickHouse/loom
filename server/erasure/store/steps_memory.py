@@ -979,6 +979,20 @@ async def delete_vector_centroids_by_namespace(
     )
 
 
+async def delete_document_centroids(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every generation of the document centroids of `namespaces`, of every scope: a
+    user erasure's, since a centroid can be one erased chunk's vector."""
+    return await delete_scoped(
+        "loom.vector_centroids",
+        org=org,
+        scope_where=f"{NS_EQ} AND vector_class = {{cls:String}}",
+        params={"ns": list(namespaces), "cls": "documents"},
+        ch=ch,
+    )
+
+
 # What is left of the fence since the newest fill start the `terms` rows of an org
 # hold, or of some of its namespaces: the postings worker records the start of each
 # fill statement there before it sends it.

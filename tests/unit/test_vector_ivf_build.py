@@ -12,10 +12,12 @@ inserts again a row a stopped turn moved, or sleeps on them, a build that waits 
 for good, a check begun before they are applied, that reads fewer candidates than a
 search or that widens probes covering every cluster, a small namespace clustered, a
 retrain that moves an id, drops what capped the clusters, fails on clusters left with
-no row or, failed, stops serving the generation before it, a training past the pass's
-deadline or deaf to the pass's stop, a turn taken with every index turned off or beside
-a process below the centroids' migration, and a batch, a training or a serve that
-writes copy rows, centroids or state rows after an erasure's reset.
+no row or, failed after a reset that erased no row, stops serving the generation before
+it, a user erasure that leaves a stored centroid equal to an erased chunk's vector while
+its retrain fails, a training past the pass's deadline or deaf to the pass's stop, a
+turn taken with every index turned off or beside a process below the centroids'
+migration, and a batch, a training or a serve that writes copy rows, centroids or state
+rows after an erasure's reset.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -34,6 +37,8 @@ from server.core.vectors.index import budget, build, ivf, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
+from server.erasure.app import saga_steps
+from server.erasure.store import steps_memory
 from server.knowledge.app import vector_copy_fill
 from server.knowledge.app import vector_ivf_build as ivf_build
 from server.knowledge.domain import vector_copy
@@ -192,6 +197,12 @@ class _World:
         self.deleted_below.append(generation)
         self.gens = {g: v for g, v in self.gens.items() if g >= generation or g == keep}
 
+    async def delete_document_centroids(self, org, namespaces, *, ch=None):
+        held = sum(len(g.ids) for g in self.gens.values()) if NS in namespaces else 0
+        if held:
+            self.gens = {}
+        return held
+
     # --- the copy ---
 
     def _keyed(self, row: dict[str, Any]) -> tuple[int, int, str, int, int]:
@@ -344,6 +355,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "delete_generations_below",
         ):
             monkeypatch.setattr(vector_centroids, name, getattr(w, name))
+        monkeypatch.setattr(steps_memory, "delete_document_centroids", w.delete_document_centroids)
         for name in (
             "chunk_rows",
             "fill_uris",
@@ -702,8 +714,20 @@ async def test_a_rewrite_stopped_between_its_insert_and_its_delete_moves_no_row_
 
 
 async def _served(w: _World) -> None:
-    """Serve the first generation, then reset the build as an erasure does."""
+    """Serve the first generation, then reset the build for a cause that erases no row
+    (a restore's)."""
     assert (await _turns(w))[-1] == vi.READY
+    w.reset += 1
+
+
+async def _erase(w: _World, gone: Collection[tuple[int, int, str, int, int]]) -> None:
+    """A user erasure of the copy rows `gone`, as its `chunk_ivf.delete` step runs while
+    the build is stopped: the namespace's centroids, then the rows and their chunks,
+    then the reset that begins the build again."""
+    await saga_steps._forget_centroids(ORG, [NS])
+    for k in gone:
+        del w.copy[k]
+        w.chunks.pop(k[2], None)
     w.reset += 1
 
 
@@ -760,18 +784,23 @@ async def test_a_build_that_waits_for_its_deletes_reads_them_once_a_turn_and_the
 async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     world: Any,
 ) -> None:
+    """The erasure deletes every generation and names none, keeping the ids, so reads
+    scan the copy as one cluster; the retrain moves each centroid to the mean of the
+    rows left in it, with no generation stored to start from."""
     w = world()
-    await _served(w)
+    assert (await _turns(w))[-1] == vi.READY
     first = w.gens[1]
     w.slots[GEN]["detail"]["clusters_capped_by"] = ivf.CAPPED_ROUTER  # as a capped one says
     gone = {k for k in w.copy if k[2].startswith("doc://2/")}  # every row of one cluster
     [emptied] = {k[1] for k in gone}
-    for k in gone:
-        del w.copy[k], w.chunks[k[2]]
 
+    await _erase(w, gone)
+
+    assert w.gens == {}
+    assert w.slots[GEN]["value"] == "" and w.slots[GEN]["detail"]["ids"] == [1, 4]
     assert (await _turns(w))[-1] == vi.READY
 
-    assert list(w.gens) == [1, 2]
+    assert list(w.gens) == [2]
     assert w.gens[2].ids.tolist() == first.ids.tolist()
     assert ivf.empty_ids(w.gens[2].ids, w.gens[2].matrix) == (emptied,)
     assert w.gens[2].rows[emptied] == 0
@@ -787,8 +816,9 @@ async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
 async def test_a_failed_retrain_keeps_the_generation_it_served(
     world: Any, failed: list[str]
 ) -> None:
-    """The generation that passed its check keeps serving, and reads keep routing by
-    its centroids; only the failed one is deleted once no read routes by it."""
+    """After a reset that erased no row, the generation that passed its check keeps
+    serving, and reads keep routing by its centroids; only the failed one is deleted
+    once no read routes by it."""
     w = world()
     await _served(w)
     w.good_from = (1_000, 99)  # the retrain's check never passes
@@ -801,18 +831,63 @@ async def test_a_failed_retrain_keeps_the_generation_it_served(
     assert w.deleted_below == [3] and list(w.gens) == [1]
 
 
+async def test_an_erasure_whose_retrain_fails_leaves_no_centroid_of_the_erased_chunk(
+    world: Any, failed: list[str]
+) -> None:
+    """A centroid can be one chunk's vector: here the mean of a cluster of that one row.
+    The erasure deletes every generation before the retrain begins, so when the retrain
+    fails its check no stored centroid is that vector at any point, and no `generation`
+    row names one: reads scan the copy as one cluster."""
+    w = world()
+    assert (await _turns(w))[-1] == vi.READY
+    lone = np.zeros(DIM, dtype=np.float32)
+    lone[DIM - 1] = 1.0
+    served = w.gens[1]
+    cid = int(served.ids[-1]) + 1
+    w.gens[1] = vector_centroids.Generation(
+        ids=np.append(served.ids, cid).astype(np.uint32),
+        matrix=np.vstack([served.matrix, lone]),
+        rows={**served.rows, cid: 1},
+    )
+    w.slots[GEN]["detail"]["ids"] = [int(served.ids[0]), cid]
+    uri = "doc://lone/000"
+    w.chunks[uri] = lone
+    await w.insert_copy_rows(
+        vector_copy.copy_rows(
+            [_chunk(uri, lone)], clusters={(ORG, NS, MODEL): ivf.Assigned([cid], 72)}
+        )
+    )
+    w.good_from = (1_000, 99)  # the retrain's check never passes
+
+    def stored() -> list[np.ndarray]:
+        return [row for g in w.gens.values() for row in g.matrix]
+
+    await _erase(w, {k for k in w.copy if k[2] == uri})
+    assert stored() == []
+
+    assert (await _turns(w))[-1] == vi.FAILED
+
+    assert failed == [vi.RECALL_CHECK_FAILED]
+    assert list(w.gens) == [2] and cid in ivf.empty_ids(w.gens[2].ids, w.gens[2].matrix)
+    assert not any(np.allclose(row, lone, atol=1e-3) for row in stored())
+    assert w.slots[GEN]["value"] == "" and w.generations_named() == [1, 0]
+    assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.FAILED
+    assert w.gens == {}
+
+
 async def test_a_retrain_that_finds_no_row_left_reads_the_namespace_as_one_cluster(
     world: Any,
 ) -> None:
     w = world()
-    await _served(w)
-    w.chunks, w.copy = {}, {}  # an erasure of the namespace's one writer
+    assert (await _turns(w))[-1] == vi.READY
+    await _erase(w, set(w.copy))  # an erasure of the namespace's one writer
 
     assert await ivf_build.turn(w.state(), w.env()) == vi.READY
 
+    # the ids are dropped too: a namespace that grows again clusters afresh
     assert w.written(GEN)[-1] == ("", {})
     assert w.build["detail"]["reason"] == ivf_build.ONE_CLUSTER
-    assert w.build["detail"]["prune"] == 2 and list(w.gens) == [1]
+    assert w.build["detail"]["prune"] == 2 and w.gens == {}
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
     assert w.gens == {}
     # read as one cluster, its later turns stay ready

@@ -13,10 +13,11 @@ the build:
   clustered already, else `fill`.
 - `train` writes a new generation of centroids whole (`vector_centroids`): mini-batch
   k-means on a sample, numbered above every cluster id the copy holds; a namespace
-  clustered already keeps its ids and moves each centroid to the mean of the rows left
-  in it (`ivf.recentre`), so a writer that assigns by the serving generation keeps
-  finding its rows. A namespace with no band asks for one within the part budget
-  (`budget.allocate_band`) and records the answer in its `table/documents` row.
+  clustered already keeps the ids its `generation` row records and moves each centroid
+  to the mean of the rows left in it (`ivf.recentre`), so a writer that assigns by the
+  serving generation keeps finding its rows. A namespace with no band asks for one
+  within the part budget (`budget.allocate_band`) and records the answer in its
+  `table/documents` row.
 - `fill` completes the copy (`vector_copy_fill.walk`), each row with its cluster.
 - `rewrite` moves the copy rows of no cluster of the generation (the fresh tier, and the
   ids of a generation that failed) into their cluster, in key order, a batch at a time.
@@ -47,7 +48,11 @@ writes, the serve and the failure of a build, and each write of the copy fill's 
 row that follows no batch first stamp their start on the build row and read the state
 again, and stop at a reset newer than their build's: an erasure writes one, then waits
 out every start inside the fill limit before it deletes copy rows, centroids and state
-rows, so none writes back a row it deleted.
+rows, so none writes back a row it deleted. A user erasure deletes every generation of
+each namespace it touched, since a centroid can be one erased row's vector, and leaves
+the `generation` row naming none but keeping its cluster ids: reads scan the copy as
+one cluster until the build, begun again by the erasure's reset, serves a generation
+trained on the rows left.
 
 Nothing runs while a process below the centroids' migration is live, or with every
 index turned off for the deployment (the memory budget at 0).
@@ -90,9 +95,10 @@ log = logging.getLogger(__name__)
 
 QUERY_TAG: Final = "worker.knowledge_vector_index.ivf"
 _CLASS: Final = "documents"
-# The copy table as `system.parts` names it, and as the build's failures are counted
-# (`build.failed_builds`): the alert then names the clustered copy, not the graph's table.
-_PARTS_TABLE: Final = split_table(copy_repo.COPY_TABLE)[1]
+# The copy table's name without its database: the table its bands' parts are counted in,
+# and the one the build's failures are counted under (`build.failed_builds`), so the
+# alert names the clustered copy, not the graph's table.
+_COPY_TABLE_NAME: Final = split_table(copy_repo.COPY_TABLE)[1]
 # What a build fails for, each counted from 0 at every pass.
 _FAIL_REASONS: Final = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 ONE_CLUSTER: Final = "one_cluster"
@@ -176,6 +182,15 @@ class _Turn:
         return methods.generation_of(
             self.env.slot(self.org, self.namespace, methods.GENERATION_SLOT)[0]
         )
+
+    @property
+    def filed(self) -> tuple[int, int] | None:
+        """The first and last cluster id the copy's rows are filed under: those of the
+        generation the `generation` row served last, which the row keeps when a user
+        erasure names no generation in it any more; None for a copy never clustered,
+        or read as one cluster again."""
+        ids = self.env.slot(self.org, self.namespace, methods.GENERATION_SLOT)[1].get("ids")
+        return (int(ids[0]), int(ids[1])) if ids else None
 
     async def write(self, value: str, *stamp: str) -> str:
         """Write the build row; `value` back. A stopped pass writes none."""
@@ -261,7 +276,7 @@ async def _begin(t: _Turn) -> str:
             return await t.write(vi.QUEUED, *stamp)
         env.flights.take(t.org)
     rows = await copy_repo.chunk_rows(t.org, t.namespace, model=env.model)
-    train = bool(t.serving) or rows >= thresholds.scan_rows(_CLASS)
+    train = t.filed is not None or rows >= thresholds.scan_rows(_CLASS)
     t.detail = {
         "method": vi.IVF,
         "reset": state.reset,
@@ -301,11 +316,13 @@ async def _advance(t: _Turn) -> str:
 
 async def _train(t: _Turn) -> str | None:
     """Write the build's generation of centroids and the namespace's band, and go on
-    to `fill`; `waiting` when a reset stopped it. A sample with no row leaves the
-    namespace one cluster: a clustered one is read as one cluster again. The generation
-    is numbered above every one the namespace's builds used (`_NUMBERED`), and its
-    sample is drawn under its number, so a build begun again after a failure trains on
-    a new sample.
+    to `fill`; `waiting` when a reset stopped it. A clustered copy keeps the ids its
+    rows are filed under (`_Turn.filed`), each centroid moved to the mean of a sample
+    of the rows left in it, so it needs no generation still stored. A sample with no
+    row leaves the namespace one cluster: a clustered one is read as one cluster again.
+    The generation is numbered above every one the namespace's builds used
+    (`_NUMBERED`), and its sample is drawn under its number, so a build begun again
+    after a failure trains on a new sample.
 
     It stamps its start and reads the state before its sample (`stamp_start`), and
     again before its first write: the sample and the training end inside the fill limit
@@ -319,26 +336,19 @@ async def _train(t: _Turn) -> str | None:
     # Short of the fill limit by the store's margin, which the first step, the exact
     # step and the second stamp take.
     deadline = min(env.deadline, time.monotonic() + copy_repo.FILL_SECONDS)
-    serving = t.serving
-    held = (
-        await vector_centroids.read_generation(
-            org, namespace, _CLASS, "", model=model, generation=serving
-        )
-        if serving
-        else None
-    )
+    filed = t.filed
     latest = await vector_centroids.latest_generation(org, namespace, _CLASS, "")
-    g = max(serving, latest, int(d.get(_NUMBERED) or 0)) + 1
+    g = max(t.serving, latest, int(d.get(_NUMBERED) or 0)) + 1
     began = time.monotonic()
     capped: str | None = None
-    if held is not None:
-        ids = held.ids
+    if filed is not None:
+        ids = np.arange(filed[0], filed[1] + 1, dtype=np.uint32)
         sample, cids = await copy_repo.sample_clusters(
             org,
             namespace,
             model=model,
-            dim=held.matrix.shape[1],
-            ids=(int(ids[0]), int(ids[-1])),
+            dim=env.dim,
+            ids=filed,
             per=ivf.SAMPLE_PER_CLUSTER,
             seed=g,
         )
@@ -376,7 +386,7 @@ async def _train(t: _Turn) -> str | None:
     if not await t.stamp_start():
         return "waiting"
     if not len(sample):
-        if held is not None:
+        if filed is not None:
             await _unserve(t, below=g)
             t.log("no row left in its clusters: read as one cluster")
         d["phase"] = vi.PHASE_FILL
@@ -417,10 +427,10 @@ async def _train(t: _Turn) -> str | None:
 
 
 async def _unserve(t: _Turn, *, below: int) -> None:
-    """Name no generation in the namespace's `generation` row, so reads scan its copy
-    as one cluster and writers store their rows in the fresh tier, and delete every
-    generation below `below` once no read routes by one."""
-    if t.serving:
+    """Empty the namespace's `generation` row, so reads scan its copy as one cluster,
+    writers store their rows in the fresh tier and the next training clusters it
+    afresh, and delete every generation below `below` once no read routes by one."""
+    if t.serving or t.filed is not None:
         await index_state.write_slot(
             DOCUMENT_INDEX,
             t.org,
@@ -441,7 +451,7 @@ async def _band(t: _Turn) -> tuple[int, str]:
     _value, held = env.slot(t.org, t.namespace, methods.TABLE_SLOT)
     if int(held.get("band") or 0):
         return int(held["band"]), ""
-    band, limit = await budget.allocate_band(_PARTS_TABLE, held=env.bands)
+    band, limit = await budget.allocate_band(_COPY_TABLE_NAME, held=env.bands)
     detail = {"band": band, "band_held_by": limit or ""}
     await index_state.write_slot(
         DOCUMENT_INDEX,
@@ -753,9 +763,10 @@ async def read_candidates(
 
 
 async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
-    """Name the generation in the namespace's `generation` row and write the build
-    `ready`, or `waiting` when a reset since the check began asks for no more of it;
-    the generations below it are deleted once no read routes by them."""
+    """Name the generation in the namespace's `generation` row, with the cluster ids
+    its rows are filed under, and write the build `ready`, or `waiting` when a reset
+    since the check began asks for no more of it; the generations below it are deleted
+    once no read routes by them."""
     d = t.detail
     if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
@@ -763,6 +774,7 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
     record = {
         key: d.get(key)
         for key in (
+            "ids",
             "clusters",
             "clusters_capped_by",
             "sample_rows",
@@ -807,7 +819,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     d["reason"] = reason
     t.log("failed", reason=reason, recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
-    build.record_failed(_PARTS_TABLE, reason)
+    build.record_failed(_COPY_TABLE_NAME, reason)
     return written
 
 
@@ -888,7 +900,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     inside the budget of the worker's pass: none with every index turned off for the
     deployment, and none while a process below the centroids' migration is live. Its
     outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
-    build.seed_reasons(_PARTS_TABLE, _FAIL_REASONS)
+    build.seed_reasons(_COPY_TABLE_NAME, _FAIL_REASONS)
     asked = [s for s in after.states if s.method == vi.IVF]
     if not asked or budget.switched_off():
         return {}

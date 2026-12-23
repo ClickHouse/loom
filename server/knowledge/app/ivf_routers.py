@@ -11,10 +11,11 @@ ROUTER_CACHE_SECONDS, so a generation no read routes by any more leaves the proc
 The concurrent reads and writes of a namespace that miss share one load, which reads
 the centroids off the response straight into a matrix.
 
-With no serving generation, with every index turned off for the deployment (the memory
-budget at 0) or when the row or the centroids cannot be read, there are no centroids: a
-read scans the whole coded copy as one cluster and a writer stores its rows in the fresh
-tier (`cid` 0), which every read probes. Nothing here fails a read or a write.
+With no serving generation, with a `method` row of another method, with every index
+turned off for the deployment (the memory budget at 0) or when the row or the centroids
+cannot be read, there are no centroids: a read scans the whole coded copy as one
+cluster and a writer stores its rows in the fresh tier (`cid` 0), which every read
+probes. Nothing here fails a read or a write.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from server.core.logging_config import log_value
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget, ivf, methods
+from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
@@ -66,10 +68,13 @@ def reset_cache() -> None:
 
 
 async def serving_value(org: str, namespace: str) -> str:
-    """The value of the namespace's `generation` row, from the org's cached state; ''
-    with none, or when the state cannot be read."""
+    """The value of the namespace's `generation` row while its `method` row says `ivf`,
+    from the org's cached state; '' with none, for another method, whose reads route by
+    no cluster, or when the state cannot be read."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
-    return "" if values is None else values.get((namespace, methods.GENERATION_SLOT), "")
+    if values is None or values.get((namespace, vi.METHOD)) != vi.IVF:
+        return ""
+    return values.get((namespace, methods.GENERATION_SLOT), "")
 
 
 async def centroids(org: str, namespace: str, model: str) -> ivf.Centroids | None:

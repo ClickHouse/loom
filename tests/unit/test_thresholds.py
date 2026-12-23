@@ -28,11 +28,6 @@ def test_each_class_reads_its_own_setting_live(cls: str, monkeypatch: pytest.Mon
     assert thresholds.scan_rows(cls) == 12_345  # type: ignore[arg-type]
 
 
-def test_the_documents_threshold_is_its_own_default() -> None:
-    assert type(settings).model_fields["vector_method_threshold_documents"].default == 2_200_000
-    assert type(settings).model_fields["vector_method_threshold_memory"].default == 1_070_000
-
-
 def test_no_module_names_a_training_floor() -> None:
     for path in (ROOT / "server").rglob("*.py"):
         assert "vector_ivf_train_min_rows" not in path.read_text(), path

@@ -26,7 +26,6 @@ from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
-from server.core.vectors.index.domain import FILL_TIME_LIMIT_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_copy_sql
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
@@ -40,6 +39,10 @@ from server.knowledge.store.chunks import (
     moves_revision_params,
     revision_params,
 )
+
+# A copy statement stops at the index fill's limit, short of the build's fill limit by
+# the same commit margin, which an erasure's wait for the fills relies on.
+from server.knowledge.store.vector_index import FILL_SECONDS as FILL_SECONDS
 
 COPY_TABLE: Final = "loom.chunk_ivf"
 
@@ -159,10 +162,6 @@ _FILL_PICK = (
     f"WHERE {_NS} AND source_uri IN {{uris:Array(String)}}) "
     "LIMIT 1 BY source_uri, chunk_idx, doc_version"
 )
-# How much sooner than the build's fill limit a copy statement is stopped, as for the
-# index fill: a statement stopped at its own limit has committed nothing more by then.
-# not a setting: derived from the build's fill limit
-FILL_SECONDS: Final = FILL_TIME_LIMIT_SECONDS - 20
 FILL_URIS: Final = (
     f"SELECT source_uri, count() AS n FROM loom.chunks WHERE {_NS} AND {_CARRIES_VECTOR} "
     "AND doc_superseded_at IS NULL AND source_uri > {after:String} "

@@ -5,8 +5,8 @@ scan threshold it is `ready` as one cluster, and its searches read the whole cop
 return the rows the exact scan returns. Past it the copy is clustered, checked and
 served: a search reads the clusters nearest its query, finds the rows the exact scan
 ranks, finds a chunk written since in the fresh tier, names the probes the threshold
-cut, and answers no other principal; a user erasure trains the clusters again from the
-rows left.
+cut, and answers no other principal; a user erasure deletes every centroid of the
+namespace, and the clusters train again from the rows left.
 
 A defect these fail on: a build that leaves a chunk out of the copy, drops a chunk's
 label columns, or never writes `ready`; a search of a complete copy that does not read
@@ -14,7 +14,7 @@ it, or that returns other rows than the scan; a clustered build that never serve
 clustered read below the recall floor, one that misses a row written after the
 training, one whose cut probes the answer does not name, one that answers another org
 or a caller with no role on the namespace; an erasure after which an erased row is
-returned or the clusters are not trained again; and a status with no `ivf` block, or
+returned, a centroid is left or the clusters are not trained again; and a status with no `ivf` block, or
 one that does not say why the copy is read whole.
 
 `knowledge.vector_search_set` does not write `ivf`, so the test writes the method row
@@ -38,7 +38,6 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.settings import settings
 from tests.integration import _in_process, _vector_index
@@ -309,9 +308,10 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
 
         await _answers_no_other_principal(http, mint_test_token, org, other_org, queries[0])
 
-        # A user erasure deletes the user's copy rows, and the clusters train again from
-        # the rows left: generation 2 serves, and generation 1 is deleted once no search
-        # can route by it. No search returns an erased chunk.
+        # A user erasure deletes the user's copy rows and every centroid of the namespace,
+        # since one can be an erased chunk's vector: searches read the copy as one cluster
+        # until the clusters train again from the rows left and generation 2 serves. No
+        # search returns an erased chunk.
         async with _in_process.stores():
             await _vector_index.fills_aged(org, NS)
         erasure = await http.post(
@@ -330,14 +330,11 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
         async with _in_process.stores() as ch:
             left = await ch.query_one(_USER_COPY_ROWS, {**params, "uid": ERASED_USER})
             assert int(left["n"]) == 0
+            assert await ch.query_all(_GENERATIONS, params) == []
+        assert (await op("knowledge.vector_search_status"))["ivf"]["generation"] == 0
+        async with _in_process.stores() as ch:
             await _vector_index.ivf_until_ready(org, NS)
-            monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
-            await _vector_index.ivf_turn(org, NS)
-
-            async def pruned() -> bool:
-                return [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [2]
-
-            await eventually(pruned, max_wait=30.0, interval=1.0, description="generation 1 gone")
+            assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [2]
         assert (await op("knowledge.vector_search_status"))["ivf"]["generation"] == 2
 
         gone = {e["source_uri"] for e in erased}

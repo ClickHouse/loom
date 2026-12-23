@@ -5,8 +5,9 @@ shared by the callers that miss together and kept, a failed one remembered as no
 A defect these fail on: callers that miss together each reading the generation; a load
 that fails failing the read or the write that asked; a newer serving generation, or the
 same number served again after an erasure, answered with the centroids loaded before;
-and a generation loaded with the probes, multiplier and fresh tier its `generation` row
-records for another.
+a generation loaded with the probes, multiplier and fresh tier its `generation` row
+records for another; and the writers of a namespace set to another method still
+assigning clusters no read routes by.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import numpy as np
 import pytest
 
 from server.core.vectors.index import budget, ivf, methods
+from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers
 from server.knowledge.store import vector_centroids
@@ -119,6 +121,37 @@ async def test_no_serving_generation_routes_by_none(store: _Store) -> None:
     store.value = ""
     assert await ivf_routers.centroids(ORG, NS, MODEL) is None
     assert store.loads == []
+
+
+async def test_a_namespace_of_another_method_loads_no_centroids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace set to another method keeps its `generation` row: its reads route by
+    no cluster, so its writers load and assign none."""
+    values = {(NS, methods.GENERATION_SLOT): "2:a1"}
+    loads: list[str] = []
+
+    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
+        return values
+
+    async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
+        loads.append(value)
+        return _cents(methods.generation_of(value))
+
+    monkeypatch.setattr(budget, "switched_off", lambda: False)
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+    monkeypatch.setattr(ivf_routers, "_load", load)
+    ivf_routers.reset_cache()
+
+    for method in ("", vi.BRUTE_FORCE, vi.HNSW):
+        values[(NS, vi.METHOD)] = method
+        assert await ivf_routers.centroids(ORG, NS, MODEL) is None
+    assert loads == []
+
+    values[(NS, vi.METHOD)] = vi.IVF
+    assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
+    assert loads == ["2:a1"]
+    ivf_routers.reset_cache()
 
 
 async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(

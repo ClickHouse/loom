@@ -2020,9 +2020,13 @@ step writes a reset with its drop to come for each clustered namespace, waits ou
 batch begun inside the fill limit, deletes the rows and writes the reset done, so no
 batch writes a deleted row back and the namespace trains again from the rows left. A
 namespace erasure deletes every generation of its centroids (`vector_centroids.delete`).
-A user erasure leaves the centroids, which hold no identity column; the retrain moves
-each to the mean of the rows left, and the generation before is deleted once no search
-routes by it.
+A centroid holds no identity column, but it can be one erased chunk's vector: a training
+seed, or the mean of a cluster of one row. So before the user's copy rows, the user
+step deletes every document generation of each namespace that holds them, whatever its
+method, and empties its `generation` row but for the cluster ids it records. Searches
+scan the copy as one cluster until the retrain, which keeps those ids and moves each
+centroid to the mean of the rows left, passes its check and serves a new generation; a
+retrain that fails leaves none.
 
 ## Text indexes and lexical search
 

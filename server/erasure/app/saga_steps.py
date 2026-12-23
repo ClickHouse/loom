@@ -7,6 +7,7 @@ each."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -28,7 +29,7 @@ from server.core.listed_names import quoted_scope
 from server.core.naming import is_mirror_name, is_reserved_name, shadow_of
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
-from server.core.vectors.index import pg_state
+from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
     DROP_DONE,
@@ -1345,24 +1346,53 @@ async def _delete_copy(
     return deleted
 
 
+async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
+    """Delete every generation of the document centroids of `namespaces`, whatever
+    their method now: a centroid can be one erased chunk's vector, a training seed or
+    the mean of a cluster of one row. Each `generation` row that names one first names
+    none, keeping the cluster ids it records, so reads scan the copy as one cluster
+    until the build serves a generation trained on the rows left, and that training
+    keeps the ids the copy's rows are filed under."""
+    if not namespaces:
+        return
+    keep = set(namespaces)
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
+    for row in rows:
+        if row["value"] and row["namespace"] in keep:
+            await index_state.write_slot(
+                DOCUMENT_INDEX,
+                org,
+                str(row["namespace"]),
+                methods.GENERATION_SLOT,
+                "",
+                detail=json.dumps(row["detail"], sort_keys=True),
+                actor=_INDEX_RESET_ACTOR,
+            )
+    await memory_steps.delete_document_centroids(org, sorted(keep))
+
+
 async def _step_delete_chunk_ivf_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The vector copy rows of the user's chunks (`_delete_copy`). It first waits out
-    every fill of the org: one that read the user's chunk rows before `chunks.supersede`
-    ended has then committed, so the namespaces read next hold its rows. A saga that
-    stopped inside the step finds its namespaces by their drop still to come."""
+    """The vector copy rows of the user's chunks (`_delete_copy`), after the centroids
+    of the namespaces that hold them (`_forget_centroids`), which a saga that stops
+    between the two finds again by those rows. It first waits out every fill of the
+    org: one that read the user's chunk rows before `chunks.supersede` ended has then
+    committed, so the namespaces read next hold its rows. A saga that stopped inside
+    the step finds its namespaces by their drop still to come."""
     await _wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
-    namespaces = {
-        *await memory_steps.namespaces_of_chunk_ivf_user(org, user_id),
-        *await index_state.pending_drops(DOCUMENT_INDEX, org),
-    }
-    return await _delete_copy(
-        org,
-        sorted(namespaces),
-        sleep,
-        lambda: memory_steps.delete_chunk_ivf_by_user(org, user_id),
+    namespaces = sorted(
+        {
+            *await memory_steps.namespaces_of_chunk_ivf_user(org, user_id),
+            *await index_state.pending_drops(DOCUMENT_INDEX, org),
+        }
     )
+
+    async def delete() -> int:
+        await _forget_centroids(org, namespaces)
+        return await memory_steps.delete_chunk_ivf_by_user(org, user_id)
+
+    return await _delete_copy(org, namespaces, sleep, delete)
 
 
 async def _step_delete_chunk_ivf_by_ns(
@@ -1963,8 +1993,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # loom.chunks, whose rows the step above deleted. The step first waits out a fill
     # statement of the postings worker that began before the step above ended.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_user),
-    # The vector copies of the user's chunks, after the chunks they copy. A clustered
-    # scope it touched trains again from the rows left.
+    # The vector copies of the user's chunks, after the chunks they copy, and every
+    # centroid of the namespaces that hold them. A clustered scope it touched trains
+    # again from the rows left.
     ("chunk_ivf.delete", _step_delete_chunk_ivf_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
