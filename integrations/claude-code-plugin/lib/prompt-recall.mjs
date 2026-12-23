@@ -338,11 +338,12 @@ export function blockId(text, key = recallKey === undefined ? (recallKey = loadR
  *  tags carry an id derived from the text under a secret (blockId), and the note
  *  says only the close tag with that id ends the block: stored text cannot know
  *  it, so it cannot write the block's end. The tag name inside the text is also
- *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace. */
-export function recalledDataBlock(text, { shared = true } = {}) {
+ *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace;
+ *  `note`: this line of guard in place of the default one. */
+export function recalledDataBlock(text, { shared = true, note = recalledNote(shared) } = {}) {
   const body = neutraliseTagName(text);
   const id = blockId(body);
-  return `<${RECALLED_TAG} id="${id}">\n${recalledNote(shared)}\n${body}\n</${RECALLED_TAG} id="${id}">`;
+  return `<${RECALLED_TAG} id="${id}">\n${note}\n${body}\n</${RECALLED_TAG} id="${id}">`;
 }
 
 /** The sections of a pack the prompt gets, each with text. The memory planes follow
@@ -477,7 +478,7 @@ export function blockItems(b) {
  *  whose commit the checkout holds is the pack's `fixed` text for it in one
  *  line, under the line's own labels. `later`: the record states code before
  *  a change the checkout is not known to hold, so it follows the rest. */
-function promptRecord(item, change, holds) {
+export function promptRecord(item, change, holds) {
   const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
   if (!commit || !holds(commit)) return { ...item, later: Boolean(change) };
   const fixed = String(change.fixed || "")
@@ -583,7 +584,7 @@ const OWN_WRITE = "A memory shown with no by= is your own write.";
 /** Whether `line`, a record's line, names no writer among its labels. The server
  *  escapes `=` and brackets in a key and a name, so the record's own text cannot
  *  write the label. */
-const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
+export const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
 
 /** The key a cut record or a pointer is read whole by: its citation, else its label's. */
 const keyOf = ({ cite, text }) => cite || text.slice(3).split(/[\s\]]/, 1)[0];
@@ -648,7 +649,7 @@ function serverRest(text, key) {
  *  server's own mark on the line names (serverRest). null when `max` leaves no
  *  room for the line's labels and some of its text: a citation cut short names
  *  no record. */
-function cutRecord(text, max, key) {
+export function cutRecord(text, max, key) {
   const [line, call] = serverRest(text, key) || [text, ""];
   const mark = ` ...[cut here: ${call ? `${call} reads the whole record` : `the whole record is under ${key}`}]`;
   const labels = line.indexOf("] ") + 2;
@@ -669,6 +670,20 @@ function cutRecord(text, max, key) {
 // never holds a parenthesis (`served_label.label_text`).
 const LABEL_LEAD =
   /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended)[^()]*\) /;
+
+// What the server says of the code a record names (`code_change.note`): before the label on
+// a decision's line, after it on a memory's.
+const CODE_NOTE = /^\((?:its code |the code it is about |code moved: )[^()]*\) /;
+
+/** Where the record's own text starts in its `line`: behind its labels (LABELS), the label
+ *  that opens the text (LABEL_LEAD) and what is said of its code; 0 for a line with no labels. */
+export function textAt(line) {
+  const labels = LABELS.exec(line);
+  if (!labels) return 0;
+  let at = labels[0].length + 1;
+  for (const lead of [CODE_NOTE, LABEL_LEAD, CODE_NOTE]) at += lead.exec(line.slice(at))?.[0].length ?? 0;
+  return at;
+}
 
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with
@@ -988,7 +1003,8 @@ export function renderRecall(
  * cue's phrases). With `historyCue` the server needs one rare word of it in a turn
  * instead of two. `includeVocabulary` asks for the server's team vocabulary decision
  * (lib/vocabulary.mjs), less the terms `vocabularySeen` holds, matched over
- * `vocabularyQuery` when the search text is not the prompt. */
+ * `vocabularyQuery` when the search text is not the prompt. `takenUp: false`: the home
+ * namespace alone. */
 export function recallBody(
   scope,
   payload,
@@ -1004,6 +1020,7 @@ export function recallBody(
     includeVocabulary = false,
     vocabularySeen = [],
     vocabularyQuery,
+    takenUp = true,
   } = {},
 ) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
@@ -1018,7 +1035,7 @@ export function recallBody(
     top_k: topK,
     only_sections: sections,
   };
-  if (sections.includes("memories")) body.namespace_scope = "taken_up";
+  if (takenUp && sections.includes("memories")) body.namespace_scope = "taken_up";
   if (sections.includes("conversations")) {
     body.include_conversations = true;
     body.history_cue = historyCue;
