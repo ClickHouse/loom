@@ -52,17 +52,17 @@ owes in full where the pass's map did not, as another pass may have written its 
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
 module still owed whose `go.mod` the target lacks leaves the key, and each module that
 holds one of its files marked from its base, or from any base where the key owes it in
-full, is owed from that entry's base (in full for one the key owes so) in its place,
-whether the pass read the entry or another pass wrote it since (`_known_retry`,
-`_absorb`, `_of_checkout`), but for a file the window from the watermark hands on or
-deletes with it, which that window's runs answer for. A module whose delta applied is
-built, whatever line of the output names it failed. A module noted `unavailable` runs
-again when a window changes it, or with a module that failed or was held beside it. A
-module failure that no retry key names clears the watermark, so every module runs until
-a run gets as far as naming the modules that failed; the commit it clears is kept first
-(`DELETED_SINCE`), so the full run, in that pass or a later one, still retires the Go
-files the branch deleted since, and so does a pass that finds the watermark set to its
-target since by another writer.
+full, is owed from that entry's base in its place, or in full where the pass's map owes
+it from another commit, whether the pass read the entry or another pass wrote it since
+(`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window from the
+watermark hands on or deletes with it, which that window's runs answer for. A module
+whose delta applied is built, whatever line of the output names it failed. A module
+noted `unavailable` runs again when a window changes it, or with a module that failed or
+was held beside it. A module failure that no retry key names clears the watermark, so
+every module runs until a run gets as far as naming the modules that failed; the commit
+it clears is kept first (`DELETED_SINCE`), so the full run, in that pass or a later one,
+still retires the Go files the branch deleted since, and so does a pass that finds the
+watermark set to its target since by another writer.
 Each refused delta holds the run it came from (a retry's base, or the window's), and a
 pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a

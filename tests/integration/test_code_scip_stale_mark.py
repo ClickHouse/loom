@@ -25,6 +25,7 @@ from server.code.app.index.scip_delta import (
     apply_delta,
 )
 from server.code.app.symbol.coverage import _ctor_edge_coverage
+from server.code.domain.index.state import REVISION_MARK
 from server.code.store.index import CodeRepo
 from server.code.workers import scip_apply
 from server.code.workers import scip_delta as delta_worker
@@ -118,6 +119,28 @@ async def _failed_retry(repo: CodeRepo, org: str, ns: str, monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
+async def test_a_read_by_value_prefix_takes_the_unbuilt_marks_of_every_base(
+    ch_client: Any,
+) -> None:
+    """`value_prefix` keeps the marks whose value starts with it, of whatever base: the
+    unbuilt marks of a commit and of a full run, not a skipped document's mark, a revision
+    mark or an emptied one."""
+    org, ns = unique_org("scip-stale-prefix"), "code-stale-prefix"
+    await get_client().connect()
+    repo = CodeRepo()
+    marks = {
+        "a.go": "unbuilt:" + "a" * 40,
+        "b.go": "unbuilt:",
+        "c.go": "b" * 40,
+        "d.go": REVISION_MARK + "c" * 40,
+        "e.go": "",
+    }
+    await repo.set_states(org, ns, {f"scip_stale:go:{p}": v for p, v in marks.items()})
+    assert await repo.scip_stale_marks(org, ns, "go", value_prefix="unbuilt:") == {"a.go", "b.go"}
+    assert await repo.scip_stale_marks(org, ns, "go") == {"a.go", "b.go", "c.go", "d.go"}
+
+
+@pytest.mark.asyncio
 async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: Any) -> None:
     org, ns = unique_org("scip-stale-mark"), "code-stale-mark"
     paths = [OTHER, BAD]
@@ -132,8 +155,6 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
     # a mark holds the commit of the delta that skipped the document
     assert await repo.scip_stale_marks(org, ns, "clang", value="b" * 40) == {BAD}
     assert await repo.scip_stale_marks(org, ns, "clang", value="c" * 40) == set()
-    assert await repo.scip_stale_marks(org, ns, "clang", value_prefix="b") == {BAD}
-    assert await repo.scip_stale_marks(org, ns, "clang", value_prefix="unbuilt:") == set()
     assert not any(k.startswith("scip_stale:") for k in await repo.all_state(org, ns))
     many = await repo.all_state_many([(org, ns)])
     assert not any(k.startswith("scip_stale:") for k in many[(org, ns)])
