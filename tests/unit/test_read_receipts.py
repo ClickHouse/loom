@@ -3160,10 +3160,14 @@ def test_the_card_reads_match_the_audience_and_person_of_the_bound_reach(
 
 
 # The token claims of a request whose receipts do not name every party of its principal
-# set: a token another party minted for the subject, a bearer that is not the bot a
-# receipt names, or one that reads for an end user.
+# set: a token another party minted for the subject, one a trusted bot holds for a person
+# but another party minted, a token minted from the caller's own that names no bot (the
+# assistant's per-answer token, whose creator is its subject), a bearer that is not the
+# bot a receipt names, or one that reads for an end user.
 _ACTING: list[dict[str, Any]] = [
     {"creator": "root"},
+    {"creator": "root", "impersonated_by": "sa:helper"},
+    {"creator": "alice", "parents": ("t-caller", "sid")},
     {"impersonated_by": "operator"},
     {"subject": "sa:helper", "is_service_account": True, "impersonated_by": "sa:other"},
     {"agent_principal": "agent:planner"},
@@ -3187,24 +3191,34 @@ def test_a_request_its_receipts_do_not_tell_apart_reads_no_card_reads(
     assert card_reads == []
 
 
-def _for_unmapped_person(monkeypatch: pytest.MonkeyPatch, person: str | None) -> None:
+def _for_unmapped_person(
+    monkeypatch: pytest.MonkeyPatch, person: str | None, *, user: str | None = None
+) -> None:
     """A trusted caller names the unmapped `person` (none for None), and the transport
-    records the call under that person as its user, as `ledger_identity` files it."""
+    records the call under `user`, else under that person, as `ledger_identity` files a
+    call that names no user."""
     from server.auth import unmapped_person
     from server.observability import genai
 
+    traced = user or person
     monkeypatch.setattr(unmapped_person, "person", lambda: person)
-    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": person} if person else {})
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": traced} if traced else {})
 
 
+# The user a call for an unmapped person names: none, which the transport records as the
+# person, or the caller's own subject, which its receipts file under no user.
+_UNMAPPED_CALL_USERS = [None, "alice"]
+
+
+@pytest.mark.parametrize("user", _UNMAPPED_CALL_USERS)
 def test_a_call_for_an_unmapped_person_or_with_receipts_off_reads_no_card_reads(
-    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, user: str | None
 ) -> None:
     """Fails when a call for an unmapped person a trusted caller names reads the card
-    reads: its receipts name the person as their user, and the prior counts no read made
-    for an end user. With receipts off nothing is read."""
+    reads, whichever user it names: its receipts name the person, whose reads the prior
+    never counts as the caller's. With receipts off nothing is read."""
     cards = [("n", "source:chat")]
-    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42")
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42", user=user)
     assert not rr.card_reads_readable()
     assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
     _for_unmapped_person(monkeypatch, None)
@@ -3230,17 +3244,18 @@ def test_a_card_read_another_party_makes_under_the_subject_leaves_no_receipt(
     assert written == []
 
 
+@pytest.mark.parametrize("user", _UNMAPPED_CALL_USERS)
 @pytest.mark.usefixtures("chat_card")
 def test_a_card_read_for_an_unmapped_person_leaves_no_card_receipt(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, user: str | None
 ) -> None:
     """Fails when a card read for an unmapped person a trusted caller names leaves a
-    `catalog_card` receipt, which no usage prior reads; the same caller's read as itself
-    leaves one."""
+    `catalog_card` receipt, whichever user it names, which no usage prior reads; the same
+    caller's read as itself leaves one."""
     from server.auth import context as auth_context
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
-    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42")
+    _for_unmapped_person(monkeypatch, "unmapped:U0ACME42", user=user)
     _get_card("chat")
     assert written == []
     _for_unmapped_person(monkeypatch, None)
@@ -3401,16 +3416,19 @@ def test_a_callers_own_card_read_counts_toward_its_card_reads(
     """Fails when a card read names a person, a bot or an audience the same caller's card
     reads do not ask for, so its usage prior would stop counting the read: a person's read
     names the person, a service account's its bot, and a bot's read for a person, acting
-    for them or holding their delegation, both."""
+    for them (strict, with the person as creator, or not) or holding their delegation,
+    both."""
     from server.auth import context as auth_context
     from server.auth import reach
     from tests.unit.bot_auth_shapes import auth_shapes
 
     shapes = auth_shapes("helper")
+    strict = dataclasses.replace(shapes["acting_for"], creator="u1@example.com", ceiling_bound=True)
     for token, read_for, bot in [
         (_auth(), "alice", ""),
         (_auth(subject="sa:helper", is_service_account=True), "", "helper"),
         (shapes["acting_for"], "u1@example.com", "helper"),
+        (strict, "u1@example.com", "helper"),
         (shapes["delegation"], "u1@example.com", "helper"),
     ]:
         monkeypatch.setattr(auth_context, "current_auth", lambda token=token: token)

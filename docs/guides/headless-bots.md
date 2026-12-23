@@ -563,8 +563,10 @@ that does not:
 
 ### What the bot reads on a `context` connection
 
-On `?toolset=context`, as over HTTP, a search with no `namespaces` reads every namespace
-the bot's roles name. A bot registered `--acting-for strict` that acts for a person, or
+On `?toolset=context`, as over HTTP, a search with no `namespaces` reads the namespaces
+the bot's roles name, up to the
+[fan-out limits](../features/unified-search.md#which-namespaces-it-reads) its coverage
+reports. A bot registered `--acting-for strict` that acts for a person, or
 that holds a person's delegation token, reads only the namespaces both its roles and the
 person's live grants reach; a search names and counts nothing of the others. With
 `namespaces`, the search reads those alone, and counts a name it cannot read in

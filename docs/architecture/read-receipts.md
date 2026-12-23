@@ -733,11 +733,14 @@ showed the caller, never a card it cannot read. It matches `actor`, `bot`, `pers
 searches for that person, and its own reads only on its own, and counts only a receipt
 filed for no end user (`user_id` `-`). A card read leaves its receipt, and the statement
 runs, only for a request whose receipts would tell it from another caller
-(`principal_recorded`): a token whose `creator` is another subject, a bearer acting for
-another subject unless the bearer is a bot and the subject a person, an end user's agent,
-a trusted caller naming [an unmapped person](#an-unmapped-person), and a request that
+(`principal_recorded`). These leave no `catalog_card` receipt and read no prior: a token
+with a `creator`, such as the assistant's per-answer token, unless the creator is its
+subject and the token names the bot that reads for them, as a delegation token's `act` or
+a strict acting-for bearer does; a bearer acting for another subject unless the bearer is
+a bot and the subject a person; an end user's agent; a trusted caller naming
+[an unmapped person](#an-unmapped-person), whichever user it names; and a request that
 reads as an end user (its token pins one, or it names one other than the subject) or
-under a read scope leave no `catalog_card` receipt and read no prior.
+under a read scope.
 Each pair with the window is a range of the sort key. A card read while the request read
 a mirror is in the private store, which the statement does not read, and with
 `read_receipts_enabled` off the statement does not run.
