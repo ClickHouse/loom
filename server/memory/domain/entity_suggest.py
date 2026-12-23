@@ -24,6 +24,7 @@ from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.discussion import normalize_name
 from server.memory.domain.entity_blocking import query_keys, token_keys
 from server.memory.domain.entity_kinds import (
+    NAME_WORD,
     EntityRecord,
     EntitySpec,
     pair_ends,
@@ -34,8 +35,8 @@ from server.memory.domain.entity_score import FormCache, candidates
 
 POOL_MAX: Final = 500  # not a setting: the records read to score one mention or record
 PAIRS_PER_PASS_MAX: Final = 2_000  # not a setting: one namespace's window of a pass
-# not a setting: the open suggestions a read by ends serves per end; a mention holds at
-# most `knowledge_entity_name_candidates_max` of them
+# not a setting: the open suggestions a page of a read by ends serves per end; a mention
+# holds at most `knowledge_entity_name_candidates_max` of them
 OPEN_PER_END_MAX: Final = 50
 # not a setting: how long a dropped suggestion keeps its pair from opening again; past it
 # the pair may open again from new evidence
@@ -52,14 +53,15 @@ PairKind = Literal["mention_record", "record_record"]
 
 
 def name_query_keys(names: Iterable[str]) -> list[str]:
-    """The stored name keys (`EntityRecord.name_keys`) a record filed under one of
-    `names` may hold: each name's blocking keys, and each of its words as a whole name
-    and as a part, so "Lovelace, Ada" finds "Ada Lovelace". The scorer decides."""
+    """The stored name keys (`entity_kinds.record_name_keys`) a record filed under one of
+    `names` may hold: each name's blocking keys, and the name, its parts and its words
+    (`NAME_WORD`) each as a whole name and as a part, so "Lovelace,Ada" finds "Ada
+    Lovelace" and the other way round. The scorer decides."""
     out: set[str] = set()
     for name in names:
         n = normalize_name(name)
         out.update(f"{q.kind}:{q.key}" for q in query_keys(n))
-        for t in token_keys(n):
+        for t in (*token_keys(n), *NAME_WORD.findall(n)):
             out.update((f"w:{t}", f"t:{t}"))
     return sorted(out)
 
@@ -259,14 +261,17 @@ def keep_open(
     for e in planned:
         if e.pair_kind == "mention_record" and e.mention:
             by_mention[e.mention].append(e)
+    open_by_end: dict[str, list[PairRow]] = defaultdict(list)
+    for row in existing_open:
+        open_by_end[row.left].append(row)
+        open_by_end[row.right].append(row)
     write: list[PairEvidence] = [e for e in planned if e.pair_kind != "mention_record"]
     drop: list[PairRow] = []
     for mention, plans in by_mention.items():
         ranked: dict[str, tuple[float, PairEvidence | PairRow]] = {}
-        for row in existing_open:
-            if mention in row.ends:
-                other = row.right if row.left == mention else row.left
-                ranked[other] = (row.name_score, row)
+        for row in open_by_end.get(mention, ()):
+            other = row.right if row.left == mention else row.left
+            ranked[other] = (row.name_score, row)
         for e in plans:
             ranked[e.other(mention)] = (e.name_score, e)
         order = sorted(ranked.items(), key=lambda kv: (-kv[1][0], kv[0]))

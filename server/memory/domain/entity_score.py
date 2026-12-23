@@ -13,17 +13,12 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
 
 from server.knowledge.domain.discussion import normalize_name
-from server.memory.domain.entity_kinds import EntityRecord
+from server.memory.domain.entity_kinds import NAME_WORD, EntityRecord
 from server.memory.domain.graph_quality import compact_canonical
-
-# A word: letters and digits; every separator and punctuation mark splits.
-_WORD: Final = re.compile(r"[^\W_]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,8 +28,8 @@ class Scored:
 
 
 def name_tokens(name: str) -> frozenset[str]:
-    """The words of a name in its compared form (`normalize_name`)."""
-    return frozenset(_WORD.findall(normalize_name(name)))
+    """The words (`NAME_WORD`) of a name in its compared form (`normalize_name`)."""
+    return frozenset(NAME_WORD.findall(normalize_name(name)))
 
 
 # Names in their compared forms: each name's compact form and its words.

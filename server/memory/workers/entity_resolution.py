@@ -4,8 +4,9 @@ reused key with candidate records, as suggestions for a namespace admin.
 The pass is `server.memory.app.entity_suggest_pass`
 (docs/architecture/entity-identity.md#the-suggestion-pass). One pass walks the namespaces
 that hold an entity kind from where the last stopped (its cursor on `loom.worker_status`)
-until the last one or its paging time is over. It writes nothing until every live replica
-runs the build that holds the suggestion table."""
+until the last one, or until less than NAMESPACE_BUDGET_S is left of the pass deadline: a
+long walk ends behind with its outcome recorded, before the supervisor would cut it. It
+writes nothing until every live replica runs the build that holds the suggestion table."""
 
 from __future__ import annotations
 
@@ -20,8 +21,11 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 WORKER: Final = "entity_resolution"
-# not a setting: one pass's paging time, under the default deadline
+# not a setting: the deadline of one pass
 MAX_PASS_SECONDS: Final = 240.0
+# not a setting: what a walk keeps of the pass deadline to finish the namespace in hand; it
+# starts no namespace with less left
+NAMESPACE_BUDGET_S: Final = 60.0
 
 
 async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
@@ -36,7 +40,10 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
             rec.outcome = {"waiting": "fleet"}
             pass_context.mark_idle()
             return rec.outcome
-        progress = await run(ch, deadline=time.monotonic() + MAX_PASS_SECONDS)
+        # The supervisor's deadline clock started before this pass; outside it, the pass
+        # takes its own.
+        left = min(pass_context.time_left(), MAX_PASS_SECONDS)
+        progress = await run(ch, deadline=time.monotonic() + left - NAMESPACE_BUDGET_S)
         outcome = {
             "waiting": progress.waiting,
             "namespaces": progress.namespaces,
@@ -47,7 +54,6 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
             "outranked": progress.outranked,
             "dropped_over_cap": progress.dropped_over_cap,
             "aged_out": progress.aged_out,
-            "capped": progress.capped,
             "behind": progress.behind,
         }
         rec.outcome = outcome

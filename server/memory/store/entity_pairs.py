@@ -78,14 +78,17 @@ PAIR_ROWS: Final = (
     "ORDER BY left_address, right_address, decision_id "
     "LIMIT 2 BY left_address, right_address LIMIT {n:UInt32}"
 )
-# The open suggestion rows naming one of `{ends}`, by ends: the left branch on the sort
-# key, the right on `idx_right` leaving out what the left one served.
+# A page of the open suggestion rows naming one of `{ends}`, by ends, past the pair
+# `({al}, {ar})`: the left branch on the sort key, the right on `idx_right` leaving out what
+# the left one served.
+_PAST: Final = "(left_address, right_address) > ({al:String}, {ar:String})"
 OPEN_NAMING: Final = (
     f"SELECT * FROM (SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} AND {_OPEN} "
-    "AND left_address IN {ends:Array(String)} "
+    f"AND left_address IN {{ends:Array(String)}} AND {_PAST} "
     "UNION ALL "
     f"SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} AND {_OPEN} "
-    "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}) "
+    "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)} "
+    f"AND {_PAST}) "
     "ORDER BY left_address, right_address LIMIT {n:UInt32}"
 )
 DECISIONS_AMONG: Final = (
@@ -265,14 +268,6 @@ async def rows_of_pairs(
     return out
 
 
-class Naming(NamedTuple):
-    """The open suggestion rows a read by ends served, and whether a read reached its
-    bound, so rows past it are missing."""
-
-    rows: list[PairRow]
-    capped: bool
-
-
 async def open_naming(
     org: str,
     namespace: str,
@@ -281,19 +276,34 @@ async def open_naming(
     *,
     per_end: int,
     ch: _CHClient | None = None,
-) -> Naming:
-    """The open suggestion rows naming one of `ends` in the namespace's kind, at most
-    `per_end` times the ends of each read: one read per form field's worth of ends."""
+) -> list[PairRow]:
+    """Every open suggestion row naming one of `ends` in the namespace's kind, by ends:
+    per form field's worth of ends, pages of `per_end` rows an end, each read on from the
+    last pair the one before served, so no row is cut. The namespace's open cap bounds
+    them."""
     client = ch or _default_client()
     out: list[PairRow] = []
-    capped = False
     for part in ch_params.chunks(sorted(set(ends))):
         n = per_end * len(part)
-        params = {"org": org, "ns": namespace, "kind": kind, "ends": part, "n": n}
-        rows = await client.query_all(OPEN_NAMING, params=params)
-        capped = capped or len(rows) >= n
-        out += map(_row, rows)
-    return Naming(out, capped)
+        al = ar = ""
+        while True:
+            rows = await client.query_all(
+                OPEN_NAMING,
+                params={
+                    "org": org,
+                    "ns": namespace,
+                    "kind": kind,
+                    "ends": part,
+                    "al": al,
+                    "ar": ar,
+                    "n": n,
+                },
+            )
+            out += map(_row, rows)
+            if len(rows) < n:
+                break
+            al, ar = str(rows[-1]["left_address"]), str(rows[-1]["right_address"])
+    return out
 
 
 async def decisions_among(

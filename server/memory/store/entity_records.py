@@ -180,7 +180,7 @@ def _record(row: dict[str, Any]) -> EntityRecord:
         name_keys=tuple(row["name_keys"]),
         aliases=tuple(row["aliases"]),
         match_keys=tuple(row["match_keys"]),
-        person_keys=tuple(row.get("person_keys") or ()),
+        person_keys=tuple(row["person_keys"]),
         attributes=dict(row["attributes"]),
         state=str(row["state"]),
         retired_at=to_naive_utc(retired) if retired else None,

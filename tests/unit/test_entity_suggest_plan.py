@@ -8,14 +8,19 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
+import pytest
+
+from server.knowledge.domain.discussion import normalize_name
 from server.memory.domain.entity_blocking import name_keys
 from server.memory.domain.entity_kinds import (
     VERIFIED_HOLDERS_MAX,
     EntityRecord,
     EntitySpec,
     pair_ends,
+    record_name_keys,
     verified_join,
 )
+from server.memory.domain.entity_score import name_score
 from server.memory.domain.entity_suggest import (
     PairRow,
     keep_open,
@@ -171,6 +176,24 @@ def test_the_cap_names_the_excess() -> None:
     assert over_cap(9_000, 10_000) == 0
 
 
-def test_a_name_reads_the_keys_a_reordered_name_is_filed_under() -> None:
-    filed = {f"{k.kind}:{k.key}" for k in name_keys("ada lovelace")}
-    assert filed & set(name_query_keys(["Lovelace, Ada"]))
+@pytest.mark.parametrize(
+    ("stored", "mention"),
+    [
+        ("Ada Lovelace", "Lovelace, Ada"),
+        ("Ada Lovelace", "Lovelace,Ada"),
+        ("Lovelace,Ada", "Ada Lovelace"),
+        ("ada.lovelace", "Lovelace;Ada"),
+    ],
+)
+def test_a_name_reads_the_keys_a_reordered_name_is_filed_under(stored: str, mention: str) -> None:
+    """The blocking read splits words as the scorer does, every punctuation mark
+    splitting, so a pair the scorer rates 1.0 always enters the pool."""
+    filed = set(record_name_keys(normalize_name(stored)))
+    assert filed & set(name_query_keys([mention]))
+    assert name_score([stored], [mention]) == 1.0
+
+
+def test_a_record_files_its_name_under_its_blocking_keys_and_its_words() -> None:
+    blocking = [f"{k.kind}:{k.key}" for k in name_keys("lovelace,ada")]
+    assert record_name_keys("lovelace,ada") == [*blocking, "t:lovelace", "t:ada"]
+    assert record_name_keys("ada") == [f"{k.kind}:{k.key}" for k in name_keys("ada")]

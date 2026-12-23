@@ -77,6 +77,10 @@ PUT_ROWS_MAX: Final = 50_000  # not a setting: the records one write takes
 ORIGIN_RE: Final = re.compile(
     r"(catalog:[A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_.-]{1,128}|stream:[A-Za-z0-9_.-]{1,128})"
 )
+# A word of a name: a run of letters and digits, every separator and punctuation mark
+# splitting. The name scorer, the name keys a record is filed under and the suggestion
+# pass's blocking read all split names by it.
+NAME_WORD: Final = re.compile(r"[^\W_]+")
 
 
 class MatchKeySpec(ClosedModel):
@@ -287,6 +291,15 @@ class RecordInput:
     dropped: Mapping[str, int] = field(default_factory=dict)
 
 
+def record_name_keys(name: str) -> list[str]:
+    """The keys a record files its name `name` (in `normalize_name` form) under: its
+    blocking keys (`entity_blocking.name_keys`) and each of its words (`NAME_WORD`) as a
+    part, so a name whose words a comma joins is found by them."""
+    keys = [f"{nk.kind}:{nk.key}" for nk in name_keys(name)]
+    keys += (f"t:{w}" for w in NAME_WORD.findall(name) if w != name)
+    return list(dict.fromkeys(keys))
+
+
 @functools.lru_cache(maxsize=256)
 def _key_matcher(pattern: str) -> Any:
     return compile_caller_regex(pattern)
@@ -363,9 +376,7 @@ def record_input(
         key=k,
         names=kept_names,
         name_keys=tuple(
-            dict.fromkeys(
-                f"{nk.kind}:{nk.key}" for n in kept_names for nk in name_keys(normalize_name(n))
-            )
+            dict.fromkeys(k for n in kept_names for k in record_name_keys(normalize_name(n)))
         ),
         aliases=kept_aliases,
         lookup_aliases=tuple(sorted(lookups)),

@@ -30,12 +30,14 @@ from server.memory.domain.entity_suggest import (
     DROPPED_KEEP_DAYS,
     PAIRS_PER_PASS_MAX,
     PairCut,
+    PairEvidence,
     PairRow,
 )
 from server.memory.store import entity_pairs as pairs_store
 from server.memory.store import entity_records as records_store
 from server.memory.workers import entity_resolution
 from server.settings import settings
+from server.workers import pass_context
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.supervisor_fake import Passes
 
@@ -43,6 +45,7 @@ ORG = "acme"
 T0 = datetime(2026, 12, 1)
 SPEC = EntitySpec(key_pattern="[a-z][a-z0-9 -]{1,62}", suggest_min_score=0.6)
 EMAIL = "email:4f0c"
+BILLING = "entity:service/billing"
 
 
 def _record(
@@ -199,14 +202,13 @@ class World:
 
         async def open_naming(
             org: str, ns: str, kind: str, ends: Sequence[str], *, per_end: int, **kw: Any
-        ) -> pairs_store.Naming:
+        ) -> list[PairRow]:
             asked = set(ends)
-            rows = [
+            return [
                 r
                 for r in self.rows(ns)
                 if (r.left in asked or r.right in asked) and not r.decision_id and r.state == "open"
             ]
-            return pairs_store.Naming(rows, False)
 
         async def open_total(org: str, ns: str, **kw: Any) -> int:
             return len([r for r in self.rows(ns) if not r.decision_id and r.state == "open"])
@@ -459,6 +461,41 @@ async def test_the_cap_drops_the_oldest_open_suggestions(
     assert ("dropped", done.dropped_over_cap) in counted
 
 
+async def test_a_lowered_cap_drains_a_window_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass drops at most a window of open suggestions past the cap and says the
+    namespace has more, so a cap lowered far under the open count drains over passes."""
+    monkeypatch.setattr(settings, "knowledge_entity_suggestions_max", 100)
+    monkeypatch.setattr(sp, "PAIRS_PER_PASS_MAX", 2)
+    world.versions = [
+        pairs_store.pair_row(
+            ORG,
+            "eng",
+            PairEvidence(
+                "service", *pair_ends(f"entity:service/a{i:03}", BILLING), "record_record", 0.7
+            ),
+            co_mentions=0,
+            opened_at=T0.replace(second=i % 60, minute=i // 60),
+            version=i + 1,
+            actor=ACTOR,
+            source_class="derived",
+        )
+        for i in range(105)
+    ]
+    passes = [await _pass(world) for _ in range(4)]
+    assert [(d.dropped_over_cap, d.full) for d in passes] == [
+        (2, True),
+        (2, True),
+        (1, False),
+        (0, False),
+    ]
+    rows = world.suggestions().values()
+    assert len([r for r in rows if r.state == "open"]) == 100
+    dropped = sorted(r.left for r in rows if r.state == "dropped")
+    assert dropped == [f"entity:service/a{i:03}" for i in range(5)]
+
+
 async def test_the_watermark_is_written_only_when_it_moved(world: World) -> None:
     _twins(world)
     await _pass(world)
@@ -596,6 +633,40 @@ async def test_a_walk_past_its_deadline_is_behind(world: World) -> None:
     assert got.behind and got.namespaces == 0
 
 
+async def test_a_supervised_walk_ends_behind_with_a_namespace_budget_left(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supervisor's deadline clock starts before the pass: a walk longer than what is
+    left of it starts no namespace with less than NAMESPACE_BUDGET_S left and ends
+    behind, its outcome recorded, before the supervisor would cut it."""
+    from server.auth import machines
+
+    async def ready(ch: Any, migration: int) -> bool:
+        return True
+
+    world.namespaces = [(ORG, f"n{i:02}") for i in range(30)]
+    clock = [0.0]
+    starts: list[float] = []
+
+    async def slow(ch: Any, org: str, ns: str) -> sp.NamespaceOutcome:
+        starts.append(clock[0])
+        clock[0] += 10
+        return sp.NamespaceOutcome()
+
+    left = 100.0  # of the supervisor's deadline as the pass starts
+    fake = SimpleNamespace(monotonic=lambda: clock[0], time_ns=time.time_ns)
+    monkeypatch.setattr(machines, "fleet_at", ready)
+    monkeypatch.setattr(sp, "namespace_pass", slow)
+    monkeypatch.setattr(sp, "time", fake)
+    monkeypatch.setattr(entity_resolution, "time", fake)
+    monkeypatch.setattr(pass_context, "time_left", lambda: left - clock[0])
+    passes = Passes(entity_resolution.WORKER)
+    got = await passes.run(lambda: entity_resolution.run_pass(RecordingCH()))  # type: ignore[arg-type]
+    assert got["behind"] and got["namespaces"] == len(starts) == 4
+    assert max(starts) < left - entity_resolution.NAMESPACE_BUDGET_S
+    assert clock[0] <= left and passes.cursor == json.dumps([ORG, "n03"])
+
+
 async def test_a_transient_error_is_retried_then_the_namespace_skipped(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,6 +751,46 @@ def test_every_read_by_ends_takes_two_index_branches_and_no_or_across_the_ends()
         assert not re.search(r"left_address IN [^)]* OR right_address", sql)
 
 
+async def test_a_read_by_ends_pages_on_past_a_full_page_and_cuts_no_row() -> None:
+    """A record named by more open suggestions than a page serves is read page by page,
+    each page read on from the last pair the one before served, so no row naming it is
+    cut and each one's person keys follow the record."""
+    stored = [
+        pairs_store.pair_row(
+            ORG,
+            "eng",
+            PairEvidence(
+                "service", *pair_ends(f"entity:service/a{i:03}", BILLING), "mention_record", 0.7
+            ),
+            co_mentions=0,
+            opened_at=T0,
+            version=1,
+            actor=ACTOR,
+            source_class="derived",
+        )
+        for i in range(120)
+    ]
+
+    def page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        past = [
+            r
+            for r in stored
+            if (r["left_address"], r["right_address"]) > (params["al"], params["ar"])
+        ]
+        return past[: params["n"]]
+
+    ch = RecordingCH().on("FROM loom.entity_pairs FINAL", page)
+    got = await pairs_store.open_naming(ORG, "eng", "service", [BILLING], per_end=50, ch=ch)  # type: ignore[arg-type]
+    assert [r.left for r in got] == [r["left_address"] for r in stored]
+    assert [(c.params["al"], c.params["n"]) for c in ch.calls] == [
+        ("", 50),
+        ("entity:service/a049", 50),
+        ("entity:service/a099", 50),
+    ]
+    flat = " ".join(pairs_store.OPEN_NAMING.split())
+    assert flat.count("(left_address, right_address) > ({al:String}, {ar:String})") == 2
+
+
 def test_a_read_of_known_pairs_takes_both_ends_and_is_never_cut() -> None:
     """The filter reads each planned pair by its two ends, the sort key, at most its
     suggestion row and one decision: a decided pair's rows cannot fall past a bound and
@@ -753,9 +864,6 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
     async def none(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def no_open(*_: Any, **__: Any) -> pairs_store.Naming:
-        return pairs_store.Naming([], False)
-
     async def kinds(*_: Any) -> dict[str, EntitySpec]:
         return {"service": SPEC}
 
@@ -763,7 +871,7 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
     monkeypatch.setattr(records_store, "changed_since", changed)
     monkeypatch.setattr(entity_link_reads, "mention_forms_since", none)
     monkeypatch.setattr(pairs_store, "rows_of_pairs", none)
-    monkeypatch.setattr(pairs_store, "open_naming", no_open)
+    monkeypatch.setattr(pairs_store, "open_naming", none)
     monkeypatch.setattr(pairs_store, "read_watermark", lambda *a, **k: _zero())
     monkeypatch.setattr(pairs_store, "write_watermark", none)
     monkeypatch.setattr(pairs_store, "insert", none)

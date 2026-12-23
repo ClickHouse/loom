@@ -312,7 +312,9 @@ build decides on entity addresses yet.
 The `entity_resolution` worker (`server/memory/app/entity_suggest_pass.py`) proposes pairs of
 entity addresses for a namespace admin to decide on. It writes nothing until every live replica
 runs migration 364. Each pass walks the namespaces that hold an entity kind, from where the last
-stopped, leaving out the orgs the registry refuses; past the last namespace it starts again.
+stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
+pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
+ends behind, its outcome recorded, and the next pass goes on from there.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -325,10 +327,11 @@ windows read with sequential consistency:
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
    watermark, at most 2,000 a pass. An address that an alias row or a record key of the
    namespace answers is skipped. Each other address is a name-only mention: its blocking read
-   (`by_name_keys`, the name's blocking keys plus each of its words, so "Lovelace, Ada" finds
-   "Ada Lovelace") serves up to 500 records, one statement per 200 mentions, and the scorer
+   (`by_name_keys`) serves up to 500 records, one statement per 200 mentions, and the scorer
    keeps the best `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` (default 4) at or above the kind's
-   `suggest_min_score`.
+   `suggest_min_score`. A record files each name under its blocking keys and its words, and the
+   read takes the mention's alike, a word being a run of letters and digits as the scorer splits
+   names, so "Lovelace,Ada" finds "Ada Lovelace".
 2. **Records.** The records written since the watermark, at most 2,000 a pass. A record pairs
    with each record whose names score at or above the floor and that shares no match key with
    it, and with the other holders of each match key it shares without one identity (a reused
@@ -347,16 +350,16 @@ equal, else the share of words they hold in common, the best over every pair of 
 broken by address. A pair is planned only between a mention and a record, or between two records
 that share a name key or a match key, never from two other pairs, so suggestions never chain.
 Each pool is scored off the event loop, a batch of 200 at a time, each record's compared names
-worked out once a kind, and let go before the next batch is read.
+worked out once a batch, and all of it let go before the next batch is read.
 
 A mention keeps its best open suggestions; one a better candidate outranks is dropped. The open
 suggestions of a namespace are capped at `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000):
-past it the oldest are dropped and counted. A dropped suggestion keeps its pair from opening again
-for 90 days; then the pass deletes every version of it, and new evidence may open it again.
-Decisions are never aged. The watermark is written last and only when it moved, so a pass cut
-before it plans the same window again and writes the same rows. A namespace that fails is noted
-and passed, after three tries on a transient store error, so one cannot stop the walk; it waits
-for the next walk.
+past it the oldest are dropped and counted, at most 2,000 a pass, so a lowered cap drains over
+passes. A dropped suggestion keeps its pair from opening again for 90 days; then the pass deletes
+every version of it, and new evidence may open it again. Decisions are never aged. The watermark
+is written last and only when it moved, so a pass cut before it plans the same window again and
+writes the same rows. A namespace that fails is noted and passed, after three tries on a
+transient store error, so one cannot stop the walk; it waits for the next walk.
 
 `loom.entity_pairs` is a `ReplacingMergeTree(version)` keyed `(org, namespace, kind,
 left_address, right_address, decision_id)`. Its two ends are canonical addresses, the lesser on the
