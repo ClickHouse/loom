@@ -98,8 +98,8 @@ class _Dependencies:
         self._read: dict[tuple[str, str], dict[str, Print] | None] = {}
         # (path, ids) -> what the ids call, read for the links of that file (`_own_callees`)
         self._own: dict[tuple[str, frozenset[str]], Called] = {}
-        # the ids a read of callees found more call sites of than it reads, each counted once
-        self._cut: set[str] = set()
+        # (direction, id) of the symbols a read found more call sites of than it reads
+        self._cut: set[tuple[str, str]] = set()
 
     async def follow(self, head: str) -> None:
         """The cursor of a cut pass holds the head it was at, `next` while its range is not
@@ -210,8 +210,15 @@ class _Dependencies:
         )
         self.result.deps_hubs += sum(changes[place].edited for place in busy)
         edges, full = await code.one_hop(self.org, self.cns, sorted(at), direction="callers")
-        self.result.deps_cut += len(full)
+        self._count_cut("callers", full)
         return Called(_by_caller(edges), at)
+
+    def _count_cut(self, direction: str, full: Set[str]) -> None:
+        """Count in `deps_cut` the symbols of `full` that no read of `direction` in this
+        pass filled the room of before: two ranges, or two links, may read one."""
+        new = {(direction, symbol_id) for symbol_id in full} - self._cut
+        self.result.deps_cut += len(new)
+        self._cut |= new
 
     async def _mark(
         self, links: Sequence[LinkRow], called: Called, changes: Mapping[Place, Change], end: str
@@ -373,8 +380,7 @@ class _Dependencies:
         edges, full = await code.one_hop(
             self.org, self.cns, sorted(callers), direction="callees", first_paths=paths
         )
-        self.result.deps_cut += len(full - self._cut)
-        self._cut |= full
+        self._count_cut("callees", full)
         callees = sorted({str(e["to_qualified_name"]) for e in edges})
         defs = sorted(
             (d.path, d.qualified_name)
@@ -394,19 +400,20 @@ class _Dependencies:
         `called` read. Two C or C++ files that define one name with one signature share an
         id, whose row names one of them (`_definition_called`): the index holds no id at
         the other's place. The loop of `_backfill` asks, so the read of the file counts
-        against its budget; the links of one file that lack the same ids share one read."""
+        against its budget; the links of one file that lack the same ids share one read. A
+        file of tests is not read: the read of calls leaves out their call sites."""
         places = _callees(a, called)
-        if not pathless(a["path"]):
+        if not pathless(a["path"]) or is_test_path(a["path"]):
             return places
         prints = await self._prints(head, a["path"]) or {}
         name = a["qualified_name"]
         own = {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
-        key = a["path"], frozenset(own - callers)
-        if not key[1]:
+        missing = frozenset(own - callers)
+        if not missing:
             return places
-        if key not in self._own:
-            self._own[key] = await self._calls_of(key[1], [a["path"]])
-        return sorted({*places, *_callees(a, self._own[key])})
+        if (a["path"], missing) not in self._own:
+            self._own[a["path"], missing] = await self._calls_of(missing, [a["path"]])
+        return sorted({*places, *_callees(a, self._own[a["path"], missing])})
 
     async def _changes_of(
         self, a: LinkRow, places: Sequence[Place], head: str

@@ -44,6 +44,19 @@ async def _defined(commit: str, path: str, name: str) -> Definition:
     return next(d for d in file.defs if d.name == name)
 
 
+def _parses(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The (commit, path) of each file parsed from now on."""
+    read: list[tuple[str, str]] = []
+    parsed = memory_links.parsed
+
+    async def counted(org: str, cns: str, commit: str, path: str, **kw: Any) -> Any:
+        read.append((commit, path))
+        return await parsed(org, cns, commit, path, **kw)
+
+    monkeypatch.setattr(memory_links, "parsed", counted)
+    return read
+
+
 class _Index(_State):
     """The definitions, edges and state of `loom.code_*` that a pass reads. An edge names
     the id its callee had when its caller was indexed, and an id two files share holds the
@@ -491,7 +504,9 @@ async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own
     pass computes two, and the first pass reads the file of every link. Fails too when a
     link takes its ids from the index alone: the rows of `parse` and `check`, which six
     linked files share with `z.c`, name `z.c`, which no link is in, so no pass finds a
-    change."""
+    change. Fails when the links of two files share the read of the calls of one id: with
+    room for one call site an id, that read holds the site of the first file only."""
+    monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
     files = [f"src/a{i}.c" for i in range(6)]
     mine = "static int check(char *s) { return 1; }\n"
     mine += "static int parse(char *s) { return check(s); }\n"
@@ -504,14 +519,7 @@ async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own
     for path in files:
         await world.link(base, path, "parse", computed=False)
     head = world.repo.commit({"vendor/x.c": "int x;\n"})
-    read: list[tuple[str, str]] = []
-    parsed = memory_links.parsed
-
-    async def counted(org: str, cns: str, commit: str, path: str, **kw: Any) -> Any:
-        read.append((commit, path))
-        return await parsed(org, cns, commit, path, **kw)
-
-    monkeypatch.setattr(memory_links, "parsed", counted)
+    read = _parses(monkeypatch)
     world.versions = 8
     await world.follow(head)
     assert sum(a["deps_checked_commit"] == head for a in world.links) >= 2
@@ -522,6 +530,23 @@ async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own
         passes += 1
         assert passes < 12
     assert [world.marks(i) for i in range(6)] == [[("check", changed)]] * 6
+
+
+async def test_a_c_link_in_a_file_of_tests_does_not_read_its_file_for_ids(world, monkeypatch):
+    """Fails when a C link in a file of tests reads its file for the ids of its definition,
+    as for `main`, which many test programs define under one id: the read of their calls
+    leaves out every call site in tests."""
+    test, prod = "tests/run_parse.c", "src/main.c"
+    mine = "static int check(char *s) { return 1; }\nint main() { return check(0); }\n"
+    base = world.repo.commit({test: mine, prod: "int main() { return 0; }\n"})
+    await world.calls(base, (test, "main"), (test, "check"))
+    world.index.holds(await _defined(base, prod, "main"))
+    await world.follow(world.repo.commit({test: mine.replace("return 1", "return 2")}))
+    await world.link(base, test, "main", computed=False)
+    head = world.repo.commit({"vendor/x.c": "int x;\n"})
+    read = _parses(monkeypatch)
+    await world.follow(head)
+    assert (read, world.links[0]["deps_checked_commit"]) == ([], head)
 
 
 @pytest.mark.parametrize("computed", [True, False])
@@ -749,6 +774,26 @@ async def test_a_cut_pass_finishes_the_head_it_was_at_before_the_next(world):
     await world.follow(second)
     assert world.mark == second
     assert world.marks() == [("limit", first)] * 4
+
+
+async def test_a_callee_that_two_ranges_of_a_pass_read_counts_once_as_cut(world, monkeypatch):
+    """Fails when each read of callers counts the symbols whose call sites fill its room:
+    the pass that finishes a cut range and follows the next one reads `limit` of the last
+    file in both, with room for one call site, and counts it twice."""
+    monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
+    names = [f"pkg/r{i}.py" for i in range(4)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
+    await world.follow(base)
+    for name in names:
+        await world.calls(base, (USE, "apply"), (name, "limit"))
+    await world.link(base, USE, "apply")
+    world.versions = 4
+    await world.follow(world.repo.commit(dict.fromkeys(names, TWO)))
+    world.versions = 256
+    result = await world.follow(world.repo.commit({names[-1]: THREE}))
+    read = [symbol_id for ids in world.index.asked for symbol_id in ids]
+    assert len(set(read)) < len(read)
+    assert result.deps_cut == len(set(read))
 
 
 @pytest.mark.parametrize("computed", [True, False])
