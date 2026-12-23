@@ -52322,7 +52322,7 @@
             "update": {
              "prog": "loom knowledge source update",
              "usage": null,
-             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; or preview and apply a change of its link profile (knowledge.source.update).",
+             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -52388,7 +52388,8 @@
                 "profile_file",
                 "dry_run",
                 "apply",
-                "json"
+                "json",
+                "derivation"
                ]
               }
              ],
@@ -53156,6 +53157,24 @@
                "type": null,
                "required": false,
                "help": "With --profile-file: print the answer as JSON",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--derivation"
+               ],
+               "dest": "derivation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "cancel",
+                "resume"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "cancel stops the profile backfill; resume restarts it after a cancel (not --resume, which resumes a paused source). A namespace admin's, given alone.",
                "metavar": null
               }
              ]
@@ -57950,7 +57969,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; or preview and apply a change of its link profile (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
              "metavar": "update"
             },
             {

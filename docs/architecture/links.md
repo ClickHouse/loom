@@ -569,9 +569,11 @@ live item from its stored text and retracts a deleted one by its record. A sourc
 assigned to a worker subject has no such turn, since its turns run through the worker's
 ops (`source_worker_turns`). Its live item is derived again at its next write, and a
 deleted one keeps its rows until its address is written again or purged. A document no
-source wrote gets its lookup alias and record at its next write; one deleted in a failed
-wave, like a deleted document whose `pending` mark failed too, keeps its rows until its
-address is written again or purged.
+source wrote gets its lookup alias and record at its next write or from the
+re-derivation's alias pass
+([re-deriving after a profile change](#re-deriving-after-a-profile-change)), which also
+retracts one deleted in a failed wave by its `pending` record; a deleted document whose
+`pending` mark failed too keeps its rows until its address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
 lookup alias and loses every link and alias a derive wrote. When it has a derivation
@@ -853,7 +855,9 @@ stored copy again. `behind` marks a copy whose record's digest differs from the 
 profile's for the classes this build derives (`derive_classes`), so a profile change
 derives unchanged copies again from their stored text; a class another build runs is not
 compared, nor the `keys` class, which a derive from stored text cannot bring current
-(`applied_classes` holds both), and a build that runs no class marks none behind. A
+(`applied_classes` holds both, and the re-derivation brings `keys` current, as
+[re-deriving after a profile change](#re-deriving-after-a-profile-change) says), and a
+build that runs no class marks none behind. A
 profile row that does not decode, or a read of the profiles that fails, fails the wave,
 as a failed derive does; a store that cannot answer stops the turn's catch-up, and a row
 that does not decode defers that wave alone.
@@ -863,8 +867,8 @@ A record a build before the profile writers wrote holds no digest, and the defau
 of a source whose turns compare their copies behind: each is derived again from its
 stored text, as a profile change derives it, at most 2,000 copies a turn
 (`CATCH_UP_WAVES` waves of `WAVE_MAX`). Each copy derived writes a new record version
-and the links its text states; a copy of a source whose turns compare no stored copies
-takes the defaults at its next write.
+and the links its text states. The re-derivation's first lap derives the copies of a
+source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
 stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
@@ -1385,6 +1389,154 @@ of documents is bound across several parameters (`ch_params.one_of`, `none_of`),
 the pure document-set filter cannot import that module. Every statement of a request
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
+
+### Re-deriving after a profile change
+
+The `knowledge_item_derive` worker (`server/knowledge/app/item_derive.py`) derives a
+source's stored items again after its profile changes, from their stored rows, with no
+upstream fetch. It runs where the sync runs (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`), once
+a minute, and writes nothing until every live replica runs the link writers
+(`links_open`). It takes each active source of an active namespace that the server
+syncs, a mirrored one included (`governed`), and reads the sources' profiles in one
+statement an org (`source_profile.read_org`).
+
+**Laps.** A source's state is a `loom.code_index_state` row where its copies live
+(`item_derive:<name>`, or `item_derive:<source id>` for a mirrored source), written
+only under the source's turn lease, which every sync turn of the source also holds. A
+lap starts (`domain.item_derive.due`):
+
+- as a backfill, when the profile's version passes the version the last lap targeted:
+  an apply that changed the profile;
+- as a catch-up, while no lap runs, when the class digests this build applies
+  (`applied_classes`: `links`, `extractors` and `keys`) differ from those the last lap
+  targeted: the first lap once the link writers run, a build that applies a new class,
+  or a new version of a shipped extractor.
+
+A lap counts the source's live copies (`total`) and walks them in address order. The
+pass takes one page a source a round, round-robin from the source the last pass stopped
+at, and starts no page past 80% of its bound
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`). A page takes the items that are behind
+(`behind`: no record, or one not `current`, of another revision, or not at the target
+digests), up to `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, from reads of the keys
+after the lap's cursor with their revisions and derivation records, no text: the first
+as many keys as items it may take, each next four times as many while the reads find too
+few, and at most 2,000 keys a page. It derives them again under their claims through the
+sync's `catch_up`, which reads each one's stored row under its claim, without the sync's
+read of the source's other `pending` records, which the lap's end makes for live items
+and the repair for deleted ones too; then it moves the cursor to the last key it
+examined (`done`), the last item it took, so a lap where every item is behind reads each
+key once. A class a build does not apply is never compared, so builds that apply
+different classes do not derive each other's items again.
+
+**Keys.** An item behind on the `keys` class has its stored row read, 50 rows a read.
+When its live chunks already hold the keys a write under the profile gives them
+(`key_outputs.document_keys`), its derive stamps the `keys` part from that check
+(`keys_checked`). Any other is written again through the write path as the sync writes
+it (route `internal:source-sync`, `source_class` `imported`, over the version read): its
+chunks take the profile's keys, its stored vectors are reused since keys are not
+embedded, and the write derives it. A head that moved since the read was derived by the
+write that moved it.
+
+**Failures and the lap's end.** An item whose claim another writer holds, or that the
+pass's time left, is tried first at the next pass (`retry`, up to 1,000 addresses). A
+pass tries an address once: the walk passes over an address a page of the pass took
+from `retry`, and a source takes pages while its `retry` holds addresses the pass has
+not tried, so a long list is worked through in one pass. A failure of the store, which
+does not answer or is in a state of its own that clears by itself, counts against no
+item: it stops the source's page, or leaves the items of the derive's wave and of the
+page's waves after it to the next pass. A rewrite that fails in any other way, such as
+`too_large`, a required suite's `checks_required` or a statement past its deadline,
+counts a failed pass of the item at its revision, and the page goes on. A derive wave
+that fails in any other way, such as past its statement deadline or on one item's text,
+does not say which item failed: each of its items is derived again in a wave of its own,
+and only a wave of one that fails counts a failed pass of its item. An item that failed
+a pass runs in a wave of its own from then on, so it fails no other item's wave again,
+and an item a wave derives or retracts keeps no failed pass. Failed passes are kept for
+up to 1,000 items; after three an item counts as `unprocessed` under its reason, once,
+and the lap tries it no more at that revision, a deleted item's retract included. An
+item past either bound is left to the read at the lap's end, which finds every item
+still behind; once that read has started, nothing finds the item again, so it counts as
+`unprocessed` then, under `busy` or its reason, and each item counts once. While no lap
+runs, an item past either bound counts nothing, since the repair and every sync turn
+read its `pending` record again. Once the lap has examined the last key and nothing is
+left to try again, a read finds the items still behind, up to 1,000, such as those a
+sync turn that started before the apply wrote under the old profile, and they are tried
+again first. Each such read starts past the last address the one before found, so an
+item that stays behind, such as one whose derive fails every time, is tried once more
+and never holds the lap open. The lap ends once a read finds fewer than 1,000 and its
+items were tried.
+
+**Repair.** An idle source with nothing to try again is checked at most once an hour:
+when its highest document version moved since the last read of every record a failed
+wave left `pending` started, a new read of them starts, and those records are tried
+again first, a deleted item's included, which no read of live items finds. The read
+takes 1,000 records a check, each page past the last address of the one before
+(`repaired_to`), until a page comes back short, so records the lap gave up on never
+hide the ones behind them and are read again only once a document changed. A lap's end
+is no such check, so the first check after a lap reads them. The failed passes of the
+addresses a page spans that it does not find are dropped, since no derive of theirs
+waits, and so are a retried address's failed passes at a revision other than its live
+one: an item the lap gave up on that a later write derived keeps no entry. A settled
+source costs one state read and its org's profile read a pass, and at most once an hour
+its turn lease, a read of its rows, that check and a state write; it reads no text. The
+pass's state read leaves out each state's failed passes and all but the first address to
+try again, which decide nothing it reads them for; a page reads its source's rows whole.
+
+**Cancel and resume.** A namespace administrator cancels a running lap, or resumes a
+cancelled one, with `derivation` (`cancel` or `resume`) on `knowledge.source.update`,
+sent with no other change. The op writes a control row of its own
+(`item_derive_control:<name>`, or `item_derive_control:<source id>` for a mirrored
+source) with the lap's profile version, the caller and the time, so a state write under
+the lease never loses it; the next page applies it, and the answer is the state with it
+applied. A cancel with no lap running is refused with `derivation_not_running` (409), a
+resume with none cancelled with `derivation_not_cancelled` (409), and both with
+`rollout_incomplete` (503) before the gate. A control row of another profile version is
+ignored, and an apply after a cancel starts a new lap. A cancel stops the walk, and
+until a resume or an apply it also holds the hourly repair and any catch-up a build
+that applies a new class would start, since both run only while no lap runs; a sync turn
+still derives again each copy it finds behind (`catch_up`). A resume goes on
+from the lap's cursor and tries again the items the lap gave up on: it clears their
+failed passes and `unprocessed`, and the read at the lap's end starts from the first
+address again.
+
+**Answers.** `knowledge.source.list` and `knowledge.source.inspect` answer `derivation`:
+the profile version and `state` (`current`, `backfill`, `catch_up` or `cancelled`) to
+every caller, and `done`, `total`, `unprocessed` by reason, `started_at` and
+`finished_at` where the caller is shown the source's sync counts. They read the state
+and control rows in one keyed read an org and apply the stored profile and the control
+row as the next page would, so a source reads `backfill` as soon as its apply returns.
+An apply that changed a profile answers `derivation` at the new version, and a dry run
+answers `backfill`: the classes whose digests change and the live copies a lap would
+examine, counted only where the source's sync counts are shown to every reader (0 for a
+mirrored source). A pass counts `sources`, `examined`, `derived`, `rewritten`,
+`key_texts_read` (the stored rows read to compare their key outputs),
+`unprocessed`, `busy` and `aliases_written`. A mirrored source's page runs inside its
+private diagnostic scope, as its sync turns do: a failure leaves only `SYNC_FAILED`, and
+its counts are not the pass's.
+
+**Aliases.** After the source rounds, the pass gives each item that no lap walks and
+that holds no lookup alias its alias, one namespace of an org at a time in name order,
+2,000 keys a page, under the items' claims (`catch_up_wave`), which read each head
+again: an item a source wrote, such as a worker source's copy, is derived, which writes
+its alias, and one deleted since is retracted. The copies of a source whose lap the pass
+runs are that lap's. A mirror is skipped, since its copies are its sources', and so is a
+deactivated namespace, which the namespace removal empties, one deactivated while the
+catch-up was under way in it included: that one is checked again once a pass. A
+namespace's cursor and its end are an `item_derive_aliases` row under it, which the pass
+reads for an org under way alone (the row of the greatest namespace reached), and the
+org's row (namespace `''`) holds only whether every namespace is done, the time of its
+last repair and where that repair stopped. Once a namespace is done it is not read
+again. A failure of the store stops the page, which the next pass reads again. A wave
+that fails in any other way, such as past its statement deadline or on one item's text,
+does not say which item failed: its items run again in waves of one, and one that still
+fails is passed over and left to the repair through the `pending` record its wave left,
+so no item holds the walk in place. At most once an hour an org's repair reads the
+records a failed wave left `pending` on items no source wrote, 2,000 a read in key order
+past the last read, so versions another part already replaced never hide the records
+behind them, and catches up those its keyed record still reads `pending`. A repair that
+fails, or that the time or a held claim cuts short, waits its hour as one that ran, so
+the org's walk goes on at the next pass, and the next repair reads on from where it
+stopped; one that reads to the last record leaves the next to start from the first.
 
 ## Erasure
 

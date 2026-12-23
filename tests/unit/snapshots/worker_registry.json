@@ -1225,6 +1225,24 @@
    "sharded": false
   },
   {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 600.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": null,
+   "max_pass_seconds": 600.0,
+   "name": "knowledge_item_derive",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.item_derive:run_pass"
+   },
+   "sharded": false
+  },
+  {
    "behind_interval_seconds": 15,
    "deadline_seconds()": 240.0,
    "due_scope": null,
@@ -4649,6 +4667,24 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.turn_backfill:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 600.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": null,
+   "max_pass_seconds": 600.0,
+   "name": "knowledge_item_derive",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.item_derive:run_pass"
    },
    "sharded": false
   },

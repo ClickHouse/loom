@@ -51,6 +51,8 @@ const SWITCHES = [
 
 /** "Previewed 1 item", "Previewed 200 items". */
 export const previewedLine = (n: number) => `Previewed ${fmtInt(n)} ${n === 1 ? "item" : "items"}`;
+/** How many stored items the apply's backfill would re-derive. */
+export const backfillLine = (n: number) => `${fmtInt(n)} ${n === 1 ? "item" : "items"} will be re-derived`;
 
 const counted = (counts: Readonly<Record<string, number>> | undefined) =>
   Object.entries(counts ?? {})
@@ -125,9 +127,9 @@ function Keys({ item }: { item: PreviewItem }) {
   );
 }
 
-/** A dry run's answer: how many items it read, the rule changes, the totals and each
- *  listed item's extractor matches, keys and links, added (+), rewritten (~) and
- *  removed (-). */
+/** A dry run's answer: how many items it read, how many the apply would re-derive, the
+ *  rule changes, the totals and each listed item's extractor matches, keys and links,
+ *  added (+), rewritten (~) and removed (-). */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -138,6 +140,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
   return (
     <div className="space-y-1 text-xs">
       <p className="text-sm font-semibold">{previewedLine(preview.sampled)}</p>
+      {!!preview.backfill?.items && <p>{backfillLine(preview.backfill.items)}</p>}
       {rules.length > 0 && (
         <ul aria-label="Rule changes">
           {rules.map((line) => (
@@ -332,8 +335,7 @@ export function SourceProfileSection({
       <SectionHeading id={headingId} label="Link profile" level={4} />
       <p className="text-sm text-text-muted">
         How this source's items link to each other and to people. A dry run previews a change on a sample of the items;
-        an apply writes it. Each item takes it when it is derived again: at its next write or, for a source whose sync
-        compares its stored copies, at the sync turns that follow, up to 2,000 items a turn.
+        an apply writes it and starts a backfill that derives the stored items again, which Jobs shows and cancels.
       </p>
       {SWITCHES.map((s) =>
         s.key in loaded ? (

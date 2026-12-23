@@ -562,6 +562,22 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
     return namespace, BACKFILL_KEY_PREFIX + who
 
 
+# The re-derivation's state of a source, which its turn lease holder writes, and the
+# cancel or resume a namespace admin writes beside it (`item_derive_keys`).
+DERIVE_KEY_PREFIX = "item_derive:"
+DERIVE_CONTROL_PREFIX = "item_derive_control:"
+# The key of the alias catch-up's row of a namespace, and of its org row (namespace '').
+DERIVE_ALIASES_KEY = "item_derive_aliases"
+
+
+def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
+    """The `loom.code_index_state` keys of the re-derivation's state and control rows for
+    `src`, which live where its copies do (`home`): by name, or for a mirrored source,
+    whose addresses are its mirror's, by id, as its turn backfill's."""
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return DERIVE_KEY_PREFIX + who, DERIVE_CONTROL_PREFIX + who
+
+
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith(SOURCE_TAG_PREFIX)}
@@ -2123,6 +2139,9 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DERIVE_ALIASES_KEY",
+    "DERIVE_CONTROL_PREFIX",
+    "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
@@ -2233,6 +2252,7 @@ __all__ = [
     "is_worker_source",
     "item_bounds",
     "item_data_sets",
+    "item_derive_keys",
     "item_ids",
     "item_key",
     "items_from_config",

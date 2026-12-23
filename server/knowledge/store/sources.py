@@ -2463,10 +2463,14 @@ async def write_backfill_state(
     org: str, namespace: str, key: str, detail: dict[str, Any], *, ch: _CHClient | None = None
 ) -> None:
     """A new full version of a keyed state row: a source's turn backfill state, whose one
-    writer holds the source's turn lease, or a card owner's catalogue state
+    writer holds the source's turn lease; a card owner's catalogue state
     (`catalog_tags:<source id>` or `catalog_tags:repo:<repository>`, through
     `catalog.write_owner_state`), whose one writer holds the owner's lease
-    (`catalog_tags.Owner.lease`)."""
+    (`catalog_tags.Owner.lease`); or a re-derivation row
+    (`server.knowledge.app.item_derive`): a source's lap state, whose one writer holds
+    the source's turn lease, a namespace admin's cancel or resume, which
+    `knowledge.source.update` writes with no lease into a row of its own, and an org's
+    alias catch-up rows, which the pass writes."""
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [

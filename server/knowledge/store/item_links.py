@@ -470,12 +470,13 @@ _OF_SOURCE: Final = (
     f"FROM {DERIVATION_TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     "AND source_name = {src:String}"
 )
-# The items whose record the source wrote that read `pending`: a failed wave's, a deleted
-# copy's among them, but not one whose derive failed alone since `failed_since`. The set
-# index on `state` skips every granule that holds no pending version, so the read costs
-# the granules of those records and of the recent writes.
+# The items past an address whose record the source wrote that read `pending`: a failed
+# wave's, a deleted copy's among them, but not one whose derive failed alone since
+# `failed_since`. The set index on `state` skips every granule that holds no pending
+# version, so the read costs the granules of those records and of the recent writes, past
+# the address in the key.
 _PENDING_ITEMS: Final = (
-    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
+    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' AND source_uri > {{after:String}} "
     f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
     "ORDER BY source_uri LIMIT {limit:UInt32}"
 )
@@ -566,16 +567,18 @@ async def pending_items(
     *,
     limit: int,
     failed_since: int,
+    after: str = "",
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The first `limit` items, in address order, whose derivation record `source_name`
-    wrote and reads `pending`, leaving out a record whose derive failed alone
+    """The first `limit` items past `after`, in address order, whose derivation record
+    `source_name` wrote and reads `pending`, leaving out a record whose derive failed alone
     (`FAILED_ALONE`) at a version from `failed_since` on."""
     params = {
         "org": org,
         "ns": namespace,
         "src": source_name,
         "limit": limit,
+        "after": after,
         "failed_since": failed_since,
     }
     rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
