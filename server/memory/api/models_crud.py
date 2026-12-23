@@ -626,6 +626,9 @@ class MemorySetInput(_Identity, AudienceInput, LabelFields):
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
+    # Not on the wire: the op its audit row names; a bulk write's entry written alone for
+    # its label is audited as the bulk op.
+    _audited_as: str = PrivateAttr(default="memory.set")
 
     @field_validator("expire_reason")
     @classmethod

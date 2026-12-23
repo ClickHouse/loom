@@ -31,6 +31,7 @@ from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
@@ -128,6 +129,9 @@ class _BulkSetEntry(LabelFields):
     # Sensitivity tier; '' = detect from the value.
     sensitivity: Sensitivity = ""
     derived_from: DerivedFrom = None
+    # Not on the wire: the label a labelled bulk write computed for the entry, which the
+    # call's audit row records; None for an in-process caller that computes none.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod

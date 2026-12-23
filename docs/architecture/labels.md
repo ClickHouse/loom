@@ -385,7 +385,9 @@ A write whose label is empty is stored in its target, with the label's removals 
 `label_checked`, the declaration (`external` for content from outside Loom, `complete` for
 one built from its declarations alone) and the cited run, with `token_run_excluded`,
 `excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
-write sent when there are any, never content.
+write sent when there are any, never content. `loom doctor --rollback-to` reads the
+writer rule of these rows, those of the bulk ops and of source uploads included, to find
+the bots that wrote.
 
 ### Each entry of a bulk write
 
@@ -413,15 +415,17 @@ call-level declaration: each entry sends its own.
 - **Written apart.** An entry whose label names no namespace and drops none, over a key
   with no version in the shadow and none hidden from the writer, is written with the rest
   by the batch path, which reads a key's versions with no label scope. Any other entry,
-  and every entry of its key, is written alone in request order, as a single write stores
-  a labelled one: its label stored first, then the row in the target's shadow (or the
-  target, for a label that only drops namespaces), over the one current version of its
-  key, with the same checks. The batch path has no shadow, so this keeps one way of
-  storing a labelled row. Each such entry costs a single write, so a call writes the
-  first 200 of them, and answers each one past them, and every later entry of its key,
-  `labelled_entries_over_limit` on its own result, which another call writes. The bound
-  is the most sets the Python SDK coalesces into one `memory.bulk_set`, so no coalesced
-  burst meets it, and `memory.import` takes no more entries than that. A memory
+  and every entry of its key, is written alone, as a single write stores a labelled one:
+  its label stored first, then the row in the target's shadow (or the target, for a label
+  that only drops namespaces), over the one current version of its key, with the same
+  checks. The batch path has no shadow, so this keeps one way of storing a labelled row.
+  The entries of one key are written one after another in request order, and four keys
+  at once (`labels.ALONE_AT_ONCE`), so, as in the batch, an entry is not compared with
+  another key's entry of the same call. Each such entry costs a single write, so a call
+  writes the first 200 of them, and answers each one past them, and every later entry of
+  its key, `labelled_entries_over_limit` on its own result, which another call writes.
+  The bound is the most sets the Python SDK coalesces into one `memory.bulk_set`, so no
+  coalesced burst meets it, and `memory.import` takes no more entries than that. A memory
   entry written alone stores no extraction-only field (`topics`, `concepts`, `derived`,
   `question_topic`, `temporal_anchor`, `temporal_confidence`), and runs neither of the
   call's `contextualize` and value-update detection (`detect_updates`, or
@@ -439,17 +443,24 @@ call-level declaration: each entry sends its own.
   with reason `write_refused` and the code in `message`, and on `knowledge.bulk_add` as a
   `refused` outcome with its code and message. An entry body the single write rejects
   answers the same way, naming the field. A stored entry is listed as the batch lists its
-  verdict (`proposed`, `merged`, `duplicates`, `conflicted`, `retyped`). A 5xx fails the
-  call after the batch and the entries before it were stored; a retry with the same
-  entries restates them.
+  verdict (`proposed`, `merged`, `duplicates`, `conflicted`, `retyped`), the lists in
+  request order. A 5xx fails the call once the batch and every other key's writes alone
+  have ended, the later entries of its key unwritten; a retry with the same entries
+  restates them.
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, and each op
   answers `labels_applied`, how many entries sent `labels` and had their label computed
   from them (an entry then refused for its write or past the bound included; on
   `memory.import`, the first entry of each text alone, and on its dry run too), which
-  `APPLIED_FIELDS` names as the proof of `entries[].labels`: a server a release behind
-  drops the entries' `labels` unnamed and answers none.
-  `knowledge.bulk_add`'s `sources_linked`, `replaces_linked` and `unchanged` count the
-  entries written alone too.
+  `APPLIED_FIELDS` names as the proof of each entry's `labels`, `derived_from_run` and
+  `derived_from_complete`, and of a memory entry's `derived_from`: a server a release
+  behind drops them unnamed and answers none. `knowledge.bulk_add`'s `sources_linked`,
+  `replaces_linked` and `unchanged` count the entries written alone too.
+- **Audited.** An entry written alone leaves the audit row its single write leaves, under
+  the call's op (`memory.bulk_set`, `memory.import`, `knowledge.bulk_add`).
+  `memory.bulk_set`'s one row for the batch (`memory.import`'s batch is written through
+  it) names the call's writer rule and kind and, by key, the other label fields of each
+  stored entry whose label it declared, was stored unchecked or cites a run or items
+  (`labels.bulk_audit_fields`). `knowledge.bulk_add`'s batch leaves no audit row.
 - **Coalesced sets.** The Python SDK sends a burst of `memory.set` calls as one
   `memory.bulk_set`. A coalesced set whose entry wrote nothing under a verdict the SDK
   neither raises nor answers from the row (a refusal for its label, `write_refused`,

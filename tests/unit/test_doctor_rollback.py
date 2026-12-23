@@ -108,6 +108,25 @@ def test_an_audit_row_alone_fails_too() -> None:
     assert grade == FAIL and "bot:y" in detail
 
 
+@pytest.mark.parametrize(
+    "op",
+    [
+        "memory.set",
+        "memory.bulk_set",
+        "memory.import",
+        "knowledge.upsert",
+        "knowledge.bulk_add",
+        "knowledge.source.worker.put",
+    ],
+)
+def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) -> None:
+    """Fails when an op whose audit rows carry a write's writer rule is left out of the
+    audit read: a bot that writes only through it, into a namespace whose calls the ledger
+    drops, would pass the check. A bulk entry written alone for its label is audited as
+    its call's op."""
+    assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
+
+
 def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:
     ch = FakeCH(ledger=[{"org": "acme", "writer": "bot:x", "last_ms": NOW_MS - 3_600_000}])
     lines = _lines(BETWEEN, ch, quiet_s=600)

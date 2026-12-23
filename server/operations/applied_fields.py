@@ -27,6 +27,12 @@ _RUN_LABEL_FIELDS: dict[str, str] = {
     name: proof for name, proof in _LABEL_FIELDS.items() if name != "derived_from"
 }
 
+# The fields each entry of a bulk write declares its derivation with: a server that labels
+# each entry answers `labels_applied`, on a dry run too, whichever of them an entry sent.
+_ENTRY_LABEL_FIELDS: dict[str, str] = {
+    f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
@@ -141,9 +147,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`, one that labels each entry `labels_applied`. `change_note`,
-    # `decisions` and `expected_draft_sha256` change no answer field of every answer:
-    # `ignored_args` alone tells.
+    # `replaces_linked`, one that labels each entry `labels_applied` (an entry's
+    # `derived_from` is read by a release behind as well, as a link alone).
+    # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
+    # every answer: `ignored_args` alone tells.
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -154,6 +161,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
         "entries[].expected_revision": "outcomes",
         "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
@@ -274,11 +283,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # unlabelled. memory.pin takes memory.set's fields.
     "memory.pin": _LABEL_FIELDS,
     "memory.set": _LABEL_FIELDS,
-    # A server that labels each entry answers `labels_applied`, on a dry run too; one a
-    # release behind drops the entries' `labels` without naming them, stores them
-    # unlabelled and answers none.
-    "memory.bulk_set": {"entries[].labels": "labels_applied"},
-    "memory.import": {"entries[].labels": "labels_applied"},
+    # A release behind drops the entries' label fields without naming them, stores the
+    # entries unlabelled and answers no `labels_applied`.
+    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
+    "memory.import": _ENTRY_LABEL_FIELDS,
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

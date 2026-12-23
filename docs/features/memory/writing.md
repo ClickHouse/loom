@@ -593,9 +593,9 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
   names; such an entry is written as `memory.set` writes it, under the same checks. Each
   result carries `label_checked` and `input_namespaces`, and `labels_applied` counts the
   entries that sent `labels` and had their label computed from them (the first entry of
-  each text), on a dry run too. A server that does not read
-  per-entry `labels` answers no `labels_applied`, and the SDKs then raise
-  `NotAppliedError`.
+  each text), on a dry run too. A server that does not read the entries' label fields
+  answers no `labels_applied`, and the SDKs then raise `NotAppliedError` for an entry
+  that sent any of them.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the

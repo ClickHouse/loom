@@ -566,8 +566,9 @@ async def _audit_set_receipt(
     verdict: str,
     actor: str,
 ) -> None:
-    """A committed point write's hash-only receipt, never its value: with the write's label
-    fields when its wire handler computed one, and the references it cited."""
+    """A committed point write's hash-only receipt, never its value, under the op that
+    wrote it (`_audited_as`): with the write's label fields when its wire handler computed
+    one, and the references it cited."""
     from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
@@ -577,7 +578,7 @@ async def _audit_set_receipt(
     destination = {} if native else {"ch": ch}
     try:
         await emit(
-            event_type="memory.set",
+            event_type=input._audited_as,
             org=input.org,
             namespace=input.namespace,
             actor=actor,

@@ -6,6 +6,7 @@ up to the call's bound; every outcome keeps its entry's place and carries its la
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -248,3 +249,33 @@ async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
     )
     assert [w.source_uri for w in out.written] == [*uris[:-1], "plain.md"]
     assert out.labels_applied == len(uris)
+
+
+async def test_entries_are_written_alone_at_once_and_answered_in_place(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entries written alone wait on one another, which a large labelled
+    call would wait on past a client's timeout, when more than `labels.ALONE_AT_ONCE` are
+    written at once, or when an entry's outcome or result follows the order the writes
+    ended in rather than the request's."""
+    upsert = writes.handle_knowledge_upsert
+    writing, most, ended = 0, 0, []
+
+    async def slowed(body: Any, **options: Any) -> KnowledgeUpsertOutput:
+        nonlocal writing, most
+        writing += 1
+        most = max(most, writing)
+        await asyncio.sleep(0.05 if body.source_uri == "d0.md" else 0.01)
+        writing -= 1
+        ended.append(body.source_uri)
+        return await upsert(body, **options)
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", slowed)
+    uris = [f"d{i}.md" for i in range(6)]
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(org="acme", namespace="c", entries=_entries(*uris, labels=["r1"]))
+    )
+    assert most == write_labels.ALONE_AT_ONCE and ended[-1] == "d0.md"
+    assert out.outcomes is not None
+    assert [o.source_uri for o in out.outcomes] == uris
+    assert [w.source_uri for w in out.written] == uris

@@ -163,7 +163,26 @@ def test_the_ops_that_take_label_fields_store_content() -> None:
     assert labelled | per_entry == stores
 
 
-def test_each_entrys_label_fields_are_proven_by_labels_applied_on_an_import() -> None:
-    assert APPLIED_FIELDS["memory.import"] == {"entries[].labels": "labels_applied"}
-    model = OPERATIONS_BY_NAME["memory.import"].output_model
-    assert model.model_fields["labels_applied"].default == 0
+_ENTRY_LABELS = ("derived_from", "derived_from_complete", "derived_from_run", "labels")
+
+
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        ("memory.bulk_set", _ENTRY_LABELS),
+        ("memory.import", _ENTRY_LABELS),
+        # An entry's `derived_from` is a link a release behind applies too (`sources_linked`).
+        ("knowledge.bulk_add", _ENTRY_LABELS[1:]),
+    ],
+)
+def test_each_entrys_label_fields_are_proven_by_labels_applied(
+    op: str, fields: tuple[str, ...]
+) -> None:
+    """Fails when a bulk entry's label field names another proof, or none: a server a
+    release behind drops it unnamed and stores the entry unlabelled, so an entry that cites
+    only a run, or only declares itself complete, would raise nothing."""
+    row = APPLIED_FIELDS[op]
+    assert {name: row[f"entries[].{name}"] for name in fields} == dict.fromkeys(
+        fields, "labels_applied"
+    )
+    assert "labels_applied" in OPERATIONS_BY_NAME[op].output_model.model_fields

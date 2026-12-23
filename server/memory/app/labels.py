@@ -148,16 +148,21 @@ DERIVED_SOURCE_TEXT: Final = (
     "with each entry."
 )
 # The entries of one bulk call written alone for their label, at most; each past them is
-# refused on its own (not a setting: the bulk ops' wire contract). It is the most sets the
-# Python SDK coalesces into one memory.bulk_set, so no coalesced flush meets it: an SDK of
-# an earlier release reads an entry refused here as a set that changed nothing. Those
-# writes cost what the same sets sent one by one would, and an import (at most
-# `MAX_IMPORT_ENTRIES`) never meets it either.
+# refused on its own. It is the most sets the Python SDK coalesces into one
+# memory.bulk_set, so no coalesced flush meets it: an SDK of an earlier release reads an
+# entry refused here as a set that changed nothing. Those writes cost what the same sets
+# sent one by one would, and an import (at most `MAX_IMPORT_ENTRIES`) never meets it
+# either.
+# not a setting: the bulk ops' wire contract, held to the SDK's coalescing bound
 ALONE_MAX: Final = 200
 ALONE_MAX_TEXT: Final = (
     "This entry is stored as a single write for its label, past the first {limit} such "
     "entries of this call: send it again in another call."
 )
+# The keys of one bulk call whose entries are written alone at once; the entries of one
+# key are written one after another.
+# not a setting: one request's share of the write path, which the pool settings size
+ALONE_AT_ONCE: Final = 4
 # The derived_from items read at once.
 _ITEM_READS: Final = 8
 # A request with no run, or a person's into a target that does not label people's writes.
@@ -929,4 +934,33 @@ def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:
             out["act"] = label.act
     if refs:
         out["derived_from"] = list(refs[:DERIVED_FROM_REFS_MAX])
+    return out
+
+
+# What `audit_fields` says, past the writer rule and kind, of a label computed from the
+# writer's reads alone.
+_FROM_READS: Final[dict[str, Any]] = {
+    "label_checked": True,
+    "label_unchecked_reason": "",
+    "declaration": "",
+    "derived_from_run": "",
+}
+
+
+def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet, Sequence[str]]]) -> dict[str, Any]:
+    """The label fields of a bulk write's one audit row over its stored `entries` (key,
+    label, the references the entry sent in `derived_from`): the writer rule and kind,
+    which are the call's, and by key the other fields (`audit_fields`) of each entry whose
+    label is not computed from the writer's reads alone: one it declared, one stored
+    unchecked, one that cites a run or items."""
+    out: dict[str, Any] = {}
+    declared: dict[str, dict[str, Any]] = {}
+    for key, label, refs in entries:
+        fields = audit_fields(label, refs)
+        out["writer_rule"] = fields.pop("writer_rule")
+        out["writer_kind"] = fields.pop("writer_kind")
+        if fields != _FROM_READS:
+            declared[key] = fields
+    if declared:
+        out["labels"] = declared
     return out

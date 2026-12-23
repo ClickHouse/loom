@@ -8,6 +8,7 @@ place, carries its label, and is listed where the batch lists its verdict."""
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -219,6 +220,81 @@ async def test_every_entry_of_a_key_written_alone_is_written_alone_in_order(
     assert calls.batched == [["other"]]
     assert [(b.memory_key, b.value) for b in calls.alone] == [("k", "first"), ("k", "second")]
     assert [r.memory_key for r in out.written] == ["k", "other", "k"]
+
+
+async def test_keys_are_written_alone_at_once_and_each_keys_entries_in_order(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entries written alone wait on one another whatever their key, which
+    a burst of labelled sets would wait on past a client's timeout; when more than
+    `labels.ALONE_AT_ONCE` are written at once, or two entries of one key are, which could
+    store the earlier over the later; or when the call's lists follow the order the
+    writes ended in rather than the request's."""
+    answer = write.handle_memory_set
+    writing, most, ended = 0, 0, []
+
+    async def slowed(body: Any) -> Any:
+        nonlocal writing, most
+        writing += 1
+        most = max(most, writing)
+        await asyncio.sleep(0.05 if body.memory_key == "slow" else 0.01)
+        writing -= 1
+        ended.append((body.memory_key, body.value))
+        return await answer(body)
+
+    monkeypatch.setattr(write, "handle_memory_set", slowed)
+    keys = ["slow", *(f"k{i}" for i in range(6)), "slow"]
+    calls.answers = dict.fromkeys(keys, {"conflict_verdict": "conflict"})
+    out, _ = await bulk_labels.write_labelled(
+        _input(
+            *({"memory_key": k, "value": f"{k}-{i}", "labels": ["r1"]} for i, k in enumerate(keys))
+        ),
+        op="memory.bulk_set",
+    )
+    assert most == labels.ALONE_AT_ONCE
+    assert [v for k, v in ended if k == "slow"] == ["slow-0", "slow-7"]
+    assert ended[0][0] != "slow" and ended[-1] == ("slow", "slow-7")
+    assert out.conflicted == keys
+    assert [r.memory_key for r in out.written] == keys
+
+
+async def test_a_5xx_fails_the_call_once_the_other_keys_writes_have_ended(
+    calls: Calls,
+) -> None:
+    """Fails when a 5xx of one entry written alone stops another key's write midway, or
+    lets a later entry of its own key be written over it."""
+    calls.raises = {"down": BackendUnavailableError("down")}
+    with pytest.raises(BackendUnavailableError):
+        await bulk_labels.write_labelled(
+            _input(
+                {"memory_key": "down", "value": "first", "labels": ["r1"]},
+                {"memory_key": "other", "value": "kept", "labels": ["r1"]},
+                {"memory_key": "down", "value": "second"},
+            ),
+            op="memory.bulk_set",
+        )
+    assert [(b.memory_key, b.value) for b in calls.alone] == [
+        ("down", "first"),
+        ("other", "kept"),
+    ]
+
+
+@pytest.mark.parametrize("op", ["memory.bulk_set", "memory.import"])
+async def test_an_entry_written_alone_is_audited_as_its_call(calls: Calls, op: str) -> None:
+    """Fails when an entry written alone for its label is audited as a memory.set, an op
+    its writer never called."""
+    await bulk_labels.write_labelled(
+        _input({"memory_key": "labelled", "value": "two", "labels": ["r1"]}), op=op
+    )
+    assert calls.alone[0]._audited_as == op
+
+
+async def test_a_batch_entry_carries_its_label_to_the_calls_audit_row(calls: Calls) -> None:
+    """Fails when an entry the batch writes reaches it without its label, which the
+    batch's audit row records."""
+    body = _input({"memory_key": "plain", "value": "one"})
+    await bulk_labels.write_labelled(body, op="memory.bulk_set")
+    assert body.entries[0]._label == PLAIN
 
 
 async def test_a_dry_run_stores_no_label(calls: Calls) -> None:

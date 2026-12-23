@@ -22,6 +22,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import governance_journal, label_scope, naming, org_quota, pg
+from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -1821,9 +1822,7 @@ async def _label_of(
     ctx = write_labels.WriteContext.current(input.org, input.namespace, op)
     served = await source_claims.served_document(input.org, input.namespace, input.source_uri)
     return await write_labels.label_for_write(
-        ctx,
-        write_labels.Declared.of(input, refs),
-        replaced=None if served is None else label_rules.row_label(served),
+        ctx, write_labels.Declared.of(input, refs), replaced=_row_label(served)
     )
 
 
@@ -3813,13 +3812,13 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     that refusal's code, reason and message, and the others are stored. An entry whose
     label names no namespace and drops none is written with the rest
     (`handle_knowledge_bulk_add`); one whose label does is written alone, as
-    knowledge.upsert stores a labelled write (`_bulk_entry_alone`): the first
-    `labels.ALONE_MAX` of them, each one past them refused `labelled_entries_over_limit`.
-    The link counts and `unchanged` take in the entries written alone, and
-    `labels_applied` counts the entries whose `labels` were applied. A failed read
-    refuses the whole call before any write; a 5xx of an entry written alone fails the
-    call after the batch and the entries before it were stored, which a retry
-    restates."""
+    knowledge.upsert stores a labelled write (`_bulk_entry_alone`), `labels.ALONE_AT_ONCE`
+    at once: the first `labels.ALONE_MAX` of them, each one past them refused
+    `labelled_entries_over_limit`. The link counts and `unchanged` take in the entries
+    written alone, and `labels_applied` counts the entries whose `labels` were applied. A
+    failed read refuses the whole call before any write; a 5xx of an entry written alone
+    fails the call once the batch and every other entry written alone have ended, which a
+    retry restates."""
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
@@ -3865,8 +3864,16 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         assert isinstance(label, LabelSet)  # a refused entry never reaches the batch
         outcomes[o.source_uri] = o.model_copy(update=write_labels.reply_fields(label))
     written = {w.source_uri: w for w in out.written}
-    for e, label in apart:
-        o = await _bulk_entry_alone(input, e, label, out, written)
+    ended = await bounded_gather(
+        write_labels.ALONE_AT_ONCE,
+        [_bulk_entry_alone(input, e, label, written) for e, label in apart],
+        return_exceptions=True,
+    )
+    for (e, _), got in zip(apart, ended, strict=True):
+        if isinstance(got, BaseException):
+            raise got
+        o, held = got
+        out.skipped_checks_required.extend(held)  # in request order, as the batch's
         outcomes[e.source_uri] = o
         if o.written or o.outcome == "unchanged":
             # As the batch counts the links of an entry written or rebuilt.
@@ -3882,8 +3889,9 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     return out
 
 
-def _row_label(row: Mapping[str, Any] | None) -> RowLabel | None:
-    """The label of a served document, None for none."""
+def _row_label(row: DocumentRow | Mapping[str, Any] | None) -> RowLabel | None:
+    """The label of a served document (its row, or its version and label columns), None
+    for none."""
     return None if row is None else label_rules.row_label(row)
 
 
@@ -3908,13 +3916,13 @@ async def _bulk_entry_alone(
     input: KnowledgeBulkAddInput,
     e: _KnowledgeBulkEntry,
     label: LabelSet,
-    out: KnowledgeBulkAddOutput,
     written: dict[str, _KnowledgeBulkEntryResult],
-) -> _KnowledgeBulkEntryOutcome:
-    """`e` written alone under `label` as knowledge.upsert stores a labelled write; a 4xx
-    refusal of it (a required suite, a protected document, the review, an invalid field)
-    answers as the batch answers one, and a required suite's hold is listed where the
-    batch lists it. A 5xx fails the call."""
+) -> tuple[_KnowledgeBulkEntryOutcome, list[DocumentChecksHeld]]:
+    """`e` written alone under `label` as knowledge.upsert stores a labelled write, its
+    result added to `written` when it stored the document: its outcome, and a required
+    suite's hold, which the caller lists where the batch lists it. A 4xx refusal of it (a
+    required suite, a protected document, the review, an invalid field) answers as the
+    batch answers one. A 5xx fails the call."""
     from fastapi import HTTPException
     from pydantic import ValidationError as InvalidBody
 
@@ -3929,7 +3937,7 @@ async def _bulk_entry_alone(
         refused = ValidationError(validation_error_text(err.errors())).to_detail()
         return _refused_as_alone(e.source_uri, refused).model_copy(
             update=write_labels.reply_fields(label)
-        )
+        ), []
     try:
         w = await _labelled(body, label, _refs(input.namespace, e.derived_from))
         r = await handle_knowledge_upsert(
@@ -3938,15 +3946,12 @@ async def _bulk_entry_alone(
     except (HTTPException, LoomServerError) as err:
         if err.status_code >= 500:
             raise
-        if isinstance(err, ChecksRequiredError):
-            out.skipped_checks_required.extend(
-                DocumentChecksHeld.model_validate(h) for h in err.held
-            )
+        held = err.held if isinstance(err, ChecksRequiredError) else ()
         detail = err.detail if isinstance(err, HTTPException) else err.to_detail()
         detail = detail if isinstance(detail, Mapping) else {"code": str(err.status_code)}
         return _refused_as_alone(e.source_uri, detail).model_copy(
             update=write_labels.reply_fields(label)
-        )
+        ), [DocumentChecksHeld.model_validate(h) for h in held]
     if r.written or r.outcome == "draft":
         await _audit_labelled(KNOWLEDGE_BULK_ADD, w, r.revision)
     if r.written:
@@ -3968,7 +3973,7 @@ async def _bulk_entry_alone(
         marks_cleared=r.marks_cleared,
         marks_open=r.marks_open,
         **write_labels.reply_fields(label),
-    )
+    ), []
 
 
 def _bulk_outcome(r: KnowledgeUpsertOutput) -> write_outcome.BulkOutcome:

@@ -6,7 +6,10 @@ computed; once its token or its run read a namespace, that read labels it in pla
 the implicit declaration, and a child run carries its parent's reads. The cases that
 compute the label in this process write the run records to ClickHouse, so they skip under
 the Postgres authority; the worker's put through a running server stores its copy in the
-source's namespace with no label and audits the implicit declaration."""
+source's namespace with no label and audits the implicit declaration. A source whose
+stored options say `derived` refuses an item that declares nothing and goes on with its
+turn: an item that declares `labels: []` is stored, and one whose label names a namespace
+is refused, since a copy is kept in its home alone."""
 
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
+from tests.integration._sources import put_source
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     _assigned,
@@ -114,6 +118,31 @@ async def test_a_child_run_carries_its_parents_reads(
     assert got.declaration == ""
 
 
+def _audited(ch_client: Any, org: str) -> list[dict[str, Any]]:
+    """The subject of each audit row the org's uploads left in the source's home."""
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
+    rows = ch_client.query(
+        "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND namespace = "
+        "{ns:String} AND event_type = 'knowledge.source.worker.put'",
+        parameters={"org": org, "ns": HOME},
+    ).result_rows
+    return [json.loads(subject) for (subject,) in rows]
+
+
+def _derive(ch_client: Any, org: str) -> None:
+    """Store the options of the org's source `notes` as saying `derived`, over its
+    registry row's other columns. No registration op sets the option yet."""
+    (row,) = ch_client.query(
+        "SELECT * FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND "
+        "namespace = {ns:String} AND name = 'notes'",
+        parameters={"org": org, "ns": HOME},
+    ).named_results()
+    put_source(
+        ch_client,
+        {**row, "options_json": json.dumps({"derived": True}), "version": row["version"] + 1},
+    )
+
+
 def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implicit(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
@@ -138,12 +167,65 @@ def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implic
     row = _copy_row(ch_client, org, put.json()["source_uri"])
     assert (row["namespace"], list(row["input_namespaces"])) == (HOME, [])
     assert (int(row["label_set_id"]), list(row["reach_removed"])) == (0, [])
-    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
-    ((subject,),) = ch_client.query(
-        "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND namespace = "
-        "{ns:String} AND event_type = 'knowledge.source.worker.put'",
-        parameters={"org": org, "ns": HOME},
-    ).result_rows
-    audited = json.loads(subject)
+    (audited,) = _audited(ch_client, org)
     assert (audited["declaration"], audited["label_checked"]) == ("implicit", True)
     assert audited["source_id"] == turn["source"]["source_id"]
+
+
+def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a source whose stored options say `derived` stores an item that sends
+    neither `labels` nor `derived_from_run`, when that refusal ends the turn, when an item
+    that declares `labels: []` is not stored unlabelled in the source's home and audited
+    `external`, or when an item whose label names a namespace is stored. The registry row
+    is seeded in ClickHouse, so the case skips under the Postgres authority."""
+    if pg.enabled():
+        pytest.skip("the case seeds the source's registry row in ClickHouse")
+    pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
+    org, worker = _assigned(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        "ingest-derived",
+        items=pages,
+    )
+    _derive(ch_client, org)
+    turn = _claimed(control_plane_url, worker, org)
+    mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+
+    def put(document_id: str, **declared: Any) -> Any:
+        text = f"# Harbour rota {document_id}\n\nThe tide bell of {document_id} rings at noon."
+        body = {**mine, **_upload(document_id, text, **declared)}
+        return _post(control_plane_url, worker, "knowledge.source.worker.put", body)
+
+    undeclared = put("page-1")
+    detail = undeclared.json()["detail"]
+    assert (undeclared.status_code, detail["code"], detail["reason"], detail["cause"]) == (
+        422,
+        "VALIDATION_FAILED",
+        "derivation_required",
+        "derived_source",
+    ), undeclared.text[:300]
+    external = put("page-2", labels=[])
+    assert external.status_code == 200, external.text[:300]
+    assert external.json()["status"] == "stored", external.text[:300]
+    labelled = put("page-3", labels=["r2"])
+    detail = labelled.json()["detail"]
+    assert (labelled.status_code, detail["reason"], detail["cause"]) == (
+        422,
+        "label_too_wide",
+        "source_copy",
+    ), labelled.text[:300]
+    row = _copy_row(ch_client, org, external.json()["source_uri"])
+    assert (row["namespace"], list(row["input_namespaces"])) == (HOME, [])
+    assert (int(row["label_set_id"]), list(row["reach_removed"])) == (0, [])
+    ((copies,),) = ch_client.query(
+        "SELECT count() FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND superseded_at IS NULL",
+        parameters={"org": org},
+    ).result_rows
+    assert int(copies) == 1
+    (audited,) = _audited(ch_client, org)
+    assert (audited["declaration"], audited["label_checked"]) == ("external", True)

@@ -1040,6 +1040,39 @@ async def test_a_registered_category_is_linked_and_an_unregistered_one_noted(har
 
 
 @pytest.mark.asyncio
+async def test_the_batchs_audit_row_names_each_entrys_declaration(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry the batch writes leaves its label's declaration out of the
+    call's audit row: a bot's `labels: []` there would be audited nowhere, where the same
+    write alone records it on its receipt."""
+    from server.memory.domain.labels import LabelSet
+
+    rec = harness(_StoreCH())
+    computed = LabelSet((), (), "bot", "service_account")
+    external = LabelSet((), (), "bot", "service_account", declaration="external")
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> LabelSet:
+        return external if declared.labels == () else computed
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input({"value": "Dog is Biscuit.", "labels": []}, {"value": "Cat is Miso."})
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    subject = dict(rec.audits)["memory.bulk_set"]["subject"]
+    assert (subject["writer_rule"], subject["writer_kind"]) == ("bot", "service_account")
+    assert subject["labels"] == {
+        import_key("Dog is Biscuit."): {
+            "label_checked": True,
+            "label_unchecked_reason": "",
+            "declaration": "external",
+            "derived_from_run": "",
+        }
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_rerun_links_a_category_registered_since(harness) -> None:
     ch = _StoreCH()
     harness(ch)
@@ -1388,6 +1421,31 @@ async def test_a_key_is_judged_against_the_version_its_writer_is_served(
         ("hidden", "c", 4),
         ("newer-apart", "c~derived", 5),
     ]
+
+
+async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import reads its keys under the derived shadow for a writer whose
+    label scope admits no label set there: no version under it can be served, and each
+    read is a sequentially consistent statement."""
+    from server.core import label_scope
+
+    read: list[str] = []
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        return [{"memory_key": "k", "deleted": False, "head_version": 3}]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("c",))
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c"]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
 
 
 def test_a_refused_entry_says_why_as_its_write_does() -> None:

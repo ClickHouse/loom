@@ -548,10 +548,11 @@ entry, and label each entry on its own: an entry whose label is refused answers 
 refusal on its own result, and the other entries are stored. Each result carries
 `label_checked` and `input_namespaces`, and each op answers in `labels_applied` how many
 entries sent `labels` and had their label computed from them; a server a release behind
-answers none, and the SDKs then raise `NotAppliedError`. An entry whose label names a
-namespace is stored as a single write, so a call of `memory.bulk_set` or
-`knowledge.bulk_add` writes the first 200 of them and refuses each one past them
-`labelled_entries_over_limit` on its own result: send those again in another call.
+answers none, and the SDKs then raise `NotAppliedError` for a call whose entries sent any
+label field. An entry whose label names a namespace is stored as a single write, four
+keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the first 200
+of them and refuses each one past them `labelled_entries_over_limit` on its own result:
+send those again in another call.
 
 ### Ingest writes and derived sources
 

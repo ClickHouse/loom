@@ -151,21 +151,21 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
     request's label scope of the namespace), as a keyed write compares against it. A key
     with no live version the request is served answers the namespace's deleted head, if
     any: a version the request is not served is never compared, so no entry is skipped
-    against text its writer cannot read."""
+    against text its writer cannot read. The derived shadow is read only when the scope
+    admits a label set there, since no version under it is served otherwise."""
+    label = await label_scope.scope(input.org, [input.namespace])
     shadow = naming.shadow_of(input.namespace)
-    (held, apart), label = await asyncio.gather(
-        asyncio.gather(
-            *(
-                memory_repo.key_heads_across_sessions(
-                    input.org, ns, input.agent, input.user_id, keys, scope=scope
-                )
-                for ns in (input.namespace, shadow)
+    names = [input.namespace, shadow] if label.shadows.get(shadow) else [input.namespace]
+    held = await asyncio.gather(
+        *(
+            memory_repo.key_heads_across_sessions(
+                input.org, ns, input.agent, input.user_id, keys, scope=scope
             )
-        ),
-        label_scope.scope(input.org, [input.namespace]),
+            for ns in names
+        )
     )
     versions: dict[str, list[dict[str, Any]]] = {}
-    for ns, found in ((input.namespace, held), (shadow, apart)):
+    for ns, found in zip(names, held, strict=True):
         for r in found:
             versions.setdefault(str(r["memory_key"]), []).append(_labelled_head(ns, r))
     heads: list[dict[str, Any]] = []

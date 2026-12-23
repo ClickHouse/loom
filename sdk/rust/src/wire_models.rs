@@ -3037,6 +3037,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "knowledge.bulk_add",
         &[
             ("entries[].derived_from", "sources_linked"),
+            ("entries[].derived_from_complete", "labels_applied"),
+            ("entries[].derived_from_run", "labels_applied"),
             ("entries[].expected_revision", "outcomes"),
             ("entries[].labels", "labels_applied"),
             ("entries[].replaces", "replaces_linked"),
@@ -3270,6 +3272,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "memory.bulk_set",
         &[
+            ("entries[].derived_from", "labels_applied"),
+            ("entries[].derived_from_complete", "labels_applied"),
+            ("entries[].derived_from_run", "labels_applied"),
             ("entries[].labels", "labels_applied"),
             ("audience", "audience"),
         ],
@@ -3290,7 +3295,15 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.get_by_id", &[("audience", "audience")]),
     ("memory.health", &[("audience", "audience")]),
     ("memory.history", &[("audience", "audience")]),
-    ("memory.import", &[("entries[].labels", "labels_applied")]),
+    (
+        "memory.import",
+        &[
+            ("entries[].derived_from", "labels_applied"),
+            ("entries[].derived_from_complete", "labels_applied"),
+            ("entries[].derived_from_run", "labels_applied"),
+            ("entries[].labels", "labels_applied"),
+        ],
+    ),
     ("memory.import_curated", &[("audience", "audience")]),
     ("memory.inspect", &[("audience", "audience")]),
     ("memory.instructions_plan", &[("audience", "audience")]),
