@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from server.core import label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
@@ -60,6 +60,7 @@ from server.memory.app.bulk_rows import (
     _bulk_build_rows,
     _bulk_embed_rows,
     _BulkWriteState,
+    _Step,
     settle_steps,
     write_step_results,
 )
@@ -524,16 +525,42 @@ async def _bulk_verdicts(
     )
     for v in verdicts.values():
         state.peer_ids |= v.read_ids
+    plan = await _apply_verdicts(input, state, emb_idx_of, verdicts)
     clock.mark("verdicts")
-    plan = _apply_verdicts(state, emb_idx_of, verdicts)
     state.key_of = {
         str(r.get("memory_id") or ""): str(r.get("memory_key") or "") for r in state.memory_rows
     }
     return plan
 
 
-def _apply_verdicts(
-    state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, ConflictResult]
+async def _judge_again(
+    input: MemoryBulkSetInput, state: _BulkWriteState, step: _Step, meta: tuple[Any, ...]
+) -> ConflictResult | None:
+    """The verdict of a row the replay moved to another scope, on that scope's peers; None
+    when the check failed, and the row writes unchecked. `meta` is the row's item of
+    `state.entry_metas`; its tags name the scope the row left, so the row's own are used."""
+    entry, serialized, _tags, entities, expires_at = meta
+    embedding = cast(dict[str, Any], step.embedding)  # a row with a verdict has a vector
+    verdicts = await _bulk_conflict_verdicts(
+        input,
+        [step.row],
+        [(entry, serialized, step.row["tags"], entities, expires_at)],
+        [(0,)],
+        [embedding["embedding"]],
+        cap=1,
+        floors=state.floors,
+        ns_row=state.namespace_row,
+    )
+    for v in verdicts.values():
+        state.peer_ids |= v.read_ids
+    return verdicts.get(0)
+
+
+async def _apply_verdicts(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    emb_idx_of: list[int],
+    verdicts: dict[int, ConflictResult],
 ) -> BulkVerdictPlan:
     """Replay the batch now that the verdicts are known (a row a pin or a lock refuses over
     what its key holds by then, or one its key already holds, is dropped), fold the verdicts
@@ -543,11 +570,13 @@ def _apply_verdicts(
         step.verdict = verdicts.get(i)
     for pos, i in enumerate(emb_idx_of):
         built[i].embedding = state.embedding_rows[pos]
-    settle_steps(state)
+    position = {step: i for i, step in enumerate(built)}
+    await settle_steps(
+        state, lambda step: _judge_again(input, state, step, state.entry_metas[position[step]])
+    )
     # In built-row order, so a repeat that lands an earlier row's copy takes that row's
     # place in `plan.memory_rows`, and the copy keeps that row's version: under
     # `newest_wins` it reads as older than the rows written between the two entries.
-    position = {step: i for i, step in enumerate(built)}
     judged = sorted(
         (
             s

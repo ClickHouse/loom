@@ -54,9 +54,10 @@ from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import MemoryRow, next_version, version_over
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from server.memory.app.search.clock import StageClock
+    from server.memory.domain.conflicts import ConflictResult
 
 log = logging.getLogger(__name__)
 
@@ -114,10 +115,12 @@ class _Step:
     base_tags: list[str] = field(default_factory=list)
     embedding: dict[str, Any] | None = None
     verdict: Any = None
-    # Its verdict judged bytes an earlier landed row replaced, or the peers of a scope the
-    # replay took from the row.
+    # Its verdict judged bytes an earlier landed row replaced.
     stale: bool = False
     outcome: StepOutcome | None = None
+
+
+type _Judge = Callable[[_Step], Awaitable[ConflictResult | None]]
 
 
 @dataclass(slots=True)
@@ -739,18 +742,19 @@ def _keep_row(
     state.built[str(row["memory_key"])] = step
 
 
-def settle_steps(state: _BulkWriteState) -> None:
+async def settle_steps(state: _BulkWriteState, judge: _Judge) -> None:
     """Replay the steps in entry order as serial memory.set calls of the same key would
     meet them, once their verdicts are known: each landed row becomes its key's value,
     pin and labels, so a later step of that key is refused, unchanged or stale as it would
-    be serially. (A byte-identical value under another key is not replayed, a gap the
-    serial path has too.)"""
+    be serially. `judge` gives the verdict of a row whose scope the replay changed. (A
+    byte-identical value under another key is not replayed, a gap the serial path has
+    too.)"""
     held: dict[str, _Held] = {}
     rewritten: set[str] = set()  # ids of the rows landed so far
     for step in state.steps:
         key = step.result.memory_key
-        step.outcome = _settle_step(
-            state, step, held.get(key) or _stored_held(state, key), rewritten
+        step.outcome = await _settle_step(
+            state, step, held.get(key) or _stored_held(state, key), rewritten, judge
         )
         if step.outcome in (StepOutcome.LAND, StepOutcome.RELABEL):
             landed = step.repeats or step
@@ -758,8 +762,12 @@ def settle_steps(state: _BulkWriteState) -> None:
             rewritten.add(str(landed.row["memory_id"]))
 
 
-def _settle_step(
-    state: _BulkWriteState, step: _Step, held: _Held, rewritten: set[str]
+async def _settle_step(
+    state: _BulkWriteState,
+    step: _Step,
+    held: _Held,
+    rewritten: set[str],
+    judge: _Judge,
 ) -> StepOutcome:
     """What a step comes to over what its key holds now, in the skip gate's order:
     unchanged, then pinned or locked, then the verdict. The row takes the labels and pin
@@ -799,10 +807,11 @@ def _settle_step(
             return StepOutcome.PINNED
     if _changes_locked_expiry(state, step.entry, sha, expires_at):
         return StepOutcome.LOCKED
+    if step.verdict is not None and fact_scope.scope_key(row["tags"], session) != judged_scope:
+        # A verdict reached on the peers of another scope says nothing of this row's.
+        step.verdict = await judge(step)
     target = verdict_target(step.verdict)
-    # A verdict reached on the peers of another scope says nothing of this row's.
-    rescoped = fact_scope.scope_key(row["tags"], session) != judged_scope
-    step.stale = rescoped or (bool(target) and target in rewritten)
+    step.stale = bool(target) and target in rewritten
     verdict = str(getattr(step.verdict, "verdict", "") or "")
     if verdict in NOT_LANDING and not step.stale:
         return StepOutcome.KEPT_OUT

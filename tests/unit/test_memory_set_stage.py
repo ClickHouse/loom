@@ -13,11 +13,12 @@ from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import MemoryMoveInput
-from server.memory.app import bulk_set, conflicts, pipeline, set_commit
+from server.memory.app import conflicts, pipeline, set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.app.handlers import handle_memory_pin
 from server.memory.app.move import handle_memory_move
+from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.request_repo import (
@@ -344,23 +345,59 @@ async def test_a_repeat_in_a_batch_keeps_what_its_key_holds_by_then(
 
 
 @pytest.mark.usefixtures("on_branch")
-async def test_a_repeat_of_an_entry_that_did_not_land_takes_no_scope_from_it(
-    bulk_ch: StubCH, vectors: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("everywhere", "answer", "listed"),
+    [
+        (ConflictResult(verdict="clear", peers=[]), "clear", {}),
+        (
+            ConflictResult(verdict="merge", peers=[], existing_memory_id="standing"),
+            "merge",
+            {"merged": [KEY, KEY]},
+        ),
+        (
+            ConflictResult(verdict="rejected", peers=[], pinned_blocker_id="pin"),
+            "rejected",
+            {"rejected_pinned": [KEY]},
+        ),
+        (None, "", {"unchecked": 1}),
+    ],
+)
+async def test_a_repeat_of_an_entry_that_did_not_land_is_judged_where_it_applies(
+    bulk_ch: StubCH,
+    vectors: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    everywhere: ConflictResult | None,
+    answer: str,
+    listed: dict[str, Any],
 ) -> None:
-    """The branch entry merges into a row of its branch. The repeat then applies
-    everywhere, so the merge, which its own check found on that branch, does not hold."""
-    merge = ConflictResult(verdict="merge", peers=[], existing_memory_id="on-the-branch")
+    """The branch entry merges into a row of its branch, so its repeat applies everywhere:
+    the memories that apply everywhere decide it (`everywhere`; None: that check fails), as
+    they do when the two are saved one after the other."""
+    checks: list[tuple[tuple[str, ...], list[float]]] = []
 
-    async def verdicts(*_: Any, **__: Any) -> dict[int, ConflictResult]:
-        return {0: merge, 1: merge}
+    async def check(
+        *, write_scope: tuple[str, ...], new_embedding: list[float], **_: Any
+    ) -> ConflictResult:
+        checks.append((write_scope, new_embedding))
+        if write_scope != fact_scope.EVERYWHERE_KEY:
+            return ConflictResult(verdict="merge", peers=[], existing_memory_id="on-the-branch")
+        if everywhere is None:
+            raise RuntimeError("the peers could not be read")
+        return everywhere
 
-    monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
+    monkeypatch.setattr(conflicts, "check_on_commit", check)
     out = await handle_memory_bulk_set(
         _bulk(_entry(only_for="branch"), _entry(sensitivity="medium"))
     )
-    assert [r.conflict_verdict for r in out.written] == ["merge", "clear"]
+    branch = fact_scope.scope_key(BRANCH, "s")
+    assert [scope for scope, _ in checks] == [branch, branch, fact_scope.EVERYWHERE_KEY]
+    assert checks[2][1] == checks[1][1]
+    assert [r.conflict_verdict for r in out.written] == ["merge", answer]
+    lists = {"merged": [KEY], "rejected_pinned": [], "unchecked": 0, **listed}
+    assert {name: getattr(out, name) for name in lists} == lists
+    landed = [] if answer in ("merge", "rejected") else [["sensitivity:medium"]]
     for rows in (bulk_ch.rows_for("loom.memory"), vectors):
-        assert [r["tags"] for r in rows] == [["sensitivity:medium"]]
+        assert [r["tags"] for r in rows] == landed
 
 
 @pytest.mark.parametrize("stored_pin", [True, False])

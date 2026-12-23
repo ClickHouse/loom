@@ -151,6 +151,37 @@ async def test_a_batch_repeat_keeps_what_its_key_holds_by_then(client, me) -> No
     assert got["value"] == VALUE and "fact_scope" not in got
 
 
+async def test_a_batch_repeat_of_a_merged_entry_meets_what_applies_everywhere(
+    client, me, mint_test_token
+) -> None:
+    """The first entry merges into another agent's memory of the branch, so the second
+    applies everywhere, where a pinned memory refuses it as it refuses the same memory.set."""
+    # Fake-ngram embeddings put a near paraphrase under the default conflict threshold.
+    ns = {"org": me["org"], "namespace": me["namespace"], "owner_email": "itest@loom"}
+    admin = mint_test_token(org=me["org"], namespaces=["*"], roles=["admin"])
+    await _ok(
+        client,
+        "namespace.register",
+        {**ns, "conflict_threshold": 0.6},
+        {"Authorization": f"Bearer {admin}"},
+    )
+    rule = "Always use 2-space indentation"
+    close = f"{rule} throughout the project"
+    await _ok(client, "memory.pin", _body(me, memory_key="indent", value=rule), {})
+    await _recalled(client, me, {}, rule)
+    theirs = {"agent": "codex", "memory_key": "indent_on_x", "value": close}
+    await _set(client, me, ON_X, **theirs, only_for="branch")
+    await _recalled(client, me, ON_X, close)
+    entry = {"memory_key": KEY, "value": close}
+    batch = [{**entry, "only_for": "branch"}, {**entry, "sensitivity": "medium"}]
+    out = await _ok(client, "memory.bulk_set", _body(me, entries=batch), ON_X)
+    assert [r["conflict_verdict"] for r in out["written"]] == ["merge", "rejected"]
+    assert (out["merged"], out["rejected_pinned"]) == ([KEY], [KEY])
+    r = await client.post("/v1/memory.set", json=_body(me, **entry), headers=ON_X)
+    assert r.status_code == 409 and "PINNED_CONFLICT" in r.text, r.text[:400]
+    assert (await _ok(client, "memory.get", _body(me, memory_key=KEY), {}))["found"] is False
+
+
 async def test_a_pinned_memory_is_not_reopened(client, me) -> None:
     await _set(client, me, {}, pinned=True)
     entry = {"memory_key": KEY, "value": VALUE, "stage": "undecided"}
@@ -164,7 +195,7 @@ async def test_a_pinned_memory_is_not_reopened(client, me) -> None:
 
 async def test_a_decided_save_merged_into_an_idea_says_how_to_decide_it(client, me) -> None:
     """The idea is another session's, so the same memory.set under its key would merge
-    again; what the advisory names decides it."""
+    again; what the advisory names decides it, and says nothing of a person."""
     await _set(client, me, {}, stage="undecided", session_id="earlier", tags=["ci"])
     await _hit(client, me, {}, stage="undecided")
     out = await _set(client, me, {}, memory_key="broker_rule", stage="decided")
@@ -173,9 +204,11 @@ async def test_a_decided_save_merged_into_an_idea_says_how_to_decide_it(client, 
     idea = _body(me, memory_key=KEY, session_id="earlier")
     got = await _ok(client, "memory.get", idea, {})
     assert got["stage"] == "undecided"
-    await _ok(client, "memory.update", {**idea, "tags": got["kept_tags"]}, {})
+    tags = [t for t in got["tags"] if t != "decision:proposed"]
+    await _ok(client, "memory.update", {**idea, "tags": tags}, {})
     got = await _ok(client, "memory.get", idea, {})
-    assert got["value"] == VALUE and got.get("stage", "") == "" and "ci" in got["tags"]
+    assert (got["value"], got["tags"]) == (VALUE, ["ci"])
+    assert (got.get("stage", ""), got.get("said_by", "")) == ("", "")
 
 
 async def test_an_undecided_save_reads_undecided_until_it_is_decided(client, me) -> None:

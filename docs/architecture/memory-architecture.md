@@ -3331,12 +3331,13 @@ person. Tags match as stored, case-sensitively.
   (`fact_scope.restated_tags`), since `in_line` serves a row on any line its tags name. So
   no direct save lifts a scope, `memory.apply_everywhere` does; one that names another
   scope or stage is a revision, in a batch too (`bulk_rows._says_otherwise`), where each
-  entry is settled over what its key holds by then (`bulk_rows._row_tags`). A capture and
-  the write of `memory.move` say in full where their row applies (`_states_scope`), so the
-  same bytes with no scope apply everywhere. Narrowing keeps `created_at`, the key's first
-  write on every version of its life, so a row narrowed to a branch that merged after that
-  write has ended. The caller names the key of a direct save, so reserved keys do not
-  apply to it.
+  entry is settled over what its key holds by then (`bulk_rows._row_tags`) and, when that
+  moves it to another scope, judged again on the peers there (`bulk_set._judge_again`). A
+  capture and the write of `memory.move` say in full where their row applies
+  (`_states_scope`), so the same bytes with no scope apply everywhere. Every version of a
+  key's life keeps `created_at`, the key's first write, so a row narrowed to a branch, or
+  replaced by another text for one, has ended when the branch merged after that write. The
+  caller names the key of a direct save, so reserved keys do not apply to it.
 - **Reserved keys.** A scoped fact never takes the key of a row of another scope its
   writer holds, since bulk_set would write it as a new version of that row
   (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,

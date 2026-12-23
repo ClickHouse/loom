@@ -564,15 +564,18 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
   `memory.bulk_set` entry leaves an idea undecided unless it names a `stage` or pins it.
 - **An idea under another key stays undecided.** A decided save of the same text and scope
   merges into it and stores nothing. `memory.set` says so in `advisories`
-  (`still_undecided`): send `memory.update` for that key with the `kept_tags` that
-  `memory.get` answers for it as `tags`. A `memory.bulk_set` lists such an entry in
-  `merged` or `identity_duplicates`.
-- **A narrowed memory keeps the time of its key's first write**, which
+  (`still_undecided`): send `memory.update` for that key with its current `tags` except
+  `decision:proposed`. When the user decided it, send the `kept_tags` that `memory.get`
+  answers instead: they add `source_role:user`, which records that a person said the text.
+  An idea that only the assistant said stays undecided without that tag. A
+  `memory.bulk_set` lists such an entry in `merged` or `identity_duplicates`.
+- **A memory narrowed to a branch, or replaced by a one-off for a branch, keeps the time of
+  its key's first write**, which
   [retention](./retention-and-erasure.md#configured-retention) counts from. A branch memory
   [ends](./search-and-ask.md#memories-kept-for-one-session-branch-or-person) when a pull
-  request from its branch merges after that time, so a memory narrowed to a branch that
-  has merged since has already ended, and no session is given it. Move it to a new key
-  with `memory.move`: the move is that key's first write.
+  request from its branch merges after that time, so one whose branch has merged since has
+  already ended when it is stored, and no session is given it. Move it to a new key with
+  `memory.move`: the move is that key's first write.
 - **Another text under the key replaces the memory**, scope included. Save a one-off under
   a key of its own, or it takes the place of the standing rule its key holds.
 

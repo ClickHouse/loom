@@ -989,7 +989,9 @@ def _still_undecided(w: _SetWrite, merged_into: Any) -> list[str]:
     return [
         f"still_undecided: {merged_into.memory_key!r} holds this text as an idea nobody "
         "decided, and nothing was written. To decide it, send memory.update for that key "
-        "with the `kept_tags` memory.get answers for it as its `tags`."
+        "with its current `tags` except `decision:proposed`. When the user decided it, send "
+        "the `kept_tags` memory.get answers instead, which mark the text as said by the user; "
+        "an idea only the assistant said stays undecided without them."
     ]
 
 

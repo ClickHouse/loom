@@ -484,7 +484,8 @@ The four refusal outcomes are mapped once at the handler boundary from the
 `code` in the raised `HTTPException` (`_WRITE_OUTCOME_BY_ERROR_CODE`), not
 counted at each raise site, so a namespace whose writes are all being
 blacklisted or all failing `if_match_sha256` still emits, and does not look
-identical to one receiving no traffic.
+identical to one receiving no traffic. A body refused with a `ValidationError`
+counts `rejected` at the same boundary.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical
