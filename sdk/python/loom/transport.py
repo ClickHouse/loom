@@ -269,6 +269,8 @@ _CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar("loom_call"
 
 # A Transport's timeout while its caller set none.
 _DEFAULT_TIMEOUT_S = 60.0
+# The streamed body `Transport.stream` asks for unless told another.
+EVENT_STREAM = "text/event-stream"
 
 # The server never saw these: safe to retry under `retry_connection_errors`.
 _CONNECTION_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -962,9 +964,12 @@ class Transport:
         json: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
         content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout_of: str | None = None,
+        request_id: str | None = None,
     ) -> httpx.Response:
         """One request to a route outside the op registry (`/v1/me/...`,
-        `/v1/admin/...`, `/v1/health`, `/v1/knowledge.upload`): the body goes as
+        `/v1/admin/...`, `/v1/health`, `/v1/knowledge.upload`, `/mcp`): the body goes as
         given (`json`, or `content` as raw bytes), with no identity or consumer
         added. It is not retried, but for a 429, which the server answers before
         doing anything, it is resent after the server's hint as an op is (see
@@ -973,21 +978,36 @@ class Transport:
         whose answer does not echo it (`check_download_audience`); returns the response
         for the caller to read. `path` is a path on this server: the credential goes
         nowhere else. The audience goes to the download alone: every other such route
-        answers no content and refuses it."""
+        answers no content and refuses it. `request_id` is sent as `X-Request-Id` when
+        it is of the form the server keeps, else a new uuid is (`post_with_meta`). A
+        header of `headers`, such as `X-Loom-On-Behalf-Of`, never replaces or doubles
+        one the SDK sets or a client default, in any letter case, but for `Accept`,
+        which replaces the client's default (MCP's answers need their own), and a header
+        a request cannot carry, or an `Authorization`, raises the `input` `LoomError` of
+        `_caller_headers` before anything is sent. `timeout_of` names an op (`/v1/<op>`)
+        the request runs, whose declared timeout bounds the read as it bounds a call of
+        that op (see `post_with_meta`)."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
-        request_id = str(uuid.uuid4())
-        headers = {**self._ident_headers, "X-Request-Id": request_id}
+        caller = _caller_headers(path, headers)
+        request_id = _request_id_to_send(path, request_id)
+        own = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
-            headers["Content-Type"] = "application/octet-stream"
-        self._scope_audience(headers)
+            own["Content-Type"] = "application/octet-stream"
+        # A caller's `Accept` replaces the client's default, which MCP's answers need.
+        defaults = (name for name in self._client.headers if name.lower() != "accept")
+        sent = merge_caller_headers(
+            caller, own, (*defaults, AUDIENCE_HEADER, SESSION_PROTECTION_HEADER)
+        )
+        self._scope_audience(sent)
         no_audience = path.partition("?")[0] != DOWNLOAD_ROUTE
+        timeout = self._timeout_kwargs(timeout_of, None) if timeout_of else {}
         waited_s = 0.0
         while True:
             request = self._client.build_request(
-                method, path, json=json, params=params, content=content, headers=headers
+                method, path, json=json, params=params, content=content, headers=sent, **timeout
             )
             if no_audience:
                 request.headers.pop(AUDIENCE_HEADER, None)
@@ -1024,12 +1044,22 @@ class Transport:
         json: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
         content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """`request`, decoded: the JSON object the route answers."""
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         with automatic_for(automatic), observation_scope(roots):
-            resp = await self.request(method, path, json=json, params=params, content=content)
+            resp = await self.request(
+                method,
+                path,
+                json=json,
+                params=params,
+                content=content,
+                headers=headers,
+                request_id=request_id,
+            )
             return self._response_object(path, resp, resp.headers.get("X-Request-Id", ""))
 
     @contextlib.asynccontextmanager
@@ -1041,31 +1071,35 @@ class Transport:
         headers: Mapping[str, str] | None = None,
         read_timeout_s: float | None = None,
         request_id: str | None = None,
+        accept: str = EVENT_STREAM,
     ) -> AsyncIterator[httpx.Response]:
-        """One streamed POST to a route outside the op registry (the assistant's chat):
-        the open response once the server answered 2xx, for the caller to read as it
-        arrives. It is not resent after a 429 or a failure: a streamed answer runs
-        once. A stored login's 401 is sent once more with a fresh token, as a call's
-        is: the server refuses it before the answer starts.
+        """One streamed POST to a route outside the op registry (the assistant's chat,
+        the evidence pack's zip): the open response once the server answered 2xx, for the
+        caller to read as it arrives. It is not resent after a 429 or a failure: a
+        streamed answer runs once. A stored login's 401 is sent once more with a fresh
+        token, as a call's is: the server refuses it before the answer starts.
         Raises the typed error for a 4xx/5xx and for a redirect, which is not
         followed, and `unreachable_error` for a connection that fails before or while
         the body is read. `read_timeout_s` bounds each read (default: the transport's
         timeout). `request_id` is sent as `X-Request-Id` when it is of the form the server
-        keeps, else a new uuid is (`post_with_meta`). A header of `headers` never
-        replaces or doubles one the SDK sets, `X-Request-Id`, the identity headers and
-        the client's defaults among them, in any letter case, and never declares session
-        protection, which only the constructor does. A `path` that is not a path on this
-        server raises `ValueError`, and a header of `headers` that a request cannot carry,
-        or an `Authorization`, raises the `input` `LoomError` of `_caller_headers`; nothing
-        is sent for either."""
+        keeps, else a new uuid is (`post_with_meta`). `accept` is the body's type:
+        server-sent events (the default) are observed frame by frame under session
+        protection; any other (a zip) is bytes no observer reads, as a binary answer of
+        `request` is. A header of `headers` never replaces or doubles one the SDK sets,
+        `X-Request-Id`, the identity headers and the client's defaults among them, in any
+        letter case, and never declares session protection, which only the constructor
+        does. A `path` that is not a path on this server raises `ValueError`, and a header
+        of `headers` that a request cannot carry, or an `Authorization`, raises the `input`
+        `LoomError` of `_caller_headers`; nothing is sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
         caller = _caller_headers(path, headers)
+        events = accept == EVENT_STREAM
         request_id = _request_id_to_send(path, request_id)
-        own = {**self._ident_headers, "Accept": "text/event-stream", "X-Request-Id": request_id}
-        if roots:
+        own = {**self._ident_headers, "Accept": accept, "X-Request-Id": request_id}
+        if roots and events:
             own["Accept-Encoding"] = "identity"
         # httpx lets a request's header replace a client default, and the declaration of
         # session protection is the constructor's alone, made or not.
@@ -1085,8 +1119,9 @@ class Transport:
                     raise self._error_for(
                         path, resp, resp.headers.get("X-Request-Id") or request_id
                     )
-                with observation_scope(roots):
-                    protect_event_stream(resp, response_roots(self.session_protection))
+                if events:
+                    with observation_scope(roots):
+                        protect_event_stream(resp, response_roots(self.session_protection))
                 yield resp
         except httpx.RequestError as e:
             raise unreachable_error(self.base_url, e, request_id=request_id) from e
@@ -1161,20 +1196,8 @@ class Transport:
         check_headers(op_path, headers, "extra_headers")
         headers["X-Request-Id"] = _request_id_to_send(op_path, request_id)
         payload = self.without_empty_namespace(self.with_consumer(payload))
-        if self.before_post is not None:
-            with automatic_for(automatic), observation_scope(roots):
-                extra = await self.before_post(op_path, payload)
-            check_headers(op_path, extra or {}, "the before_post hook")
-            # A header the caller passed for this call wins over the hook's.
-            for _k, _v in (extra or {}).items():
-                headers.setdefault(_k, _v)
-        # A RunScope labels every call with its run through the header, and
-        # takes the run_id it injects off a recall read's body, where it would
-        # be a filter that empties the result (works with or without an
-        # ambient run). Import here to avoid a cycle.
-        from loom.run import scope_label
-
-        for _k, _v in scope_label(op_path, payload).items():
+        # A header the caller passed for this call wins over the hook's and the scope's.
+        for _k, _v in (await self.call_headers(op_path, payload)).items():
             headers.setdefault(_k, _v)
         self._scope_audience(headers)
 
@@ -1222,6 +1245,29 @@ class Transport:
                 )
             finally:
                 _CALL.reset(token)
+
+    async def call_headers(self, op_path: str, payload: dict[str, Any]) -> dict[str, str]:
+        """The headers a call of `op_path` carries beside the caller's own: the
+        `before_post` hook's (the ambient run, which may also stamp `payload`), then the
+        run scope's label for a header the hook left unset. `post_with_meta` and the MCP
+        session both use it, so a call is labelled alike over either transport. A header
+        the hook returns that a request cannot carry raises as `check_headers` does."""
+        headers: dict[str, str] = {}
+        if self.before_post is not None:
+            roots = response_roots(self.session_protection)
+            with automatic_for(automatic_roots(self.session_protection)), observation_scope(roots):
+                extra = await self.before_post(op_path, payload)
+            check_headers(op_path, extra or {}, "the before_post hook")
+            headers.update(extra or {})
+        # A RunScope labels every call with its run through the header, and takes the
+        # run_id it injects off a recall read's body, where it would be a filter that
+        # empties the result (with or without an ambient run). Imported here: loom.run
+        # imports this module.
+        from loom.run import scope_label
+
+        for name, value in scope_label(op_path, payload).items():
+            headers.setdefault(name, value)
+        return headers
 
     def _timeout_kwargs(self, op_path: str, timeout_s: float | None) -> dict[str, Any]:
         """The attempt's `timeout` request argument: the caller's, for every phase; else,

@@ -1,4 +1,5 @@
 import { renderHook } from "../test/rtl";
+import type { CompletableEntry, MineRows } from "../api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
@@ -412,11 +413,11 @@ describe("the object a page shows is in its URL", () => {
 
   // Fails when the Audit log does not own the keys: boot would drop the filters a reload or
   // a copied link names, and the page would open on seven days of every actor.
-  it("the Audit log owns ?period=, ?actor= and ?event=: boot keeps them, and no other view carries them", () => {
-    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&run=r");
+  it("the Audit log owns ?period=, ?actor=, ?event= and ?term=: boot keeps them, and no other view carries them", () => {
+    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run=r");
     useStore.getState().bootView("admin:activity");
     expect(window.location.pathname + window.location.search).toBe(
-      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set",
+      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer",
     );
     expect(navigationHref("runs")).toBe("/runs?namespace=team");
   });
@@ -1002,6 +1003,8 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
 });
 
 describe("losing the platform admin role", () => {
+  afterEach(() => useStore.setState({ whoami: null, myNamespaces: null, reachedNamespaces: [] }));
+
   it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
     const own = { namespace: "own", role: "admin", status: "active" } as never;
     const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
@@ -1013,6 +1016,22 @@ describe("losing the platform admin role", () => {
     useStore.getState().setMyNamespaces([own, grant]);
     useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: [own, grant], reachedNamespaces: [] });
-    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
+  it("keeps what list_mine said beside its rows when it drops the reached ones", () => {
+    const own = { namespace: "own", role: "admin", status: "active" } as never;
+    const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
+    const completes: CompletableEntry[] = [
+      { namespace: "invited", kind: "memory", visibility: "private", title: "", description: "" },
+    ];
+    const mine: MineRows = Object.assign([own], { token_roles_read: false, completes_registration: completes });
+    const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
+    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: mine, reachedNamespaces: [] });
+    useStore.getState().addReachedNamespace(reached);
+    expect(useStore.getState().myNamespaces).toContain(reached);
+    useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
+    const after = useStore.getState().myNamespaces as MineRows | null;
+    const names = after?.map((r) => r.namespace);
+    expect([names, after?.token_roles_read, after?.completes_registration]).toEqual([["own"], false, completes]);
   });
 });

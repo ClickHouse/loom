@@ -1194,6 +1194,9 @@ async def test_the_residue_census_counts_misses_under_every_spelling(
                 self.params.append(params)
             return {"n": 0}
 
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            return []
+
     async def no_copies(*a: Any, **kw: Any) -> dict[str, int]:
         return {}
 

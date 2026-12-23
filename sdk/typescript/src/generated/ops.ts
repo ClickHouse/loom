@@ -108,6 +108,8 @@ export interface AssistantAskInput {
   turn_key?: string | null;
   /** Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. */
   history_budget_chars?: number | null;
+  /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
+  effort?: "" | "low" | "medium" | "high";
   include_per_item?: boolean | "own" | null;
 }
 
@@ -340,6 +342,8 @@ export interface AssistantCompletion {
   request_id: string;
   /** Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; nul */
   turn_key_checked?: boolean | null;
+  /** Whether a model turn was sent with a reasoning effort; false where none was. */
+  effort_applied?: boolean;
   /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
   outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
 }
@@ -392,6 +396,7 @@ export interface AuditListInput {
   /** Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. */
   actor?: string[] | null;
   since?: string | null;
+  until?: string | null;
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
@@ -401,6 +406,10 @@ export interface AuditListInput {
   document_source?: string | null;
   /** The UTC day document_source's documents started on, YYYY-MM-DD; default none. */
   document_day?: string | null;
+  /** Only ontology audit rows of terms of this kind; default every row. */
+  term_kind?: "entity_type" | "relation_verb" | "attribute" | null;
+  /** Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. */
+  term_name?: string | null;
 }
 
 export interface AuditListRow {
@@ -1594,6 +1603,9 @@ export interface CodeContextPackInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
   org?: string;
@@ -1605,6 +1617,7 @@ export interface CodeContextPackInput {
   task?: string;
   token_budget?: number;
   sections?: Array<"symbols" | "co_change" | "tests" | "reviews" | "prs" | "qa" | "files">;
+  page?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -4530,6 +4543,42 @@ export interface CollectionSettingsSetOutput {
   attribution_preview?: AttributionPreview | null;
 }
 
+export interface ComplianceExportInput {
+  org: string;
+  /** Window start, inclusive. */
+  since: string; // date-time
+  /** Window end, exclusive; clamped to now. */
+  until: string; // date-time
+  /** The sections to export; default every section. */
+  sections?: Array<"audit" | "reads_summary" | "erasures">;
+  /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
+  read_rows?: boolean;
+}
+
+export interface SectionEstimate {
+  section: string;
+  bytes: number;
+}
+
+export interface StreamPlan {
+  path?: string;
+  body: Record<string, unknown>;
+}
+
+export interface ComplianceExportOutput {
+  org: string;
+  since: string; // date-time
+  until: string; // date-time
+  role: string;
+  scope?: string;
+  scope_statement: string;
+  sections: SectionEstimate[];
+  estimated_bytes: number;
+  max_bytes: number;
+  key_id: string;
+  stream: StreamPlan;
+}
+
 export interface ConflictsAllowlistListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -6549,6 +6598,8 @@ export interface DelegationConsentLinkInput {
   client_state?: string;
   /** The PKCE S256 challenge; the code's redemption presents the verifier. */
   code_challenge: string;
+  /** The audiences (group:<id>, everyone, public) each token of the consent is bound to one of; default none, an unbound token. */
+  audiences?: string[];
 }
 
 export interface DelegationConsentLinkOutput {
@@ -6556,6 +6607,8 @@ export interface DelegationConsentLinkOutput {
   url: string;
   /** When the link stops opening the page (UTC). */
   expires_at: string; // date-time
+  /** The audiences the link asks for, as each token will name them. */
+  audiences?: string[];
 }
 
 export interface DelegationGrantInput {
@@ -6608,6 +6661,10 @@ export interface DelegationRow {
   opted_out?: boolean;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
+  /** The audiences each token of it is bound to one of; empty: none, unbound. */
+  audiences?: string[];
+  /** Each of `audiences` in words: a group by its display name, never its id, or as `a group whose name could not be read` when the group names could not be read. */
+  audience_names?: string[];
   /** When it was approved (UTC). */
   granted_at: string; // date-time
   /** When it ends unless renewed (UTC). */
@@ -12070,6 +12127,7 @@ export interface KnowledgeSourceAccessRule {
   limits?: string[];
   permission_lag_bound_s?: number | null;
   capped?: boolean;
+  recheck_after_s?: number | null;
 }
 
 export interface KnowledgeSourceAddOutput {
@@ -13555,6 +13613,8 @@ export interface KnowledgeSourceUpdateInput {
   dry_run?: boolean;
   /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. */
   preview_sha256?: string;
+  /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
+  recheck_after_s?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -13596,6 +13656,7 @@ export interface KnowledgeSourceUpdateOutput {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  hint?: string;
   /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
@@ -22025,6 +22086,8 @@ export interface OrgAdminChangeOutput {
   subject: string;
   /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it, on every server process  */
   is_org_admin: boolean;
+  /** Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. */
+  changed?: boolean | null;
 }
 
 export interface OrgCreateInput {
@@ -22293,6 +22356,8 @@ export interface OrgRetentionOutput {
   updated_by?: string;
   retention_changed_at?: string | null;
   retention_applies_by?: string | null;
+  /** Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. */
+  changed?: boolean | null;
 }
 
 export interface OrgScimIssueInput {
@@ -26294,6 +26359,7 @@ export type OpName =
   | "collection.list"
   | "collection.move"
   | "collection.settings_set"
+  | "compliance.export"
   | "conflicts.allowlist_list"
   | "conflicts.allowlist_remove"
   | "conflicts.bulk_accept"
@@ -26882,6 +26948,7 @@ export interface OpMap {
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
   "collection.settings_set": { input: CollectionSettingsSetInput; output: CollectionSettingsSetOutput };
+  "compliance.export": { input: ComplianceExportInput; output: ComplianceExportOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
   "conflicts.allowlist_remove": { input: ConflictsAllowlistRemoveInput; output: ConflictsAllowlistRemoveOutput };
   "conflicts.bulk_accept": { input: ConflictsBulkAcceptInput; output: ConflictsBulkAcceptOutput };
@@ -27382,7 +27449,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "reply_offset": ""} },
+  { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -27402,7 +27469,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.catch_up", group: "code", method: "catchUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.changed_paths", group: "code", method: "changedPaths", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"page": "", "reply_offset": "", "audience": "audience"} },
   { name: "code.context_packs", group: "code", method: "contextPacks", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.conventions", group: "code", method: "conventions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.coverage", group: "code", method: "coverage", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -27470,6 +27537,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": ""} },
+  { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false, appliedFields: {"audience": "audience"} },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -27515,7 +27583,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "delegation.admin_consent.set", group: "delegation", method: "adminConsentSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
-  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false, appliedFields: {"audiences": "audiences"} },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
@@ -27971,3 +28039,602 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
 ) as Readonly<Record<OpName, OpSpec>>;
 
 export const GENERATED_OP_COUNT = OPS.length;
+
+/** Each tool an MCP listing may carry, with the op it calls (`loom_op` names its op per call). */
+export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
+  "loom_agents_connected": "agents.connected",
+  "loom_assistant_ask": "assistant.ask",
+  "loom_blacklist_add": "blacklist.add",
+  "loom_calibration_get": "calibration.get",
+  "loom_code_ask": "code.ask",
+  "loom_code_backport_gap": "code.backport_gap",
+  "loom_code_backport_gaps": "code.backport_gaps",
+  "loom_code_bisect_candidates": "code.bisect_candidates",
+  "loom_code_blame_range": "code.blame_range",
+  "loom_code_branch_diff": "code.branch.diff",
+  "loom_code_callees": "code.callees",
+  "loom_code_callers": "code.callers",
+  "loom_code_catch_up": "code.catch_up",
+  "loom_code_context_pack": "code.context_pack",
+  "loom_code_conventions": "code.conventions",
+  "loom_code_coverage": "code.coverage",
+  "loom_code_coverage_claim": "code.coverage_claim",
+  "loom_code_diagram": "code.diagram",
+  "loom_code_draft_doc": "code.draft_doc",
+  "loom_code_draft_targets": "code.draft_targets",
+  "loom_code_edit_context": "code.edit_context",
+  "loom_code_enclosing": "code.enclosing",
+  "loom_code_examples": "code.examples",
+  "loom_code_files": "code.files",
+  "loom_code_first_build": "code.first_build",
+  "loom_code_grep": "code.grep",
+  "loom_code_history": "code.history",
+  "loom_code_impact": "code.impact",
+  "loom_code_index_errors": "code.index_errors",
+  "loom_code_index_status": "code.index_status",
+  "loom_code_map": "code.map",
+  "loom_code_outline": "code.outline",
+  "loom_code_path_guards": "code.path_guards",
+  "loom_code_paths_ingest": "code.paths_ingest",
+  "loom_code_paths_status": "code.paths_status",
+  "loom_code_pr_check": "code.pr_check",
+  "loom_code_read": "code.read",
+  "loom_code_recent_commits": "code.recent_commits",
+  "loom_code_rename_plan": "code.rename_plan",
+  "loom_code_repo_group_list": "code.repo_group.list",
+  "loom_code_repo_set_documents": "code.repo.set_documents",
+  "loom_code_repo_set_pr_decisions": "code.repo.set_pr_decisions",
+  "loom_code_repo_set_source": "code.repo.set_source",
+  "loom_code_repos": "code.repos",
+  "loom_code_review_brief": "code.review_brief",
+  "loom_code_scip_ingest": "code.scip_ingest",
+  "loom_code_scip_status": "code.scip_status",
+  "loom_code_search": "code.search",
+  "loom_code_setting_facts": "code.setting_facts",
+  "loom_code_symbol": "code.symbol",
+  "loom_code_symbol_history": "code.symbol_history",
+  "loom_code_test_gate": "code.test_gate",
+  "loom_code_test_home": "code.test_home",
+  "loom_code_tests_for": "code.tests_for",
+  "loom_code_trace": "code.trace",
+  "loom_code_verify": "code.verify",
+  "loom_code_verify_citations": "code.verify_citations",
+  "loom_code_why": "code.why",
+  "loom_collection_budget_set": "collection.budget_set",
+  "loom_collection_create": "collection.create",
+  "loom_collection_list": "collection.list",
+  "loom_collection_move": "collection.move",
+  "loom_collection_settings_set": "collection.settings_set",
+  "loom_conflicts_list": "conflicts.list",
+  "loom_conflicts_resolve": "conflicts.resolve",
+  "loom_connection_disconnect": "connection.disconnect",
+  "loom_connection_list": "connection.list",
+  "loom_consolidations_list": "consolidations.list",
+  "loom_context_fetch": "context.fetch",
+  "loom_context_offload": "context.offload",
+  "loom_context_pack": "context.pack",
+  "loom_conversation_append": "conversation.append",
+  "loom_conversation_compact": "conversation.compact",
+  "loom_conversation_create": "conversation.create",
+  "loom_conversation_delete": "conversation.delete",
+  "loom_conversation_get": "conversation.get",
+  "loom_conversation_import": "conversation.import",
+  "loom_conversation_list": "conversation.list",
+  "loom_conversation_list_saved_messages": "conversation.list_saved_messages",
+  "loom_conversation_save_message": "conversation.save_message",
+  "loom_conversation_saved_status": "conversation.saved_status",
+  "loom_conversation_search": "conversation.search",
+  "loom_conversation_search_saved_messages": "conversation.search_saved_messages",
+  "loom_conversation_set_logging": "conversation.set_logging",
+  "loom_conversation_threads": "conversation.threads",
+  "loom_conversation_unsave_message": "conversation.unsave_message",
+  "loom_conversation_update": "conversation.update",
+  "loom_cost_agent_summary": "cost.agent_summary",
+  "loom_cost_budget_status": "cost.budget_status",
+  "loom_cost_record_turns": "cost.record_turns",
+  "loom_curator_opinions_request": "curator.opinions_request",
+  "loom_curator_status": "curator.status",
+  "loom_decision_outcome": "decision.outcome",
+  "loom_decision_pr_block": "decision.pr_block",
+  "loom_decision_precedents": "decision.precedents",
+  "loom_decision_record": "decision.record",
+  "loom_decision_review_queue": "decision.review_queue",
+  "loom_delegation_admin_consent_list": "delegation.admin_consent.list",
+  "loom_delegation_consent_link": "delegation.consent_link",
+  "loom_delegation_list": "delegation.list",
+  "loom_delegation_revoke": "delegation.revoke",
+  "loom_entity_history": "entity.history",
+  "loom_erasure_export": "erasure.export",
+  "loom_erasure_list": "erasure.list",
+  "loom_erasure_request": "erasure.request",
+  "loom_erasure_speaker_preview": "erasure.speaker_preview",
+  "loom_erasure_suppressions_list": "erasure.suppressions_list",
+  "loom_experiment_record": "experiment.record",
+  "loom_extraction_policy_get": "extraction_policy.get",
+  "loom_facts_expire_by_adapter": "facts.expire_by_adapter",
+  "loom_facts_list": "facts.list",
+  "loom_facts_path": "facts.path",
+  "loom_facts_related": "facts.related",
+  "loom_facts_traverse": "facts.traverse",
+  "loom_fetch": "knowledge.get",
+  "loom_grants_accept_invite": "grants.accept_invite",
+  "loom_grants_approve": "grants.approve",
+  "loom_grants_cancel_invite": "grants.cancel_invite",
+  "loom_grants_create": "grants.create",
+  "loom_grants_invite": "grants.invite",
+  "loom_grants_list": "grants.list",
+  "loom_grants_list_invites": "grants.list_invites",
+  "loom_grants_pending_for_me": "grants.pending_for_me",
+  "loom_grants_revoke": "grants.revoke",
+  "loom_grants_share_agent": "grants.share_agent",
+  "loom_grants_unshare_agent": "grants.unshare_agent",
+  "loom_help_get": "help.get",
+  "loom_help_search": "help.search",
+  "loom_hypothesis_record": "hypothesis.record",
+  "loom_identity_members_in": "identity.members_in",
+  "loom_inbox_list": "inbox.list",
+  "loom_inbox_policy_list": "inbox.policy_list",
+  "loom_inbox_policy_set": "inbox.policy_set",
+  "loom_inbox_principals": "inbox.principals",
+  "loom_inbox_register": "inbox.register",
+  "loom_insights_catalog": "insights.catalog",
+  "loom_insights_query": "insights.query",
+  "loom_insights_sql_access": "insights.sql_access",
+  "loom_knowledge_access_explain": "knowledge.access.explain",
+  "loom_knowledge_add": "knowledge.add",
+  "loom_knowledge_bulk_add": "knowledge.bulk_add",
+  "loom_knowledge_bulk_delete": "knowledge.bulk_delete",
+  "loom_knowledge_catalog": "knowledge.catalog",
+  "loom_knowledge_citations_check": "knowledge.citations.check",
+  "loom_knowledge_corrections_cancel": "knowledge.corrections.cancel",
+  "loom_knowledge_corrections_checkpoint": "knowledge.corrections.checkpoint",
+  "loom_knowledge_corrections_close": "knowledge.corrections.close",
+  "loom_knowledge_corrections_get": "knowledge.corrections.get",
+  "loom_knowledge_corrections_list": "knowledge.corrections.list",
+  "loom_knowledge_corrections_open": "knowledge.corrections.open",
+  "loom_knowledge_covering": "knowledge.covering",
+  "loom_knowledge_dataset_approve": "knowledge.dataset_approve",
+  "loom_knowledge_dataset_get": "knowledge.dataset_get",
+  "loom_knowledge_dedup_list": "knowledge.dedup_list",
+  "loom_knowledge_dedup_resolve": "knowledge.dedup_resolve",
+  "loom_knowledge_delete": "knowledge.delete",
+  "loom_knowledge_formats": "knowledge.formats",
+  "loom_knowledge_gaps_draft": "knowledge.gaps.draft",
+  "loom_knowledge_gaps_list": "knowledge.gaps.list",
+  "loom_knowledge_grep": "knowledge.grep",
+  "loom_knowledge_ingest": "knowledge.ingest",
+  "loom_knowledge_ingest_cancel": "knowledge.ingest_cancel",
+  "loom_knowledge_ingest_retry": "knowledge.ingest_retry",
+  "loom_knowledge_ingest_status": "knowledge.ingest_status",
+  "loom_knowledge_inspect": "knowledge.inspect",
+  "loom_knowledge_legal_hold_get": "knowledge.legal_hold.get",
+  "loom_knowledge_legal_hold_list": "knowledge.legal_hold.list",
+  "loom_knowledge_legal_hold_place": "knowledge.legal_hold.place",
+  "loom_knowledge_list": "knowledge.list",
+  "loom_knowledge_move": "knowledge.move",
+  "loom_knowledge_outline": "knowledge.outline",
+  "loom_knowledge_query": "knowledge.query",
+  "loom_knowledge_query_history_list": "knowledge.query_history.list",
+  "loom_knowledge_query_history_remove": "knowledge.query_history.remove",
+  "loom_knowledge_reports_evidence": "knowledge.reports.evidence",
+  "loom_knowledge_reports_get": "knowledge.reports.get",
+  "loom_knowledge_reports_list": "knowledge.reports.list",
+  "loom_knowledge_reports_request_removal": "knowledge.reports.request_removal",
+  "loom_knowledge_reports_submit": "knowledge.reports.submit",
+  "loom_knowledge_reports_update": "knowledge.reports.update",
+  "loom_knowledge_restore": "knowledge.restore",
+  "loom_knowledge_schema_checks_get": "knowledge.schema_checks.get",
+  "loom_knowledge_schema_checks_list": "knowledge.schema_checks.list",
+  "loom_knowledge_schema_checks_run": "knowledge.schema_checks.run",
+  "loom_knowledge_schema_checks_set": "knowledge.schema_checks.set",
+  "loom_knowledge_search": "knowledge.search",
+  "loom_knowledge_source_check": "knowledge.source.check",
+  "loom_knowledge_source_exclude": "knowledge.source.exclude",
+  "loom_knowledge_source_inspect": "knowledge.source.inspect",
+  "loom_knowledge_source_list": "knowledge.source.list",
+  "loom_knowledge_source_live": "knowledge.source.live",
+  "loom_knowledge_source_parse_links": "knowledge.source.parse_links",
+  "loom_knowledge_source_push_configure": "knowledge.source.push_configure",
+  "loom_knowledge_source_push_status": "knowledge.source.push_status",
+  "loom_knowledge_source_remove": "knowledge.source.remove",
+  "loom_knowledge_source_sync_now": "knowledge.source.sync_now",
+  "loom_knowledge_source_update": "knowledge.source.update",
+  "loom_knowledge_source_worker_accounts": "knowledge.source.worker_accounts",
+  "loom_knowledge_source_worker_approve": "knowledge.source.worker_approve",
+  "loom_knowledge_source_worker_assign": "knowledge.source.worker_assign",
+  "loom_knowledge_source_worker_assign_preview": "knowledge.source.worker_assign_preview",
+  "loom_knowledge_source_worker_capabilities": "knowledge.source.worker_capabilities",
+  "loom_knowledge_source_worker_claim": "knowledge.source.worker.claim",
+  "loom_knowledge_source_worker_commit": "knowledge.source.worker.commit",
+  "loom_knowledge_source_worker_disconnect": "knowledge.source.worker_disconnect",
+  "loom_knowledge_source_worker_enroll": "knowledge.source.worker_enroll",
+  "loom_knowledge_source_worker_link": "knowledge.source.worker_link",
+  "loom_knowledge_source_worker_preview": "knowledge.source.worker_preview",
+  "loom_knowledge_source_worker_profiles": "knowledge.source.worker_profiles",
+  "loom_knowledge_source_worker_put": "knowledge.source.worker.put",
+  "loom_knowledge_source_worker_register": "knowledge.source.worker_register",
+  "loom_knowledge_source_worker_renew": "knowledge.source.worker.renew",
+  "loom_knowledge_source_worker_resources": "knowledge.source.worker_resources",
+  "loom_knowledge_source_worker_stored": "knowledge.source.worker.stored",
+  "loom_knowledge_source_worker_unlink": "knowledge.source.worker_unlink",
+  "loom_knowledge_suites_add_draft": "knowledge.suites.add_draft",
+  "loom_knowledge_synthesize": "knowledge.synthesize",
+  "loom_knowledge_update_metadata": "knowledge.update_metadata",
+  "loom_knowledge_upsert": "knowledge.upsert",
+  "loom_knowledge_vector_search_set": "knowledge.vector_search_set",
+  "loom_knowledge_vector_search_status": "knowledge.vector_search_status",
+  "loom_learnings_quality": "learnings.quality",
+  "loom_live_source_check": "live.source.check",
+  "loom_live_source_list": "live.source.list",
+  "loom_live_source_set_spec": "live.source.set_spec",
+  "loom_memory_agents_list": "memory.agents_list",
+  "loom_memory_aggregate": "memory.aggregate",
+  "loom_memory_amend": "memory.amend",
+  "loom_memory_apply": "memory.apply",
+  "loom_memory_apply_everywhere": "memory.apply_everywhere",
+  "loom_memory_ask": "memory.ask",
+  "loom_memory_assign_category": "memory.assign_category",
+  "loom_memory_auto_retirements": "memory.auto_retirements",
+  "loom_memory_backlinks": "memory.backlinks",
+  "loom_memory_brief": "memory.brief",
+  "loom_memory_chain": "memory.chain",
+  "loom_memory_changes": "memory.changes",
+  "loom_memory_clear": "memory.clear",
+  "loom_memory_consolidate": "memory.consolidate",
+  "loom_memory_consolidate_apply": "memory.consolidate_apply",
+  "loom_memory_copy_rule_list": "memory.copy_rule.list",
+  "loom_memory_copy_rule_run": "memory.copy_rule.run",
+  "loom_memory_copy_to": "memory.copy_to",
+  "loom_memory_cross_promote": "memory.cross_promote",
+  "loom_memory_definitions_disputes": "memory.definitions.disputes",
+  "loom_memory_definitions_list": "memory.definitions.list",
+  "loom_memory_delete": "memory.delete",
+  "loom_memory_demonstrate": "memory.demonstrate",
+  "loom_memory_demote": "memory.demote",
+  "loom_memory_digests": "memory.digests",
+  "loom_memory_evidence": "memory.evidence",
+  "loom_memory_export_evidence": "memory.export_evidence",
+  "loom_memory_exposure_summary": "memory.exposure_summary",
+  "loom_memory_extraction_retry_mine": "memory.extraction_retry_mine",
+  "loom_memory_extraction_status_mine": "memory.extraction_status_mine",
+  "loom_memory_for_file": "memory.for_file",
+  "loom_memory_get": "memory.get",
+  "loom_memory_get_by_id": "memory.get_by_id",
+  "loom_memory_health": "memory.health",
+  "loom_memory_history": "memory.history",
+  "loom_memory_import": "memory.import",
+  "loom_memory_import_curated": "memory.import_curated",
+  "loom_memory_import_evidence": "memory.import_evidence",
+  "loom_memory_inspect": "memory.inspect",
+  "loom_memory_instructions_plan": "memory.instructions_plan",
+  "loom_memory_instructions_sync": "memory.instructions_sync",
+  "loom_memory_lineage": "memory.lineage",
+  "loom_memory_link": "memory.link",
+  "loom_memory_list": "memory.list",
+  "loom_memory_lock": "memory.lock",
+  "loom_memory_move": "memory.move",
+  "loom_memory_outcome_run": "memory.outcome_run",
+  "loom_memory_outline": "memory.outline",
+  "loom_memory_owner_report": "memory.owner_report",
+  "loom_memory_pin": "memory.pin",
+  "loom_memory_promote": "memory.promote",
+  "loom_memory_proposal_decide": "memory.proposal_decide",
+  "loom_memory_proposals": "memory.proposals",
+  "loom_memory_provenance": "memory.provenance",
+  "loom_memory_record_conflicts": "memory.record.conflicts",
+  "loom_memory_record_history": "memory.record.history",
+  "loom_memory_record_query": "memory.record.query",
+  "loom_memory_record_write": "memory.record.write",
+  "loom_memory_redact": "memory.redact",
+  "loom_memory_reindex": "memory.reindex",
+  "loom_memory_reject": "memory.reject",
+  "loom_memory_related": "memory.related",
+  "loom_memory_resolve_orphan_duplicates": "memory.resolve_orphan_duplicates",
+  "loom_memory_restore": "memory.restore",
+  "loom_memory_schema_approve": "memory_schema.approve",
+  "loom_memory_schema_list": "memory_schema.list",
+  "loom_memory_schema_propose": "memory_schema.propose",
+  "loom_memory_schema_register": "memory_schema.register",
+  "loom_memory_search_trace_log": "memory.search_trace_log",
+  "loom_memory_set": "memory.set",
+  "loom_memory_set_aside": "memory.set_aside",
+  "loom_memory_set_from_messages": "memory.set_from_messages",
+  "loom_memory_stack": "memory.stack",
+  "loom_memory_statuses": "memory.statuses",
+  "loom_memory_suggestion_decide": "memory.suggestion_decide",
+  "loom_memory_suggestions": "memory.suggestions",
+  "loom_memory_timeline": "memory.timeline",
+  "loom_memory_unpin": "memory.unpin",
+  "loom_memory_update": "memory.update",
+  "loom_memory_update_by_id": "memory.update_by_id",
+  "loom_memory_user_corrections_accept": "memory.user_corrections.accept",
+  "loom_memory_user_corrections_decline": "memory.user_corrections.decline",
+  "loom_memory_user_corrections_dismiss": "memory.user_corrections.dismiss",
+  "loom_memory_user_corrections_list": "memory.user_corrections.list",
+  "loom_memory_user_corrections_undecline": "memory.user_corrections.undecline",
+  "loom_memory_verify": "memory.verify",
+  "loom_mentor_brief": "mentor.brief",
+  "loom_mentor_guide": "mentor.guide",
+  "loom_namespace_audit": "namespace.audit",
+  "loom_namespace_browse": "namespace.browse",
+  "loom_namespace_cancel_request": "namespace.cancel_request",
+  "loom_namespace_delete": "namespace.delete",
+  "loom_namespace_findings_history": "namespace.findings_history",
+  "loom_namespace_get": "namespace.get",
+  "loom_namespace_guide_get": "namespace.guide_get",
+  "loom_namespace_guide_history": "namespace.guide_history",
+  "loom_namespace_guide_set": "namespace.guide_set",
+  "loom_namespace_history_coverage": "namespace.history_coverage",
+  "loom_namespace_inventory": "namespace.inventory",
+  "loom_namespace_join": "namespace.join",
+  "loom_namespace_leave": "namespace.leave",
+  "loom_namespace_list_accessible": "namespace.list_accessible",
+  "loom_namespace_list_categories": "namespace.list_categories",
+  "loom_namespace_list_mine": "namespace.list_mine",
+  "loom_namespace_list_ontology": "namespace.list_ontology",
+  "loom_namespace_mark_seen": "namespace.mark_seen",
+  "loom_namespace_register": "namespace.register",
+  "loom_namespace_register_category": "namespace.register_category",
+  "loom_namespace_register_ontology": "namespace.register_ontology",
+  "loom_namespace_rollback": "namespace.rollback",
+  "loom_namespace_search_categories": "namespace.search_categories",
+  "loom_namespace_summary": "namespace.summary",
+  "loom_namespace_taxonomy": "namespace.taxonomy",
+  "loom_namespace_try_ontology": "namespace.try_ontology",
+  "loom_namespace_tune": "namespace.tune",
+  "loom_namespace_tune_apply": "namespace.tune_apply",
+  "loom_namespace_validate": "namespace.validate",
+  "loom_namespace_worklist": "namespace.worklist",
+  "loom_observe_crystallize": "observe.crystallize",
+  "loom_observe_record": "observe.record",
+  "loom_ops_capabilities": "ops.capabilities",
+  "loom_ops_incidents": "ops.incidents",
+  "loom_org_model_calls": "org.model_calls",
+  "loom_org_retention": "org.retention",
+  "loom_policy_check": "policy.check",
+  "loom_policy_list": "policy.list",
+  "loom_procedure_add": "procedure.add",
+  "loom_procedure_evolve": "procedure.evolve",
+  "loom_procedure_fork": "procedure.fork",
+  "loom_procedure_list": "procedure.list",
+  "loom_procedure_locate": "procedure.locate",
+  "loom_procedure_match": "procedure.match",
+  "loom_procedure_record_run": "procedure.record_run",
+  "loom_procedure_revise": "procedure.revise",
+  "loom_profile_activity": "profile.activity",
+  "loom_profile_append": "profile.append",
+  "loom_profile_render": "profile.render",
+  "loom_profile_replace": "profile.replace",
+  "loom_profile_schema_clear": "profile_schema.clear",
+  "loom_profile_schema_get": "profile_schema.get",
+  "loom_profile_schema_set": "profile_schema.set",
+  "loom_profile_set": "profile.set",
+  "loom_profile_structured": "profile.structured",
+  "loom_query": "live.query",
+  "loom_question_answer": "question.answer",
+  "loom_question_ask": "question.ask",
+  "loom_requirement_record": "requirement.record",
+  "loom_run_active": "run.active",
+  "loom_run_begin": "run.begin",
+  "loom_run_compare_revisions": "run.compare_revisions",
+  "loom_run_complete": "run.complete",
+  "loom_run_get": "run.get",
+  "loom_run_grade": "run.grade",
+  "loom_run_intent": "run.intent",
+  "loom_run_progress": "run.progress",
+  "loom_run_reliance": "run.reliance",
+  "loom_run_retract_credit": "run.retract_credit",
+  "loom_run_revision_runs": "run.revision_runs",
+  "loom_search": "search.query",
+  "loom_session_brief_delete": "session.brief_delete",
+  "loom_session_brief_get": "session.brief_get",
+  "loom_session_brief_list": "session.brief_list",
+  "loom_session_brief_save": "session.brief_save",
+  "loom_skill_check": "skill.check",
+  "loom_skill_fork": "skill.fork",
+  "loom_skill_get": "skill.get",
+  "loom_skill_list": "skill.list",
+  "loom_skill_save": "skill.save",
+  "loom_skill_usage": "skill.usage",
+  "loom_stewardship_assign": "stewardship.assign",
+  "loom_stewardship_get": "stewardship.get",
+  "loom_stewardship_list": "stewardship.list",
+  "loom_stewardship_review": "stewardship.review",
+  "loom_task_accept": "task.accept",
+  "loom_task_block": "task.block",
+  "loom_task_cancel": "task.cancel",
+  "loom_task_claim": "task.claim",
+  "loom_task_complete": "task.complete",
+  "loom_task_counts": "task.counts",
+  "loom_task_create": "task.create",
+  "loom_task_defer": "task.defer",
+  "loom_task_fail": "task.fail",
+  "loom_task_get": "task.get",
+  "loom_task_heartbeat": "task.heartbeat",
+  "loom_task_history": "task.history",
+  "loom_task_list": "task.list",
+  "loom_task_progress": "task.progress",
+  "loom_task_pull": "task.pull",
+  "loom_task_reassign": "task.reassign",
+  "loom_task_reopen": "task.reopen",
+  "loom_task_resume": "task.resume",
+  "loom_task_unblock": "task.unblock",
+  "loom_task_update": "task.update",
+  "loom_task_updates": "task.updates",
+  "loom_task_wont_do": "task.wont_do",
+  "loom_tracker_answer": "tracker.answer",
+  "loom_tracker_binding": "tracker.binding",
+  "loom_tracker_component": "tracker.component",
+  "loom_tracker_contract": "tracker.contract",
+  "loom_tracker_duplicate_check": "tracker.duplicate_check",
+  "loom_tracker_flaky": "tracker.flaky",
+  "loom_tracker_item": "tracker.item",
+  "loom_tracker_links": "tracker.links",
+  "loom_tracker_release": "tracker.release",
+  "loom_tracker_similar": "tracker.similar",
+  "loom_tracker_source_check": "tracker.source.check",
+  "loom_tracker_source_list": "tracker.source.list",
+  "loom_tracker_source_remove": "tracker.source.remove",
+  "loom_tracker_source_set_mapping": "tracker.source.set_mapping",
+  "loom_tracker_test_signal": "tracker.test_signal",
+  "loom_webhook_deliveries": "webhook.deliveries",
+  "loom_webhook_list": "webhook.list",
+  "loom_webhook_register": "webhook.register",
+  "loom_webhook_remove": "webhook.remove",
+  "loom_working_memory_append": "working_memory.append",
+  "loom_working_memory_delete": "working_memory.delete",
+  "loom_working_memory_get": "working_memory.get",
+  "loom_working_memory_render": "working_memory.render",
+  "loom_working_memory_replace": "working_memory.replace",
+  "loom_working_memory_set": "working_memory.set",
+};
+
+/** The `op` values a `loom_op` call reads as a help call, which runs no op. */
+export const LOOM_OP_HELP: ReadonlySet<string> = new Set(["", "?", "catalog", "help", "list", "ops"]);
+
+/**
+ * The ops an MCP call that names no namespace is given none for: a code op's comes from
+ * the connection's code scope, a tracker op names its index, and a search reads the
+ * caller's home and own namespaces.
+ */
+export const NO_DEFAULT_NAMESPACE_OPS: ReadonlySet<string> = new Set([
+  "code.agent_sessions",
+  "code.agent_use",
+  "code.ask",
+  "code.backport_gap",
+  "code.backport_gaps",
+  "code.bisect_candidates",
+  "code.blame_range",
+  "code.branch.diff",
+  "code.calibrate",
+  "code.callees",
+  "code.callers",
+  "code.catch_up",
+  "code.changed_paths",
+  "code.context_pack",
+  "code.context_packs",
+  "code.conventions",
+  "code.coverage",
+  "code.coverage.unwatch",
+  "code.coverage.watch",
+  "code.coverage_claim",
+  "code.diagram",
+  "code.draft_doc",
+  "code.draft_targets",
+  "code.edit_context",
+  "code.enclosing",
+  "code.examples",
+  "code.files",
+  "code.first_build",
+  "code.grep",
+  "code.history",
+  "code.hook_events",
+  "code.impact",
+  "code.index_errors",
+  "code.index_status",
+  "code.map",
+  "code.outcome",
+  "code.outline",
+  "code.path_guards",
+  "code.paths_ingest",
+  "code.paths_status",
+  "code.pr_check",
+  "code.read",
+  "code.recent_commits",
+  "code.refresh",
+  "code.reindex",
+  "code.rename_plan",
+  "code.repo.add",
+  "code.repo.add_branch",
+  "code.repo.remote_branches",
+  "code.repo.remove",
+  "code.repo.remove_all",
+  "code.repo.set_access",
+  "code.repo.set_documents",
+  "code.repo.set_pr_decisions",
+  "code.repo.set_source",
+  "code.repo_group.delete",
+  "code.repo_group.list",
+  "code.repo_group.set",
+  "code.repos",
+  "code.review_brief",
+  "code.scip_ingest",
+  "code.scip_status",
+  "code.search",
+  "code.session_timeline",
+  "code.setting_facts",
+  "code.symbol",
+  "code.symbol_history",
+  "code.test_gate",
+  "code.test_home",
+  "code.tests_for",
+  "code.trace",
+  "code.verify",
+  "code.verify_citations",
+  "code.why",
+  "search.query",
+  "tracker.answer",
+  "tracker.binding",
+  "tracker.component",
+  "tracker.contract",
+  "tracker.duplicate_check",
+  "tracker.flaky",
+  "tracker.item",
+  "tracker.links",
+  "tracker.release",
+  "tracker.similar",
+  "tracker.source.add",
+  "tracker.source.check",
+  "tracker.source.inspect",
+  "tracker.source.list",
+  "tracker.source.remove",
+  "tracker.source.rotate",
+  "tracker.source.set_audience",
+  "tracker.source.set_mapping",
+  "tracker.test_signal",
+]);
+
+/** The MCP client names the server takes as another agent id, with that id. */
+export const MCP_AGENT_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["codex-mcp-client", "codex"],
+]);
+
+/** The longest agent id the server makes of an MCP client name. */
+export const MCP_AGENT_MAX_CHARS = 64;
+
+/** The largest `reply_chars` a call or an MCP connection may send. */
+export const REPLY_CHARS_MAX = 1_000_000;
+
+/** The longest toolset value a token mint takes. */
+export const TOOLSET_MAX_CHARS = 64;
+
+/**
+ * The HTTP status of each code the Python SDK maps to its class by code, as the server
+ * answers it: an answer that names a code and no status, as an MCP refusal does, read
+ * at this status gets the class Python raises.
+ */
+export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
+  ["ANSWER_ALREADY_STARTED", 409],
+  ["AUTH_INSUFFICIENT", 403],
+  ["AUTH_INVALID", 401],
+  ["BACKEND_TIMEOUT", 504],
+  ["BACKEND_UNAVAILABLE", 503],
+  ["CODED_WIDTH_MISMATCH", 503],
+  ["DRAFT_LIMIT", 409],
+  ["DRAFT_OUTDATED", 409],
+  ["IDEMPOTENT_CONFLICT", 409],
+  ["IDEMPOTENT_IN_PROGRESS", 503],
+  ["LOCKED", 423],
+  ["OVERLOADED", 503],
+  ["OVERRIDE_NOT_STORED", 409],
+  ["PRECONDITION_FAILED", 409],
+  ["RATE_LIMITED", 429],
+  ["RESOURCE_NOT_FOUND", 404],
+  ["SCHEMA_PENDING", 503],
+  ["SECRET_REFUSED", 422],
+  ["VALIDATION_FAILED", 422],
+  ["WRONG_CELL", 409],
+]);
+
+/** The writes whose body takes the call's run when it names none, as the Python SDK stamps them. */
+export const RUN_WRITE_OPS: ReadonlySet<OpName> = new Set<OpName>(["memory.append_batch", "memory.bulk_set", "memory.link", "memory.pin", "memory.set", "memory.set_from_messages", "memory.update", "observe.record", "session.brief_save", "working_memory.append", "working_memory.set"]);

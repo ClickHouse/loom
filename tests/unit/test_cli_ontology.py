@@ -229,6 +229,26 @@ def test_show_takes_the_term_a_name_reaches_and_names_the_others(
     assert (code, err) == (0, f"also matches: Customers (pending)\n{ignored}\n")
 
 
+@pytest.mark.parametrize(
+    ("name", "kind", "named"),
+    [
+        ("entity_type/customer", None, ("entity_type", "customer")),
+        # At the first `/` only: an entity type's name may hold one.
+        ("entity_type/Sales/Order", None, ("entity_type", "Sales/Order")),
+        # A part before the `/` that is no kind is part of the name.
+        ("Sales/Order", None, (None, "Sales/Order")),
+        # With --kind the argument is the whole name.
+        ("entity_type/x", "entity_type", ("entity_type", "entity_type/x")),
+        ("customer", "relation_verb", ("relation_verb", "customer")),
+    ],
+)
+def test_a_term_argument_splits_at_its_first_slash_after_a_kind(
+    name: str, kind: str | None, named: tuple[str | None, str]
+) -> None:
+    """`show` and `loom audit term` share the rule."""
+    assert cli_ontology.split_term(name, kind) == named
+
+
 def test_a_name_of_two_kinds_needs_kind(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:

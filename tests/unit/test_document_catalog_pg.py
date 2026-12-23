@@ -927,7 +927,7 @@ def test_a_restore_to_before_the_catalog_copy_refuses_while_a_moved_original_is_
 
     assert asyncio.run(originals_restore.unnamed_in_bucket(object())) == 1
     steps: list[Any] = []
-    assert not asyncio.run(cli_restore._originals(object(), apply=True, steps=steps))
+    assert not asyncio.run(cli_restore._originals_kept(object(), apply=True, steps=steps))
     assert "refused: the bucket holds 1 object(s)" in capsys.readouterr().err
 
 
@@ -963,11 +963,11 @@ def test_a_restore_after_the_catalog_copy_relinks_rows_whose_bytes_were_freed(
     monkeypatch.setattr(pg_blobs, "switch_to", switch_to)
 
     steps: list[Any] = []
-    assert asyncio.run(cli_restore._originals(object(), apply=False, steps=steps))
+    asyncio.run(cli_restore._relink_originals(object(), apply=False, steps=steps))
     assert switched == [] and "catalog rows to relink to their moved originals: 1" in (
         capsys.readouterr().out
     )
-    assert asyncio.run(cli_restore._originals(object(), apply=True, steps=steps))
+    asyncio.run(cli_restore._relink_originals(object(), apply=True, steps=steps))
     prefix = objects.original_prefix(ORG, NS, freed.sha)
     assert switched == [((ORG, NS, freed.sha), freed.version_ms, f"s3://{BUCKET}/{prefix}w2")]
     assert "catalog rows relinked to their moved originals: 1" in capsys.readouterr().out
@@ -976,14 +976,15 @@ def test_a_restore_after_the_catalog_copy_relinks_rows_whose_bytes_were_freed(
         return False  # a write restamped the row since the read: not switched
 
     monkeypatch.setattr(pg_blobs, "switch_to", restamped)
-    assert asyncio.run(cli_restore._originals(object(), apply=True, steps=steps))
+    asyncio.run(cli_restore._relink_originals(object(), apply=True, steps=steps))
     assert "catalog rows relinked to their moved originals: 0" in capsys.readouterr().out
 
 
 def test_a_restore_with_no_bucket_has_no_originals_step(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "document_s3_bucket", "")
     steps: list[Any] = []
-    assert asyncio.run(cli_restore._originals(object(), apply=True, steps=steps))
+    assert asyncio.run(cli_restore._originals_kept(object(), apply=True, steps=steps))
+    asyncio.run(cli_restore._relink_originals(object(), apply=True, steps=steps))
     assert steps == []
 
 

@@ -631,19 +631,20 @@ def _steps(answer: Answer) -> list[dict[str, Any]]:
 @dataclass
 class _Progress:
     """A live answer's `loom.step` events, each holding every step so far. The first is
-    timed from the answer's opening (`loom.assistant.first_step_ms`); `writing` is set once
-    the host's answering step is out."""
+    timed from the answer's opening (`loom.assistant.first_step_ms`); `shown` counts the
+    steps the last one held, and `writing` is set once the host's answering step is out."""
 
     ticket: Ticket
     answer: Answer
-    sent: bool = False
+    shown: int = 0
     writing: bool = False
 
     def event(self) -> bytes:
-        if not self.sent:
-            self.sent = True
+        steps = _steps(self.answer)
+        if not self.shown:
             metrics.record_assistant_first_step(request_work.ms_since(self.ticket.opened))
-        return _event("loom.step", self.answer.run_id, steps=_steps(self.answer))
+        self.shown = len(steps)
+        return _event("loom.step", self.answer.run_id, steps=steps)
 
 
 async def stream(
@@ -742,9 +743,10 @@ async def _stream(
         ) from e
     except httpx.HTTPStatusError as e:
         # The provider refused or failed the request: its status is what an operator acts on
-        # (the HTTP route logs the field refused, `agent_http._log_refusal`). A 4xx but a
-        # timeout or a rate limit refuses the request itself (a parameter, a key, a model),
-        # which the same request meets again until the configuration changes.
+        # (the HTTP route logs the field refused, `agent_http._note_refusal`, and later
+        # requests leave out an effort whose field it refused). A 4xx but a timeout or a
+        # rate limit refuses the request itself (a parameter, a key, a model), which the same
+        # request meets again until the configuration changes.
         status = e.response.status_code
         refused = status < 500 and status not in (408, 429)
         raise AssistantUpstreamError(
@@ -777,10 +779,13 @@ def _relayed(
 ) -> Iterator[bytes]:
     """One frame of the native runtime as the client reads it: the `loom.step` it adds
     (`live` only), then the frame, its text kept on `answer`. A repeat and a call after the
-    wrap-up did no work, so they add no step; the wrap-up adds the host's own."""
+    wrap-up did no work, so they add no step; the wrap-up adds the host's own. Calls sent
+    together keep their steps before any of their frames, so the first frame of a call
+    that did work sends them all."""
     kind = frame.get("object")
     if kind in ("loom.context", "loom.tool"):
-        if live and frame.get("outcome") in ("ok", "recoverable"):
+        grew = len(state.steps) > progress.shown
+        if live and grew and frame.get("outcome") in ("ok", "recoverable"):
             yield progress.event()
     elif kind == "loom.wrap_up":
         state.steps.append(host_step("wrapping_up"))

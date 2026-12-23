@@ -3041,6 +3041,11 @@ A reader sees a mirrored document when all of these hold:
    document's owning source read within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` (by
    its `source-id` tag), or that email's domain is in its `domains`, or its `anyone` is
    set.
+4. When the source sets a `recheck_after_s` and its last complete listing started longer
+   ago than that, the source, asked live for this reader once the read has closed its
+   mirror streams, admits the reader. A copy the source denies is left out, and one it
+   gives no answer for is withheld
+   ([a source's recheck age](../features/knowledge.md#a-sources-recheck-age)).
 
 Search and listing ask one thing more of a copy the list admits only through `domains`
 or `anyone`, an org-wide or link-shared one: unless the source sets `discover_org_wide`,
@@ -3466,6 +3471,45 @@ channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for anot
 build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`
 in either, a turn takes the workspace of the documents stored, and the token's only when
 none is stored, so another workspace's token is never recorded as the source's.
+
+#### The mining notice
+
+A read channel's entry records whether the notice its members were last told named
+decision mining (`mining_notice`: `named`, `not_named`, or `pending` once the source's
+mining was turned on over it). The call that confirms a notice sets it: an add, an update
+naming channels to add or read again, from the notice it attested; an entry a sync turn
+places, from the source's mining, which its confirmation's notice named; a member-access
+source's turn, `not_named`, since nothing of the mirror is mined. An entry an older build
+wrote holds none, and a turn writes `named` for it on a source that mines and `not_named`
+otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's mining.
+An entry that holds no walk keeps none: it is set again when the channel is read.
+
+Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
+every entry that holds a walk and is not `named` as `pending` under the namespace's sources
+lease and records when (`mining_on_at`). A turn already running writes its entries back as
+it read them, so the waiting state is derived rather than stored: a channel of a source
+that mines that is read now (a channel item's own entry with status `ok`, or a followed or
+offered channel being read) and whose entry is not `named` shows status
+`mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
+`not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
+in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes. It
+builds the notice before the sources lease, so a source whose mining changed by the time
+it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
+`named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
+Answers, the work list and the mining leg count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
+follow limit, archived, or the app removed from it) keeps them unmined, and is neither
+listed nor confirmed: once read again it is listed, or `named` at once by a read again
+that attested the notice that names mining.
+
+The extraction leg skips a Slack document whose channel the source records no entry for
+(`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
+`slack.mining_hold_of`), leaving its `mined` revision unset so it is mined once confirmed.
+Each pass counts the documents it holds (`mining_held_notice`, `mining_held_no_entry` in
+the pass outcome) and sets the gauge `loom.knowledge.source.mining_held` from them. Its
+`pending_extract` counts only what it may mine. `loom decisions extract` refuses such a
+copy, a dry run too (`slack_sources.copy_mining_hold`). It reads the source's follow
+members alone, and an entry an older build wrote by the source's own mining, so on a
+source that does not mine such an entry holds its copies.
 
 ### The follow item
 

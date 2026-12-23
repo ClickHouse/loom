@@ -505,6 +505,10 @@ _WRITES_OF_ONE_STATEMENT: dict[str, tuple[Callable[[], Awaitable[Any]], str]] = 
 }
 
 
+# The row a statement answers, where its writer reads it before the commit.
+_ANSWERS: dict[str, Any] = {"an org admin's revocation": {"revoked": True, "held": True}}
+
+
 @pytest.fixture
 def _a_cell_past_its_copies(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cell whose upgrade steps passed: its tables are written, and its org admins are
@@ -518,7 +522,7 @@ async def test_a_write_of_one_statement_whose_commit_answer_was_lost_is_reported
     monkeypatch: pytest.MonkeyPatch, _a_cell_past_its_copies: None, stored: str
 ) -> None:
     write, statement = _WRITES_OF_ONE_STATEMENT[stored]
-    conn = LostAnswers()
+    conn = LostAnswers(_ANSWERS.get(stored))
     pooled(monkeypatch, conn)
     with pytest.raises(pg.PostgresUnavailableError) as raised:
         await write()

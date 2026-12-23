@@ -3003,9 +3003,11 @@ shows the same namespace.
 
 Admins of the current namespace get a drawer with the Rules and Observe groups; org and
 platform admins also get Access, and platform admins Deployment. A viewer never sees an
-entry that would answer 403. Guardrails is listed for an org admin, and Policies while the
-deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or `enforce`, which
-`/v1/health` reports as `policy_mode`).
+entry that would answer 403, except while the caller's roles cannot be read (the membership
+read has not answered or failed, or a scoped or delegated token's roles were not read): the
+drawer then stays and the server decides each call. Guardrails is listed for an org admin,
+and Policies while the deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or
+`enforce`, which `/v1/health` reports as `policy_mode`).
 
 | Group      | Page                    | URL                  | What it is for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ----------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -3102,13 +3104,17 @@ and the model. The section lists the newest 50 runs and says so when it holds th
 Under **This namespace's memory**, each row of **Recent extractions** says its status, and
 a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
 
-**Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of
+**Audit log** sends five filters to the server: the window (7, 30 or 90 days, a group of
 buttons named **Time window**),
-**Only my actions**, and the two a row's **Details** offer, **Only this actor** and
-**Only this event type**, each shown as a chip that removes it. The text field filters
+**Only my actions**, the two a row's **Details** offer, **Only this actor** and
+**Only this event type**, and one team vocabulary term, read from the address as
+`term=entity_type/customer` ([a term's history](team-vocabulary.md#a-terms-history)). Each
+of the last three is shown as a chip that removes it; the term's chip reads
+**Term: customer (entity type)**. A term's history is read whole, so while a term is set
+the window is unavailable and the page sends none. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
-50 loaded events match". The window and the two chips are in the address (`period`,
-`actor`, `event`). An org admin, who reads the whole org, sees a **Namespace** column. A
+50 loaded events match". The window and the three chips are in the address (`period`,
+`actor`, `event`, `term`). An org admin, who reads the whole org, sees a **Namespace** column. A
 row's details show the request id with **Copy** and, for a row of the picked namespace,
 **What this request served**, which opens the request's panel on the Runs page. When the
 server reports audit rows it could not write, a notice above the list says "This log may

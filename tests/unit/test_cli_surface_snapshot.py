@@ -44,7 +44,7 @@ from pydantic_core import PydanticUndefined
 
 from server import cli
 from server.cli import _entrypoint
-from server.cli.login import SDK_COMMANDS
+from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 from server.settings import settings
 
 _SNAPSHOTS = Path(__file__).parent / "snapshots"
@@ -97,7 +97,9 @@ def _subcommands(parser: argparse.ArgumentParser) -> Any:
 def _graft_sdk(parser: argparse.ArgumentParser) -> None:
     """Put the SDK's parser of each SDK command in place of its stub. The stub's key
     keeps its place and the root's help rows stay, so `loom --help` reads as `main`
-    prints it. The program name is `loom`, the command as it is typed."""
+    prints it. The program name is `loom`, the command as it is typed. A family both
+    packages hold (`SHARED_FAMILIES`) keeps the server's subcommands after the SDK's, as
+    `main` routes them to the server's."""
     sdk = _subcommands(sdk_cli.build_parser("loom")).choices
     only_stubs = sorted(set(SDK_COMMANDS) - set(sdk))
     only_sdk = sorted(set(sdk) - set(SDK_COMMANDS))
@@ -107,6 +109,10 @@ def _graft_sdk(parser: argparse.ArgumentParser) -> None:
     )
     choices = _subcommands(parser).choices
     for name in SDK_COMMANDS:
+        if name in SHARED_FAMILIES:
+            words = _subcommands(sdk[name]).choices
+            for word, sub in _subcommands(choices[name]).choices.items():
+                words.setdefault(word, sub)
         choices[name] = sdk[name]
 
 

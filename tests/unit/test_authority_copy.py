@@ -23,7 +23,7 @@ from server.core import authority_copy, cell_ch, governance_journal, pg
 from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS, sequential_quorum_insert_settings
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.erasure.app import saga_steps
-from server.erasure.store import census, steps_pg
+from server.erasure.store import census, memory_names, predicates, steps_pg
 from server.settings import settings
 
 DEPLOYMENT = "d-1"
@@ -32,6 +32,18 @@ COPY = authority_copy.Marker(DEPLOYMENT, "c-1")
 # per table whose rows can keep a name in base64.
 NAMED = {"knowledge_heads": "NAMES($3)", "memory_current": "VERIFIED($3)"}
 ENCODED = {"knowledge_heads": "ENCODED"}
+# A user's own memory, whose head a user's removal leaves in the copy.
+MEMORY = "00000000-0000-0000-0000-0000000000a1"
+OWN = memory_names.Named(own=[("n", MEMORY)])
+
+
+def _found(statements: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
+    """A user's removal's reads of the namespaces holding their rows, one per table."""
+    return [(s, a) for s, a in statements if s.startswith("SELECT namespace, count(*) AS n")]
+
+
+def _table(sql: str) -> str:
+    return sql.split(" FROM loom.")[1].split()[0]
 
 
 class _Conn:
@@ -229,24 +241,35 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
     # The user's own rows and the heads naming them, not the namespaces' others, which go
     # only to be copied again.
     removed = await authority_copy.forget_user(
-        COPY, "o", "u", spellings=["u", "v\x00"], named=NAMED, encoded=ENCODED
+        COPY,
+        "o",
+        "u",
+        spellings=["u", "v\x00"],
+        named=NAMED,
+        encoded=ENCODED,
+        bound={"memory_current": ["BOUND"]},
     )
-    assert removed == 6
+    # Three rows in each namespace of each table.
+    assert removed == 3 * 2 * len(authority_copy.SCOPE_TABLES)
     statements = conn.in_one_transaction()
     sql = [s for s, _ in statements]
-    union = next(i for i, s in enumerate(sql) if " UNION ALL " in s)
+    found = _found(statements)
     # Found under the org's lock: a copy in flight that read the user's rows commits first.
-    assert sql.index("SELECT pg_advisory_xact_lock($1, hashtext($2))") < union
+    assert sql.index("SELECT pg_advisory_xact_lock($1, hashtext($2))") < sql.index(found[0][0])
     # A spelling Postgres cannot store is never bound, but a copied head keeps it in base64,
     # which no spelling matches: every head holding a name in base64 goes too. Each table
-    # naming people is tested by its own predicate.
+    # naming people is tested by its own predicate, with the arguments bound for it.
     people = {"knowledge_heads": "(NAMES($3) OR ENCODED)", "memory_current": "VERIFIED($3)"}
-    for t in authority_copy.SCOPE_TABLES:
-        mine = f"(user_id = $2 OR {people[t]})" if t in people else "user_id = $2"
-        assert f"FROM loom.{t} WHERE org = $1 AND {mine} GROUP BY" in sql[union], t
-    assert statements[union][1] == ("o", "u", ["u"])
+    bound = {"knowledge_heads": ("o", "u", ["u"]), "memory_current": ("o", "u", ["u"], "BOUND")}
     # The floor holds no user's row: it goes with the namespaces, uncounted.
-    assert "memory_journal_floor" not in sql[union]
+    assert [_table(s) for s, _ in found] == list(authority_copy.SCOPE_TABLES)
+    for (s, args), t in zip(found, authority_copy.SCOPE_TABLES, strict=True):
+        mine = f"(user_id = $2 OR {people[t]})" if t in people else "user_id = $2"
+        assert (
+            s
+            == f"SELECT namespace, count(*) AS n FROM loom.{t} WHERE org = $1 AND {mine} GROUP BY namespace"
+        ), t
+        assert args == bound.get(t, ("o", "u")), t
     deleted = [s for s in sql if s.startswith("DELETE FROM loom.memory_journal_floor")]
     assert len(deleted) == 1
     assert statements[-1][1] == ("o", ["n1", "n2"], authority_copy.FORGOTTEN)
@@ -264,26 +287,27 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     removed = await authority_copy.forget_user(
-        COPY, "o", "u\x00", spellings=spellings, named=NAMED, encoded=ENCODED
+        COPY, "o", "u\x00", spellings=spellings, named=NAMED, encoded=ENCODED, bound={}
     )
-    assert removed == 3
+    assert removed == 3 * len(authority_copy.SCOPE_TABLES)
     statements = conn.in_one_transaction()
     # The id bound as NULL, which matches no row; the heads found by the storable alias, and
     # those holding a name in base64.
-    union = next((s, a) for s, a in statements if " UNION ALL " in s)
-    assert union[1] == ("o", None, ["u@example.com"])
-    assert "(user_id = $2 OR (NAMES($3) OR ENCODED))" in union[0]
+    heads = next((s, a) for s, a in _found(statements) if _table(s) == "knowledge_heads")
+    assert heads[1] == ("o", None, ["u@example.com"])
+    assert "(user_id = $2 OR (NAMES($3) OR ENCODED))" in heads[0]
     assert statements[-1][1] == ("o", ["n1"], authority_copy.FORGOTTEN)
 
     # With no spelling Postgres can store, a copied head can still hold the name in base64.
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     removed = await authority_copy.forget_user(
-        COPY, "o", "u\x00", spellings=["u\x00"], named=NAMED, encoded=ENCODED
+        COPY, "o", "u\x00", spellings=["u\x00"], named=NAMED, encoded=ENCODED, bound={}
     )
-    assert removed == 3
-    union = next((s, a) for s, a in conn.in_one_transaction() if " UNION ALL " in s)
-    assert union[1] == ("o", None, []) and "ENCODED" in union[0]
+    assert removed == 3 * len(authority_copy.SCOPE_TABLES)
+    found = _found(conn.in_one_transaction())
+    heads = next((s, a) for s, a in found if _table(s) == "knowledge_heads")
+    assert heads[1] == ("o", None, []) and "ENCODED" in heads[0]
 
     conn = _Conn()
     _dedicated(monkeypatch, conn)
@@ -305,10 +329,17 @@ async def test_a_user_whose_spellings_postgres_can_store_takes_no_head_in_base64
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     await authority_copy.forget_user(
-        COPY, "o", "u", spellings=["u", "u@example.com"], named=NAMED, encoded=ENCODED
+        COPY,
+        "o",
+        "u",
+        spellings=["u", "u@example.com"],
+        named=NAMED,
+        encoded=ENCODED,
+        bound={},
     )
-    union = next(s for s, _ in conn.in_one_transaction() if " UNION ALL " in s)
-    assert "ENCODED" not in union and "(user_id = $2 OR NAMES($3))" in union
+    found = [s for s, _ in _found(conn.in_one_transaction())]
+    assert not [s for s in found if "ENCODED" in s]
+    assert [s for s in found if "(user_id = $2 OR NAMES($3))" in s]
 
 
 @pytest.mark.asyncio
@@ -813,7 +844,9 @@ async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
     _dedicated(monkeypatch, conn)
     for removal in (
         authority_copy.forget(COPY, "o", ["n"]),
-        authority_copy.forget_user(COPY, "o", "u", spellings=["u"], named="false", encoded="false"),
+        authority_copy.forget_user(
+            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}
+        ),
     ):
         with pytest.raises(RuntimeError, match="does not name the `loom authority migrate`"):
             await removal
@@ -842,7 +875,7 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     assert await authority_copy.forget(COPY, "o", ["a\x00", "b\ud800"]) == 0
     assert await authority_copy.forget(COPY, "o\x00", ["n"]) == 0
     removed = await authority_copy.forget_user(
-        COPY, "o\x00", "u", spellings=["u"], named="f", encoded="f"
+        COPY, "o\x00", "u", spellings=["u"], named="f", encoded="f", bound={}
     )
     assert removed == 0
     zero = dict.fromkeys(authority_copy.residue_tables(), 0)
@@ -963,20 +996,30 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id, "u-alias"]
 
+    async def named_memories(org: str, spellings: list[str], **_: Any) -> memory_names.Named:
+        calls.append(("named", org, spellings))
+        return OWN
+
     monkeypatch.setattr(authority_copy, "marker", marker)
     monkeypatch.setattr(authority_copy, "forget", forget)
     monkeypatch.setattr(authority_copy, "forget_user", forget_user)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(memory_names, "named_memories", named_memories)
     assert await saga_steps.forget_copy_by_ns("o", "n") == 3
     assert await saga_steps.forget_copy_by_user("o", "u") == 4
     # A user's removal finds the document heads and memory rows of any writer naming them
-    # under any spelling.
+    # under any spelling, and leaves the heads of the user's own memories.
     named = {
         "spellings": ["u", "u-alias"],
-        "named": steps_pg.pg_people("$3"),
+        "named": steps_pg.pg_people(),
         "encoded": steps_pg.pg_encoded_people(),
+        "bound": steps_pg.pg_people_args(["u", "u-alias"], OWN),
     }
-    assert calls == [(COPY, "o", ["n"]), (COPY, "o", "u", named)]
+    assert calls == [
+        (COPY, "o", ["n"]),
+        ("named", "o", ["u", "u-alias"]),
+        (COPY, "o", "u", named),
+    ]
 
 
 def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
@@ -1233,7 +1276,7 @@ async def test_the_residue_counts_the_copy_only_while_it_exists(
 
     monkeypatch.setattr(census.steps_held, "held_addresses", held_addresses)
     _no_marker(monkeypatch)
-    assert await census._pre_copy_residue("o", "user_id", "u", ["u"], ch=None) == {}
+    assert await census._pre_copy_residue("o", "user_id", "u", ["u"], OWN, ch=None) == {}
     assert held_reads == []
 
     async def marker(ch: Any = None) -> authority_copy.Marker:
@@ -1241,13 +1284,18 @@ async def test_the_residue_counts_the_copy_only_while_it_exists(
 
     monkeypatch.setattr(authority_copy, "marker", marker)
     held = ["n"], ["kept.md"]
-    named = steps_pg.pg_people("$3")
+    named = steps_pg.pg_people()
+    # The heads' arguments after the storable spellings: the pattern of a marker naming the
+    # user, and the user's own memories.
+    pattern = predicates.resolver_pattern(["u", "u-alias"])
+    own = (pattern, ["n"], [MEMORY])
     not_held = " AND (namespace, source_uri) NOT IN (SELECT * FROM unnest({}::text[], {}::text[]))"
     for scope_type, value, arg in (("namespace", ["n"], ["n"]), ("user_id", "u", "u")):
         conn = _Conn()
         _dedicated(monkeypatch, conn)
         spellings, given = ["u", "u-alias", "v\x00"], object()
-        out = await census._pre_copy_residue("o", scope_type, value, spellings, ch=given)  # type: ignore[arg-type]
+        memories = OWN if scope_type == "user_id" else None
+        out = await census._pre_copy_residue("o", scope_type, value, spellings, memories, ch=given)  # type: ignore[arg-type]
         assert out == dict.fromkeys(authority_copy.residue_tables(), 0)
         assert held_reads[-1] == ("o", scope_type, value, spellings, given)
         statements = conn.in_one_transaction()
@@ -1259,6 +1307,7 @@ async def test_the_residue_counts_the_copy_only_while_it_exists(
                 people = t in named
                 pred = f"(user_id = $2 OR {named[t]})" if people else "user_id = $2"
                 args += (["u", "u-alias"],) if people else ()
+                args += own if t == "memory_current" else ()
             # A held document stays in ClickHouse, and a pass copies it again.
             if t in authority_copy.ADDRESS_TABLES:
                 n = len(args)

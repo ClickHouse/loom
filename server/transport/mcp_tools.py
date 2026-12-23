@@ -959,6 +959,22 @@ def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
     return input_schema
 
 
+def _name_ops_in_descriptors(
+    descriptors: list[dict[str, Any]], listed: Set[str], *, writes: bool, full: bool
+) -> None:
+    """Render the ops each descriptor's text and field descriptions name for the listing
+    (`name_ops_for_listing`). ``full``: the profile sends output schemas, whose fields
+    are rendered too."""
+    schemas = ("inputSchema", "outputSchema") if full else ("inputSchema",)
+    for d in descriptors:
+        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
+            continue
+        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
+        for schema in schemas:
+            if schema in d:
+                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -1053,15 +1069,7 @@ async def _tools_descriptor(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
     _with_result_size_hints(descriptors)
-    # only the full profile sends output schemas
-    schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
-    for d in descriptors:
-        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
-            continue
-        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
-        for schema in schemas:
-            if schema in d:
-                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+    _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     return apply_schema_profile(descriptors, profile)
 
 

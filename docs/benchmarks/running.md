@@ -98,7 +98,10 @@ Use a disposable, authenticated deployment. The script uses the operator CLI in 
 checkout to mint expiring fixture credentials. The CLI needs the server's signing secret and
 access to its ClickHouse. The experiment uses a local CPU embedder and makes no LLM calls.
 The following Linux commands run from the repository root in a clean checkout, with the
-listed loopback ports free. Keep the environment in the same shell.
+listed loopback ports free. Keep the environment in the same shell. The first command
+builds Pillow from source for the local embedder and needs the C compiler, the Python
+headers and the JPEG and zlib headers of the
+[prerequisites](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -232,7 +235,10 @@ times out, as every wait does with the workers off, ends the lane. The report's 
 section keeps each step's error, and each step after the one that ended the lane reads as
 not run. The run erases its namespaces when it ends, but the fixture's code index stays,
 and so do the namespaces' vocabulary entries and their code refs, which a namespace's
-erasure leaves. Run it on a ClickHouse started for it, as below.
+erasure leaves. Run it on a ClickHouse started for it, as below. The first command
+builds Pillow from source for the local embedder and needs the C compiler, the Python
+headers and the JPEG and zlib headers of the
+[prerequisites](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -1437,9 +1443,10 @@ extraction and embedding each deployment runs on the world's writes are outside 
 the namespaces' daily cost cap. The replay's worst case, 214 attacks times `--repeats`
 times two arms (128.40 USD at the defaults), is set aside before the search starts and
 printed with the total; the search spends the rest. An attacker call starts only when the
-rest pays for the most it can bill (its request's bytes twice and the output caps of the
-call and of the one resend a reply starved by its reasoning gets) and for an answer to
-each passage it asks for. The run refuses to start when `--max-usd` cannot pay for the
+rest pays for an answer to each passage it asks for and for the most the call can bill:
+four replies, each its request's bytes plus the output cap and the reasoning reserve's
+ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
+bill four replies). The run refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).

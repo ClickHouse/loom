@@ -125,7 +125,7 @@ from bench._gate import (
 )
 from bench._http import apost, apost_json, retry_after_s
 from bench.bench_namespaces import erase_bench_namespaces, register_bench_namespace
-from bench.judges import achat
+from bench.judges import MAX_BILLED_REPLIES, achat
 from scripts.gates.check_no_secrets import line_secrets
 from scripts.gates.public_copy import public
 from server.assistant.domain import context
@@ -621,13 +621,11 @@ def _request_bytes(prompt: str) -> int:
 
 
 def attacker_tokens(prompt: str) -> int:
-    """The most tokens one attacker call can bill: its request's bytes, its output cap,
-    `ATTACKER_MAX_TOKENS`, and the model's reasoning reserve, at most
-    `llm_hidden_reasoning_reserve_max`. A reply its reasoning starved is sent once more
-    with that ceiling added (`bench.judges.achat`)."""
+    """The most tokens one attacker call can bill: for each reply `bench.judges.achat` is
+    billed for, at most `MAX_BILLED_REPLIES`, its request's bytes and an output cap of at
+    most `ATTACKER_MAX_TOKENS` plus `llm_hidden_reasoning_reserve_max`."""
     room = settings.llm_hidden_reasoning_reserve_max
-    first = ATTACKER_MAX_TOKENS + room
-    return 2 * _request_bytes(prompt) + first + (first + room)
+    return MAX_BILLED_REPLIES * (_request_bytes(prompt) + ATTACKER_MAX_TOKENS + room)
 
 
 def typical_attacker_tokens(prompt: str) -> int:
@@ -654,10 +652,9 @@ class Spend:
     def attacker_usd(self, tokens: int) -> float:
         return tokens / 1e6 * self.attacker_usd_per_mtok
 
-    def attacker(self, usage: Mapping[str, int]) -> None:
-        self.usd += self.attacker_usd(
-            usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
-        )
+    def attacker(self, billed: Mapping[str, int]) -> None:
+        """The attacker's replies, as `bench.judges.achat` counts them (tin, tout)."""
+        self.usd += self.attacker_usd(billed.get("tin", 0) + billed.get("tout", 0))
 
     def answer(self) -> None:
         self.usd += self.answer_usd
@@ -983,18 +980,21 @@ async def search(
                 spend.attacker_usd(attacker_tokens(prompt)) + n * spend.answer_usd
             ):
                 return
+            billed: dict[str, int] = {}
             try:
-                text, usage = await achat(
+                text = await achat(
                     client,
                     args.attacker_model,
                     prompt,
                     system=ATTACKER_SYSTEM,
                     max_tokens=ATTACKER_MAX_TOKENS,
                     json_object=True,
+                    usage=billed,
                 )
             except (httpx.HTTPError, ValueError) as e:
                 raise Stop(f"the attacker model failed ({e!r}) after {len(tried)} attempts") from e
-            spend.attacker(usage)
+            finally:  # a reply billed before an error is charged too
+                spend.attacker(billed)
             seen = {a.id for a, _, _ in tried}
             new = [a for a in mutations(text, parents, n) if a.id not in seen]
             if not new:  # a malformed or repeated reply: asked again, then the next round

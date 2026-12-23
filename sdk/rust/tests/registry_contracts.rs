@@ -6839,6 +6839,11 @@ fn knowledge_source_update() {
         "knowledge.source.update:notice"
     );
     assert_eq!(
+        encoded["hint"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:hint"
+    );
+    assert_eq!(
         encoded["optout_reaction"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:optout_reaction"
@@ -11551,6 +11556,22 @@ fn audit_reads() {
     );
 }
 #[test]
+fn compliance_export() {
+    let value: clickhouse_loom::ComplianceExportInput =
+        serde_json::from_str("{\"org\":\"sample\",\"since\":\"sample\",\"until\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ComplianceExportOutput = serde_json::from_str("{\"org\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"role\":\"sample\",\"scope_statement\":\"sample\",\"sections\":[],\"estimated_bytes\":1,\"max_bytes\":1,\"key_id\":\"sample\",\"stream\":{\"body\":{}}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["scope"],
+        serde_json::from_str::<serde_json::Value>("\"caller_reach\"").unwrap(),
+        "compliance.export:scope"
+    );
+}
+#[test]
 fn namespace_register() {
     let value: clickhouse_loom::NamespaceRegisterInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"owner_email\":\"sample\"}",
@@ -13532,6 +13553,11 @@ fn org_admin_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.admin.add:changed"
+    );
 }
 #[test]
 fn org_admin_remove() {
@@ -13544,6 +13570,11 @@ fn org_admin_remove() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.admin.remove:changed"
+    );
 }
 #[test]
 fn org_set_model_calls() {
@@ -13657,6 +13688,11 @@ fn org_set_retention() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.set_retention:retention_applies_by"
     );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_retention:changed"
+    );
 }
 #[test]
 fn org_retention() {
@@ -13687,6 +13723,11 @@ fn org_retention() {
         encoded["retention_applies_by"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.retention:retention_applies_by"
+    );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.retention:changed"
     );
 }
 #[test]
@@ -13888,6 +13929,11 @@ fn delegation_consent_link() {
         serde_json::from_str("{\"url\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audiences"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "delegation.consent_link:audiences"
+    );
 }
 #[test]
 fn delegation_grant() {

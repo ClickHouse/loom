@@ -146,7 +146,7 @@ async def test_the_iterative_retry_runs_under_the_wall_budget_s_cut(
 async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The call goes the whole way a model's does: `Tools.call`'s child task, then the
+    """The call goes the whole way a model's does: `Tools.dispatch`'s child task, then the
     in-process request to `/mcp?toolset=assistant`, which reaches the op's handler."""
     from fastapi import FastAPI
 
@@ -173,9 +173,10 @@ async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     monkeypatch.setattr(tools, "_app", app)
     called = tools.Tools(settings.self_signup_org, "default", "t", "assistant-run")
     state = agent.State(ends=asyncio.get_running_loop().time() + 60.0)
-    receipt = await agent._call(
-        called, state, "c1", "loom_memory_search", {"query": "q"}, origin="model"
+    checked = called.prepare(
+        "c1", "loom_memory_search", {"query": "q"}, origin="model", wrapped=False
     )
+    (receipt,) = await agent._send_checked(called, state, [checked])
     assert receipt.op == "memory.search" and receipt.result["results"] == []
     [(left, fixed)] = seen
     assert 30.0 < left <= 60.0 and fixed == state.ends
@@ -207,8 +208,8 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
         org: str, namespace: str, token: str, asker: str, messages: Any, state: Any, **kw: Any
     ) -> AsyncIterator[dict[str, Any]]:
         record = CallRecord("c1", "memory.search", {}, "model", "ok")
-        prepared = Prepared(record, "loom_memory_search", "", "", None, None)
-        await agent._dispatch(_Tools(), prepared, state)  # type: ignore[arg-type]
+        prepared = Prepared(record, "loom_memory_search", "", "")
+        await agent._dispatch_all(_Tools(), state, [prepared])  # type: ignore[arg-type]
         return
         yield {}
 

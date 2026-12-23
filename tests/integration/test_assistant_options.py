@@ -1,8 +1,9 @@
 """The assistant's per-answer options against a live server: the chat route reads them
 from the body's `loom` object and `assistant.ask` from its own fields, a refused value
 is the caller's 422 on both surfaces, a `loom` key the server does not read is named in
-`ignored_args`, and an answer ends with its completion, whose prompt-cache figures the
-answer's own row of `cost.summary` by run holds.
+`ignored_args`, and an answer ends with its completion, which says whether a reasoning
+effort was sent and whose prompt-cache figures the answer's own row of `cost.summary` by
+run holds.
 
 The refusals come before any model call, so they run against any server. The answer
 runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that the server's assistant
@@ -36,8 +37,9 @@ OFFLINE_MODEL = "fake-echo-1"
 TOKEN_TTL_S = 2 * 3600
 
 
+@pytest.mark.parametrize(("option", "value"), [("answer_chars", 0), ("effort", "extreme")])
 async def test_a_refused_option_is_the_callers_422_on_both_surfaces(
-    control_plane_url: str, mint_test_token: Callable[..., str]
+    control_plane_url: str, mint_test_token: Callable[..., str], option: str, value: Any
 ) -> None:
     org, ns = unique_org("asst-options"), f"notes-{uuid.uuid4().hex[:6]}"
     token = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="reader")
@@ -46,14 +48,14 @@ async def test_a_refused_option_is_the_callers_422_on_both_surfaces(
         route = await past_rate_limit(
             lambda: client.post(
                 ROUTE,
-                json={"messages": [{"role": "user", "content": "q"}], "loom": {"answer_chars": 0}},
+                json={"messages": [{"role": "user", "content": "q"}], "loom": {option: value}},
                 headers={**headers, "X-Loom-Namespace": ns},
             )
         )
         op = await past_rate_limit(
             lambda: client.post(
                 "/v1/assistant.ask",
-                json={"org": org, "namespace": ns, "question": "q", "answer_chars": 0},
+                json={"org": org, "namespace": ns, "question": "q", option: value},
                 headers=headers,
             )
         )
@@ -61,7 +63,7 @@ async def test_a_refused_option_is_the_callers_422_on_both_surfaces(
         assert refused.status_code == 422, refused.text
         detail = refused.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "option_invalid")
-        assert "answer_chars" in refused.text
+        assert option in refused.text
     assert route.json()["detail"]["next_step"] == op.json()["detail"]["next_step"]
 
 
@@ -124,7 +126,8 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
 ) -> None:
     _offline_only()
     question = [{"role": "user", "content": "What changed this week?"}]
-    options = {"answer_chars": 400, "colour": "red"}
+    # The offline route takes no reasoning effort: the option is read, and not sent.
+    options = {"answer_chars": 400, "effort": "high", "colour": "red"}
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
         asker = _Asker(client, mint_test_token)
@@ -141,6 +144,7 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert answered["ignored_args"] == ["loom.colour"]
         got = answered["completion"]
         assert (got["model"], got["request_id"]) == (OFFLINE_MODEL, "opts-whole")
+        assert got["effort_applied"] is False
         # The offline route has a verified price: a tool send without usage may make the
         # cost an estimate, never an unknown.
         assert got["cost_status"] in ("reported", "estimated") and got["steps"] >= 1
@@ -157,6 +161,7 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert done["ignored_args"] == ["loom.colour"]
         assert done["completion"]["run_id"] == done["id"]
         assert done["completion"]["request_id"] == "opts-stream"
+        assert done["completion"]["effort_applied"] is False
 
 
 async def test_an_answers_own_usage_row_holds_its_completions_cache_figures(

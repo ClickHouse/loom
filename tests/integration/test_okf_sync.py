@@ -7,8 +7,9 @@ stay; a link removed at the source leaves the target with the import's own row o
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a copy deleted at the target, which
-stays deleted and fails no run, beside a rejected one, which is written again; and the
-commands with no token on a server without sign-in, as Loom Lite runs."""
+stays deleted and fails no run, beside a rejected one, which is written again; rows the
+target stores with other tags or another type than the bundle sends, which are written
+once; and the commands with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain.procedural_contract import RETYPE_TAG
+from server.memory.domain.record_kinds import is_reserved
 from tests.integration._resources import unique_org
 
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
@@ -506,6 +509,91 @@ def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_comes_back(
     assert named in third
     assert f"0 written, 2 unchanged, {refused}" in third
     assert not copy("deleted")["found"]
+
+
+def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """Records whose state the server owns, and a procedure revised into prose, are copied
+    to another tenant. The target drops the state tags from the write and stores the prose
+    as `semantic`, so no copy equals what the bundle sends: the second and third imports
+    still write nothing and leave every copy at its version, and so does an import after
+    the target set one copy aside."""
+    url = control_plane_url
+    ns = f"okf-kind-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    src = {"namespace": ns, "agent": "writer-a"}
+
+    def at_source(op: str, **body: Any) -> dict[str, Any]:
+        return _op(url, seed, SRC_ORG, op, {**src, **body})
+
+    plain = "The staging cluster runs three replicas."
+    at_source("memory.set", memory_key="fact/plain", memory_type="semantic", value=plain)
+    claim = "A read-through cache halves the p95 latency of the list call."
+    stated = {"memory_key": "hyp:stated", "name": "Cache halves latency", "claim": claim}
+    at_source("hypothesis.record", **stated, status="supported")
+    tried = {"tried": "Sent the embed calls in batches of 32.", "result": "Cost fell by a third."}
+    done = {"memory_key": "exp:done", "name": "Batch of 32", "status": "done"}
+    at_source("experiment.record", **done, **tried)
+    statements = {
+        "req:aside": "The audit log is exported to the archive every week.",
+        "req:plain": "Customer data stays in the region it was written in.",
+    }
+    for key, statement in statements.items():
+        at_source("requirement.record", memory_key=key, name=key[4:], statement=statement)
+    at_source("memory.set_aside", memory_key="req:aside", reason="scope", note="next quarter")
+    steps = ["Drain the queue.", "Restart the broker."]
+    restart = {"name": "restart-broker", "situation": "The broker stopped.", "steps": steps}
+    procedure = str(at_source("procedure.add", **restart)["memory_key"])
+    # A revision keeps the row's type, so the source holds a procedural row of prose.
+    at_source("memory.update", memory_key=procedure, value="Drain the queue, then restart it.")
+    keys = ["fact/plain", "hyp:stated", "exp:done", *statements, procedure]
+
+    def owned(row: dict[str, Any]) -> list[str]:
+        return sorted(t for t in row["tags"] if is_reserved(t))
+
+    # What the bundle carries that the target stores otherwise.
+    assert "kind-status:supported" in owned(at_source("memory.get", memory_key="hyp:stated"))
+    assert "kind-status:done" in owned(at_source("memory.get", memory_key="exp:done"))
+    assert "set-aside:scope" in owned(at_source("memory.get", memory_key="req:aside"))
+    revised = at_source("memory.get", memory_key=procedure)
+    assert revised["memory_type"] == "procedural" and RETYPE_TAG not in revised["tags"]
+
+    bundle = tmp_path / "bundle"
+    out = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence", "--out", str(bundle)]
+    _loom(url, seed, *out)
+
+    def sync() -> str:
+        to = ["--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync", "--no-evidence"]
+        return _loom(url, writer, "import", str(bundle), *to)
+
+    def copy(key: str) -> dict[str, Any]:
+        who = {"namespace": ns, "agent": "okf-sync", "memory_key": key}
+        return _op(url, writer, DST_ORG, "memory.get", who)
+
+    def stored() -> dict[str, tuple[int, int]]:
+        """Each copy's version and how many versions the target holds of it."""
+        return {k: (copy(k)["version"], _versions(url, writer, ns, k)) for k in keys}
+
+    assert f"{len(keys)} written, 0 unchanged, 0 failed" in sync()
+    assert [owned(copy(k)) for k in keys] == [[] for _ in keys]
+    retyped = copy(procedure)
+    assert retyped["memory_type"] == "semantic" and RETYPE_TAG in retyped["tags"]
+    first = stored()
+    assert {held for _version, held in first.values()} == {1}
+    for _run in (2, 3):
+        assert f"0 written, {len(keys)} unchanged, 0 failed" in sync()
+        assert stored() == first
+
+    # The target sets one copy aside: a tag of its own on the row, which a write keeps.
+    aside = {"namespace": ns, "agent": "okf-sync", "memory_key": "req:plain"}
+    _op(url, writer, DST_ORG, "memory.set_aside", {**aside, "reason": "priority"})
+    assert "set-aside:priority" in owned(copy("req:plain"))
+    parked = stored()
+    assert f"0 written, {len(keys)} unchanged, 0 failed" in sync()
+    assert stored() == parked
+    assert "set-aside:priority" in owned(copy("req:plain"))
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

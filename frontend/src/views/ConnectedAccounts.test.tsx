@@ -60,6 +60,8 @@ function consent(bot: string, more: Partial<delegationApi.DelegationRow> = {}): 
     bot,
     person: "reader",
     namespaces: ["support", "team-notes"],
+    audiences: [],
+    audience_names: [],
     granted_at: "2026-11-01T00:00:00.000Z",
     expires_at: "2027-01-30T00:00:00.000Z",
     last_used_at: "2026-12-20T09:00:00.000Z",
@@ -582,7 +584,13 @@ describe("Bots that read as you", () => {
     vi.mocked(delegationApi.listDelegations).mockResolvedValue(
       page([
         consent("triage-bot"),
-        consent("notes-bot", { namespaces: ["support"], last_used_at: null, renewable: true }),
+        consent("notes-bot", {
+          namespaces: ["support"],
+          audiences: ["everyone", "group:g1"],
+          audience_names: ["everyone in the org", "group Support"],
+          last_used_at: null,
+          renewable: true,
+        }),
       ]),
     );
     const { container } = render(<ConnectedAccounts />);
@@ -591,6 +599,9 @@ describe("Bots that read as you", () => {
     const text = (await section()).textContent ?? "";
     expect(text).toContain("Reads support, team-notes");
     expect(text).toContain("Reads support");
+    expect(text).toContain("Reads what you can read, within the bot's own access");
+    expect(text).toContain("Reads for you only what everyone in the org or group Support may also read");
+    expect(text).not.toContain("group:g1");
     expect(text).toContain("last used Dec 20, 2026");
     expect(text).toContain("not in 30 days");
     expect(text).toContain("Expires Jan 30, 2027; the bot asks you again before then");
