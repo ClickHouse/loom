@@ -573,7 +573,7 @@ def pair_ends(a: str, b: str) -> tuple[str, str]:
     return (x, y) if x <= y else (y, x)
 
 
-class Held(Protocol):
+class HasOrigin(Protocol):
     """A record as `verified_join` judges it: its address and the origin that owns it."""
 
     @property
@@ -583,7 +583,9 @@ class Held(Protocol):
     def origin(self) -> str: ...
 
 
-def verified_join(holders: Sequence[Held], differents: Collection[tuple[str, str]] = ()) -> bool:
+def verified_join(
+    holders: Sequence[HasOrigin], differents: Collection[tuple[str, str]] = ()
+) -> bool:
     """Whether the holders of one verified key in one namespace and kind are one
     identity: 2 to VERIFIED_HOLDERS_MAX of them, each from a different origin, with no
     `different` decision (a `pair_ends` pair in `differents`) between any two. Holders

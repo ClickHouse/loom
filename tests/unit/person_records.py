@@ -5,6 +5,7 @@ test counts the statements and checks what each one binds."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -23,6 +24,7 @@ T0 = datetime(2026, 2, 2, 9, 0)
 HOLDERS = "ARRAY JOIN arrayIntersect(person_keys"
 DECISIONS = "FROM loom.entity_pairs FINAL"
 RECORDS = "FROM loom.entity_records FINAL"
+ENDS = re.compile(r"ends(_\d+)?")
 
 
 @dataclass(frozen=True)
@@ -134,14 +136,19 @@ class People:
             if not r.retired
         ]
 
+    def decisions_reads(self) -> list[dict[str, Any]]:
+        return [s.params for s in self.ch.statements(DECISIONS)]
+
     def _decisions(self, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
+        # the ends, bound in `ends`, `ends_1`, ... when one parameter cannot carry them
+        ends = {e for name, part in p.items() if ENDS.fullmatch(name) for e in part}
         return [
             d
             for d in self.decisions
             if d["namespace"] in p["nss"]
             and d["kind"] == p["kind"]
-            and d["left_address"] in p["ends"]
-            and d["right_address"] in p["ends"]
+            and d["left_address"] in ends
+            and d["right_address"] in ends
         ]
 
 

@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import governance_journal
+from server.core import ch_params, governance_journal
 from server.core.governance_journal import GovernanceBypass
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import key
@@ -907,12 +907,18 @@ def test_every_read_by_ends_takes_two_index_branches_and_no_or_across_the_ends()
         assert "left_address IN {ends:Array(String)}" in flat
         assert "right_address IN {ends:Array(String)} AND left_address NOT IN" in flat
         assert flat.startswith("SELECT * FROM (") and flat.endswith("LIMIT {n:UInt32}")
+    # the decisions between ends wider than one parameter: each end's terms are ORed
+    # within it, never across the two ends
+    wide = [f"entity:person/{n:060}" for n in range(2_000)]
+    left, _ = ch_params.one_of("left_address", wide, "ends")
+    right, _ = ch_params.one_of("right_address", wide, "ends")
+    assert "ends_1" in left
     for sql in (
         pairs_store.PAIR_ROWS,
         pairs_store.OPEN_NAMING,
         pairs_store.SHUT_NAMING,
         pairs_store.OPEN_SUGGESTION_FORMS,
-        pairs_store.DECISIONS_AMONG,
+        pairs_store.decisions_among_sql(left, right),
     ):
         assert not re.search(r"left_address IN [^)]* OR right_address", sql)
 

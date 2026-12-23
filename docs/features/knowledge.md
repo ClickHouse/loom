@@ -310,7 +310,7 @@ operation.
   discussion's participants carry their person address in `person`, the same across chat,
   meetings, trackers and mail for one reader: the oldest person record that reader can
   read among those holding the participant's verified identifiers
-  ([person identities](../architecture/entity-identity.md#person-identities)). The
+  ([one person address per reader](../architecture/entity-identity.md#one-person-address-per-reader)). The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
   the field), and in the dashboard, Library → a document → **Links** → **Include

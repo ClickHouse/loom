@@ -2,7 +2,8 @@
 one person address, the oldest of the person records the caller can read that hold the
 identity's keys or one key those hold; a reused key resolves nobody, a `different`
 keeps two records apart, a `same` keeps its kept end, more holders than one person has
-serve none, and an unverifiable reach reads nothing it cannot check."""
+serve none, and an unverifiable reach reads nothing it cannot check. Whether an identity
+is shared depends on its own holders alone, however many identities share the call."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from server.core import keyed_hash
+from server.core import ch_params, keyed_hash
 from server.memory.app import person_identity
 from server.memory.domain.person_identity import (
     HOLDERS_MAX,
@@ -18,8 +19,9 @@ from server.memory.domain.person_identity import (
     PersonIdentity,
     email_keys,
 )
+from server.memory.store import entity_pairs, entity_records
 from server.observability import degradations
-from tests.unit.person_records import HOLDERS, ORG, People, Rec, install
+from tests.unit.person_records import ENDS, HOLDERS, ORG, People, Rec, install
 from tests.unit.principals import acting_as, principal
 
 
@@ -163,6 +165,69 @@ async def test_more_candidates_through_the_hop_than_one_person_has_serve_none(
     ]
     assert await _addresses(("k-own",)) == [None]
     assert people.counter.by == {"shared": 1}
+
+
+async def test_a_call_of_many_identities_reads_every_key_s_holders_whole(
+    people: People,
+) -> None:
+    # 500 identities of eleven holders each: 5,500 rows in all, more than one holders
+    # statement serves, and holder addresses wider than one form field
+    people.kinds = [(f"team{n:02}", "person") for n in range(11)]
+    people.reach = {ns: True for ns, _ in people.kinds}
+    people.records += [
+        Rec(ns, f"p{i:04}n{n:02}", f"stream:s{n}", n, (f"k-{i:04}",))
+        for i in range(IDENTITIES_MAX)
+        for n, (ns, _) in enumerate(people.kinds)
+    ]
+    # the last identity's record in team00 has a twin there, as old, that a `same` keeps
+    last = people.records[-11]
+    twin = Rec(last.namespace, f"{last.key}x", "stream:twin", 0, last.person_keys)
+    people.records.append(twin)
+    people.decide(last, twin, "same", keep=twin)
+    got = await _addresses(*(rec.person_keys for rec in people.records[::11][:IDENTITIES_MAX]))
+    assert got[:2] == ["entity:person/p0000n00", "entity:person/p0001n00"]
+    assert got[-1] == twin.address
+    assert people.counter.by == {"resolved": IDENTITIES_MAX}
+    # the one statement of the 500 keys fills its bound, so they are read again, as many a
+    # statement as the bound serves whole
+    whole = entity_records.PERSON_HOLDERS_READ_MAX // (HOLDERS_MAX + 1)
+    reads = people.holders_reads()
+    assert [len(r["keys"]) for r in reads] == [IDENTITIES_MAX, *[whole] * 6, IDENTITIES_MAX % whole]
+    assert all(r["limit"] <= entity_records.PERSON_HOLDERS_READ_MAX for r in reads)
+    # one decisions statement, its ends in as many parameters as they need
+    (decisions,) = people.decisions_reads()
+    parts = [decisions[name] for name in decisions if ENDS.fullmatch(name)]
+    assert len(parts) > 1 and all(ch_params.fits(part) for part in parts)
+    assert sum(map(len, parts)) == len(people.records)
+
+
+async def test_a_decisions_read_at_its_bound_fails_the_lookup(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ada = Rec("people", "ada", "stream:chat", 0, ("k-ada",))
+    bea = Rec("people", "bea", "stream:tracker", 1, ("k-ada",))
+    people.records += [ada, bea]
+    people.decide(ada, bea, "different")
+    monkeypatch.setattr(entity_pairs, "DECISIONS_READ_MAX", 1)
+    with pytest.raises(RuntimeError, match="decisions"):
+        await _addresses(("k-ada",))
+
+
+async def test_a_different_that_narrows_the_hop_lets_in_no_key_left_unread(
+    people: People,
+) -> None:
+    # 45 keys one hop on, more than the hop takes: the first 31 are read
+    def holder(ns: str, name: str, origin: str, days: int) -> Rec:
+        return Rec(ns, name, origin, days, ("k-own", *(f"k-{name}{j:02}" for j in range(15))))
+
+    a, b = holder("people", "a", "stream:chat", 1), holder("people", "b", "stream:tracker", 2)
+    c = holder("people-hr", "c", "stream:directory", 3)
+    unread = Rec("people-hr", "d", "stream:mail", 0, ("k-c05",))
+    people.records += [a, b, c, unread]
+    people.decide(a, b, "different")
+    # the `different` leaves c alone holding k-own, and k-c05 was never read
+    assert await _addresses(("k-own",)) == [c.address]
+    assert not any("k-c05" in r["keys"] for r in people.holders_reads())
 
 
 async def test_an_unverifiable_reach_reads_nothing_and_says_so(

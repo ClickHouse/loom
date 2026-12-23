@@ -407,7 +407,7 @@ def test_keyed_participants_are_looked_up_in_chunks_of_one_call(
     assert all(served[f"Q{i}"] is None for i in range(400))
 
 
-def test_three_stamped_participants_cost_at_most_four_statements(
+def test_three_stamped_participants_cost_two_statements(
     stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     people = install(monkeypatch)
@@ -428,4 +428,7 @@ def test_three_stamped_participants_cost_at_most_four_statements(
     with acting_as(principal("viewer", namespaces=("team", "people"))):
         d = _discussion(_row(), include_turns=False)
     assert [p.person for p in d.participants] == ["entity:person/u01"] * 3
-    assert len(people.ch.calls) <= 4
+    # the holders of both keys, then the decisions between them; the holders hold no key
+    # one hop on, so there is no second holders read
+    assert [len(people.holders_reads()), len(people.decisions_reads())] == [1, 1]
+    assert len(people.ch.calls) == 2

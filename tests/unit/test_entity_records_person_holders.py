@@ -1,8 +1,9 @@
 """The person holders read, over clickhouse-local: a person key finds the served records of
 the asked (namespace, kind) pairs that hold it, at most `pool` of each key; another
 kind's, another namespace's, another org's and a record retired past the window are no
-holders; a statement that reaches its row bound marks its keys cut; and the read
-narrows by the sort key and the person-keys index."""
+holders; keys whose holders reach a statement's row bound are read again, as many a
+statement as the bound serves whole, so no key's holders are cut; and the read narrows
+by the sort key and the person-keys index."""
 
 from __future__ import annotations
 
@@ -59,16 +60,11 @@ def _row(
     return row
 
 
-async def _held(ch: KeptCH, keys: list[str], *, pool: int = 10) -> Any:
-    found, cut = await store.person_holders(
-        ORG,
-        [PAIR, ("people-hr", "person")],
-        keys,
-        history_days=30,
-        pool=pool,
-        ch=ch,  # type: ignore[arg-type]
+async def _held(ch: Any, keys: list[str], *, pool: int = 10) -> dict[str, Any]:
+    found = await store.person_holders(
+        ORG, [PAIR, ("people-hr", "person")], keys, history_days=30, pool=pool, ch=ch
     )
-    return {k: sorted((h.address, h.origin) for h in hs) for k, hs in found.items()}, cut
+    return {k: sorted((h.address, h.origin) for h in hs) for k, hs in found.items()}
 
 
 async def _stored(tmp_path: Path) -> KeptCH:
@@ -92,8 +88,7 @@ async def _stored(tmp_path: Path) -> KeptCH:
 
 async def test_a_key_finds_the_served_holders_of_the_asked_kinds(tmp_path: Path) -> None:
     ch = await _stored(tmp_path)
-    found, cut = await _held(ch, ["k-1", "k-2", "k-none"])
-    assert found == {
+    assert await _held(ch, ["k-1", "k-2", "k-none"]) == {
         "k-1": [("entity:person/ada", "stream:ada"), ("entity:person/bea", "stream:bea")],
         "k-2": [
             ("entity:person/bea", "stream:bea"),
@@ -101,8 +96,7 @@ async def test_a_key_finds_the_served_holders_of_the_asked_kinds(tmp_path: Path)
             ("entity:person/eve", "stream:eve"),
         ],
     }
-    assert cut == set()
-    by_key, _ = await store.person_holders(
+    by_key = await store.person_holders(
         ORG,
         [PAIR],
         ["k-1"],
@@ -117,32 +111,48 @@ async def test_a_key_finds_the_served_holders_of_the_asked_kinds(tmp_path: Path)
 
 async def test_each_key_serves_at_most_its_pool(tmp_path: Path) -> None:
     ch = await _stored(tmp_path)
-    found, cut = await _held(ch, ["k-1", "k-2"], pool=1)
-    assert [len(found["k-1"]), len(found["k-2"])] == [1, 1] and cut == set()
+    found = await _held(ch, ["k-1", "k-2"], pool=1)
+    assert [len(found["k-1"]), len(found["k-2"])] == [1, 1]
 
 
-async def test_a_statement_at_its_row_bound_cuts_its_keys(
+class _Counted:
+    """`KeptCH`, keeping each read's parameters."""
+
+    def __init__(self, ch: KeptCH) -> None:
+        self.ch = ch
+        self.reads: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.reads.append(params)
+        return await self.ch.query_all(sql, params)
+
+
+async def test_keys_whose_holders_reach_the_bound_are_read_again_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ch = await _stored(tmp_path)
+    # three rows a statement: k-2's holders fill it, so each key is read again alone, and
+    # k-2's three holders never take the room of k-1's two
     monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 3)
-    _, cut = await _held(ch, ["k-1", "k-2"], pool=5)
-    assert cut == {"k-1", "k-2"}
-    monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 10)
-    _, cut = await _held(ch, ["k-1", "k-2"], pool=5)
-    assert cut == set()
+    ch = _Counted(await _stored(tmp_path))
+    found = await _held(ch, ["k-1", "k-2"], pool=2)
+    assert [(r["keys"], r["limit"]) for r in ch.reads] == [
+        (["k-1", "k-2"], 3),
+        (["k-1"], 2),
+        (["k-2"], 2),
+    ]
+    assert [len(found["k-1"]), len(found["k-2"])] == [2, 2]
+    # holders under the bound are read once
+    ch.reads.clear()
+    assert len((await _held(ch, ["k-1", "k-none"], pool=2))["k-1"]) == 2
+    assert [r["keys"] for r in ch.reads] == [["k-1", "k-none"]]
 
 
 async def test_no_pair_or_no_key_reads_nothing(tmp_path: Path) -> None:
-    ch = await _stored(tmp_path)
-    assert await store.person_holders(ORG, [], ["k-1"], history_days=30, pool=5, ch=ch) == (  # type: ignore[arg-type]
-        {},
-        set(),
-    )
-    assert await store.person_holders(ORG, [PAIR], [], history_days=30, pool=5, ch=ch) == (  # type: ignore[arg-type]
-        {},
-        set(),
-    )
+    counted = _Counted(await _stored(tmp_path))
+    ch: Any = counted
+    assert await store.person_holders(ORG, [], ["k-1"], history_days=30, pool=5, ch=ch) == {}
+    assert await store.person_holders(ORG, [PAIR], [], history_days=30, pool=5, ch=ch) == {}
+    assert counted.reads == []
 
 
 async def test_the_read_narrows_by_the_sort_key_and_the_person_keys_index(

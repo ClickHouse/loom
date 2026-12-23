@@ -10362,7 +10362,7 @@ export interface DiscussionParticipant {
   name: string;
   /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
   email?: string | null;
-  /** Your person address for this participant (entity:<kind>/<key>): the oldest person record you can read that holds one of the participant's verified identifiers,  */
+  /** Your person address for this participant (entity:<kind>/<key>), the same across tools; null when no person record you can read holds its verified identifiers. */
   person?: string | null;
 }
 

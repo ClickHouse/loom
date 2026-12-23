@@ -324,26 +324,36 @@ retires (`server/memory/app/person_identity.py`, `addresses`):
 1. The candidates are the served records of the org's person kinds (`EntitySpec.person`),
    in the namespaces the reader may read (viewer, under the request's audience), that hold
    one of the identity's keys, and one hop on: the records holding a key those records
-   hold. Only that one hop is taken, so a chain of shared addresses never joins two
-   people. A namespace whose grant cannot be verified is not read and is noted
-   (`identity: entity_reach_unverified`).
+   hold, at most 32 keys an identity, its own first. Only that one hop is taken, so a
+   chain of shared addresses never joins two people. A namespace whose grant cannot be
+   verified is not read and is noted (`identity: entity_reach_unverified`).
 2. Within one namespace and kind, several holders of one key count only when they are one
    identity (`verified_join`: distinct origins, at most 8, no `different` decision
    between two of them), so a reused address resolves nobody through that key.
 3. The kept end of a `same` decision between two candidates stands for its other end.
 4. The address is the candidate first seen earliest, then by address. `first_seen`
    survives refreshes and takeovers, so the address holds while that record lives.
-5. No candidate serves no address and the quoted name stands; more than 64 candidates,
-   or a key more than 64 readable records hold, is a shared identity and serves none
-   (`loom.person.address` counts each outcome).
+5. With no candidate, no address is served and the quoted name stands. More than 64
+   candidates, or a key more than 64 readable records hold, is a shared identity and is
+   served none (`loom.person.address` counts each outcome).
 
 Keys are compared as stored, so the read needs neither the entity hash key nor the
-directory. While its keys fit one statement, one lookup makes at most three: the holders of
-the keys, the holders of the keys one hop on, and the decisions between them (one per
-person kind). Two readers may get two addresses for one participant: each gets the oldest
-record it can read. `keys_of_address` goes the other way, from a served address to the keys
-a filter by it matches: the keys of the readable records at the address and of the records
-that count as their holders.
+directory. A lookup reads the holders of its keys, then the holders of the keys one hop on
+that it has not read, then the decisions between every holder read: one decisions
+statement per person kind, its addresses bound in as many parameters as they need. A
+holders statement takes as many keys as one form field carries, up to four run at once,
+and it serves at most 5,000 rows, 65 a key. Keys whose holders reach that bound are read
+again, 76 a statement, the most whose 65 rows each fit it, so the bound never cuts a key's
+holders: whether an identity is shared depends on its own holders alone, never on the
+other identities read in the same call. A decisions read that reaches its 1,000-row bound
+fails the lookup rather than choose an address without a decision it left unread. A
+`different` read after the hop can narrow it, but never lets in a key the hop's bound left
+unread.
+
+Two readers may get two addresses for one participant: each gets the oldest record it can
+read. `keys_of_address` goes the other way, from a served address to the keys a filter by
+it matches: the keys of the readable records at the address and of the records that count
+as their holders.
 
 An identity holds its own email's keys or its linked record's, which are hashed and cannot
 be expanded through the directory. Two emails of one person meet only where a person

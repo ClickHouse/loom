@@ -16,6 +16,7 @@ from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -141,9 +142,11 @@ _PERSON_HOLDERS: Final = (
     "AND hasAny(person_keys, {keys:Array(String)}) "
     f"AND {LIVE_WINDOW} LIMIT {{pool:UInt32}} BY pk LIMIT {{limit:UInt32}}"
 )
-# not a setting: the rows one person holders statement serves; a statement that reaches
-# it leaves its keys' holders unknown
+# not a setting: the rows one person holders statement serves; keys whose holders reach it
+# are read again in statements that serve `pool` rows of each whole
 PERSON_HOLDERS_READ_MAX: Final = 5_000
+# not a setting: the person holders statements one read runs at once
+PERSON_HOLDERS_AT_ONCE: Final = 4
 NAME_QUERIES_MAX: Final = 200  # not a setting: the names one blocking read scores
 HOLDER_KEYS_MAX: Final = 1_000  # not a setting: the match keys one holders read binds
 # The point reads of a person erasure's records by key, newest version each.
@@ -381,38 +384,46 @@ async def person_holders(
     history_days: int,
     pool: int,
     ch: _CHClient | None = None,
-) -> tuple[dict[str, list[Holder]], set[str]]:
+) -> dict[str, list[Holder]]:
     """Person key -> the served records of the `(namespace, kind)` pairs that hold it, at
-    most `pool` of each; a key no record holds is absent. Also the keys whose holders may
-    be more than were served: every key of a statement that reached
-    PERSON_HOLDERS_READ_MAX rows. One statement per chunk of keys."""
+    most `pool` of each; a key no record holds is absent. One statement per chunk of keys,
+    PERSON_HOLDERS_AT_ONCE at once. A chunk whose holders reach PERSON_HOLDERS_READ_MAX
+    rows is read again in statements of as many keys as the bound serves `pool` rows of,
+    so the bound never cuts a key's holders."""
     if not pairs or not keys:
-        return {}, set()
+        return {}
     client = ch or _default_client()
     params = {"org": org, "pairs": sorted(set(pairs)), "history_days": history_days, "pool": pool}
-    found: dict[str, list[Holder]] = {}
-    cut: set[str] = set()
-    for part in ch_params.chunks(sorted(set(keys))):
-        capped = pool * len(part) > PERSON_HOLDERS_READ_MAX
-        limit = PERSON_HOLDERS_READ_MAX if capped else pool * len(part)
-        rows = await client.query_all(
-            _PERSON_HOLDERS, params={**params, "keys": part, "limit": limit}
+    whole = max(1, PERSON_HOLDERS_READ_MAX // pool)  # the keys a statement serves whole
+
+    async def statement(part: Sequence[str]) -> list[dict[str, Any]]:
+        limit = min(pool * len(part), PERSON_HOLDERS_READ_MAX)
+        bound = {**params, "keys": list(part), "limit": limit}
+        rows = await client.query_all(_PERSON_HOLDERS, params=bound)
+        if len(part) <= whole or len(rows) < limit:
+            return rows
+        pages = await bounded_gather(
+            PERSON_HOLDERS_AT_ONCE, (statement(sub) for sub in batched(part, whole))
         )
-        if capped and len(rows) >= limit:
-            cut.update(part)
-        for r in rows:
-            kind, key = str(r["kind"]), str(r["key"])
-            found.setdefault(str(r["pk"]), []).append(
-                Holder(
-                    address=address_of(kind, key),
-                    namespace=str(r["namespace"]),
-                    kind=kind,
-                    origin=str(r["origin"]),
-                    first_seen=to_naive_utc(r["first_seen"]),
-                    person_keys=tuple(r["person_keys"]),
-                )
+        return [r for page in pages for r in page]
+
+    pages = await bounded_gather(
+        PERSON_HOLDERS_AT_ONCE, (statement(part) for part in ch_params.chunks(sorted(set(keys))))
+    )
+    found: dict[str, list[Holder]] = {}
+    for r in (r for page in pages for r in page):
+        kind, key = str(r["kind"]), str(r["key"])
+        found.setdefault(str(r["pk"]), []).append(
+            Holder(
+                address=address_of(kind, key),
+                namespace=str(r["namespace"]),
+                kind=kind,
+                origin=str(r["origin"]),
+                first_seen=to_naive_utc(r["first_seen"]),
+                person_keys=tuple(r["person_keys"]),
             )
-    return found, cut
+        )
+    return found
 
 
 async def by_match_keys(
