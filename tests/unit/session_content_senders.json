@@ -333,7 +333,7 @@
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
-    "integrations/generic/ingest.sh:<shell-entry>:10ada43d701e1f3121a4:0": {
+    "integrations/generic/ingest.sh:<shell-entry>:49576923171c7367f14d:0": {
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
@@ -638,7 +638,7 @@
     "integrations/codex-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
     "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
-    "integrations/generic/ingest.sh": "83f3d4d93ee040abf97a2be79812457d83c24a9cab0b4f1b1222f754a8e2b5ec",
+    "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
     "sdk/python/loom/integrations/google_adk.py": "e00b27804aee421c999399d826c65583ca48323c77ba72484c1adc9b5cc8c3b2",
