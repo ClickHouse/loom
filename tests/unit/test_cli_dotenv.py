@@ -358,7 +358,7 @@ print(json.dumps({
 
 @pytest.mark.parametrize("argv", [["lite", "--help"], ["whoami", "--help"]], ids=["lite", "sdk"])
 @pytest.mark.parametrize("selection", ["default", "selected", "settings-file"])
-def test_a_command_that_reads_no_dotenv_runs_beside_one_that_does_not_decode(
+def test_a_command_that_reads_no_settings_files_runs_beside_ones_that_do_not_decode(
     tmp_path: Path, argv: list[str], selection: str
 ) -> None:
     """Lite reads its data directory's file and an SDK command its session, so the

@@ -25,12 +25,12 @@ def _load_dotenv_like_the_container(env_file: str | None) -> None:
     os.environ.update(dotenv_copies(env_file))
 
 
-# The files `server.settings` reads at import besides the environment: the dotenv file and
-# the YAML settings file. Empty reads none (`server.core.env_file`).
+# The variables naming the files `server.settings` reads at import besides the environment:
+# the dotenv file and the YAML settings file. Empty reads none (`server.core.env_file`).
 _SETTINGS_FILES = ("LOOM_ENV_FILE", "LOOM_SETTINGS_FILE")
 
 
-def _load_settings_without_a_dotenv() -> None:
+def _load_settings_without_their_files() -> None:
     """Import `server.settings` with LOOM_ENV_FILE and LOOM_SETTINGS_FILE empty, so its
     process-wide `settings` reads neither file: Lite and the SDK's commands take nothing
     from it that those files should set (Lite loads its own, `lite._settings`), and a file
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # SDK commands use their session; Lite reads its data directory's file (`lite._settings`).
     if raw[:1] == ["lite"] or runs_sdk_command(raw):
-        _load_settings_without_a_dotenv()
+        _load_settings_without_their_files()
     else:
         env_file = env_file_path()
         try:
