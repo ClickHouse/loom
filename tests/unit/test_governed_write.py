@@ -366,11 +366,17 @@ async def test_the_unit_suites_stand_in_for_the_read_refuses_as_the_read_does(
     async def write() -> None:
         writes.append(table)
 
+    async def reader() -> list[dict[str, Any]]:
+        return []
+
     with pytest.raises(RuntimeError, match="keys its rows apart"):
         await governance_journal.governed_write(table, [_keyed(table)], write)
     assert writes == []
     await governance_journal.governed_write(table, [_keyed(table)], write, stored=[])
     assert writes == [table]
+    # A reader of the head is a `stored` too, as a caller keyed apart passes it.
+    await governance_journal.governed_write(table, [_keyed(table)], write, stored=reader)
+    assert writes == [table, table]
 
 
 @pytest.mark.parametrize("table", KEYED_APART)
