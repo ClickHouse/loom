@@ -680,7 +680,9 @@ Graph links an older build wrote can hold the name a join gave them rather than 
 The `entity_redecide` worker runs once over every namespace, after every replica runs the build that keys names
 (`loom.entity_name_keys`), in three steps across the deployment:
 
-1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate.
+1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate. A map row can hold a
+   name longer than writes allow; one longer than 65,535 characters, the most the keys' length column holds, gets no
+   keys, so no new name or spelling variant joins it.
 2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text names.
    The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text does not
    name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,
