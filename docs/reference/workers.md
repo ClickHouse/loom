@@ -214,6 +214,10 @@ Each worker's row carries `state`, the first of these that holds:
 The row also carries `description`, the worker's sentence in the [table](#workers), and,
 when its freshest report is a stored pass, what that pass counted: `items_planned`,
 `items_done`, `rows_written`, `llm_calls`, `spent_usd` and `partial_failures`.
+`llm_calls` and `spent_usd` hold only what no other ledger row of the pass took, so they
+read 0 for a worker that books its spend to the memories or requests it worked on, such as
+`embedding_worker` and `observe_extract`
+([worker spend](../features/observability/cost-and-usage.md#where-the-numbers-come-from)).
 `loom workers status` prints the state, the counts that are not zero and the numbers of
 the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
@@ -232,8 +236,8 @@ operator with database access
 ([worker status](../operations/monitoring.md#worker-status)).
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
-A pass that spent LLM or embedder money, or failed, also writes one
-`loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
+A pass that failed, or spent LLM or embedder money that no other row of the pass took, also
+writes one `loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
 spend appears in the same ledger as request spend. The runbook for a worker
 that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 

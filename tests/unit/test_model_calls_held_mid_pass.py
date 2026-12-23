@@ -71,7 +71,7 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_extract", _raise(error))
     result = asyncio.run(ee.run_pass(ee.EntityExtractorConfig()))
     assert result.failures == [] and result.skipped_switched_off == 1 and applied == []

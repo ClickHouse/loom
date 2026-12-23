@@ -16194,7 +16194,51 @@ in ClickHouse as before.
      `tests/unit/test_agent_turn_usage.py` check N's side; the mixed-version gate checks
      the carry of an unknown column (rule 2) and no more of this rule.
 
-706. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
+706. **A stale link names the commit that changed its code**
+     (`server/code/app/anchor_since.py`; no migration, no stored form): over a range of
+     several commits, N writes the commit that changed or removed the code in the
+     `changed_since` of a memory's link, a document's anchor and a vocabulary ref and in
+     the `first_commit` of a document's part, and the newest that changed the code in
+     the part's `latest_commit` and a ref's `last_change_commit`. N-1 writes the range's
+     head in `changed_since`, and in the others the newest commit that changed the file.
+     Either build checks a confirmation against the commit stored. N reads a link
+     `missing` where N-1 reads it `unresolved`: the removing commit added nothing that
+     could be its new form, or only definitions of another kind. One host rechecks a
+     repository at a time, so a range is read by one build. N settles an `unresolved`
+     link of N-1 at its next recheck within 30 days or when its file changes, and N-1
+     leaves a `missing` one as it is. A link already `changed` keeps the commit it names
+     under either. `since_walks` and `since_capped` are two more numbers in the pass
+     outcome, which every build serves as stored. No gate holds the rollout.
+     `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+707. **Embedding, distillation and extraction spend books to its namespace, session and
+     run** (no migration, no wire change): N writes a `kind = 'worker'` row for what each
+     embedding call and each session's distillation spent, `worker.embedding` and
+     `worker.observe_extract`, under the namespace, user and session it was for, and the
+     worker rows of memory work carry a run
+     ([worker spend](../features/observability/cost-and-usage.md#where-the-numbers-come-from)).
+     While both builds serve:
+     - N-1 books the spend of an embedding or distillation pass to the pass row under org
+       `-`, and names no run on any worker row. So a namespace's spend and its daily caps,
+       the user's among them, count the passes N ran and not those N-1 ran. The build that
+       ran a pass books it, so no spend is booked twice.
+     - N-1 reads any ledger row that names a run as a request for it. Its idle sweep keeps
+       a run a client opened, or a session run that records no token, open for the idle
+       window after the last worker row N wrote for it, and a client's run it then closes
+       lasts until that row. Its `namespace.summary` counts N's worker rows in
+       `distinct_agents` and `last_activity_at`, and its `cost.summary` by run or session
+       can take one for the start of a group that made calls (`started_at`,
+       `first_evidence_ms`). N leaves worker rows out of all of these, whichever build
+       wrote them.
+
+     A rollback needs no step: the rows N wrote stay, and N-1 reads them as above, so it
+     can close a run N worked on late. `tests/unit/test_worker_ledger_rows.py`,
+     `tests/unit/test_mcp_assistant_toolset.py` and
+     `tests/integration/test_session_run_ledger_live_ch.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+708. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
      either field: it answers a task's first events again and names `since_seq` in
      `ignored_args`, and its handler sends no `truncated`, which a client reads as no
