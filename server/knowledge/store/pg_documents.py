@@ -23,7 +23,6 @@ from server.core import (
     content_keys,
     election_fence,
     governance_journal,
-    key_rewrite,
     org_quota,
     org_registry,
     pg,
@@ -969,10 +968,15 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
                         source_uri,
                         version,
                     )
+                    dropped = False
                     if live is not None or left:
-                        await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                        keys = await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                        dropped = keys != "DELETE 0"
                     if live:
                         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+                    if dropped:
+                        # Last, so the org's retirement row is held only to the commit.
+                        await content_keys.mark_deleted(conn, org)
                     write_deadline.check("a Postgres commit")
                     committing = True
             except Exception as e:
@@ -1147,8 +1151,8 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
     of the address, whichever write each is of. The floor of a head that stays is its
     version, so only the deliveries of older versions go, which the purge deleted. A head
     committed since is at or above its floor and stays. The key of a source left with no
-    head or owed delivery goes with them (`DROP_KEYS`), counted on the org's key partition
-    (`key_rewrite.count_delete`), which the caller rewrites (`key_rewrite.rewrite_owed`).
+    head or owed delivery goes with them (`DROP_KEYS`), and the org is then marked owed a
+    retirement of its wrap (`content_keys.mark_deleted`).
     Each document id is kept as deletion evidence, so no write built from the document
     commits, but the id of a head that stays, and a live head goes from the org's
     document count. Returns how many heads went."""
@@ -1194,12 +1198,12 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
             max(left) + pg.insert_bound_s() if left else 0.0,
             sorted(fenced - {str(r["doc_id"]) for r in kept}),
         )
-        # Last: the counter row and then the key partition's are held only to the commit.
+        # Last: the counter row and then the org's retirement row are held only to the commit.
         live = sum(1 for r in heads if r["live"])
         if live:
             await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=gone[0])
         if dropped != "DELETE 0":
-            await key_rewrite.count_delete(conn, org)
+            await content_keys.mark_deleted(conn, org)
     return len(heads)
 
 
@@ -1248,6 +1252,7 @@ async def delete_pg_knowledge_by_uris(
     floor_versions: Sequence[int],
     whole: Sequence[bool],
     removed_at: Sequence[datetime | None],
+    sagas: Sequence[str] = (),
 ) -> set[str]:
     """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
     aligned with `uris`), in one transaction under the namespace's document lock: deleted
@@ -1256,12 +1261,11 @@ async def delete_pg_knowledge_by_uris(
     kept as deletion evidence, a live head's aside, so no write built from a purged
     revision commits. A head the lock finds that the floors did not account for
     (`locked_floors`) keeps its revision and what is newer. The key of a source left with no
-    head or owed delivery goes too (`DROP_KEYS`), its delete counted on the org's key
-    partition (`key_rewrite.count_delete`), so the caller rewrites the partition before it
-    reports an address done (`document_purge.purge_documents`). Then the wait for the
-    removed deliveries' publishers. Answers the addresses of a whole purge such a head
-    ended: a write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent
-    erasure runs the transaction again, three times in all."""
+    head or owed delivery goes too (`DROP_KEYS`), the org marked owed a retirement
+    (`content_keys.mark_deleted`) and the receipt of each erasure of `sagas` raised to
+    it. Then the wait for the removed deliveries' publishers. Answers the addresses of a
+    whole purge such a head ended: a write since step 0, maybe not yet in ClickHouse. A
+    deadlock with a concurrent erasure runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:
@@ -1276,6 +1280,7 @@ async def delete_pg_knowledge_by_uris(
                 list(doc_ids),
                 (list(floors), list(floor_versions), flags),
                 [as_aware_utc(t) for t in removed_at],
+                sagas,
             )
             break
         except asyncpg.exceptions.DeadlockDetectedError:
@@ -1315,6 +1320,7 @@ async def _purge_by_uris(
     doc_ids: list[str],
     floors: tuple[list[int], list[int], list[bool]],
     removed_at: list[datetime | None],
+    sagas: Sequence[str],
 ) -> tuple[list[float], list[bool]]:
     """The purge's transaction: the leases of the deliveries it removed, and each
     address's `whole` as the locked heads left it."""
@@ -1354,9 +1360,8 @@ async def _purge_by_uris(
                 fenced,
             )
         if dropped != "DELETE 0":
-            # Last, so the partition's row is held only to the commit: the purge rewrites
-            # the partition before it reports an address done (`document_purge`).
-            await key_rewrite.count_delete(conn, org)
+            # Last, so the org's retirement row is held only to the commit.
+            await content_keys.mark_deleted(conn, org, *sagas)
     return left, whole
 
 

@@ -1402,7 +1402,7 @@ async def test_head_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field(
     uris = [f"kb://docs/{'notes-' * 10}{i:05d}.md" for i in range(3_000)]
     wanted = {(ns, uri) for ns in ("pub", "team") for uri in uris}
 
-    found = await item_links_read._heads(ORG, wanted)
+    found = await item_links_read.head_rows(ORG, wanted)
 
     assert set(found) == wanted
     for ns in ("pub", "team"):

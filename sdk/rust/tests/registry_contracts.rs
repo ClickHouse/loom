@@ -444,6 +444,51 @@ fn memory_auto_retirements() {
     );
 }
 #[test]
+fn memory_clean_up() {
+    let value: clickhouse_loom::MemoryCleanUpInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCleanUpOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["groups"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.clean_up:groups"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.clean_up:rows"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clean_up:next_cursor"
+    );
+    assert_eq!(
+        encoded["may_expire"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "memory.clean_up:may_expire"
+    );
+    assert_eq!(
+        encoded["why_not"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.clean_up:why_not"
+    );
+    assert_eq!(
+        encoded["receipts_since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clean_up:receipts_since"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.clean_up:degraded"
+    );
+}
+#[test]
 fn memory_move() {
     let value: clickhouse_loom::MemoryMoveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"from_key\":\"sample\",\"to_key\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -6311,6 +6356,11 @@ fn knowledge_source_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list:revoked_sources"
     );
+    assert_eq!(
+        encoded["extractor_defaults"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:extractor_defaults"
+    );
 }
 #[test]
 fn knowledge_source_inspect() {
@@ -6700,6 +6750,16 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:withheld_n1"
     );
+    assert_eq!(
+        encoded["profile"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:profile"
+    );
+    assert_eq!(
+        encoded["profile_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:profile_version"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -6789,6 +6849,11 @@ fn knowledge_source_add() {
         encoded["card"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.add:card"
+    );
+    assert_eq!(
+        encoded["profile"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:profile"
     );
 }
 #[test]
@@ -6942,6 +7007,16 @@ fn knowledge_source_update() {
         encoded["preview_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:preview_sha256"
+    );
+    assert_eq!(
+        encoded["profile"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:profile"
+    );
+    assert_eq!(
+        encoded["preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:preview"
     );
 }
 #[test]
@@ -10274,6 +10349,11 @@ fn erasure_status() {
         "erasure.status:storage_clear_at"
     );
     assert_eq!(
+        encoded["keys_retired"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:keys_retired"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.status:purge"
@@ -12494,6 +12574,16 @@ fn namespace_register_ontology() {
         encoded["entry"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register_ontology:entry"
+    );
+    assert_eq!(
+        encoded["sha256"],
+        serde_json::from_str::<serde_json::Value>("\"absent\"").unwrap(),
+        "namespace.register_ontology:sha256"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "namespace.register_ontology:written"
     );
 }
 #[test]
@@ -15434,6 +15524,16 @@ fn run_complete() {
         "run.complete:harm_applied"
     );
     assert_eq!(
+        encoded["misled_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:misled_applied"
+    );
+    assert_eq!(
+        encoded["likely_used_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:likely_used_applied"
+    );
+    assert_eq!(
         encoded["memories_written"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.complete:memories_written"
@@ -15864,6 +15964,16 @@ fn run_retract_credit() {
         encoded["harm_retracted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.retract_credit:harm_retracted"
+    );
+    assert_eq!(
+        encoded["misled_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:misled_retracted"
+    );
+    assert_eq!(
+        encoded["likely_used_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:likely_used_retracted"
     );
     assert_eq!(
         encoded["events_written"],
@@ -23548,6 +23658,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:ivf"
     );
+    assert_eq!(
+        encoded["vector_copy"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:vector_copy"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -23639,6 +23754,11 @@ fn knowledge_vector_search_set() {
         encoded["ivf"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_set:ivf"
+    );
+    assert_eq!(
+        encoded["vector_copy"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:vector_copy"
     );
     assert_eq!(
         encoded["changed"],

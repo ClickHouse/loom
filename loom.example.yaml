@@ -2523,9 +2523,9 @@ settings:
   # rate 4 does) and adds that much concurrent load on the cluster. [restart]
   # code_extractor_rechunk_concurrency: 4
 
-  # Store the functions C and C++ tables hold and the calls through them: at ingest, and
-  # for files indexed before, 2,000 a pass. Off writes, reads and retires no
-  # `loom.code_registrations` row. [restart]
+  # Store where the code puts functions in tables, event emitters and lists, and the
+  # calls through them: at ingest, and for files indexed before, 2,000 a pass. Off
+  # writes, reads and retires no `loom.code_registrations` row. [restart]
   # code_registration_facts: true
 
   # --- document anchors (the code_doc_anchors worker) ---
@@ -2636,7 +2636,8 @@ settings:
 
   # Fan-in at or above which the `uses` block says `skipped: hub` instead of listing
   # sites, and a review brief marks a touched function `hub` and reads its history after
-  # the others'. 0 = never. [restart]
+  # the others'. A changed function or constant that this many definitions outside tests
+  # use is not named on the memories linked to its callers. 0 = never. [restart]
   # code_symbol_uses_hub_fan_in: 200
 
   # --- summary cards ---
@@ -3799,6 +3800,7 @@ settings:
   # Builds of a vector index that has never been ready running at once in the
   # deployment, 1 to 32, as each index's pass counts them when it begins; the others
   # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+  # Each namespace's copy back-fill into the coded copy takes one until it is ready.
   # [live]
   # vector_index_builds_in_flight: 2
 
@@ -3859,8 +3861,9 @@ settings:
   # vector_ivf_codes_multiplier: 50
 
   # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
-  # [live]
+  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
+  # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
+  # most rows of the coded copies one search reads whole. [live]
   # vector_method_threshold_documents: 2200000
 
   # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
@@ -4666,6 +4669,14 @@ settings:
   # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
   # naming this setting. [live]
   # knowledge_links_traverse_max_seeds: 50
+
+  # The reference extractors one source profile runs, Loom's defaults it names included,
+  # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
+  # knowledge_extractors_per_source_max: 64
+
+  # The distinct extractor matches one item keeps across its extractors, in profile
+  # order, 10 to 10,000; the rest are counted per item and extractor (`capped`). [live]
+  # knowledge_extractor_matches_per_item_max: 500
 
   # ===== The live broker: legs read from upstreams at request time =====
 
@@ -7988,6 +7999,19 @@ settings:
   # Document ids an erasure reads from ClickHouse per statement, and keeps as deletion
   # evidence per insert: what one page of a large scope holds in memory. [restart]
   # pg_erasure_evidence_page_rows: 10000
+
+  # Seconds after an org's content key retirement was claimed before its next one is, so
+  # the key deletes of an interval share one re-wrap of the org's keys; an org's first
+  # deletes after a quiet interval are claimed at once. [live]
+  # pg_content_key_retire_interval_s: 86400
+
+  # Bytes of WAL a second a content key retirement's statements write at most, measured
+  # from their own plans (the standbys absorb it under synchronous replication). [live]
+  # pg_content_key_rewrap_wal_bytes_per_second: 8388608
+
+  # Bytes a second a content key retirement's statements read from outside shared
+  # buffers at most, measured from their own plans. [live]
+  # pg_content_key_rewrap_read_bytes_per_second: 33554432
 
   # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
   # holds the scope's refusal locks, and a user page those of the namespaces it removes

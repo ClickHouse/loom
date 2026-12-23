@@ -156,13 +156,15 @@ CONTEXT_HIDDEN_ITEM_FIELDS: Mapping[str, Mapping[str, frozenset[str]]] = {
 
 # Fixed-set options no op input holds yet: the listing keeps their place and budget, and
 # lists each once its op takes it.
-CONTEXT_RESERVED: frozenset[str] = frozenset({"linked_to", "not_linked", "facets", "facet_counts"})
+CONTEXT_RESERVED: frozenset[str] = frozenset({"facets", "facet_counts"})
 
 # The listed object options a `context` listing shows as an object alone: the option's
 # description names the nested options a caller picks, every nested option is served when
 # sent, and docs/reference/mcp.md documents them. Each nested schema would cost the
 # listing more than its sentence does.
-CONTEXT_BARE_OBJECTS: frozenset[tuple[str, str]] = frozenset({("loom_fetch", "links")})
+CONTEXT_BARE_OBJECTS: frozenset[tuple[str, str]] = frozenset(
+    {("loom_search", "linked_to"), ("loom_search", "not_linked"), ("loom_fetch", "links")}
+)
 
 # The order a `context` listing shows its tools in: the typed tools in the roster's order,
 # then `loom_op`.

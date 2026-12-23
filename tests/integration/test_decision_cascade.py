@@ -360,7 +360,7 @@ async def test_a_privacy_removal_of_a_document_at_a_pr_address_purges_its_decisi
     if purged:
         records = await document_removals.removals_where(org, NS, state="removed", limit=10)
         batch = await document_removals.purge_batch(org, NS, records, "p_pr")
-        assert await document_purge._record_run([batch], "p_pr") == Counter(purged=1)
+        assert await document_purge._record(batch, "p_pr") == Counter(purged=1)
         assert await document_state.head_facts(org, NS, [uri]) == {}
     for _ in range(30):
         await _pass(org)

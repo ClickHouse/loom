@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -46,12 +46,20 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
-from server.memory.app.serve_line import current_serve_line, mark_hits, on_line
-from server.memory.domain.fact_scope import ServeLine
+from server.memory.app.serve_line import (
+    OUT_OF_LINE_SLACK,
+    UNSETTLED_SLACK,
+    current_serve_line,
+    mark_hits,
+    on_line,
+    settled,
+)
+from server.memory.domain.fact_scope import DROP_STAGE, ServeLine
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from server.observability.metrics import record_memory_drop
 
 log = logging.getLogger(__package__)
 
@@ -194,7 +202,8 @@ def launch(
     # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
     # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
     # so the leg is one statement. The request's query vector and filters, and counters
-    # of its own.
+    # of its own. A pack asks for a few more rows, as `_answered` drops some of them.
+    slack = UNSETTLED_SLACK + OUT_OF_LINE_SLACK if ctx.input._serve_line is not None else 0
     nested = replace(
         ctx,
         input=ctx.input.model_copy(
@@ -207,7 +216,7 @@ def launch(
             }
         ),
         search_plan=replace(ctx.search_plan, planes=["fact"]),
-        pool_top_k=HITS_PER_NAMESPACE,
+        pool_top_k=HITS_PER_NAMESPACE + slack,
         actual_work={"vector_queries": 0},
     )
     read = _Read(work=nested.actual_work)
@@ -365,7 +374,9 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
-    output.taken_up_results = _answered(hits, output.results, rows, input._serve_line)
+    output.taken_up_results = _answered(
+        hits, output.results, rows, input._serve_line, input._repo_tags
+    )
     mark_hits(
         input.org, output.taken_up_results, await current_serve_line(input.org, input.namespace)
     )
@@ -417,21 +428,26 @@ def _answered(
     home: Sequence[Any],
     rows: dict[int, dict[str, Any]],
     line: ServeLine | None,
+    repo_tags: Collection[str],
 ) -> list[_MemorySearchHit]:
     """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`, and
     its `said_by`, `stage` and scope read from its current row, as a home hit's are
     (`attach_stage`). A hit with no row in `rows` is left out, and so is a copy: a hit
     whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
-    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it is
-    left out too, and the next one takes its place."""
+    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it, an
+    undecided one and one of repositories other than `repo_tags` are left out too, on the
+    current row's tags, and the next one takes the place; they are counted with the ones
+    `serve_line.pack_hits` drops, which sees none of them."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
+    dropped = 0
     for i, hit in enumerate(hits):
         digest = hit._row_content_sha256
         if i not in rows or digest in seen:
             continue
         attach_stage(hit, rows[i])
-        if line is not None and not on_line(hit, line):
+        if line is not None and not (settled(hit, repo_tags) and on_line(hit, line)):
+            dropped += 1
             continue
         if digest:
             seen.add(digest)
@@ -439,4 +455,6 @@ def _answered(
         out.append(hit)
         if len(out) == TAKEN_UP_HITS:
             break
+    if dropped:
+        record_memory_drop(stage=DROP_STAGE, reason="context_pack", n=dropped)
     return out

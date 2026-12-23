@@ -80,7 +80,7 @@ class _Leg:
             have = {r.memory_id for r in world.records}
             return [{"mid": m} for m in leg.attested.get(ns, []) if m not in have][:limit]
 
-        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
+        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
             leg.writes.append(
                 {"id": str(row.memory_id), "actor": actor, "verified_at": verified_at}
             )

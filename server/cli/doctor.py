@@ -1082,6 +1082,76 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
 
 
+_VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
+    """The `vector_copy` doctor line: how many document namespaces' coded copies are
+    complete, so their searches rescore from the copy, and how many are backfilling,
+    queued for a build slot or waiting for every replica to run the upgrade. A WARN
+    while any is not ready, never a FAIL: the build worker fills them, and their
+    searches read the chunks meanwhile. The copies counted are those of the embedder
+    that serves (`_doctor_models_served`): the environment's, or the saved
+    configuration's where that serves. A WARN marked not checked where the doctor
+    cannot read which serves, or where the saved configuration serves and does not
+    open: the copies of no model it can name are the ones searches read."""
+    import asyncio
+
+    from server.core.ch import stops_when_cut
+    from server.core.secrets_at_rest import root_names
+    from server.embedding.embedder import served_model_label
+    from server.knowledge.app import vector_copy_backfill
+
+    async def read(client: Any, model: str) -> dict[str, int]:
+        # A read the bound below cuts stops in ClickHouse too, not at its own limit.
+        with stops_when_cut():
+            return await vector_copy_backfill.census(model, ch=client)
+
+    try:
+        served = _doctor_models_served()  # outside the read: it runs its own event loop
+        saved = served.saved_embedder
+        if served.models_served is None:
+            why = f": {served.unread}" if served.unread else ""
+            return (
+                "vector_copy",
+                WARN,
+                f"not checked: which model configuration serves could not be read{why}",
+            )
+        if served.models_served is False and saved is None:
+            return (
+                "vector_copy",
+                WARN,
+                "not checked: the configuration saved in Settings → Models & keys serves, "
+                f"and it does not open with {root_names()}",
+            )
+        # A saved configuration's model is its stored label: it names no fake, prefix or
+        # alias model, and a local one as `local` or `local:<alias>`.
+        model = saved.model if saved else served_model_label(str(settings.embedding_model))
+        counts = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read(
+                    "loom doctor counts vector copies",
+                    functools.partial(read, model=model),
+                    check_authority=True,
+                ),
+                timeout=_VECTOR_COPY_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("vector_copy", e, _VECTOR_COPY_READ_S)
+    if not sum(counts.values()):
+        return ("vector_copy", PASS, "no namespace holds document vectors")
+    done, line = vector_copy_backfill.summary(counts)
+    if done:
+        return ("vector_copy", PASS, line)
+    return (
+        "vector_copy",
+        WARN,
+        f"{line}. Searches of a namespace whose copy is not ready rescore from loom.chunks; "
+        "the vector index worker fills each copy, the most searched first.",
+    )
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -1106,6 +1176,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "settings_notices",
                     "governance_journal",
                     "backups",
+                    "vector_copy",
                 )
             ),
         ]
@@ -1126,6 +1197,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_settings_notices_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
+        _doctor_vector_copy_check(settings),
     ]
 
 

@@ -22,6 +22,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceWorker,
 )
+from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store.sources import DOCUMENTS_LIMIT
 from tests.unit.test_cli_knowledge_source import RECORD_RESULTS, _answers, _run
 
@@ -243,6 +244,39 @@ def test_an_admin_s_retirements_print_as_their_block(
     quiet = _shown(monkeypatch, capsys, _plain(retirements={"days": 30}))
     assert quiet[-2:] == ["retirements (30 days):", "  none"]
     assert not any("retirements" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
+def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rule's field, template or relation reaches the text output, when the
+    edge switches are not named, or when an answer without a profile prints a block."""
+    profile = SourceProfile(
+        person_edges=True,
+        links=[
+            {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"},
+            {"id": "parent", "field": "parent_secret", "relation": "child_of"},
+        ],
+        trust=[{"id": "own", "field": "fixed_by"}],
+        extractors=[{"default": "url_references"}],
+        container={"pattern": "(?P<team_secret>[a-z]+)/", "prefix": "kb://{team_secret}/"},
+    )
+    lines = _shown(monkeypatch, capsys, _plain(profile=profile, profile_version=3))
+    assert lines[-8:] == [
+        "profile: version 3",
+        "  links: 2 rules",
+        "  trust: 1 rule",
+        "  extractors: 1 rule",
+        "  container: set",
+        "  link_edges: on",
+        "  person_edges: on",
+        "  full profile: --json",
+    ]
+    assert not any("team_secret" in line for line in lines)
+    assert not any("parent_secret" in line for line in lines)
+    assert not any("profile" in line for line in _shown(monkeypatch, capsys, _plain()))
+    bare = _shown(monkeypatch, capsys, _plain(profile=SourceProfile(), profile_version=1))
+    assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(

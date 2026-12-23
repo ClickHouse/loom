@@ -45,6 +45,7 @@ const OFF_RECORD_HOOKS = {
   "loom-code-shunt": "held",
   "loom-file-context": "held",
   "loom-prompt-recall": "held",
+  "loom-error-recall": "held",
   "loom-prompt-pack": "held",
   "loom-prompt-rows": "held",
   "loom-blast-radius": "held",

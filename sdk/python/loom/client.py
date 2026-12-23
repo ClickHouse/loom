@@ -3091,6 +3091,14 @@ class MemoryOps:
             "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
         )
 
+    async def clean_up(
+        self, body: _ops.MemoryCleanUpBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCleanUpOutput:
+        """`memory.clean_up`."""
+        return cast(
+            "_ops.MemoryCleanUpOutput", await self._agent.call("memory.clean_up", body, **options)
+        )
+
     async def clear(
         self, body: _ops.MemoryClearBody | None = None, /, **options: Any
     ) -> _ops.MemoryClearOutput:

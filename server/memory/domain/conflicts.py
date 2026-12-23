@@ -57,6 +57,9 @@ class ConflictPeer:
     # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
     # contradict, so a write's verdict and its resolver mark leave it out.
     undecided: bool = False
+    # The peer's tags its scope is read from (`fact_scope.scope_tag_subset`): one that
+    # another repository alone is served stands for no write.
+    scope_tags: tuple[str, ...] = ()
 
 
 def conflict_peer(row: Any) -> ConflictPeer:

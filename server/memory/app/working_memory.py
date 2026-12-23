@@ -70,17 +70,28 @@ def fill_ratio(value_length: int, char_limit: int) -> float:
 
 def _scope_where(alias: str = "") -> str:
     p = f"{alias}." if alias else ""
+    return _identity_where(f"{p}namespace = {{ns:String}}", alias)
+
+
+def _identity_where(names: str, alias: str = "") -> str:
+    """The block identity's predicates, `names` the namespace's."""
+    p = f"{alias}." if alias else ""
     return (
-        f"{p}org = {{org:String}} AND {p}namespace = {{ns:String}} "
+        f"{p}org = {{org:String}} AND {names} "
         f"AND {p}agent = {{agent:String}} AND {p}user_id = {{uid:String}} "
         f"AND {p}session_id = {{sid:String}} AND {p}run_id = {{run:String}}"
     )
 
 
 def _params(input: Any) -> dict[str, Any]:
+    """`_scope_where`'s values."""
+    return {**_identity_params(input), "ns": input.namespace}
+
+
+def _identity_params(input: Any) -> dict[str, Any]:
+    """`_identity_where`'s values but the namespace's, which its `names` binds."""
     return {
         "org": input.org,
-        "ns": input.namespace,
         "agent": input.agent,
         "uid": input.user_id,
         "sid": input.session_id,
@@ -110,7 +121,7 @@ async def _top_row(input: Any) -> dict[str, Any] | None:
     """The block's newest row, a tombstone included: a write stamps its version above
     it, so a tombstone from a writer whose clock runs ahead cannot hide the write. The
     read sees the caller's own last write. Under the Postgres authority, the block's row,
-    which no tombstone replaces."""
+    which no tombstone replaces, or None for one the request's label scope leaves out."""
     if pg.enabled():
         return await pg_working_memory.get(_row_identity(input), input.block_key)
     with own_write_reads():
@@ -139,6 +150,13 @@ async def handle_working_memory_get(
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     row = _live(await _top_row(input))
+    # A block the request's label scope leaves out reads as missing. The ClickHouse read
+    # is the writes' and reads every row, so the check is made here; the Postgres read
+    # (`pg_working_memory.get`) has made it and returns no label column.
+    if row is not None and not pg.enabled():
+        label = await label_scope.scope(input.org, [input.namespace])
+        if not label_scope.admits({**row, "namespace": input.namespace}, label):
+            row = None
     if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     content = str(row.get("content") or "")
@@ -363,13 +381,15 @@ async def handle_working_memory_delete(
 
 
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
-    """The identity's live blocks in `block_key` order, only `block_keys` when given."""
+    """The identity's live blocks in `block_key` order, only `block_keys` when given, those
+    the request's label scope admits (after FINAL, so a block's newest version decides)."""
     if pg.enabled():
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
-    where = [_scope_where(), "tombstoned_at IS NULL"]
-    params = _params(input)
+    params = _identity_params(input)
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    where = [_identity_where(names), "tombstoned_at IS NULL"]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
         params["keys"] = list(input.block_keys)

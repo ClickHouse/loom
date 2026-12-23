@@ -27,6 +27,11 @@
 // switches as recall, not its modes: a prompt whose recall is spent still gets
 // its terms.
 //
+// Under `topic` the gate of lib/topic-shift.mjs reads each prompt on this machine, before
+// any request, and memory is asked where the topic changed. What the session's prompts
+// named is kept as hashes in $TMPDIR. A `loom: no-recall` prompt is read there too, so that
+// its follow-up is no new topic, and asks for nothing.
+//
 // While the session's recall is paused (lib/recall-gate.mjs) nothing is sent: a
 // first prompt's recall is not spent, and terms matched on this machine still
 // come. A prompt that was due a recall and got no record is noted there with its
@@ -34,6 +39,9 @@
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt;
 //                                      a later prompt with a history cue asks for turns alone
+//   LOOM_PROMPT_RECALL=topic           `first`, and each prompt that starts another topic, at
+//                                      most four more that add records and eight asked, and
+//                                      the first qualifying prompt after each compaction
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
 //                                      (the install option `prompt_recall` does the same;
 //                                      true, yes and 1 read as on, any other value as off)
@@ -47,6 +55,8 @@
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
 //                                      out, and the first is cut to the cap, at a sentence,
 //                                      when none fits
+//   LOOM_PROMPT_RECALL_FORMAT=full     whole records | pointers: one line for each record, its
+//                                      labels and first sentence, 700 characters in all
 
 import fs from "node:fs";
 import path from "node:path";
@@ -74,6 +84,7 @@ import {
   codeLookup,
   historyCue,
   historyQuery,
+  hostNotice,
   memoryRequested,
   pickAsked,
   searchQuery,
@@ -92,11 +103,13 @@ import {
   renderRecall,
   sentQuery,
 } from "../lib/prompt-recall.mjs";
+import { sessionPathKeys } from "../lib/session-paths.mjs";
 import { answeredCall, mayRecall, noteAdded, noteCall, noteSilent, recallHeaders } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { stripSwitch } from "../lib/session-switches.mjs";
-import { addShown, shown } from "../lib/shown-records.mjs";
-import { readCursor, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
+import { addShown, compactedAt, shown } from "../lib/shown-records.mjs";
+import { readCursor, readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
+import { askedTopic, newTopic, topicStep } from "../lib/topic-shift.mjs";
 import {
   addHeld,
   addSeen,
@@ -112,13 +125,13 @@ import {
 } from "../lib/vocabulary.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
-// the model: one bounded call per session.
+// the model: one bounded call per session. "topic" recalls again when the task changes.
 const MODE = promptRecallMode();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
 const VOCABULARY = planeEnabled("memory") && vocabularyMode() !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
-const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS } = recallSettings();
+const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS, format: FORMAT } = recallSettings();
 
 // The most prompts of a session that ask for past-session turns.
 const HISTORY_PASSES = 3;
@@ -126,6 +139,9 @@ const HISTORY_PASSES = 3;
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
 // How many prompts of the session have asked for past-session turns.
 const historyCountPath = (sessionId) => sessionStatePath("prompt-recall-history", sessionId, { ext: "" });
+
+// The topic gate's state (newTopic, lib/topic-shift.mjs).
+const topicPath = (sessionId) => sessionStatePath("prompt-recall-topic", sessionId);
 
 /** Whether `rel` is a file of the checkout at `root`, as the file hook reads one. */
 function checkoutFile(root, rel) {
@@ -140,7 +156,7 @@ function checkoutFile(root, rel) {
 /** `defer` for renderRecall: for each record of the pack that the file hook
  *  adds at a read of its file, that file, so the prompt gets its key and the
  *  file and not the whole record on likeness alone (leftToFileHook). None
- *  where no file hook follows, for a prompt that asks memory, and outside a
+ *  where no file hook follows, in pointers, for a prompt that asks memory, and outside a
  *  checkout of a repository this Loom indexes: memory.for_file follows a
  *  record's links only into the code namespace of the repository its request
  *  names, the checkout's own (the shared repository entry's primary
@@ -149,7 +165,8 @@ function checkoutFile(root, rel) {
  *  asked only when the pack lists a place in code. */
 function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
   const places = res.section_meta?.memories?.code_places;
-  if (!FILE_HOOK || asksMemory || !scope.repo || !places || !Object.keys(places).length) return undefined;
+  if (!FILE_HOOK || FORMAT === "pointers" || asksMemory || !scope.repo) return undefined;
+  if (!places || !Object.keys(places).length) return undefined;
   const root = gitToplevel(cwd);
   const entry = root ? readCache(root) : null;
   const sameOrg = !entry?.org || entry.org === scope.org;
@@ -202,12 +219,30 @@ function markHistoryPass(sessionId) {
   writeCursor(file, readCursor(file) + 1);
 }
 
-/** The pack sections a prompt asks for. `firstDone` is set under `first` only, where a
- *  prompt after the first gets here only with a history pass, and asks for the turns
- *  alone: its memory recall was the first prompt's. */
-function sectionsFor(historyPass, firstDone) {
-  if (firstDone) return ["conversations"];
+/** The pack sections a prompt asks for. One that is due no recall of `memories` gets here
+ *  only with a history pass, and asks for the turns alone. */
+function sectionsFor(historyPass, memories) {
+  if (!memories) return ["conversations"];
   return historyPass ? RECALL_SECTIONS : MEMORY_SECTIONS;
+}
+
+/** What the topic gate says of `prompt`, whose terms are kept for the next one (topicStep).
+ *  A session that recalled and has no state changed its mode or lost the file: all of it
+ *  looks new, so the prompt fills the state and is no change. */
+function readTopic(session, prompt) {
+  const had = readJsonFile(topicPath(session), null);
+  const recalled = firstPromptDone(session);
+  const fresh = had !== null && recalled && compactedAt(session) > had.askedMs;
+  const step = topicStep(prompt, had ?? newTopic(), { seenPaths: () => sessionPathKeys(session), fresh });
+  writeJsonFile(topicPath(session), step.state);
+  return had === null && recalled ? { ...step, fire: false, why: "same_topic" } : step;
+}
+
+/** What starts a prompt's request, as recallHeaders names it. */
+function triggerOf({ firstDone, memories, step }) {
+  if (MODE === "on" || !memories) return "prompt";
+  if (!firstDone) return "first_prompt";
+  return step.why === "compaction" ? "compaction" : "topic";
 }
 
 /** The prompt's recall, or null where its gates or the session's pause (`paused`) keep it
@@ -215,13 +250,15 @@ function sectionsFor(historyPass, firstDone) {
  *  none came), whether the server refused its token for good (refusedToken), the citations
  *  of the records it adds and of those it gives whole (renderRecall's), the text to print,
  *  and with no text the reason (noteSilent). `vocabulary`: the session holds a
- *  match file, so the pack is asked for the server's vocabulary decision less `seen`. */
-async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, paused }) {
+ *  match file, so the pack is asked for the server's vocabulary decision less `seen`.
+ *  `step`: readTopic's answer under `topic`, else null. `topic`: the gate's state where the
+ *  records this recall adds count toward its limit, else null. */
+async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, paused, step }) {
   const session = payload.session_id;
-  const firstDone = MODE === "first" && firstPromptDone(session);
+  const firstDone = MODE !== "on" && firstPromptDone(session);
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
-  const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
+  const lookup = MODE !== "on" && planeEnabled("code") ? codeLookup(prompt, token) : null;
   // A question about past sessions asks memory here: it qualifies for recall, and its
   // file-linked records come whole (fileHookDefers). memoryRequested leaves it out, so
   // it keeps its code pointers.
@@ -234,7 +271,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   const namedCodeOnly = lookup?.name && !asksMemory;
   if (!shouldRecall(prompt, asksMemory) || namedCodeOnly) {
     // Under `first` no recall is due after the first one: nothing to explain.
-    if (!firstDone) noteSilent(session, "no_task");
+    if (MODE !== "first" || !firstDone) noteSilent(session, "no_task");
     return null;
   }
   // A prompt with a history cue asks for past-session turns, on at most
@@ -243,15 +280,23 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   // (cueQuery ""), which leaves no word to search the turns for.
   const cueQuery = historyCue(prompt) ? historyQuery(prompt) : "";
   const historyPass = cueQuery !== "" && historyPassesLeft(session) > 0;
-  if (firstDone && !historyPass) return null;
+  const memories = !firstDone || Boolean(step?.fire);
+  if (!memories && !historyPass) {
+    noteSilent(session, step?.why);
+    return null;
+  }
   if (paused) {
     noteSilent(session, "paused");
     return null;
   }
-  const sections = sectionsFor(historyPass, firstDone);
-  const firstPrompt = MODE === "first" && !firstDone;
-  if (firstPrompt) markFirstPromptDone(session);
+  const sections = sectionsFor(historyPass, memories);
+  const trigger = triggerOf({ firstDone, memories, step });
+  if (trigger === "first_prompt") markFirstPromptDone(session);
   if (historyPass) markHistoryPass(session);
+  // Kept before the request: one that is not answered counts too.
+  const asked = memories && step ? askedTopic(step.state, { counted: trigger === "topic", now: Date.now() }) : null;
+  if (asked) writeJsonFile(topicPath(session), asked);
+  const topic = trigger === "topic" ? asked : null;
 
   const query = historyPass ? cueQuery : prompt;
   const scope = scopeOf();
@@ -280,7 +325,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
       headers: {
         ...repoHeader(scope),
         ...recallHeaders(payload, {
-          trigger: firstPrompt ? "first_prompt" : "prompt",
+          trigger,
           repoIds: checkoutRepoIds(scope, cwd),
         }),
       },
@@ -291,7 +336,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   const refused = refusedToken(sent);
   const accepted = acceptedSections(res, MIN_CONF);
   if (!accepted.size) {
-    return { res, refused, cites: [], whole: [], text: "", silent: res ? "not_confident" : "no_answer" };
+    return { res, refused, topic, cites: [], whole: [], text: "", silent: res ? "not_confident" : "no_answer" };
   }
 
   // The commits the pack lists that HEAD has, asked of git together and beside
@@ -307,9 +352,10 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     holds: (commit) => held.has(commit),
     defer: fileHookDefers(res, prompt, cwd, scope, asksMemory),
     accepted,
+    format: FORMAT,
   });
   const cites = after.filter((cite) => !before.includes(cite));
-  return { res, refused, cites, whole, text, silent: text ? "" : "nothing_new" };
+  return { res, refused, topic, cites, whole, text, silent: text ? "" : "nothing_new" };
 }
 
 /** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
@@ -321,11 +367,15 @@ async function answer(wait) {
   const payload = await readStdinJson();
   const may = mayRecall({ payload, kind: "prompt" });
   const paused = may.why === "paused";
-  // No request, no vocabulary, and a first prompt's recall is not spent.
-  if (!may.ok && !paused) return undefined;
   // Under Codex and the generic wiring the payload still holds the switch line.
   const prompt = stripSwitch(String(payload.prompt || ""));
   const session = payload.session_id;
+  // Before the gate's answer: a prompt that asks for nothing is still on the record, and
+  // its follow-up is no new topic. A host's own notice holds no word of the person's.
+  const read = MODE === "topic" && session && may.why !== "off_record" && !hostNotice(prompt);
+  const step = read ? readTopic(session, prompt) : null;
+  // No request, no vocabulary, and a first prompt's recall is not spent.
+  if (!may.ok && !paused) return undefined;
   const agentKey = agentKeyOf(payload);
   // No match file: the session start found no term this session delivers.
   const match = VOCABULARY ? readVocabularyMatch(session) : null;
@@ -336,7 +386,7 @@ async function answer(wait) {
   const scopeOf = () => (scope ??= resolveScope(cwd));
   const bound = recallBoundMs();
   const ran = ENABLED
-    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen, paused })
+    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen, paused, step })
     : null;
   const vocab = match
     ? await promptVocabulary({
@@ -361,6 +411,9 @@ async function answer(wait) {
   if (ran) {
     addShown(session, payload.agent_id, ran.cites);
     noteAdded(session, { kind: "prompt", notes: ran.cites.length });
+    if (ran.topic && ran.cites.length) {
+      writeJsonFile(topicPath(session), { ...ran.topic, added: ran.topic.added + 1 });
+    }
     noteSilent(session, ran.silent);
     // A record given whole here is not printed again at a read of its file.
     if (FILE_HOOK) holdPromptRecords(session, ran.whole);

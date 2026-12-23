@@ -29,6 +29,10 @@ from server.core.errors import BackendUnavailableError
 # An email address anywhere in the text: deliberately broad, so a value that only looks
 # like one is still refused. A local part, `@`, and a domain with at least one dot.
 CONTACT_RE: Final = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# The same rule as a yes or no, read from the `@` with one local-part character before
+# it: a search is linear in the text, where CONTACT_RE's leading run is read again from
+# every start and takes time quadratic in a long word.
+_CONTACT_AT: Final = re.compile(r"(?<=[\w.+-])@[\w-]+(?:\.[\w-]+)+")
 # The labels each kind of key is drawn under: a value never hashes alike under two.
 PERSON_LABEL: Final = b"loom-person-key"
 MATCH_LABEL: Final = b"loom-entity-match-key"
@@ -45,8 +49,9 @@ class EntityKeyUnavailable(BackendUnavailableError):
 
 
 def contains_contact(text: str) -> bool:
-    """Whether `text` holds a contact anywhere, a bracketed one (`<ada@example.com>`) too."""
-    return CONTACT_RE.search(text) is not None
+    """Whether `text` holds a contact anywhere, a bracketed one (`<ada@example.com>`) too:
+    where CONTACT_RE finds one, in time linear in the text."""
+    return _CONTACT_AT.search(text) is not None
 
 
 def set_entity_key(key: bytes) -> None:

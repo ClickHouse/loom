@@ -391,7 +391,9 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
 
     async def _commit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         audits = [audit_row_for(r, request_id="", writer="") for r in rows]
-        done = await pg_memory.commit_versions(rows, audits, writer="human:test", rules={})
+        done = await pg_memory.commit_versions(
+            rows, audits, writer="human:test", rules={}, protection=frozenset()
+        )
         return done.rows
 
     [a, _b] = await _commit([_row("a"), _row("b")])  # two new keys: +2

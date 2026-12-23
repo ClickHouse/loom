@@ -299,11 +299,19 @@ async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     """run.retract_credit's check for a mutation still rewriting the events, its check
     that a run has a label at all, and its read of the labels still counting: a run's or
-    a window's, every principal's (an admin on a run) or the caller's own."""
-    from server.memory.store import usage_credit
+    a window's, every principal's (an admin on a run) or the caller's own; and
+    run.complete's reads of the memories it names, in the whole namespace and in one
+    user's scope, and of what the run reported before."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import usage, usage_credit
 
+    for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
+        await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
+    await usage_credit.reported_kinds(
+        ORG, NS, "r1", ["00000000-0000-0000-0000-000000000001"], ch=ch
+    )
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
     await usage_credit.net_credit(

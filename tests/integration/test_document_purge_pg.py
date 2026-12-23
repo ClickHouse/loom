@@ -113,7 +113,7 @@ async def test_a_purge_leaves_no_head_and_fences_the_ids_it_finds(pg_conn: Any) 
     # ClickHouse holds, every version read, and the one the removal recorded.
     held = await _doc_ids(org, ns, uri)
     batch = await document_removals.purge_batch(org, ns, records, "p2")
-    assert await worker._record_run([batch], "p2") == Counter(purged=1)
+    assert await worker._record(batch, "p2") == Counter(purged=1)
 
     for table in ("knowledge_heads", "knowledge_deliveries"):
         left = await pg_conn.fetchval(
@@ -306,15 +306,23 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     head, its delivery of version 2 and its key and loses its delivery of version 1, and
     its id is no deletion evidence: a write built from it commits. The other two
     namespaces keep their head, delivery and key, and no id of theirs is deletion
-    evidence. Fails when the delivery delete compares a version with its floor another
-    way, when the id of a head that stays is kept as evidence, or when a delete reaches
-    the address in another namespace or another org."""
+    evidence. The delete of the key marks org-a owed a retirement of its wrap, and org-b
+    is not marked. Fails when the delivery delete compares a version with its floor
+    another way, when the id of a head that stays is kept as evidence, when a delete
+    reaches the address in another namespace or another org, or when the transaction
+    that deletes a key leaves its org unmarked."""
     from server.knowledge.domain.sealed_documents import name_key_id
     from server.knowledge.store import pg_documents
 
     async def commit(rows: list[dict[str, Any]], over: dict[str, int]) -> None:
         targets = {r["source_uri"]: pg_documents.DOCUMENT_ROW for r in rows}
         await pg_documents.commit(rows, over=over, targets=targets)
+
+    async def owed() -> dict[str, bool]:
+        rows = await own_pg.fetch(
+            "SELECT org, owed_since IS NOT NULL AS owed FROM loom.content_key_retirements"
+        )
+        return {r["org"]: r["owed"] for r in rows}
 
     await commit([_text(_ONE, 1, "p-1"), _text("kept.md", 1, "k")], {})
     await commit([_text(_ONE, 2, "p-2"), _text("kept.md", 2, "k")], {_ONE: 1, "kept.md": 1})
@@ -336,8 +344,10 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     }
     assert await _held(own_pg, beside[0]) == other | {"documents": 3}
     assert await _held(own_pg, beside[1]) == other | {"documents": 1}
+    assert await owed() == {"org-a": False, "org-b": False}
 
     assert await pg_documents.drop_purged(*_HERE, [(_ONE, 3), ("kept.md", 2)]) == 1
+    assert await owed() == {"org-a": True, "org-b": False}
     assert await _held(own_pg) == {
         "heads": {("kept.md", 2)},
         "deliveries": {("kept.md", 2)},

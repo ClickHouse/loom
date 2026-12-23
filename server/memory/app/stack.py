@@ -47,6 +47,7 @@ from server.memory.domain import (
     usage_score,
 )
 from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.request_repo import current_request_repos
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.domain.use_guidance import (
     UseGuidance,
@@ -258,6 +259,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         "uid": input.user_id or "-",
         "sid": input.session_id or "-",
         "lim": int(input.pinned_limit),
+        "repo_tags": list(current_request_repos()),
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
@@ -293,6 +295,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           -- context: it stays findable by search
           AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
+          AND {fact_scope.SAME_REPOSITORY_SQL}
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
@@ -338,8 +341,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
     """Section 3, `recent_recall` on the wire: the most used memories, then the newest
     (excludes pinned, already returned, and undecided, refuted or set-aside rows, which are
-    standing context in no mode). Returns the first excerpt it serves, the knowledge
-    section's fallback query."""
+    standing context in no mode, and another repository's). Returns the first excerpt it
+    serves, the knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # The section is query-independent: it puts the same rows into every pack. A `medium`
     # row (a contact detail) is collateral here, not context: unfiltered, a plain
@@ -355,6 +358,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "lim": int(input.recent_limit),
         "medium_ok": 1 if medium_ok else 0,
         "unsearched": memory_types.excluded_from_unfiltered_search(),
+        "repo_tags": list(current_request_repos()),
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
@@ -385,6 +389,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND NOT {memory_stage.UNDECIDED_SQL}
           AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
+          AND {fact_scope.SAME_REPOSITORY_SQL}
           -- what an unfiltered search never returns, and a raw tool transcript, which the
           -- newest rows of a recorded session are, is no standing context either
           AND memory_type NOT IN {{unsearched:Array(String)}}
@@ -454,6 +459,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
             top_k=int(input.procedure_limit),
         )
         match_input._serve_line = await current_serve_line(input.org, input.namespace)
+        match_input._repo_tags = current_request_repos()
         pm_out = await handle_procedure_match(match_input)
         for m in own_procedures(list(pm_out.matches)):
             steps_text = "\n".join(m.steps) if m.steps else ""

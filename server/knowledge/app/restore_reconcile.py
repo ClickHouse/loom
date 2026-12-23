@@ -13,7 +13,6 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import key_rewrite
 from server.core.ch import decision_reads, sequential_reads
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -154,10 +153,9 @@ async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> Purg
     address and its source's content key and taken from the org's document count
     (`pg_documents.drop_purged`), a page of heads at a time. Under a head committed before
     the purge that ClickHouse holds a row at or above, the deliveries of older versions,
-    which the purge deleted, go. Every key partition that holds a counted delete no
-    rewrite covers is then rewritten (`key_rewrite.rewrite_owed`), those of a run that
-    deleted a key and then failed among them. With `apply` False nothing is deleted or
-    rewritten. Returns the heads found, or with `apply` deleted, and of them the heads
+    which the purge deleted, go. Each delete of a key marks its org owed a retirement of
+    its wrap, which the key retirement worker runs. With `apply` False nothing is deleted.
+    Returns the heads found, or with `apply` deleted, and of them the heads
     their commit time alone matched (`_left_by_purges`), which the same read tells apart:
     the head of a document written between a removal and its purge, whose delivery
     ClickHouse has not taken, is one."""
@@ -184,8 +182,6 @@ async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> Purg
             floors.setdefault((org, ns), []).append((uri, head.version + head.purged))
         for (org, ns), below in floors.items():
             done += await pg_documents.drop_purged(org, ns, below)
-    if apply:
-        await key_rewrite.rewrite_owed()
     return PurgedHeads(done, tuple(by_time), more)
 
 

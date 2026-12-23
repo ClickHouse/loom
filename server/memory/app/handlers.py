@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -56,7 +57,14 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
-from server.memory.app.code_state import CodeStateOut, read_states, set_states, wants_states
+from server.memory.app.code_state import (
+    CodeStateOut,
+    read_states,
+    set_dependencies,
+    set_states,
+    wants_dependencies,
+    wants_states,
+)
 from server.memory.app.decision_trust import apply_row_trust, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -143,12 +151,16 @@ async def _fetch_relevant_existing_memories(
     *,
     limit: int = 50,
     line: ServeLine | None = None,
+    write_tags: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
     context (recency alone loses early sessions in long haystacks). With
     `line`, only the rows that line is served: a session or branch row of
-    another line is no context for this capture.
+    another line is no context for this capture. With `write_tags`, the tags its facts are
+    written with, nor is a row one of their repositories is not served
+    (`fact_scope.covers_repositories`): a fact left out as already known would be served in
+    no session there.
 
     Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
     row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
@@ -164,6 +176,12 @@ async def _fetch_relevant_existing_memories(
     top_k = existing_context_limit(msgs, limit)
     if top_k <= 0:
         return []
+    repos = [t for t in write_tags or () if t.startswith(fact_scope.REPO_PREFIX)]
+    if write_tags is not None and not repos:
+        # The bare prefix names no repository: the search keeps only rows with no `repo:`
+        # tag, all that a capture with none is shown.
+        repos = [fact_scope.REPO_PREFIX]
+    nearest = await nearest_existing_rows(identity, query_text, top_k, repo_tags=repos)
     return [
         {
             "memory_key": r.memory_key,
@@ -172,7 +190,8 @@ async def _fetch_relevant_existing_memories(
             "content_sha256": served_content_sha256(r.value),
             "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
-        for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
+        for r in in_line_rows(nearest, line)
+        if write_tags is None or fact_scope.covers_repositories(r.tags, write_tags)
     ]
 
 
@@ -183,12 +202,14 @@ async def nearest_existing_rows(
     *,
     query_vec: list[float] | None = None,
     tags: list[str] | None = None,
+    repo_tags: Collection[str] = (),
 ) -> list[Any]:
     """The rows read back for the fact hits of `identity`'s agent and user, in any
     session, nearest `query_text` (`query_vec` when the caller has its vector), nearest
     first: each hit's key as the row a read of it in any session serves, a live row before
-    a retired one. With `tags`, only hits and rows that carry one of them. Never a row that
-    is or reads 'high': the callers show these rows to an LLM provider."""
+    a retired one. With `tags`, only hits and rows that carry one of them; with `repo_tags`,
+    no hit tagged only with other repositories takes a place. Never a row that is or reads
+    'high': the callers show these rows to an LLM provider."""
     import server.memory.store as memory_repo
     from server.memory.app import retrieval as memory_search
 
@@ -207,6 +228,7 @@ async def nearest_existing_rows(
         query_text=query_text,
         search_mode="semantic",
         tags=tags or [],
+        repo_tags=tuple(repo_tags),
         # Only a fact row can be updated or restated. Chunk hits would take about half of
         # the slots and resolve to nothing, and the chunk leg would be a second query on
         # every extraction.
@@ -867,7 +889,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     )
 
     async def code_states() -> dict[str, CodeStateOut]:
-        if not wants_states(input.fields):
+        if not (wants_states(input.fields) or wants_dependencies(input.fields)):
             return {}
         return await read_states("memory.get", input.org, [row], within_s=None)
 
@@ -918,6 +940,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         **served,
     )
     set_states([out], states)
+    set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     await _read_flagged_fields(input, row, sha, out)
     return out

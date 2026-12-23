@@ -49,6 +49,7 @@ from server.memory.api.models_decision import (
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import decisions as svc
+from server.memory.app import provenance as app_provenance
 from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
@@ -323,7 +324,7 @@ async def _write_decision(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
-    pinned: bool = False,
+    carried_pin: str | None = None,
     revises: WriterRecord | None = None,
     entities: Sequence[str] = (),
 ) -> WrittenDecision:
@@ -334,7 +335,8 @@ async def _write_decision(
     text; with none, memory.set keeps the head's when the text is the head's, and the
     entity extractor reads the row otherwise. `if_match_sha256` makes the row write
     conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
-    otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
+    otherwise); `carried_pin` keeps a pinned row's pin and says who made it
+    (`provenance.carried_pin`; None: the row is not pinned). `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. A row whose publication
     is pending (`set_kind_row`) still gets its record and is returned as Postgres holds it,
@@ -373,30 +375,30 @@ async def _write_decision(
 
     await check_revised()
     conf = payload.get("confidence")
-    stored = await set_kind_row(
-        MemorySetInput(
-            org=org,
-            namespace=namespace,
-            agent=agent,
-            user_id=user_id or "-",
-            session_id=session_id or "-",
-            run_id=run_id or "-",
-            memory_key=key,
-            memory_type="decision",
-            value=statement,
-            tags=[*tags, *added],
-            confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
-            source_trace=f"run:{run_id}" if named(run_id) else "decision",
-            valid_at=valid_at,
-            files=files,
-            source_class=source_class,
-            source_resource_id=source_resource_id,
-            sensitivity=sensitivity,
-            if_match_sha256=if_match_sha256,
-            pinned=pinned,
-            entities=[] if sensitivity == "high" else list(entities),
-        )
+    row = MemorySetInput(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id or "-",
+        session_id=session_id or "-",
+        run_id=run_id or "-",
+        memory_key=key,
+        memory_type="decision",
+        value=statement,
+        tags=[*tags, *added],
+        confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
+        source_trace=f"run:{run_id}" if named(run_id) else "decision",
+        valid_at=valid_at,
+        files=files,
+        source_class=source_class,
+        source_resource_id=source_resource_id,
+        sensitivity=sensitivity,
+        if_match_sha256=if_match_sha256,
+        pinned=carried_pin is not None,
+        entities=[] if sensitivity == "high" else list(entities),
     )
+    row._carried_pin = carried_pin
+    stored = await set_kind_row(row)
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
@@ -944,7 +946,7 @@ async def rewrite_decision(
         source_class=row.source_class if is_declarable(row.source_class) else None,
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
-        pinned=row.pinned,
+        carried_pin=await app_provenance.carried_pin(row),
         revises=writer,
         entities=svc.kept_names(row.entities, before, svc.label_fields(payload)),
     )

@@ -194,6 +194,7 @@ async def test_a_register_resolves_its_refs_and_stores_the_whole_row(
         "code_refs": declared,
         "transitive": 0,
         "ever_accepted": 1,
+        "entity_spec": "",
     }
     assert row["created_at"] == row["updated_at"]
     for entry in (out.entry, listed):

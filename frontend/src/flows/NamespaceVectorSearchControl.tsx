@@ -22,7 +22,7 @@ import { useOpReason } from "../lib/useOpReason";
 const METHODS = ["brute_force", "hnsw"] as const;
 const LABEL: Record<VectorSearchMethod, string> = { brute_force: "Brute force (full scan)", hnsw: "HNSW index" };
 
-// How often the status is read again while the index builds.
+// How often the status is read again while the index builds or the copy fills.
 const BUILDING_POLL_MS = 10_000;
 
 /** A byte count as the server and the command line print it: `1.3 GiB`. */
@@ -157,6 +157,34 @@ function IndexLine({ status }: { status: VectorSearchStatus }) {
   );
 }
 
+/** The coded copy's line under the method, with the status's own progress figure, as the
+ *  command line prints it: `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)
+ *  since …`, or `Vector copy: ready`. Nothing from a server that reports no copy. */
+function CopyLine({ status }: { status: VectorSearchStatus }) {
+  const copy = status.vector_copy;
+  if (!copy) return null;
+  if (copy.state !== "backfilling") {
+    return (
+      <p className="m-0 text-xs text-text-muted" data-testid="vector-search-copy">
+        Vector copy: {copy.state}
+      </p>
+    );
+  }
+  const again = copy.reason === "copy_rows_missing" ? " (copy rows were missing)" : "";
+  return (
+    <p className="m-0 text-xs text-text-muted" data-testid="vector-search-copy">
+      Vector copy: backfilling {copy.progress}% ({fmtInt(copy.copied)} of {fmtInt(copy.total)} rows)
+      {parseChTime(copy.started_at) && (
+        <>
+          {" since "}
+          <ListTime time={copy.started_at} />
+        </>
+      )}
+      {again}
+    </p>
+  );
+}
+
 /** What the status read answered: null while it is out, "absent" from a server that does
  *  not serve the operation, "failed" when it gave no answer. */
 type Read = VectorSearchStatus | "absent" | "failed" | null;
@@ -212,7 +240,7 @@ export function NamespaceVectorSearchControl({
     },
     BUILDING_POLL_MS,
     // Not while a set is out: its answer is the newer state.
-    status?.state === "building" && !busy,
+    (status?.state === "building" || status?.vector_copy?.state === "backfilling") && !busy,
   );
 
   if (read === "failed") {
@@ -283,6 +311,7 @@ export function NamespaceVectorSearchControl({
         {stateText(status)}
       </p>
       <IndexLine status={status} />
+      <CopyLine status={status} />
       {canSet && pending === "brute_force" && (
         <p className="m-0 text-sm">The index is removed. Searches use brute force within about 30 seconds.</p>
       )}

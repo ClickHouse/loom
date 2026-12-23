@@ -76,10 +76,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
-   A restatement that keeps its row's scope reads the pinned row of that scope instead.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead. One
+   that brings back the writer's own pinned row, expired or ended, reads who else holds the
+   key there.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
-   between the read and the insert is missed, as by the close-peer check.
+   between the read and the insert is missed, as by the close-peer check. Where only
+   people change [protected memories](security.md#memory-protection), an agent's new pin,
+   and a new text or scope under a pin an agent made, beside a pinned row a person stands
+   behind answers 423. With that rule on or off, an agent's restatement of a protected row
+   keeps its type, scope, repositories, end, sensitivity and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -1992,7 +1998,8 @@ went between two commits. Memories' links are one subject of that engine
 (`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
 and keeps the engine's cursors under `memory_code_links` and the checked head under
 `memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
-names, re-hashes links after a rules change and runs the policies
+names, re-hashes links after a rules change, records the [called code that
+changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
@@ -2040,10 +2047,93 @@ to a definition whose text changed is not made again, which would read `fresh` a
 the code as it is now: it is written under the revised text with the baseline, the
 `changed` state and the `changed_since` it had, so the name in the text and the state of
 the code are kept apart. A `suggestion` judged for the old text is dropped and its link
-left due for the revised claim. Under the Postgres authority a revision whose
-publication is pending is linked all the same. The policy step drops the links of a due
-memory that were made from another text than the head ClickHouse holds, and leaves those
-made from the head the authority holds until ClickHouse holds it.
+left due for the revised claim. Every link keeps the [called code that
+changed](#called-code-that-changed) of the one it replaces. Under the Postgres authority a
+revision whose publication is pending is linked all the same. The policy step drops the
+links of a due memory that were made from another text than the head ClickHouse holds, and
+leaves those made from the head the authority holds until ClickHouse holds it.
+
+### Called code that changed
+
+Code can stand as it was while a function it calls no longer does what the memory says.
+After the links are at the indexed head, the pass records on each link the functions,
+methods and constants its code calls or reads that changed since the memory was written
+(`server/memory/app/code_link_deps.py`): up to five in `deps_changed`, each with its path,
+its name, the first commit that changed it and the time of the pass that put it there, and
+the number of the others in `deps_more`. The five are those whose commits are the newest in
+the history, and of one commit those recorded first. `deps_checked_commit` is the head they
+were last written at, `''` on a link they are not computed for.
+
+- **What counts.** One hop, over the calls and `reads` edges the index resolved
+  (confidence 0.8 and over), from and to product code: test paths are left out on both
+  sides. A class calls what its methods in its own file call, less its own members; a method
+  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
+  to a file calls nothing. A class or another type is not a callee, because its text holds
+  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
+  overload of a name counts as one function. A callee that was deleted or renamed is not
+  recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
+  function or constant moved to another file under its name is not followed there, although
+  no caller changes: a link written before the move records no later change of it. A
+  function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
+  use, under all the signatures it had, is not recorded on the memories of its callers; a
+  definition that uses several overloads of it counts once for each.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and the
+  signature. Two C or C++ files may each define a static function of one name and
+  signature, under one id: code calls the one in its own file.
+- **A range.** The pass compares the two ends of each file changed since the head in
+  `memory_deps_checked`, finds the callers of what differs through the edges, and compares
+  each callee with its text at the commit the link was written against
+  (`anchored_commit`). The same text there means a revert, which takes the mark away. A
+  callee marked already keeps its commit and time through further changes, and through a
+  rename of its file that git detects. A link is left uncomputed when its callee's text at
+  the new head or at `anchored_commit` cannot be told, and, while `deps_more` counts others,
+  when a callee without a mark changed, which may be among them, or a revert takes a named
+  one away, whose place one of them takes. A mark made before somebody said the memory is
+  still true is replaced when the callee changes again; until then it stays stored below the
+  later ones, while the five have room (the oldest commits go first), and shows again when
+  what they said is revoked.
+- **A link anchored again** (made from a text the pass revised after a rename, or judged to
+  hold) keeps its marks: nobody has read those changes. A mark older than its
+  `anchored_commit` stays, whatever the callee's text, until somebody says the memory is
+  still true.
+- **A link not computed** (a new memory's, one a build without the columns rewrote, one the
+  steps above leave so, or one whose code is found again after a pass had lost it) is
+  computed whole, in the same pass or at the next head: every callee's text at
+  `anchored_commit` against its text at the head, up to 100 links a pass. A change no newer
+  than the last time somebody said the memory is still true is left out. A link stays
+  uncomputed, which is not the same as unchanged, while the git mirror does not hold its
+  `anchored_commit`, git cannot say what a callee's file was named there, or the file does
+  not parse at one of the two commits. It keeps the marks it has.
+- **Who shows it.** `memory.get` and the lessons of a code answer, from the links they read
+  for the code state, so no statement is added: at most five definitions in all, the last
+  recorded first, and a callee of several links once (`dependencies` in
+  `server/memory/domain/code_change.py`). A `code.symbol` lesson of several matched members
+  names them in the order of the members. None is shown while one of those links is stale.
+  `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
+  callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
+  `memory.list`, search and recall do not show it: a changed callee often leaves the memory
+  true, and `bench/dependency_marks.py` measures how often on a repository's history. It
+  moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
+  it takes the room they leave.
+- **Bounds.** The step reads file versions out of the 256 a pass may read of one
+  repository to date changes, after the links' own. A pass that may read no more, or found
+  200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`
+  (a place in the code, never a memory's), leaves `memory_deps_checked` as it is, and the
+  next pass goes on, to the head that pass was at first and then to the indexed one. The
+  callers come from the index, which is at the indexed head by then: a change that pass had
+  not reached is not recorded when a later commit renamed its callee's file. A mark names
+  the newest commit of its callee's file, not the first that changed the callee, when the
+  file had more versions since than the pass may read, or when one of them does not parse.
+  On a link computed whole, such a callee can take the place of a named one, because it is
+  ranked by that commit. A head already computed costs the read of `memory_deps_checked`.
+  So when a force-push puts the branch back on that head, what a pass that stopped at a
+  later one wrote stays until the indexed head moves again.
+- **A force-push.** A range that is no longer in the history, or starts at a head the mirror
+  no longer holds, is named in the pass outcome under `skipped`, and every link of the
+  repository is computed whole again. A mark made then names the new head when
+  `anchored_commit` is not in the new history.
+- **Failures.** A range git fails to read is read again by the next pass. A failure of the
+  step is an error of the pass, and the policies still run.
 
 ### Memories made stale by an event
 
@@ -2596,9 +2686,14 @@ A record names its decision by `memory_id` with the row's identity tuple, its `a
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
 the names of the fields a correction changed (never text), a reason and a note. A
-`withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
-fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
-`adopted`, `standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+`confirm` or `correct` an agent made with a person's token names `as_agent` among its
+fields, which no read serves: `projection` puts the confirmations people made themselves
+before it, and the attestation it projects alone is marked `verified_via` `agent`. The
+person's own confirmation after it is no repeat. A `withdraw` names the record it
+undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
+and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
+`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
+`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
@@ -2607,8 +2702,9 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   the head, write the record, then the projected attestation. A repeat by an actor who
   already stands at the current content writes no record: its `verified_at` moves to the
   first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. A revoke decides from the records, not from the column, whether
-  anything stands.
+  reads fresh again. An agent's or a service account's call over a person's own
+  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
+  from the records, not from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head
@@ -3249,7 +3345,7 @@ person. Tags match as stored, case-sensitively.
   in the stack's pinned and recent reads. Over search hits it runs in Python
   (`serve_line.drop_out_of_line`): a pack asks the search for five hits more
   (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to `top_k`, so the hits it drops
-  do not leave the section short, and keeps the computed, derived and observation rows
+  do not leave the section short, and keeps the computed and derived rows
   the search serves on top of them (`context_block.is_tier0`); the search judges a pack's
   taken-up hits on the pack's line before it cuts them to three
   (`MemorySearchInput._serve_line`), so a hit off it gives its place to the next one;
@@ -3259,6 +3355,44 @@ person. Tags match as stored, case-sensitively.
   lessons and the profile digest leave out every
   scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
   rows (`tests/unit/test_fact_scope.py`).
+- **Undecided and other repositories' memories.** Every automatic surface but
+  `loom_search` leaves both out (`serve_line.drop_unsettled`). A `repo:` tag without
+  `scope:branch` says where a memory was learned, so a row tagged only with repositories
+  the request does not name is left out (`fact_scope.same_repository`, and
+  `same_repository_sql`, its twin checked on the same rows); a request that names none is
+  served every row. `X-Loom-Repo-Ids` names them, at most 16
+  (`request_repo.current_request_repos`), since a fork's memories may carry the
+  upstream's tag and `X-Loom-Repo` holds one id; `memory.for_file` takes the `repo:` tags
+  of its request. The statements of the startup listing, the stack and `memory.for_file`
+  hold both conditions before their limits. A pack's search holds the repository's in each
+  leg that reads memory rows (`MemorySearchInput._repo_tags`, `search_sql.hard_tag_where`),
+  as does the procedure match of a pack or the stack; the chunk leg tests a chunk's parent
+  key, which one row of those repositories keeps, and a chunk of no memory row stays. A
+  chunk of a session's raw turns names the first memory of its capture, whose stage and
+  scope say nothing of the other turns, so it is judged by that memory's repository alone:
+  the turns an undecided or scoped memory came from can still be printed. The search is
+  asked for five hits more for the undecided ones (`UNSETTLED_SLACK`), beside the five for
+  the ones off the line (`OUT_OF_LINE_SLACK`), and for as many more rows of each taken-up
+  namespace. It drops the undecided ones of its own hits once their heads are read
+  (`output._select_served_hits`), before it settles its verdict and tells the taken-up
+  copies, so neither rests on an undecided hit. A promoted copy holds no tags
+  (`loom.shared`), so it takes the stage of the memory it was promoted from while that
+  memory holds the copied text (`guidance._undecided_copies`), and its repository and scope
+  are not judged. Until that read, a row whose tags read undecided, and any promoted copy
+  (`memory_stage.may_be_undecided`), takes no other row with it: it drops no
+  repeat, and no digest or chunk that holds its words, and it is capped apart from the
+  decided rows of its key. The pack
+  judges the hits again on their head's tags, a hit that shows a chunk of a long memory on
+  that memory's head (`guidance.attach_stage`). A pinned row is decided, so it stays. An
+  answer that carries no tags or stage is judged on the rows it rests on, their line of work included
+  (`pack_rule.PackRule`, whose `serves` and `sql` are twins checked on the same rows): a
+  pack's derived aggregate reads only memories the pack would serve, and a session digest,
+  which repeats its memories word for word, is withheld when the pack would leave out any of
+  them (`summary_sources.current_summary_sources`): a pack's shortlist of digests is twice a
+  search's, and the sources of the second half are read only when the first leaves the pack
+  short. A procedure is judged so on the row read for its body, and the match reads ten keys
+  more, so the next one takes the place of one left out. The date difference, the
+  current-state observation and the entity summaries do not run for a pack.
 - **Fail closed.** A search hit is judged, and its printed line labelled, on the head
   read's tags, else the ones a search leg or the `include_tags` point read stamped
   (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a
@@ -3266,7 +3400,8 @@ person. Tags match as stored, case-sensitively.
   that names no writer, when every live row of the key holds the same tags
   (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
   whose tags were not read is left out, never served for want of them, and the answer
-  notes `fact_scope_unverified` as partial.
+  notes `fact_scope_unverified` as partial. A pack leaves out a promoted copy whose row or
+  source could not be read, and notes `guidance_heads_unread`.
 - **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
@@ -3413,6 +3548,18 @@ person. Tags match as stored, case-sensitively.
   retires "always run the tests", a close pinned rule refuses only a write of its own
   scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
   peer row read without its scope tags is never a peer.
+- **One repository's copy stands for no other's.** The scope key of an unscoped row does not
+  name its `repo:` tags, but automatic recall reads them, so a step that keeps one row for
+  the same words asks `fact_scope.covers_repositories`: the row has no `repo:` tag, or every
+  one the write has. It holds for the merge and duplicate verdicts, identity and hash dedup,
+  the extraction's stored neighbours and the memories it is shown as known, and for a row of
+  the same key and text under `newest_wins`. The same fact in another repository is no
+  conflict, and refuses no write when it is pinned, except that another user's or a shared
+  pin still refuses one under a token bounded to one user. A restatement under the same key
+  adds its repositories to the row's (`joined_repositories`); a row with no `repo:` tag keeps
+  none, and one a person stands behind keeps its own when an agent restates it
+  (`protection_gate.holds`). Another text still replaces or disputes a row whatever
+  repository either names.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

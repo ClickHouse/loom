@@ -1,0 +1,191 @@
+"""The reads of memory's version history judge the version they resolve by its label columns,
+on clickhouse-local against the production table.
+
+A key holds three versions an hour apart, the middle one carrying a removal entry the
+reader does not hold. A read at a bound reads all three, so the caller judges the version
+that decides there (`app.past_time.judge`). A change read judges the version each bound
+resolves to: a key whose later version is hidden is not listed, and one whose earlier
+version is hidden compares as a key with no version then. A wildcard read widens to an
+identity whose version at the bound the reader may read. The upstream rule's ladder ends
+an identity's list above a hidden version and reads it as cut there. None of them lets a
+hidden version give its time to the version below it (docs/architecture/labels.md).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.store import past_time, upstream_reads
+from server.memory.store.past_time import ChangeQuery
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
+]
+
+ORG, NS, KEY = "acme", "team", "plan"
+ENTRY = "finance#0:default_label"
+HIDING = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
+START = datetime(2026, 1, 1, tzinfo=UTC)
+# Three versions an hour apart, the middle one hidden from a reader who lacks `ENTRY`.
+V1, V2, V3 = (int((START + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in (0, 1, 2))
+_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
+    " content_sha256, version, created_at, tombstoned_at, reach_removed"
+)
+
+
+def _version(
+    version: int, value: str, *, agent: str = "a", hidden: bool = False, deleted: bool = False
+) -> str:
+    deleted_at = "'2026-01-01 01:00:00'" if deleted else "NULL"
+    removed = f"['{ENTRY}']" if hidden else "[]"
+    return (
+        f"('{ORG}', '{NS}', '{agent}', '-', '-', '{KEY}',"
+        f" '00000000-0000-0000-0000-00000000000{agent}', 'semantic', '{value}',"
+        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at}, {removed})"
+    )
+
+
+def _history(*versions: str) -> LocalCH:
+    return LocalCH(
+        ddl("memory_versions"),
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES " + ", ".join(versions),
+    )
+
+
+def _middle_hidden(*, deleted: bool = False) -> LocalCH:
+    return _history(
+        _version(V1, "A"), _version(V2, "B", hidden=True, deleted=deleted), _version(V3, "C")
+    )
+
+
+@pytest.fixture
+def hiding(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A loader whose scope of the namespace leaves out the versions carrying `ENTRY`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    yield
+
+
+def _between(a: int, b: int) -> int:
+    return (a + b) // 2
+
+
+async def test_a_read_at_a_bound_holds_the_hidden_version_for_its_caller_to_judge(
+    hiding: None,
+) -> None:
+    """Fails when the versions at a bound leave out the hidden one: the caller would then
+    decide on the version below it (`app.past_time.judge` judges the one that decides)."""
+    ch = _middle_hidden()
+    key = ("a", "-", "-", KEY)
+    at = await past_time.versions_at(ORG, NS, [key], _between(V2, V3), scope=WHOLE_NAMESPACE, ch=ch)
+    rows = at[key]
+    assert [r.version for r in rows] == [V2, V1]
+    assert rows[0].reach_removed == [ENTRY] and not label_scope.admits(rows[0], HIDING)
+    ladder, cut = await past_time.ladder(ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch)
+    assert [v for _, v, _ in ladder[KEY]] == [V3, V2, V1] and cut == {}
+
+
+async def test_a_wildcard_read_widens_to_an_identity_it_may_read(
+    hiding: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the holder a wildcard read widens to is one whose version at the bound
+    the reader may not read, while another identity holds one it may: the key would answer
+    as missing."""
+    ch = _history(_version(V1, "A", agent="b"), _version(V2, "B", agent="c", hidden=True))
+    at = _between(V2, V3)
+    hidden = await past_time.holders_at(
+        ORG, NS, [KEY], at, user_id=None, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert hidden == {KEY: ("b", "-", "-", KEY)}
+    monkeypatch.setattr(label_scope, "_loader", None)
+    held = await past_time.holders_at(
+        ORG, NS, [KEY], at, user_id=None, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert held == {KEY: ("c", "-", "-", KEY)}
+
+
+def _query(since: int, until: int) -> ChangeQuery:
+    return ChangeQuery(
+        org=ORG,
+        namespace=NS,
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=since,
+        until_ns=until,
+    )
+
+
+async def _changes(since: int, until: int, ch: LocalCH) -> dict[str, tuple[str, int | None, int]]:
+    page = await past_time.changed_keys(
+        _query(since, until), scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
+    )
+    assert page is not None
+    return {c.key[3]: (c.kind, c.version_before, c.versions_in_window) for c in page.keys}
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_a_change_read_judges_the_version_each_bound_resolves_to(
+    deleted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a window that ends on the hidden version the key is not listed, where the reader
+    would otherwise read the version below it, or a delete of it, as the change. Over one
+    that starts on it the key compares as one with no version then. Over one that holds it
+    the change runs between the readable versions and counts only those. A reader who holds
+    the entry reads every change. Fails when a hidden version is dropped before the bounds
+    resolve, or its change is listed."""
+    ch = _middle_hidden(deleted=deleted)
+    before, middle, after = _between(0, V1), _between(V1, V2), _between(V2, V3)
+    end = V3 + 1
+    plain = {
+        (middle, after): {KEY: ("deleted" if deleted else "revised", V1, 1)},
+        (after, end): {KEY: ("restored" if deleted else "revised", V2, 1)},
+        (before, end): {KEY: ("added", None, 3)},
+    }
+    for (since, until), listed in plain.items():
+        assert await _changes(since, until, ch) == listed, (since, until)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await _changes(middle, after, ch) == {}
+    assert await _changes(after, end, ch) == {KEY: ("added", None, 1)}
+    assert await _changes(before, end, ch) == {KEY: ("added", None, 2)}
+    counts = await past_time.change_counts(_query(middle, after), scope=WHOLE_NAMESPACE, ch=ch)
+    assert counts == {}
+
+
+async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
+    """Fails when the rule's ladder drops a hidden version and lists the one below it, which
+    would then stand for its time: the identity's list ends above the hidden version and
+    reads as cut, so the rule answers unknown where it needs the versions below. A hidden
+    head leaves the identity no version. A write's plain filter lists every version."""
+    ch = _middle_hidden()
+    key = ("a", "-", "-", KEY)
+    versions, cut = await upstream_reads.ladder_versions(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [v.version for v in versions[KEY]] == [V3] and cut == {key}
+    head = _history(_version(V1, "A"), _version(V2, "B", hidden=True))
+    versions, cut = await upstream_reads.ladder_versions(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=head
+    )
+    assert versions[KEY] == [] and cut == {key}
+    versions, cut = await upstream_reads.ladder_versions(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
+    )
+    assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()

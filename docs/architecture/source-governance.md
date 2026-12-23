@@ -377,17 +377,22 @@ admin is told how many rules there are, never their values or notes.
 ### Profile rows
 
 The kinds `reference`, `facet`, `machine_block`, `boilerplate`, `trust` and `profile` of
-`knowledge_source_rules` are reserved for source-profile rows, which this build neither
-writes nor applies. A profile row never keeps an item out, so every exclusion reader
-leaves these kinds out in its statement (`server/knowledge/store/source_rules.py`): the
-sync gate, the governance pass, `knowledge.source.set_rules`, list and inspect. A row of
-one of these kinds therefore never blocks a sync as an unreadable rule, never moves the
-rules version a turn rechecks, counts toward neither the 100 rules nor a read's row
-limit, and is never listed among a source's rules; `set_rules` answers `rule_not_found`
-for its id. A kind that is neither an exclusion kind nor a profile kind still blocks the
-source. The next rule number and the next version still pass every row of the table,
-and removing a source blanks its profile rows with its rules. The namespace erasure step
-deletes them with the table's other rows (`knowledge_sources.retire`).
+`knowledge_source_rules` are reserved for source-profile rows. `profile` and `trust`
+hold a source's [link profile](links.md#profiles-and-trust), which
+`knowledge.source.update` and `add` write and the link derive reads; this build neither
+writes nor applies the others. A profile row never keeps an item out, so every exclusion
+reader leaves these kinds out in its statement
+(`server/knowledge/store/source_rules.py`): the sync gate, the governance pass,
+`knowledge.source.set_rules`, list and inspect. A row of one of these kinds therefore
+never blocks a sync as an unreadable rule, never moves the rules version a turn
+rechecks, counts toward neither the 100 rules nor a read's row limit, and is never
+listed among a source's rules; `set_rules` answers `rule_not_found` for its id. A kind
+that is neither an exclusion kind nor a profile kind still blocks the source. The next
+rule number and the next version still pass every row of the table, and removing a
+source blanks its profile rows with its rules. A profile reader takes the rows of the
+source's own id alone, as the rules' readers do, so a later source of the name starts
+from the defaults whatever rows an earlier one left. The namespace erasure step deletes
+them with the table's other rows (`knowledge_sources.retire`).
 
 ## Preview, confirm and the pending hour
 
@@ -1173,7 +1178,8 @@ answered. The governance worker runs on the leader only. The rule is
 and every rule write waits for it the same way (rule 367). A build that reads every
 row of the rules table as an exclusion rule takes a [profile row](#profile-rows) for one
 it cannot decode and blocks the source, so no profile row may be written while such a
-build serves. For the same reason a rule of the kinds `author`, `label`, `container`,
+build serves: a profile write waits for the link writers' gate, migration 324, which no
+such build reports. For the same reason a rule of the kinds `author`, `label`, `container`,
 `path_prefix` or `min_length` is written, by `set_rules` or by an add, only once every
 live replica runs migration 295 (rule 530); a dry run, and a call that adds only the
 earlier kinds, are answered. A replica without follow-the-store keeps the switch as
@@ -1343,37 +1349,33 @@ new entry that takes over following their release: it keeps the done entry's hom
 its deferred records from that entry's learned time and, as a resumed finish does, deletes
 the receipts of the copies released since that entry last looked.
 
-The records of what the leg purged are written once it has walked every entry it reached:
-under the Postgres memory authority after one rewrite of each org's content key partition
-for the whole pass, as the document purge worker writes its runs', so a source key a purge
-deleted is out of the partition's file before its address reads `purged`. An org whose
-rewrite fails writes none, a batch whose write fails none of its own, and the next pass
-purges those records again. Then the leg finishes each entry whose walk ended, none once
-its share is spent: those left are walked and recorded, and the next pass finishes them
-with nothing to purge. When no record of the source is left `removed`, the entry deletes
-the read receipts of each home's copies from both receipt tables, keeping its position on
-the entry: a delete the share cuts goes on from there in the next pass, and a retry of the
-finish deletes nothing again. First those of each copy its records name, by the copy's
-address whatever source they name, 1,000 addresses a statement: a recalled document's
-receipt (a search hit, a passage `memory.ask` gave the model) names its address and no
-source. A mirror's copy is also answered under the source's namespace at its address
-without the mirror's `#<source id>`, so the recalled documents' receipts at that address
-there go too, except where the namespace holds a document of its own at that address: such
-a receipt cannot say whether it read the copy or that document, and it is kept. Then those
-that name the source (a fetched or listed copy's, of a copy the walk did not reach too).
-The governance record of each delete names the source and, for one by address, the
-addresses' SHA-256. Each delete first writes the audit chain's `revoked` marker of every
-receipt it takes, under `<source id>@<learned_at>`, and is not sent when a marker cannot
-be written, so a sealed window's recount reads the removal as lawful
-([the audit chain](read-receipts.md#the-audit-chain)). Each home where a record was purged then has its vector purge window
-pulled in to close by the entry's `due_by`: the document purge worker takes `removed`
-records of every cause, and while an unfinished mutation held the leg back it can have
-purged some of the source's, its own window closing hours later. One
-`knowledge.source.copies_purged` audit row in the registry
+The records of what the leg purged are written once it has walked every entry it reached. A
+batch whose write fails writes none of its own, and the next pass purges those records
+again. Then the leg finishes each entry whose walk ended, none once its share is spent:
+those left are walked and recorded, and the next pass finishes them with nothing to purge.
+When no record of the source is left `removed`, the entry deletes the read receipts of each
+home's copies from both receipt tables, keeping its position on the entry: a delete the
+share cuts goes on from there in the next pass, and a retry of the finish deletes nothing
+again. First those of each copy its records name, by the copy's address whatever source they
+name, 1,000 addresses a statement: a recalled document's receipt (a search hit, a passage
+`memory.ask` gave the model) names its address and no source. A mirror's copy is also
+answered under the source's namespace at its address without the mirror's `#<source id>`, so
+the recalled documents' receipts at that address there go too, except where the namespace
+holds a document of its own at that address: such a receipt cannot say whether it read the
+copy or that document, and it is kept. Then those that name the source (a fetched or listed
+copy's, of a copy the walk did not reach too). The governance record of each delete names
+the source and, for one by address, the addresses' SHA-256. Each delete first writes the
+audit chain's `revoked` marker of every receipt it takes, under `<source id>@<learned_at>`,
+and is not sent when a marker cannot be written, so a sealed window's recount reads the
+removal as lawful ([the audit chain](read-receipts.md#the-audit-chain)). Each home where a
+record was purged then has its vector purge window pulled in to close by the entry's
+`due_by`: the document purge worker takes `removed` records of every cause, and while an
+unfinished mutation held the leg back it can have purged some of the source's, its own
+window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The receipt is filed and the entry written `done` under the sources lease, unless
-a home was added since the walk ended. A pass cut anywhere is run again whole:
+counted. The receipt is filed and the entry written `done` under the sources lease, unless a
+home was added since the walk ended. A pass cut anywhere is run again whole:
 `privacy_remove` writes its records before its tombstones, the next pass reads them, and a
 pass that finds the entry's receipt filed already files no second one.
 

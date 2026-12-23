@@ -380,6 +380,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.live_symbols_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.live_call_misses_for_path(ORG, NS, "src/a.py")
     await repo.call_misses_for_names(ORG, NS, ["f"])
+    # The part of that count in a pull request's files, and the ids still defined outside them
+    await repo.call_misses_in_paths(ORG, NS, ["f"], {"src/a.py"})
+    await repo.ids_defined_outside(ORG, NS, [("pkg.a::f", "s1")], {"src/a.py"})
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
@@ -437,6 +440,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
+    # The ids a memory link's callees and callers are read by, with the members of a class
+    await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
     # The member fold's direct members (`::` and Java's `.` arm) and dispatch's read of a
     # JVM base method under both member spellings
     await repo.members_of(ORG, NS, ["m::A"])
