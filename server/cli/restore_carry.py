@@ -1171,14 +1171,14 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
     and its `memory.redact` row of a version its copy held (`_APPLY_SHARED`), which a
     backup that copied the shared tables before the promotion holds no row of, under the
     store's next version, which the copy may lack. Each is bounded by the earliest
-    successor known (`_earliest`): a carried 0, none then, never reaches past a later
-    promotion the copy's shared history holds of the copy's key (`_SHARED_KEY_VERSIONS`),
-    fresh text promoted since among them."""
+    successor known (`earliest_next_shared`): a carried 0, none then, never reaches past
+    a later promotion the copy's shared history holds of the copy's key
+    (`_SHARED_KEY_VERSIONS`), fresh text promoted since among them."""
     from server.core.ch_stream import stream_rows
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_redaction
     from server.memory.domain.promotion_source import promotion_source
-    from server.memory.store.redaction import REDACTED_VALUE
+    from server.memory.store.redaction import REDACTED_VALUE, earliest_next_shared
 
     by_copy: dict[tuple[str, str], dict[tuple[str, int], int]] = {}
     params = {"org": org, "redacted": REDACTED_VALUE}
@@ -1208,17 +1208,11 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
     for source, k, v, after in carried:
         later = next((x for x in versions.get((source[0], k), []) if x > v), 0)
         copies = by_copy.setdefault(source, {})
-        copies[(k, v)] = _earliest(copies.get((k, v), 0), after, later)
+        copies[(k, v)] = earliest_next_shared(copies.get((k, v), 0), after, later)
     return {
         source: [[k, v, after] for (k, v), after in sorted(copies.items())]
         for source, copies in by_copy.items()
     }
-
-
-def _earliest(*successors: int) -> int:
-    """The earliest of a shared copy's known next versions, 0 standing for none known: a
-    scrub of the copy reaches up to it, and with none past every later version."""
-    return min((v for v in successors if v), default=0)
 
 
 async def _key_history(

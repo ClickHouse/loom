@@ -56,6 +56,9 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["read"].append(source)
         return seen["copies"]
 
+    async def key_versions(org: str, namespace: str, keys: Any) -> dict[str, list[int]]:
+        return {}
+
     async def scrub_copies(
         org: str, namespace: str, source: str, copies: Any, *, apply: bool
     ) -> dict[str, int]:
@@ -90,6 +93,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "served_key_rows", served)
     monkeypatch.setattr(memory_repo, "set_chunk_count", chunk_count)
     monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    monkeypatch.setattr(memory_repo, "shared_key_versions", key_versions)
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(curation, "_live_link_inputs", no_inputs)

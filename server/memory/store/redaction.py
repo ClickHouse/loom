@@ -1273,6 +1273,30 @@ async def shared_copies(
     ]
 
 
+def earliest_next_shared(*versions: int) -> int:
+    """The earliest of a shared copy's known next versions, 0 standing for none known: a
+    scrub of the copy reaches up to it, and with none past every later version."""
+    return min((v for v in versions if v), default=0)
+
+
+async def shared_key_versions(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[int]]:
+    """Each of `keys`' shared versions from any source, ascending, from loom.shared and
+    its history, as `shared_copies` reads them."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT memory_key, arraySort(groupUniqArray(version)) AS versions FROM ("
+        "SELECT memory_key, version FROM loom.shared WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} UNION ALL "
+        "SELECT memory_key, version FROM loom.shared_versions WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}) "
+        "GROUP BY memory_key " + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+    )
+    return {str(r["memory_key"]): [int(v) for v in r["versions"]] for r in rows}
+
+
 async def scrub_shared_copies(
     org: str,
     namespace: str,
@@ -1346,6 +1370,7 @@ __all__ = [
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",
+    "earliest_next_shared",
     "key_derivative_scrubs",
     "key_versions",
     "kind_record_scrubs",
@@ -1358,4 +1383,5 @@ __all__ = [
     "run_scrubs",
     "scrub_shared_copies",
     "shared_copies",
+    "shared_key_versions",
 ]

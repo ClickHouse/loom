@@ -244,6 +244,46 @@ async def test_a_copy_an_earlier_entry_scrubbed_keeps_a_later_promotion_s_row(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_carried_copy_keeps_a_promotion_the_copy_holds_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom restore-carry` run again in a copy that served since its first apply: a
+    promotion of a carried copy's key since then is live text the record knows nothing of
+    (its next shared version none), and its search row stays under the copy's own
+    successor, for a copy the copy holds and for one it holds no row of alike."""
+    other = promotion_source("acme", "shop", "b", "-", "-", "k")
+    fresh = json.dumps({"note": "promoted since"})
+    ch = KeptCH(
+        tmp_path,
+        *TABLES,
+        _shared("s1", 3, REDACTED_VALUE),  # the first apply scrubbed it
+        _vector("s1", 3),  # ... and its purge was cut off
+        _shared("s1", 7, fresh, source=other),
+        _vector("s1", 7),
+        _vector("s2", 2),  # a carried copy's search row, of a copy the copy holds no row of
+        _shared("s2", 8, fresh, source=other),
+        _vector("s2", 8),
+    )
+    monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+
+    async def bump(org: str, namespace: str, plane: str) -> None:
+        pass
+
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    key = ("acme", "shop", "a", "-", "-", "k")
+    held, keys = await curation._scrub_shared_copies(
+        key,
+        sha256_value(SECRET),
+        None,
+        restored=True,
+        carried=[("s2", 2, 0)],
+        bounds=[("s1", 3, 0)],
+    )
+    assert (held, keys) == (True, {"s1", "s2"})
+    assert await _vectors(ch) == [("s1", 7), ("s2", 8)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_an_older_shared_row_of_the_key_does_not_resurface(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

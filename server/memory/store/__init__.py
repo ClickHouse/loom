@@ -220,6 +220,7 @@ from server.memory.store.redaction import (
     scrub_shared_copies,
     set_chunk_count,
     shared_copies,
+    shared_key_versions,
 )
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
@@ -446,6 +447,7 @@ __all__ = [
     "scrub_beside_value",
     "scrub_shared_copies",
     "shared_copies",
+    "shared_key_versions",
     "reemit_embedding_rows_for_key",
     "reemit_embedding_rows_for_keys",
     "retire_copies_under_unembedded_heads",

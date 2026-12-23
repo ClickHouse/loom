@@ -1327,29 +1327,44 @@ async def _scrub_shared_copies(
     held text: a second apply writes nothing. `carried` names, by key, version and next
     shared version, the copies the store scrubbed, which a backup that copied the shared
     tables before their promotion holds no row of, and their search rows it may hold: each
-    the copy holds no row of is taken as one scrubbed. A matched copy that `carried` or
-    `bounds` (every scrubbed copy of the key the record names, those an earlier call took
-    included) names keeps the store's next version as its bound, which a later promotion
-    the copy lacks moved. `used` gets the (key, version) of each copy of `carried` it takes
-    either way."""
+    the copy holds no row of is taken as one scrubbed. A copy that `carried` or `bounds`
+    (every scrubbed copy of the key the record names, those an earlier call took included)
+    names is bounded by the earlier of the store's next version, which a later promotion
+    the copy lacks moved, and the copy's, a promotion since the record was written. `used`
+    gets the (key, version) of each copy of `carried` it takes either way."""
     import server.memory.store as memory_repo
-    from server.memory.store.redaction import SharedCopy
+    from server.memory.store.redaction import SharedCopy, earliest_next_shared
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
         return False, set()
     org, namespace, source = key[0], key[1], promotion_source(*key)
     copies = await memory_repo.shared_copies(org, namespace, source)
-    # The store's: it may know a later one.
     bound = {(k, v): after for k, v, after in (*bounds, *carried)}
     shared = [
-        c._replace(next_shared_version=bound.get((c.memory_key, c.version), c.next_shared_version))
+        c._replace(
+            next_shared_version=earliest_next_shared(
+                c.next_shared_version, bound.get((c.memory_key, c.version), 0)
+            )
+        )
         for c in copies
         if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256
     ]
     in_copy = {(c.memory_key, c.version) for c in copies}
-    shared += [
-        SharedCopy(k, v, after, REDACTED_VALUE) for k, v, after in carried if (k, v) not in in_copy
-    ]
+    if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
+        held_versions = await memory_repo.shared_key_versions(
+            org, namespace, {k for k, _, _ in absent}
+        )
+        shared += [
+            SharedCopy(
+                k,
+                v,
+                earliest_next_shared(
+                    after, next((x for x in held_versions.get(k, []) if x > v), 0)
+                ),
+                REDACTED_VALUE,
+            )
+            for k, v, after in absent
+        ]
     if used is not None:
         named = {(k, v) for k, v, _ in carried}
         used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in named)
