@@ -3122,6 +3122,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "knowledge.source.list",
+        &[
+            ("unresolved", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
         "knowledge.source.sync_now",
         &[("qualify", ""), ("profile_digest", "")],
     ),
@@ -3866,10 +3874,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("knowledge.source.held", &[("audience", "audience")]),
     (
         "knowledge.source.inspect",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
-        "knowledge.source.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     (
@@ -73036,6 +73040,35 @@ pub struct SourceExtractor {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct UnresolvedGroup {
+    pub relation: String,
+    pub scheme: String,
+    pub container: String,
+    pub links: Integer,
+    pub unresolved: Integer,
+    pub unresolvable: Integer,
+    #[serde(default = "default_unresolved_group_samples")]
+    pub samples: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUnresolved {
+    pub links: Integer,
+    pub unresolved: Integer,
+    pub unresolvable: Integer,
+    #[serde(default = "default_knowledge_source_unresolved_groups")]
+    pub groups: Vec<UnresolvedGroup>,
+    #[serde(default = "default_knowledge_source_unresolved_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_knowledge_source_unresolved_checked_at")]
+    pub checked_at: Option<String>,
+    #[serde(default = "default_knowledge_source_unresolved_complete")]
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceEntry {
     pub name: String,
     pub kind: String,
@@ -73171,6 +73204,8 @@ pub struct KnowledgeSourceEntry {
     pub extractors: Vec<SourceExtractor>,
     #[serde(default = "default_knowledge_source_entry_derivation")]
     pub derivation: Option<KnowledgeSourceDerivation>,
+    #[serde(default = "default_knowledge_source_entry_unresolved")]
+    pub unresolved: Option<KnowledgeSourceUnresolved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73212,6 +73247,8 @@ pub struct KnowledgeSourceListOutput {
     pub audience: Option<String>,
     #[serde(default = "default_knowledge_source_list_output_sources")]
     pub sources: Vec<KnowledgeSourceEntry>,
+    #[serde(default = "default_knowledge_source_list_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_source_list_output_copy_counts")]
     pub copy_counts: KnowledgeSourceCopyCounts,
     #[serde(default = "default_knowledge_source_list_output_enabled")]
@@ -73280,6 +73317,12 @@ pub struct KnowledgeSourceListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub unresolved: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -73299,6 +73342,7 @@ impl KnowledgeSourceListInput {
             reply_set: None,
             org: None,
             namespace: None,
+            unresolved: None,
             include_per_item: None,
         }
     }
@@ -73348,6 +73392,10 @@ impl KnowledgeSourceListInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn unresolved(mut self, unresolved: bool) -> Self {
+        self.unresolved = Some(unresolved);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -160392,7 +160440,28 @@ fn default_knowledge_source_entry_extractors() -> Vec<SourceExtractor> {
 fn default_knowledge_source_entry_derivation() -> Option<KnowledgeSourceDerivation> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_unresolved_group_samples() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_unresolved_groups() -> Vec<UnresolvedGroup> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_unresolved_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_unresolved_checked_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_unresolved_complete() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_unresolved() -> Option<KnowledgeSourceUnresolved> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_list_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_copy_counts_expired_sources_week() -> Integer {

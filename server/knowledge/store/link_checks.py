@@ -1,5 +1,6 @@
 """Every statement of the link target checks (docs/architecture/links.md#target-checks): the
-new-links pages over `loom.item_links` and the rows of `loom.link_target_checks`.
+new-links pages over `loom.item_links`, the rows of `loom.link_target_checks`, and the
+unresolved-reference report over them.
 
 Each filters on `(org, namespace)`, the prefix of both tables' keys, and binds a key cursor
 column by column (`key_range.after_key_sql`): key analysis does not prune by a tuple
@@ -30,6 +31,7 @@ from server.knowledge.domain.link_checks import (
     LinkKey,
     TailKey,
 )
+from server.settings.catalog import UNRESOLVED_SAMPLES_CEILING
 
 # Every column of the table: a row as `link_checks.check_row` builds it and `check_page`
 # reads it.
@@ -278,3 +280,80 @@ async def insert(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = No
     their link's version, or rows `check_page` read, rewritten at the version read."""
     if rows:
         await (ch or _default_client()).insert(TABLE, [dict(r) for r in rows])
+
+
+# not a setting: the distinct holder namespaces one report judges; a target held only past
+# them counts unresolved
+HOLDER_SCAN_MAX: Final = 1_000
+HOLDER_NAMESPACES: Final = (
+    f"SELECT DISTINCT arrayJoin(holders) AS h FROM {TABLE} WHERE {_NS} "
+    "ORDER BY h LIMIT {n:UInt32}"
+)
+
+
+async def holder_namespaces(
+    org: str, namespace: str, *, n: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The ordinary namespaces any check row of the namespace names as a holder, sorted,
+    `n` at most. Raw rows, without FINAL: a superset is enough, since the caller's reach
+    of each decides which count."""
+    rows = await (ch or _default_client()).query_all(
+        HOLDER_NAMESPACES, params={"org": org, "ns": namespace, "n": n}
+    )
+    return [str(r["h"]) for r in rows]
+
+
+# A link counts unresolved when its scheme is not declared unresolvable and no namespace
+# the caller reads holds its target: a target held only in a mirror has no holder.
+_UNRESOLVED: Final = "state != 'unresolvable' AND NOT hasAny(holders, {readable:Array(String)})"
+# The window totals count every group of a source, those LIMIT BY leaves out too. The
+# samples' parametric bound must be a literal: the code's ceiling, never a caller's value;
+# `arraySlice` applies the setting, after a sort that makes the samples of one set of rows
+# the same on every read.
+REPORT: Final = (
+    "SELECT source_name, relation, scheme, container, links, unresolved, unresolvable, "
+    "samples, last_checked AS checked_at, sum(links) OVER s AS s_links, "
+    "sum(unresolved) OVER s AS s_unresolved, sum(unresolvable) OVER s AS s_unresolvable, "
+    "count() OVER s AS s_groups, max(last_checked) OVER s AS s_checked_at FROM ("
+    "SELECT source_name, relation, scheme, container, count() AS links, "
+    "countIf(state = 'unresolvable') AS unresolvable, "
+    f"countIf({_UNRESOLVED}) AS unresolved, arraySlice(arraySort(groupUniqArrayIf("
+    f"{int(UNRESOLVED_SAMPLES_CEILING)})(to_address, {_UNRESOLVED})), 1, {{samples:UInt32}}) "
+    "AS samples, max(checked_at) AS last_checked "
+    f"FROM {TABLE} FINAL WHERE {_NS} AND removed = 0 "
+    "AND source_name IN {sources:Array(String)} "
+    "GROUP BY source_name, relation, scheme, container) "
+    "WINDOW s AS (PARTITION BY source_name) "
+    "ORDER BY source_name, unresolved DESC, unresolvable DESC, relation, scheme, container "
+    "LIMIT {groups:UInt32} BY source_name"
+)
+
+
+async def report(
+    org: str,
+    namespace: str,
+    sources: Sequence[str],
+    readable: Sequence[str],
+    *,
+    samples: int,
+    groups: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Per source of `sources`, its `groups` (relation, scheme, container) with the most
+    unresolved links, each with its counts, up to `samples` distinct unresolved target
+    addresses and its newest check, and on every row the source's totals over all its
+    groups (`s_links`, `s_unresolved`, `s_unresolvable`, `s_groups`, `s_checked_at`). A
+    link is unresolved when no namespace of `readable` holds its target. FINAL: a recheck
+    writes a second version of a row, which would otherwise count twice."""
+    rows = await (ch or _default_client()).query_all(
+        REPORT,
+        params={
+            "org": org,
+            "ns": namespace,
+            "sources": list(sources),
+            "readable": list(readable),
+            "samples": samples,
+            "groups": groups,
+        },
+    )
+    return [dict(r) for r in rows]

@@ -17935,6 +17935,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stops, this build stores the schemes, and the base build, started again, reads the
   source (`link_target_checks_across`, rule 751; skipped where the base build has the
   table or applies no profile);
+- `knowledge.source.list` with `unresolved` answers this build's namespace admin each
+  source's unresolved-reference report with an empty `applied`, and a writer no report
+  with the field named in `applied`; a base build without the field answers the plain
+  list and names `unresolved` in `ignored_args`, which the Python SDK raises as
+  `NotAppliedError` (`unresolved_report_across`);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

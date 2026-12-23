@@ -6603,6 +6603,11 @@ fn knowledge_source_list() {
         "knowledge.source.list:sources"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.list:applied"
+    );
+    assert_eq!(
         encoded["copy_counts"],
         serde_json::from_str::<serde_json::Value>(
             "{\"expired_sources_week\":0,\"silent_sources\":0,\"withheld_sources\":0}"

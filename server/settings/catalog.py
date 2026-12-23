@@ -3253,6 +3253,9 @@ FACET_RULES_CEILING: Final = 2_048
 # The most facet fields one search may ever count: the wire bound of `facet_counts` and
 # knowledge_facet_count_max_fields's ceiling.
 FACET_COUNT_FIELDS_CEILING: Final = 32
+# The most sample addresses one group of a source's unresolved-reference report may ever
+# list: the wire bound of `samples` and knowledge_unresolved_samples_max's ceiling.
+UNRESOLVED_SAMPLES_CEILING: Final = 200
 
 
 class KnowledgeSettings(BaseModel):
@@ -4118,6 +4121,11 @@ class KnowledgeSettings(BaseModel):
     # 422 `limit_exceeded` naming this setting.
     knowledge_facet_count_max_fields: Annotated[int, LIVE] = Field(
         default=8, ge=1, le=FACET_COUNT_FIELDS_CEILING
+    )
+    # The distinct sample addresses each group of a source's unresolved-reference report
+    # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none.
+    knowledge_unresolved_samples_max: Annotated[int, LIVE] = Field(
+        default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
     )
     # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
     # the rest sum in `other_count`. A larger `facet_values` is served at this value.
@@ -10902,6 +10910,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
     # measured.
     "knowledge.restore": {"decisions": 3000},
+    # "unresolved": a list with each source's unresolved-reference report: one admin
+    # check, the namespace's holder namespaces (cached a minute), a reach check per holder,
+    # one aggregate over the namespace's check rows with FINAL (cached a minute per readable
+    # set) and the check worker's cursor. Measured at 10 million check rows in one
+    # namespace: the uncached aggregate reads about 850 MiB in 1.6 s from one merged part,
+    # and twice as long across six unmerged ones.
+    "knowledge.source.list": {"unresolved": 2000},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the

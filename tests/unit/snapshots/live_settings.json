@@ -265,6 +265,7 @@
  "knowledge_stt_price_per_minute_usd",
  "knowledge_stt_timeout_factor",
  "knowledge_transcript_low_confidence",
+ "knowledge_unresolved_samples_max",
  "knowledge_upload_max_bytes",
  "knowledge_vector_index_min_chunks",
  "knowledge_window_stride_share",

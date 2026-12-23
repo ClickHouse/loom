@@ -368,3 +368,110 @@ def test_every_page_read_turns_the_condition_cache_off_and_final_pins_one_thread
     assert store.NEW_LINKS.endswith("SETTINGS use_query_condition_cache = 0")
     # the cursor binds per key column, which key analysis reads
     assert "owner_uri > {a0:String}" in store.backfill_sql(10)
+
+
+def _held(owner: str, to: str, *holders: str, mirrored: bool = False, **kw: Any) -> dict[str, Any]:
+    """A `resolved` check row whose target `holders` hold, and a mirror when `mirrored`."""
+    row = check(owner, to, state="resolved", **kw)
+    return row | {"holders": list(holders), "mirrored": int(mirrored)}
+
+
+async def _report(ch: KeptCH, readable: list[str], **kw: Any) -> list[dict[str, Any]]:
+    asked: dict[str, Any] = {"samples": 20, "groups": domain.REPORT_GROUPS} | kw
+    sources = asked.pop("sources", ["tracker"])
+    return await store.report(ORG, NS, sources, readable, ch=ch, **asked)
+
+
+def _groups(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [
+        (r["container"], r["links"], r["unresolved"], r["unresolvable"], r["samples"]) for r in rows
+    ]
+
+
+async def test_the_report_counts_a_missing_target_once_per_link_and_samples_it_once(
+    tmp_path: Path,
+) -> None:
+    ch = kept(tmp_path)
+    owners = [f"https://tickets.example.com/acme/{n}" for n in range(1, 6)]
+    rows = [check(o, "issue://example/app/99", source="tracker") for o in owners]
+    rows += [
+        check(o, f"legacy://tickets/{i * 6 + j}", source="tracker", state="unresolvable")
+        for i, o in enumerate(owners)
+        for j in range(6)
+    ]
+    # a later link version writes a second row of its key, which FINAL reads once; a
+    # retracted link is out
+    rows.append(check(owners[0], "issue://example/app/99", link_version=2))
+    rows.append(check(owners[0], "issue://example/app/98", removed=True, link_version=2))
+    await insert(ch, "loom.link_target_checks", rows)
+    got = await _report(ch, [NS])
+    assert _groups(got) == [
+        ("issue://example/app", 5, 5, 0, ["issue://example/app/99"]),
+        ("legacy://tickets", 30, 0, 30, []),
+    ]
+    assert {(r["s_links"], r["s_unresolved"], r["s_unresolvable"], r["s_groups"]) for r in got} == {
+        (35, 5, 30, 2)
+    }
+    assert got[0]["scheme"] == "issue" and got[1]["scheme"] == "legacy"
+
+
+async def test_a_target_held_only_out_of_reach_or_in_a_mirror_counts_unresolved(
+    tmp_path: Path,
+) -> None:
+    ch = kept(tmp_path)
+    await insert(
+        ch,
+        "loom.link_target_checks",
+        [
+            _held("kb://a.md", "kb://ops/runbook.md", "ops"),
+            _held("kb://a.md", "kb://mirror/plan.md", mirrored=True),
+            _held("kb://a.md", "kb://pub/held.md", NS, "ops"),
+        ],
+    )
+    outsider = await _report(ch, [NS])
+    assert _groups(outsider) == [
+        ("kb://mirror", 1, 1, 0, ["kb://mirror/plan.md"]),
+        ("kb://ops", 1, 1, 0, ["kb://ops/runbook.md"]),
+        ("kb://pub", 1, 0, 0, []),
+    ]
+    insider = await _report(ch, [NS, "ops"])
+    assert [(r["container"], r["unresolved"]) for r in insider] == [
+        ("kb://mirror", 1),
+        ("kb://ops", 0),
+        ("kb://pub", 0),
+    ]
+
+
+async def test_the_report_bounds_samples_and_groups_and_its_totals_count_every_group(
+    tmp_path: Path,
+) -> None:
+    ch = kept(tmp_path)
+    many = domain.REPORT_GROUPS + 3
+    rows = [check("kb://a.md", f"kb://c{n:02}/x{i}.md") for n in range(many) for i in range(2)]
+    rows += [check("kb://b.md", "kb://w/1.md", source="wiki")]
+    await insert(ch, "loom.link_target_checks", rows)
+    got = await _report(ch, [NS], sources=["tracker", "wiki"], samples=0)
+    tracker = [r for r in got if r["source_name"] == "tracker"]
+    assert len(tracker) == domain.REPORT_GROUPS and all(r["samples"] == [] for r in tracker)
+    assert {(r["s_links"], r["s_unresolved"], r["s_groups"]) for r in tracker} == {
+        (2 * many, 2 * many, many)
+    }
+    assert [r["container"] for r in got if r["source_name"] == "wiki"] == ["kb://w"]
+    one = await _report(ch, [NS], sources=["tracker"], samples=1, groups=2)
+    assert [(r["container"], len(r["samples"])) for r in one] == [("kb://c00", 1), ("kb://c01", 1)]
+    assert {r["s_groups"] for r in one} == {many}
+
+
+async def test_the_holder_namespaces_are_each_named_once_in_order(tmp_path: Path) -> None:
+    ch = kept(tmp_path)
+    await insert(
+        ch,
+        "loom.link_target_checks",
+        [
+            _held("kb://a.md", "kb://1.md", "ops", "sales"),
+            _held("kb://a.md", "kb://2.md", "ops"),
+            _held("kb://a.md", "kb://3.md", "eng", ns="team"),
+        ],
+    )
+    assert await store.holder_namespaces(ORG, NS, n=10, ch=ch) == ["ops", "sales"]
+    assert await store.holder_namespaces(ORG, NS, n=1, ch=ch) == ["ops"]
