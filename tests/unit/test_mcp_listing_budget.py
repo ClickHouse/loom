@@ -1560,7 +1560,7 @@ def test_a_coding_listing_leaves_the_recheck_fields_out_of_memory_set():
     assert recheck <= props(_listing("core", False), "loom_memory_set")
     assert recheck <= props(_listing("atomic", False), "loom_memory_set")
     coding = [_listing("coding", False), _listing("coding", False, "plugin")]
-    for toolset in ("coding+tracker", "core+coding"):
+    for toolset in ("coding+tracker", "core+coding", "coding+context"):
         coding.append(asyncio.run(mt._tools_descriptor(toolset=toolset)))
     for tools in coding:
         assert not recheck & props(tools, "loom_memory_set")

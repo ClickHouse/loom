@@ -503,7 +503,7 @@ async def test_a_postgres_passage_read_takes_the_fields_of_the_heads_alone(
     without their rows, their times decoded as the guidance reads them."""
     from server.core import pg
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import reads
+    from server.memory.store import pg_memory, reads
 
     sent: list[Any] = []
 
@@ -527,6 +527,8 @@ async def test_a_postgres_passage_read_takes_the_fields_of_the_heads_alone(
     assert head["recheck_at"] == _NOW and recheck.read_fields(head, _NOW)["recheck_due"]
     ((sql, args),) = sent
     assert "c.row" not in sql and "row," not in sql and "PARTITION BY memory_key" in sql
+    current = f"NOT ({pg_memory._RECHECK_CURRENT} AND row->>'recheck_at' IS NOT NULL)"
+    assert f"ORDER BY {current}, row->>'recheck_at' IS NULL, row->>'recheck_at')" in sql
     assert args == ("o", "ns", ["incident"], "a", "u", reads.RECHECK_HEADS_LIMIT)
 
 

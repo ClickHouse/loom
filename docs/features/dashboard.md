@@ -1185,9 +1185,11 @@ value too, so they read the memory's recheck time again and send it back with th
 which leaves the time where it is; when that read fails, finds another memory of the
 key or finds other text, the drawer makes no change and says the memory changed since it
 was opened. A read that answers no recheck time at all, from a server still on a release
-before recheck times during an upgrade, cannot keep it: the drawer makes no change and says
-that Loom is finishing an upgrade. Text the drawer's own save wrote while the change waited is not other text:
-the change restates the saved text. The write carries the text's hash, so text changed
+before recheck times during an upgrade, cannot keep it: the drawer makes no change and
+says that Loom is finishing an upgrade. A dashboard page loaded before the upgrade sends
+no recheck time with such a change, so the upgraded server takes it as a confirmation:
+reload the page once the upgrade is done. Text the drawer's own save wrote while the
+change waited is not other text: the change restates the saved text. The write carries the text's hash, so text changed
 after that read refuses it too, and the drawer then reads the memory again. **Save new
 version** holds the memory to the row and the text its editor opened on in the same way: a
 save while the drawer shows another row of the key, or whose read finds one, is refused; a
