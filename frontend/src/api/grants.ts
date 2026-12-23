@@ -24,9 +24,10 @@ export async function createGrant(
 }
 
 /** A place whose rows were written from the namespace a revoke narrows: once the grant
- *  goes, only people who can still read that namespace are served them (`rows`, estimated;
- *  a lower bound while `counted` is false, since rows written since the last count are not
- *  in it). */
+ *  goes, only people who can still read that namespace are served them. `rows` is estimated
+ *  as of each entry's last count, so it can trail writes made since; `counted` is false
+ *  while one of the place's entries has not been counted yet, and `rows` is then a lower
+ *  bound. */
 export type WithheldTarget = { namespace: string; rows: number; counted?: boolean };
 
 export type RevokeReply = {

@@ -21,7 +21,13 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch, naming, pg
-from server.core.label_scope import DEPENDENT_TABLES, LABELLED_TABLES, SummaryEntry, summary_entry
+from server.core.label_scope import (
+    DEPENDENT_TABLES,
+    LABELLED_TABLES,
+    SUMMARY_COLUMNS,
+    SummaryEntry,
+    summary_entry,
+)
 from server.memory.store.label_sets import REMOVALS
 
 # not a setting: the entries one pass counts per org, the oldest count first
@@ -49,17 +55,7 @@ _APPEND_ONLY: Final = frozenset({"loom.conversations", "loom.skills", "loom.chun
 # The tables Postgres holds under its memory authority, counted there.
 _PG_HELD: Final = frozenset({"loom.memory", "loom.working_memory"})
 # Every column of the summary a written entry sets; `version` is its insert time.
-COLUMNS: Final = (
-    "org",
-    "namespace",
-    "removed_namespace",
-    "incarnation",
-    "rule",
-    "est_rows",
-    "counted_at",
-    "cleared",
-    "actor",
-)
+COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
 
 
 class CarriedPastBound(RuntimeError):
@@ -93,14 +89,12 @@ def counted_tables() -> list[str]:
     return sorted(tables - _PG_HELD if pg.enabled() else tables)
 
 
-_FIELDS: Final = (
-    "namespace, removed_namespace, incarnation, rule, est_rows, cleared, counted_at, actor"
-)
+_FIELDS: Final = ", ".join(SUMMARY_COLUMNS)
 _DUE: Final = "((cleared = 0 AND est_rows = 0) OR counted_at < now64(3) - INTERVAL 1 DAY)"
 _CANDIDATES_SQL: Final = f"""
 SELECT {_FIELDS}
 FROM {REMOVALS} FINAL
-WHERE org = {{org:String}} AND {_DUE}
+WHERE org = {{org:String}} AND {_DUE} AND NOT has({{skip:Array(String)}}, namespace)
 ORDER BY counted_at
 LIMIT {{cap:UInt32}}
 """
@@ -108,6 +102,7 @@ _CANDIDATES_PG: Final = f"""
 SELECT {_FIELDS}
 FROM loom.label_removals
 WHERE org = $1 AND ((NOT cleared AND est_rows = 0) OR counted_at < now() - interval '1 day')
+  AND NOT namespace = ANY($3::text[])
 ORDER BY counted_at
 LIMIT $2
 """
@@ -210,16 +205,18 @@ async def orgs(*, refused: Collection[str]) -> list[str]:
     return sorted(str(r["org"]) for r in rows)
 
 
-async def candidates(org: str) -> list[SummaryEntry]:
+async def candidates(org: str, *, skip: Collection[str] = ()) -> list[SummaryEntry]:
     """The org's entries due a count, the oldest count first, at most
     `RECOUNT_ENTRIES_PER_PASS`: each live one no count has estimated yet, and each one
-    last counted a day ago or more, cleared ones included."""
+    last counted a day ago or more, cleared ones included; none of a target `skip`
+    names."""
+    left_out = sorted(skip)
     if pg.enabled():
-        rows = await pg.fetch_rows(_CANDIDATES_PG, org, RECOUNT_ENTRIES_PER_PASS)
+        rows = await pg.fetch_rows(_CANDIDATES_PG, org, RECOUNT_ENTRIES_PER_PASS, left_out)
     else:
         rows = await ch.get_client().query_all(
             _CANDIDATES_SQL,
-            {"org": org, "cap": RECOUNT_ENTRIES_PER_PASS},
+            {"org": org, "cap": RECOUNT_ENTRIES_PER_PASS, "skip": left_out},
             settings=dict(_READ_SETTINGS),
         )
     return [summary_entry(r) for r in rows]

@@ -1,7 +1,8 @@
 """The dry run of a change that lapses removals (`namespace_labels.lapse_preview`) and of
 `grants.revoke` (`grants._revoke_preview`): each target the caller reads with its
 estimated rows, and no trace of a target it does not read, whose reply is the same
-bytes whatever that target holds.
+bytes whatever that target holds. The org facts the rule reads (`primitives`) come from
+the grants, the collection tree, the label state and the directory.
 
 The world: collection `n` granted to everyone, with the child `n2`, which inherits it,
 and the child `n3`, which holds its own grant. Rows of `t1` and `t2` carry removals of
@@ -9,14 +10,18 @@ them; the caller reads `t1` and not `t2`."""
 
 from __future__ import annotations
 
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, ClassVar
 
 import pytest
 
-from server.auth import authz, namespace_labels, sharing
+from server.auth import authz, directory, namespace_labels, sharing
 from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
+from server.core.grant_cache import GrantMap
 from server.core.label_scope import GrantChange, Primitives, Removal
+from server.core.principals import EVERYONE, PUBLIC
 from server.identity.api.models_grants import GrantsRevokeInput
 from server.identity.app import grants, token_grants
 from server.identity.domain.grants import GrantState
@@ -85,9 +90,9 @@ async def test_a_target_the_caller_reads_is_listed_with_its_estimate(world: Any)
 async def test_a_target_whose_entries_no_count_reached_is_listed_as_not_counted(
     world: Any,
 ) -> None:
-    """Fails when a place whose newly lapsing entries were written since the last count
-    is dropped from the dry run, or listed as if its estimate were whole; a place whose
-    every entry a count cleared is not listed."""
+    """Fails when a place with a newly lapsing entry no count has estimated yet is dropped
+    from the dry run, or listed as if its estimate were whole; a place whose every entry a
+    count cleared is not listed."""
     summary, reach = world
     reach.update({"t2": True, "t3": True})
     summary.entries = [
@@ -145,6 +150,60 @@ async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
     reach.update(dict.fromkeys(names, True))
     listed, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
     assert ([w.target for w in listed], cut) == (names[:200], True)
+
+
+class _Directory:
+    """The configured code namespaces: `code-x` org-readable, `code-y` not, and
+    `code-r` restricted though its flag says org-readable."""
+
+    _entries: ClassVar[dict[str, SimpleNamespace]] = {
+        "code-x": SimpleNamespace(classification="internal", org_readable=True),
+        "code-y": SimpleNamespace(classification="internal", org_readable=False),
+        "code-r": SimpleNamespace(classification="restricted", org_readable=True),
+    }
+
+    def code_entry(self, org: str, namespace: str) -> SimpleNamespace | None:
+        return self._entries.get(namespace)
+
+
+async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `primitives` counts a grant that is not live, or one on a name outside
+    the collection tree; mixes the grants to everyone and to the public; or misses a code
+    namespace, its org-readable mark, a default label, a working namespace or an
+    incarnation. The names a working namespace's default label holds are asked too, since
+    the public reaches it through them."""
+    tree = {"col-a": "", "col-b": "col-a", "col-c": ""}
+    grants = {
+        # A revoked grant (rank 0), and a grant on a name the tree does not hold, add none.
+        EVERYONE: GrantMap(ranks={"col-a": 3, "col-c": 0, "team": 2}),
+        PUBLIC: GrantMap(ranks={"col-c": 1, "col-gone": 1}),
+    }
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        settings_rows = [{"namespace": "w", "default_label": ["code-x"], "working_for": ["sa:x"]}]
+        return namespace_labels._state_of(settings_rows, [{"namespace": "n", "incarnation": 2}])
+
+    async def tree_of(org: str) -> sharing.Tree:
+        return sharing.Tree(parent=dict(tree))
+
+    async def grant_map(org: str, subject: str) -> GrantMap:
+        return grants[subject]
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(sharing, "tree", tree_of)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(directory, "_directory", _Directory())
+    try:
+        p = await namespace_labels.primitives(ORG, ["w", "code-y", "code-r", "t"])
+    finally:
+        grant_cache.clear()
+    assert (p.everyone_direct, p.public_direct, dict(p.parent)) == ({"col-a"}, {"col-c"}, tree)
+    assert (p.code, p.org_readable) == ({"code-x", "code-y", "code-r"}, {"code-x"})
+    assert (dict(p.default_label), p.working_for) == ({"w": ("code-x",)}, {"w"})
+    assert (dict(p.incarnations), p.audience_public) == ({"n": 2}, frozenset())
 
 
 async def test_a_summary_read_at_its_bound_refuses(monkeypatch: pytest.MonkeyPatch) -> None:

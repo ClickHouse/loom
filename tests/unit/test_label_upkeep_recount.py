@@ -2,8 +2,9 @@
 `server/memory/store/label_removals.py`): each entry due a count is counted over every
 table whose rows carry it, estimated by its head rows, and written back whole, cleared
 only at no row; a failed count, or an unfinished erasure that may reach the target, leaves
-the target's entries as they were; a cleared entry rows carry again, and one rows carry
-that the summary lacks, are repaired and counted.
+the target's entries as they were, and the target rests; a cleared entry rows carry
+again, and one rows carry that the summary lacks, are repaired and counted; a pass starts
+at the org the last one did not finish.
 
 The summary's `est_rows` and `cleared` decide no read: the predicate applies every lapsed
 entry, cleared or not (tests/unit/test_label_lapse.py)."""
@@ -11,7 +12,10 @@ entry, cleared or not (tests/unit/test_label_lapse.py)."""
 from __future__ import annotations
 
 import logging
+import math
 import time
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -27,6 +31,7 @@ from server.erasure.store import steps_pg
 from server.memory.store import label_removals as store
 from server.memory.store import label_sets
 from server.memory.workers import label_upkeep
+from server.workers import pass_context
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.schema_ddl import column_names, engine
@@ -83,6 +88,14 @@ class _Ledger:
 
     unfinished: list[dict[str, Any]] = field(default_factory=list)
     asked: list[tuple[Any, ...]] = field(default_factory=list)
+
+
+@pytest.fixture(autouse=True)
+def no_rest() -> Iterator[None]:
+    """No target rests from an earlier test."""
+    label_upkeep._resting.clear()
+    yield
+    label_upkeep._resting.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -185,6 +198,69 @@ async def test_a_failed_count_leaves_the_entries(
     assert "label summary recount of t1 stopped; entries left as they were" in caplog.text
 
 
+@pytest.mark.parametrize("why", ["failed", "erasing"])
+async def test_a_target_left_as_it_was_rests(
+    monkeypatch: pytest.MonkeyPatch, ledger: _Ledger, why: str
+) -> None:
+    """Fails when a target whose count failed, or that an unfinished erasure may reach, is
+    taken again at the next pass: each try may take most of a pass, and its entries, the
+    oldest counted, would take the place of every entry due after them."""
+    ch = _world(monkeypatch, _entry(namespace="t1"), _entry(namespace="t2"), carried=1)
+    if why == "erasing":
+        ledger.unfinished.append(
+            {"erasure_id": "e1", "scope_type": "namespace", "scope_value": "t1"}
+        )
+    else:
+
+        def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if params["t"] == "t1":
+                raise TimeoutError("Code: 159. Timeout exceeded")
+            return _counts("loom.memory ", 1)(sql, params)
+
+        ch._routes[-1].answer = answer
+    for org in (ORG, ORG, "beta"):
+        await label_upkeep.recount_pass(org)
+    due_reads = [c.params["skip"] for c in ch.calls if "ORDER BY counted_at" in c.sql]
+    # The next pass leaves `t1` out of the org's due read, and no other org's.
+    assert due_reads == [[], ["t1"], []]
+
+
+async def test_a_pass_starts_at_the_org_the_last_one_did_not_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when every pass starts at the first org by name: the orgs before one whose
+    counts outlast a pass would keep it, and every org after it, from being counted. A
+    pass cut inside an org starts the next one at the org after it."""
+    began: list[tuple[str, str]] = []
+    room = iter([math.inf, math.inf, 0.0])
+
+    async def work_refused() -> set[str]:
+        return set()
+
+    async def orgs(*, refused: Any) -> list[str]:
+        return ["acme", "beta", "gamma"]
+
+    async def recount(org: str) -> Counter[str]:
+        began.append((org, pass_context.current_cursor()))
+        return Counter(entries=1)
+
+    monkeypatch.setattr(label_upkeep.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(label_upkeep.org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(store, "orgs", orgs)
+    monkeypatch.setattr(label_upkeep, "recount_pass", recount)
+    monkeypatch.setattr(label_upkeep.pass_context, "time_left", lambda: next(room))
+    ctx = pass_context.begin(label_upkeep.WORKER, resume_cursor="beta")
+    try:
+        out = await label_upkeep._pass()
+    finally:
+        pass_context.clear()
+    assert began == [("beta", "gamma"), ("gamma", "acme")]
+    # Cut before `acme`, which the next pass starts at.
+    assert (out["left"], ctx.cursor) == (1, "acme")
+    # An org gone since is passed over for the next one by name.
+    assert label_upkeep._from(["acme", "beta", "gamma"], "b") == ["beta", "gamma", "acme"]
+
+
 async def test_a_cleared_entry_carried_again_is_reopened(monkeypatch: pytest.MonkeyPatch) -> None:
     old = naive_utc_now() - timedelta(days=2)
     ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
@@ -248,7 +324,7 @@ async def test_an_org_whose_due_entries_cannot_be_read_leaves_the_others(
     async def orgs(*, refused: Any) -> list[str]:
         return ["acme", "beta"]
 
-    async def candidates(org: str) -> list[Any]:
+    async def candidates(org: str, **_: Any) -> list[Any]:
         if org == "acme":
             raise TimeoutError("Code: 159. Timeout exceeded")
         return [label_scope.summary_entry(_entry(est_rows=0))]

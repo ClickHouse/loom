@@ -620,7 +620,7 @@ async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> 
 
 
 async def label_for_copy(
-    org: str, src: Any, target: str, *, shared_by: Principal | None = None
+    org: str, src: Any, target: str, *, shared_by: WriteContext | None = None
 ) -> LabelSet:
     """The label of a copy of the stored row `src` into `target`, under the removal rules
     that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
@@ -629,29 +629,39 @@ async def label_for_copy(
     A copy rule's copy (no `shared_by`) is labelled as a workload's write citing `src`:
     from the entries of `src`'s namespace with its default label's, and everything `src`
     carries (`evidence_of`). A copy a caller asked for (`memory.copy_to`,
-    `memory.cross_promote`) is that caller's share of a namespace it reads into one it
-    writes, under its own writer rules: the source namespace itself stays out, and what a
-    reader of the row needs beside it travels, the source's default label and everything
-    `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a label that
-    cannot be stored, 503 `derivation_pending` when the label state cannot be read, and
-    503 `rollout_incomplete` until every build stores what the label needs."""
+    `memory.cross_promote`) is labelled as that caller's write into `target` citing `src`
+    alone (`shared_by`), under its writer rules and the target's facts as its `memory.set`
+    reads them. A person's own reach stands in for what it reads where the target does not
+    label people's writes, so the source namespace itself stays out of a person's copy
+    there; every other copy passes it on as a read of it does (`run_reads.entries_of`).
+    What a reader of the row needs beside it always travels: the source's default label
+    and everything `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a
+    label that cannot be stored, 503 `derivation_pending` when the label state cannot be
+    read, and 503 `rollout_incomplete` until every build stores what the label needs."""
+    p = shared_by.principal if shared_by is not None else None
+    by_person = shared_by if p is not None and p.rule == "person" else None
     source = naming.target_of(str(src.namespace))
     try:
-        served = await run_reads.entries_of(org, {source})
-        passed = {entry_text(e) for e in served if shared_by is None or e.namespace != source}
+        person_reads = by_person is not None and await _labels_person_writes(by_person)
+        shares = by_person is not None and not person_reads
+        served = await run_reads.entries_of(org, {source}, bot=run_reads.working_bot(p))
+        passed = {entry_text(e) for e in served if not (shares and e.namespace == source)}
         items = tuple(sorted({*evidence_of(src), *passed}))
         names = {ns_of(e) for e in items if not rules.is_person_entry(e)}
-        facts = await _grant_target_facts(org, target, names)
+        if shared_by is None:
+            facts = await _grant_target_facts(org, target, names)
+        else:
+            facts = await target_facts(shared_by, names, person_reads=person_reads)
     except LabelStateUnavailable as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     limit = int(settings.write_label_max_namespaces)
     out = rules.compute(
         Evidence(derived_from=items, derived_from_given=True),
         facts,
-        "bot" if shared_by is None else shared_by.rule,
-        "workload" if shared_by is None else shared_by.kind,
+        "bot" if p is None else p.rule,
+        "workload" if p is None else p.kind,
         max_namespaces=limit,
-        family="" if shared_by is None else shared_by.family,
+        family="" if p is None else p.family,
     )
     if isinstance(out, Refusal):
         raise _refused(out, limit)

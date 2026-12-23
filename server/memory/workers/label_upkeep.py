@@ -16,13 +16,17 @@ A count that fails or runs past its time leaves the target's entries as they wer
 the pass goes on with the next target, and an org whose due entries cannot be read is
 left for the next pass while the pass goes on with the next org. A target an erasure
 unfinished since its entries were read may reach is left as it was: the erasure deletes
-its entries, and a write would bring them back. A pass starts no target once too little
-of its time is left; what is left is due at the next pass. An added entry moves the
-org's removal watermark, so every process reads the summary again.
+its entries, and a write would bring them back. Such a target, and one whose count
+failed, rests for an hour in this process: the due read leaves its entries out, so it
+takes no other entry's place and no pass time. A pass starts no target once too little
+of its time is left; what is left is due at the next pass, which starts at the org the
+last one did not finish (the pass's resume cursor). An added entry moves the org's
+removal watermark, so every process reads the summary again.
 """
 
 from __future__ import annotations
 
+import bisect
 import logging
 import time
 from collections import Counter, defaultdict
@@ -37,6 +41,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.label_scope import SummaryEntry, removal_key
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.memory.store import label_removals as store
@@ -54,6 +59,14 @@ ACTOR: Final = "process:label-upkeep"
 # reads and the write around them.
 _TARGET_ROOM_SECONDS: Final = 2.0 * store.COUNT_SECONDS + 60.0
 _DAY: Final = timedelta(days=1)
+# How long a target whose count failed, or that an unfinished erasure may reach, is left
+# out of the due read: one more try an hour costs at most one target's room.
+# not a setting: the retry pace of a count that fails
+_REST_SECONDS: Final = 3600.0
+# (org, target) of each target resting in this process.
+_resting: TtlCache[tuple[str, str], bool] = TtlCache(
+    _REST_SECONDS, name="memory.label_upkeep_resting", maxsize=4096
+)
 
 
 async def run_pass() -> dict[str, Any]:
@@ -75,12 +88,16 @@ async def _pass() -> dict[str, Any]:
     if refused is None:
         return {"idle": "cell_gate"}
     totals: Counter[str] = Counter()
-    orgs = await store.orgs(refused=refused)
+    orgs = _from(await store.orgs(refused=refused), pass_context.resume_cursor())
     for i, org in enumerate(orgs):
         pass_context.check_stop()
         if pass_context.time_left() < _TARGET_ROOM_SECONDS:
+            pass_context.set_cursor(org)
             totals["left"] += len(orgs) - i
             break
+        # A pass cut inside this org starts the next one at the org after it, so an org
+        # that outlasts the pass keeps no other from its count.
+        pass_context.set_cursor(orgs[(i + 1) % len(orgs)])
         if not org_registry.takes_work(org, refused):
             continue
         totals.update(await recount_pass(org))
@@ -94,17 +111,25 @@ async def _pass() -> dict[str, Any]:
     return {"orgs": len(orgs), **dict.fromkeys(("entries", "cleared", "repaired"), 0), **totals}
 
 
+def _from(orgs: list[str], cursor: str) -> list[str]:
+    """`orgs`, sorted, from the first at or after `cursor`, those before it moved to the
+    end."""
+    i = bisect.bisect_left(orgs, cursor)
+    return orgs[i:] + orgs[:i]
+
+
 async def recount_pass(org: str) -> Counter[str]:
-    """Count and write back the org's entries due a count, target by target: `entries`
-    written, `cleared` newly cleared, `repaired` re-opened or added, `stopped` the targets
-    whose count failed (1 when the org's due entries could not be read), `erasing` the
-    targets an unfinished erasure may reach, `left` 1 when more entries are due than one
-    pass counts."""
+    """Count and write back the org's entries due a count, target by target, but those of
+    a resting target: `entries` written, `cleared` newly cleared, `repaired` re-opened or
+    added, `stopped` the targets whose count failed (1 when the org's due entries could
+    not be read), `erasing` the targets an unfinished erasure may reach, `left` 1 when more
+    entries are due than one pass counts. A target stopped or erasing rests."""
     set_query_tag("label_upkeep.recount")
     out: Counter[str] = Counter()
     began = int(time.time())
     try:
-        due = await store.candidates(org)
+        resting = [target for _, target in _resting.keys_where(lambda key: key[0] == org)]
+        due = await store.candidates(org, skip=resting)
     except Exception as e:  # noqa: BLE001 — one org's read must not stop the others' counts
         log.warning(
             "label summary recount of org %s stopped; entries left as they were: %s",
@@ -128,14 +153,17 @@ async def recount_pass(org: str) -> Counter[str]:
             held = None
             if any(r.counted_at is None or r.counted_at < day_ago for r in entries):
                 held = await namespace_labels.entries_of(org, [target])
-            out.update(await _recount(org, target, entries, held=held, since=began))
+            done = await _recount(org, target, entries, held=held, since=began)
         except Exception as e:  # noqa: BLE001 — one target's count must not stop the others'
-            out["stopped"] += 1
+            done = Counter(stopped=1)
             log.warning(
                 "label summary recount of %s stopped; entries left as they were: %s",
                 log_value(target),
                 error_summary(e),
             )
+        if done["stopped"] or done["erasing"]:
+            _resting.put((org, target), True)
+        out.update(done)
     return out
 
 

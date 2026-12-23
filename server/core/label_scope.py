@@ -206,6 +206,20 @@ class SummaryEntry(Removal):
     actor: str = ""
 
 
+# The `label_removals` columns of a `SummaryEntry`, every column but `org` and `version`:
+# what a read of whole entries selects and a write of one sets.
+SUMMARY_COLUMNS: Final = (
+    "namespace",
+    "removed_namespace",
+    "incarnation",
+    "rule",
+    "est_rows",
+    "counted_at",
+    "cleared",
+    "actor",
+)
+
+
 def summary_entry(row: Mapping[str, Any]) -> SummaryEntry:
     """A `label_removals` row as read, with the columns the read asked for."""
     return SummaryEntry(

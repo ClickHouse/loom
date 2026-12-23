@@ -707,10 +707,10 @@ target (a `public` grant on it, or on every namespace of a working namespace's d
 label), its rows' `everyone` and `org_readable` removals lapse, and a `public` removal
 holds while its namespace keeps the grant. A replica of the previous build reads no grant
 to the public: it serves those rows as before the grant, and hides every row that carries
-a `public` removal from a reader who cannot read the collection the removal names. During a rolling upgrade the two
-builds answer such a row differently until every replica runs the new one; the lapses both
-builds share (`everyone` revoked, a move, a narrowed default label, an erased namespace)
-apply on every replica. `grants.revoke` with `dry_run` is refused by a replica of the
+a `public` removal from a reader who cannot read the collection the removal names. During
+a rolling upgrade the two builds answer such a row differently until every replica runs
+the new one; the lapses both builds share (`everyone` revoked, a move, a narrowed default
+label, an erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a replica of the
 previous build, which names the field it does not know, so a dry run never revokes.
 
 The same facts change what a labelled write stores on the new build. A write that read a
@@ -719,6 +719,17 @@ entry, and a write into a target the public reaches keeps a collection granted t
 as a label entry in place of an `everyone` removal. Until every replica runs the new
 build, a replica of the previous one hides a row carrying such a `public` removal from
 every reader of the target who cannot read the collection the removal names.
+
+The new build labels every copy, and stores a copy whose label names a namespace in the
+destination's derived shadow ([the copy's label](../architecture/copy-rules.md#the-copys-label)).
+A copy rule's run on a replica of the previous build reads the destination under its own
+name only. It does not see a copy in the shadow, and proposes the same source a second
+time, in the destination itself and with the source's label columns as stored, which a
+reader of the destination need not hold. Like every copy a rule makes, that proposal is
+served to no reader until a review accepts it, and runs of the new build leave it as it
+is. A source a rule proposes twice during the upgrade has one proposal of each kind:
+accepting the one in the destination itself serves the source's content to every reader
+of the destination.
 
 ## The speaker erasure request
 

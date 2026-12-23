@@ -1,8 +1,10 @@
 """The label of a copy (`labels.label_for_copy`, `copy_ops`): a copy never carries its
 source's label columns as stored, and computes its own from what the source row passes
 on, so a removal the source carries stays in the copy's label or in its removals. A copy
-a caller asks for (`memory.copy_to`, `memory.cross_promote`) leaves the source namespace
-itself out, which the caller shares, and is stored as a labelled write is.
+a caller asks for (`memory.copy_to`, `memory.cross_promote`) is labelled as the caller's
+write: a person's leaves the source namespace itself out where the target does not label
+people's writes, as its `memory.set` would, and every other copy names it. It is stored
+as a labelled write is.
 
 The world: `t`'s default label is `k`; a row of `t` is copied into `u`; `n` is granted to
 everyone in the org."""
@@ -14,15 +16,18 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
-from server.core import label_scope
+from server.auth import namespace_labels, personal_namespace
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import ch, label_scope
 from server.core.errors import LabelTooWideError
 from server.core.label_scope import GrantFacts
 from server.core.naming import shadow_of
+from server.core.principals import PERSONAL_PREFIX
 from server.memory.app import copy_ops, copy_rules, labels, run_reads
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.labels import LabelSet, Pair, Principal
 from server.memory.domain.run_reads import ServedEntry
+from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.test_rmt_write_is_typed import _every_column_row
 
 ORG = "acme"
@@ -34,13 +39,17 @@ def _row(**columns: Any) -> Any:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, frozenset[str]]:
-    """`u`'s default label, which a test sets."""
-    u: dict[str, frozenset[str]] = {"default_label": frozenset()}
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`u`'s default label and whether it labels people's writes, which a test sets."""
+    u: dict[str, Any] = {"default_label": frozenset(), "label_person_writes": False}
 
     async def served(org: str, names: Any, **_: Any) -> list[ServedEntry]:
-        assert set(names) == {"t"}
-        return [ServedEntry("t"), ServedEntry("k")]
+        [source] = names
+        return [ServedEntry(source), ServedEntry("k")]
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        assert set(names) == {"u"}
+        return {"u": NamespaceLabelFacts(label_person_writes=u["label_person_writes"])}
 
     async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
         assert target == "u"
@@ -54,6 +63,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, frozenset[str]]:
         return True
 
     monkeypatch.setattr(run_reads, "entries_of", served)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "grant_facts", grant_facts)
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
@@ -124,18 +134,59 @@ async def test_a_removal_the_source_carries_stays_a_removal(world: Any) -> None:
 
 
 _PERSON = Principal("carol", "", "", "person", "person", "", "tok", "")
+_BOT = Principal("sa:filer", "", "", "bot", "registered_bot", "sa:filer", "tok", "")
 
 
-async def test_a_copy_a_caller_asks_for_leaves_the_source_namespace_out(world: Any) -> None:
-    """Fails when a caller's own copy of a row of `t` into `u` names `t`, which the caller
-    shares by asking, or drops what a reader of the row needs beside `t`: `k`, which
-    `t`'s default label names, and the removal the row carries."""
-    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_PERSON)
+def _caller(p: Principal) -> labels.WriteContext:
+    """`p`'s write into `u` by `memory.copy_to`."""
+    return labels.WriteContext(ORG, "u", OPERATIONS_BY_NAME["memory.copy_to"], None, p, "")
+
+
+async def test_a_persons_copy_leaves_the_source_namespace_out(world: Any) -> None:
+    """Fails when a person's own copy of a row of `t` into `u` names `t`, which the
+    person's own reach stands in for as it does for its `memory.set`, or drops what a
+    reader of the row needs beside `t`: `k`, which `t`'s default label names, and the
+    removal the row carries."""
+    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_PERSON))
     assert (label.entries, label.reach_removed, label.writer_rule) == (("k#0",), (), "person")
     world["default_label"] = frozenset({"k"})
     row = _row(reach_removed=["n#0:everyone"])
-    label = await labels.label_for_copy(ORG, row, "u", shared_by=_PERSON)
+    label = await labels.label_for_copy(ORG, row, "u", shared_by=_caller(_PERSON))
     assert (label.entries, label.reach_removed) == ((), ("k#0:default_label", "n#0:everyone"))
+
+
+async def test_a_bot_copy_names_the_source_namespace(world: Any) -> None:
+    """Fails when a bot's copy of a row of `t` into `u` leaves `t` out: `u`'s readers who
+    cannot read `t` would be served what the same bot's `memory.set` after reading the
+    row, and a copy rule's copy of it, label `t`."""
+    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_BOT))
+    assert (label.entries, label.writer_rule, label.writer_kind) == (
+        ("k#0", "t#0"),
+        "bot",
+        "registered_bot",
+    )
+    assert label.entries == (await labels.label_for_copy(ORG, _row(), "u")).entries
+
+
+async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the_source(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's copy into a target that labels people's writes leaves the
+    source namespace out, which the person's `memory.set` there would name; or names the
+    person's own personal collection, which no write of the person's carries."""
+    world["label_person_writes"] = True
+    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_PERSON))
+    assert (label.entries, label.writer_rule) == (("k#0", "t#0"), "person")
+
+    async def owner(client: Any, org: str, namespace: str) -> str:
+        return "carol"
+
+    mine = f"{PERSONAL_PREFIX}carol"
+    monkeypatch.setattr(labels.own_namespace, "person_behind", lambda auth: "carol")
+    monkeypatch.setattr(personal_namespace, "namespace_owner", owner)
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    label = await labels.label_for_copy(ORG, _row(namespace=mine), "u", shared_by=_caller(_PERSON))
+    assert label.entries == ("k#0",)
 
 
 async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(

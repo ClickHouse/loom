@@ -291,7 +291,7 @@ A run's copy carries no label column of its source's as stored: it computes its 
 - A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label, the source among them unless a removal rule drops it, is not served the copy, in the proposals listing or by key.
 - A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`.
 
-`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, under the caller's writer rules, but leave the source namespace itself out: the caller, who reads it and writes the destination, shares it by asking. What a reader of the row needs beside it still travels.
+`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's own reach stands in for what it reads where the destination does not label people's writes, so a person's copy there leaves the source namespace itself out; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels.
 
 Each written copy leaves a `memory.copy_to` audit row with the source and copy ids, `proposed: true`, `copy_rule: <rule_id>@<revision>`, the run's `trigger`, `executed_as` (the copy's `source_trace`) and `authorized_by` (the owner). The run's own audit row lists the same copies.
 

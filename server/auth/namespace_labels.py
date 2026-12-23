@@ -806,9 +806,7 @@ def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> fr
 ENTRIES_READ_MAX: Final = 100_000
 # The statements that read the entries, every column, whose target or whose removed
 # namespace is one of the names asked.
-_ENTRY_COLUMNS: Final = (
-    "namespace, removed_namespace, incarnation, rule, est_rows, cleared, counted_at, actor"
-)
+_ENTRY_COLUMNS: Final = ", ".join(label_scope.SUMMARY_COLUMNS)
 _ENTRIES_SQL: Final = {
     column: f"""
 SELECT {_ENTRY_COLUMNS}

@@ -402,12 +402,15 @@ passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or 
 in the copy's label or in its removals. A copy rule's copy is labelled as a workload's
 write citing the source: the source namespace's entries, its default label's, every entry
 of its label and the holder of every removal it carries. `memory.copy_to` and
-`memory.cross_promote` label their copy the same way under the caller's writer rules, but
-leave the source namespace itself out, which the caller shares by asking. A labelled copy
-is stored in the destination's shadow after its label set and removal entries are written,
-and supersedes the key's live version under the other name; a copy whose label cannot be
-stored is refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`),
-the copy rule's refused item for a run.
+`memory.cross_promote` label their copy the same way as the caller's write into the
+destination, under its writer rules and the destination's facts as its `memory.set` reads
+them. A person's own reach stands in for what it reads where the destination does not
+label people's writes, so a person's copy there leaves the source namespace itself out;
+every other copy, a bot's among them, names it. A labelled copy is stored in the
+destination's shadow after its label set and removal entries are written, and supersedes
+the key's live version under the other name; a copy whose label cannot be stored is
+refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`), the copy
+rule's refused item for a run.
 
 ### The removal summary
 
@@ -438,8 +441,11 @@ count that fails or times out, or a read of what a target's rows carry that meet
 due entries cannot be read is left for the next pass; the pass goes on with the next
 target or org. Before it writes, the recount asks the erasure ledger for an erasure
 unfinished since it read the entries that may reach the target, and leaves such a target
-as it was: the erasure deletes its entries, and the write would bring them back. The
-recount moves `counted_at` at every count, so an erasure replay does not date the
+as it was: the erasure deletes its entries, and the write would bring them back. A target
+left as it was rests for an hour in the worker's process: the due read leaves its entries
+out, so they take no other entry's place and no pass time. A pass starts at the org the
+last one did not finish (the pass's resume cursor), so an org whose counts outlast a pass
+keeps no later org from its count. The recount moves `counted_at` at every count, so an erasure replay does not date the
 summary's writes by it: each entry is written with the rows that carry it, which date
 the write. `label_upkeep.rebuild_target` recounts every entry of one target and every
 one its rows carry; a read at its bound, the summary's or the rows', refuses rather than

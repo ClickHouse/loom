@@ -381,7 +381,7 @@ async def handle_memory_cross_promote(
     target_memory_id = str(_uuid.uuid4())
     version = next_version()
     serialized_value = _json.dumps(src.value)
-    label = await _shared_label(input.from_org, src, input.to_namespace)
+    label = await _shared_label(input.from_org, src, input.to_namespace, "memory.cross_promote")
 
     await enforce_on_insert(
         org=input.from_org,
@@ -511,7 +511,7 @@ async def handle_memory_copy_to(
     target_memory_id = str(_uuid.uuid4())
     version = next_version()
     serialized_value = _json.dumps(src.value)
-    label = await _shared_label(input.from_org, src, input.to_namespace)
+    label = await _shared_label(input.from_org, src, input.to_namespace, "memory.copy_to")
 
     await enforce_on_insert(
         org=input.from_org,
@@ -566,20 +566,16 @@ async def handle_memory_copy_to(
     )
 
 
-async def _shared_label(org: str, src: MemoryRow, namespace: str) -> LabelSet | None:
-    """The label of a copy the caller asked for of `src` into `namespace`
-    (`labels.label_for_copy` under the caller's writer rules); None with auth off, where
-    no write is labelled. Raises the label's refusal (422 `label_too_wide`,
+async def _shared_label(org: str, src: MemoryRow, namespace: str, op: str) -> LabelSet | None:
+    """The label of a copy of `src` into `namespace` the caller asked for by `op`
+    (`labels.label_for_copy`, as the caller's write into `namespace`); None with auth off,
+    where no write is labelled. Raises the label's refusal (422 `label_too_wide`,
     `derived_from_mirror`; 503 `derivation_pending`, `rollout_incomplete`) before
     anything is written."""
-    from server.auth.context import current_auth
-    from server.memory.app import run_reads
-    from server.settings import settings
-
-    writer = run_reads.principal(current_auth() if settings.auth_actually_required() else None)
-    if writer is None:
+    ctx = labels.WriteContext.current(org, namespace, op)
+    if ctx.principal is None:
         return None
-    return await labels.label_for_copy(org, src, namespace, shared_by=writer)
+    return await labels.label_for_copy(org, src, namespace, shared_by=ctx)
 
 
 async def _shared_row(
