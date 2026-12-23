@@ -149,22 +149,23 @@ async def test_an_orgs_deletion_pages_on_the_readers_array(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Rows that differ only in `subjects`, some of whose elements the array's text form
-    quotes, go one a batch: each cursor reads back as the array it was taken from. Another
+    quotes, go one a batch, in key order: each cursor reads back as the array it was taken
+    from (a `"null"` element as the string, not a NULL, which would sort after it). Another
     org's row stays."""
     async with _authority(monkeypatch) as admin:
         row = _read("run:a", "r1")
+        # In key order.
         readers: tuple[list[str], ...] = ([], ["ana lee", 'o"brien, {x}\\y'], ["null"])
         await run_reads_pg.insert([{**row, "subjects": s} for s in readers])
         await run_reads_pg.insert([{**row, "org": "beta"}])
         (batch,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.run_reads"]
-        deleted: list[int] = []
         after: list[str] | None = None
         async with admin.transaction():
-            while True:
+            for subjects in readers:
                 n, _, after = await org_scope.delete_pg_batch(admin, "acme", batch, after, 1)
-                deleted.append(n)
-                if after is None:
-                    break
-        assert deleted == [1, 1, 1, 0]
+                assert n == 1 and after is not None
+                assert await admin.fetchval("SELECT $1::text::text[]", after[-1]) == subjects
+            n, _, after = await org_scope.delete_pg_batch(admin, "acme", batch, after, 1)
+            assert (n, after) == (0, None)
         assert "pg:loom.run_reads" not in await org_scope.pg_counts("acme")
         assert await org_scope.pg_counts("beta") == {"pg:loom.run_reads": 1}
