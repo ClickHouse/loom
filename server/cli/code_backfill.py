@@ -1273,8 +1273,13 @@ async def _first_index_commit(
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
     if pinned == head and cursor and indexed and indexed != head:
-        passed = await gitrepo.is_ancestor(cfg.git_dir, head, indexed)
-        if passed is None and await gitrepo.has_commit(cfg.git_dir, indexed):
+        try:
+            passed = await gitrepo.is_ancestor(cfg.git_dir, head, indexed)
+            held = passed is None and await gitrepo.has_commit(cfg.git_dir, indexed)
+        except gitrepo.GitError as e:  # a timeout or an unreadable mirror answers nothing
+            print(f"backfill refused: {e}", file=sys.stderr)
+            return ""
+        if held:
             print(
                 f"backfill refused: cannot tell whether {indexed[:12]} contains {head[:12]}",
                 file=sys.stderr,

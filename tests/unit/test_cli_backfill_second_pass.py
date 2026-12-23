@@ -629,28 +629,41 @@ def test_a_later_full_run_stopped_in_its_index_resumes_only_on_its_commit(
 
 
 @pytest.mark.parametrize(
-    ("watermark", "passed", "code", "batches"),
+    ("watermark", "passed", "held", "code", "batches"),
     [
-        ("c" * 40, True, 0, _ALL),
-        ("f" * 40, None, 0, []),
-        ("c" * 40, None, 1, None),
+        ("c" * 40, True, True, 0, _ALL),
+        ("f" * 40, None, True, 0, []),
+        ("c" * 40, None, True, 1, None),
+        ("c" * 40, None, False, 0, _ALL),
+        ("c" * 40, "raise", True, 1, None),
+        ("c" * 40, None, "raise", 1, None),
     ],
-    ids=["moved-on", "at-the-pin", "git-cannot-answer"],
+    ids=[
+        "moved-on",
+        "at-the-pin",
+        "git-cannot-answer",
+        "watermark-gone",
+        "ancestry-git-error",
+        "mirror-git-error",
+    ],
 )
 def test_a_run_given_the_pin_beside_a_watermark_resumes_until_the_walk_passes_it(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     tmp_path: Any,
     watermark: str,
-    passed: bool | None,
+    passed: bool | str | None,
+    held: bool | str,
     code: int,
     batches: list[str] | None,
 ) -> None:
     """A full run stopped in its cleanup left the pin and its total cursor, which counted
     the pinned tree's files: a run given the pinned commit resumes it at the end,
     publishes the commit and drops the pin and the cursor. Once the commit walk has moved
-    the watermark past the pin, the cursor belongs to a finished run and the files added
-    since are indexed, so the run indexes every file. A run git cannot answer for is
-    refused and indexes nothing."""
+    the watermark past the pin, or a force-push dropped the watermark from the mirror,
+    the cursor belongs to a finished run and the files added since are indexed, so the
+    run indexes every file. A run git cannot answer for, or fails on, is refused and
+    indexes nothing."""
     from server.code.app.index import gitrepo
 
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
@@ -663,17 +676,24 @@ def test_a_run_given_the_pin_beside_a_watermark_resumes_until_the_walk_passes_it
 
     async def _contains(_dir: str, ancestor: str, head: str) -> bool | None:
         assert (ancestor, head) == (pinned, watermark)
-        return passed
+        if passed == "raise":
+            raise gitrepo.GitTimedOut("merge-base timed out")
+        return None if passed is None else bool(passed)
 
-    async def _held(*_a: object) -> bool:
-        return True
+    async def _held(_dir: str, sha: str) -> bool:
+        assert sha == watermark
+        if held == "raise":
+            raise gitrepo.GitError("cat-file failed")
+        return bool(held)
 
     monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
     monkeypatch.setattr(gitrepo, "has_commit", _held)
     assert _backfill(commit=pinned) == code
     if batches is None:
+        assert "backfill refused" in capsys.readouterr().err
         assert plan["batches"] == [] and store.state["git_head"] == watermark
         assert store.state["backfill_cursor:index"] == "450"
+        assert store.state["backfill_head:index"] == pinned
         return
     assert plan["batches"] == batches
     assert store.state["backfill_head:index"] == ""
