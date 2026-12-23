@@ -4052,6 +4052,69 @@ def test_a_window_that_removes_a_link_a_pattern_export_reads_through_moves_its_i
     )
 
 
+@pytest.mark.parametrize(
+    ("rewrite", "extends"),
+    [(False, None), (True, "@x/settings"), (True, None)],
+    ids=["without-the-rewrite", "left-by-the-rewrite", "patched"],
+)
+def test_a_window_that_removes_a_link_a_pattern_export_reads_through_moves_a_linked_import(
+    tmp_path: Path, rewrite: bool, extends: str | None
+) -> None:
+    """`app` reaches `@x/lib` through `packages/app/node_modules/@x/lib`, a link to the
+    package, which exports `./*` through `./current/*.js`, then `./fallback/*.js`, and
+    `src/index.ts` imports `@x/lib/api` under `nodenext`. `current` is a link to `v1`, and
+    both `v1` and `fallback` hold `api.ts`. A window that deletes the link moves the import
+    to `fallback/api.ts` (tsc 5.9.3), though neither end of it lists the link as a
+    directory the pattern's root lies in: from a config the rewrite leaves as it is, as
+    without the rewrite or where its `extends` entry names the config `@x/settings`'s
+    `exports` sends it to, which the rewrite finds by no path, and from one it patches,
+    with no alias of an export whose target is a list, which the compiler resolves
+    through the link (`_through_link`). The config check counts the window. A window that
+    deletes a link no resolution passes moves nothing."""
+    settings = {"name": "@x/settings", "exports": {".": "./settings.json"}}
+    _write(tmp_path, "node_modules/@x/settings/package.json", json.dumps(settings))
+    options = {"module": "nodenext", "moduleResolution": "nodenext"}
+    settings_config = json.dumps({"compilerOptions": options})
+    _write(tmp_path, "node_modules/@x/settings/settings.json", settings_config)
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    lib = tmp_path / "packages/lib"
+    exports = {"./*": ["./current/*.js", "./fallback/*.js"]}
+    _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
+    for name in ("v1/api.ts", "fallback/api.ts"):
+        _write(lib, name, "export const a = 1;\n")
+    (lib / "current").symlink_to("v1")
+    app = tmp_path / "packages/app"
+    _write(app, "package.json", json.dumps({"name": "@x/app"}))
+    config = {"extends": extends} if extends else {"compilerOptions": options}
+    _write(app, "tsconfig.json", json.dumps({**config, "include": ["src"]}))
+    _write(app, "src/index.ts", 'import { a } from "@x/lib/api";\nexport const x = a;\n')
+    (app / "node_modules/@x").mkdir(parents=True)
+    (app / "node_modules/@x/lib").symlink_to("../../../lib")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/current").symlink_to("../packages/lib/v1")
+    base = _commit(tmp_path, "base")
+    (lib / "current").unlink()
+    head = _commit(tmp_path, "deletes")
+    deleted = ["packages/lib/current"]
+    moved = _MOD.sources_moved_for(tmp_path, base, [], deleted, ["packages/app"], paths=rewrite)
+    assert moved == (True, frozenset())
+    listed = tmp_path / ".git" / "deleted-file-list"  # where no later commit takes it
+    listed.write_bytes(os.fsencode(deleted[0]) + b"\0")
+    window = ["--base", base, "--deleted-file-list", str(listed)]
+    paths = ["--workspace-paths"] if rewrite else []
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + [*window, *paths, "packages/app"],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+    (tmp_path / "docs/current").unlink()
+    _commit(tmp_path, "docs")
+    gone = ["docs/current"]
+    elsewhere = _MOD.sources_moved_for(tmp_path, head, [], gone, ["packages/app"], paths=rewrite)
+    assert elsewhere == (False, frozenset())
+
+
 def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     tmp_path: Path,
 ) -> None:
