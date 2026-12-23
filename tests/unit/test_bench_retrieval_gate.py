@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from bench.retrieval_gate import by_class, gate, main
+from bench.retrieval_gate import LEG_RUNS, by_class, gate, main
+from server.settings.catalog import FUSION_LEGS
 
 INSTRUMENT = {"embedding_model": "acme-embed", "embedding_dim": 8, "fixture": "f1"}
 
@@ -672,8 +673,8 @@ def test_runs_of_one_recorded_value_are_refused_with_what_they_cannot_measure(
     setting: str, values: tuple[Any, Any], params: dict[str, Any], why: str | None
 ) -> None:
     """Fails when two runs that recorded one value of a setting are refused for one reason
-    alone: that they changed nothing, or what they cannot measure, so the rerun the
-    refusal asks for is refused in turn for the other."""
+    alone though they also cannot measure it, so the rerun the refusal asks for is refused
+    in turn for the other; a pair they can measure is refused as one arm alone."""
     reports = [_report(_scores(300, 0.5), params=params, settings={setting: v}) for v in values]
     same = f"^the arms do not differ in {setting}"
     refusal = f"{same}, and the reports cannot measure it: .*{why}" if why else f"{same}$"
@@ -776,6 +777,13 @@ def test_a_literal_weight_arm_whose_queries_ran_no_literal_pass_is_refused(
         return
     (verdict,) = gate(*reports, arm_setting=WEIGHTS)
     assert verdict.verdict == "pass"
+
+
+def test_the_gate_names_every_fusion_leg_the_server_weighs() -> None:
+    """Fails when the server weighs a fusion leg the gate does not know: a weights arm
+    that changes only that leg would be judged as fused, whether or not a run fires it.
+    `semantic` is in every fusion and `live` in none."""
+    assert {*LEG_RUNS, "semantic", "live"} == set(FUSION_LEGS)
 
 
 def test_a_setting_arm_prints_the_value_each_run_recorded(
