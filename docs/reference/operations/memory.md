@@ -2537,7 +2537,7 @@ Mark a memory as explicitly rejected (extractor / user review decided the candid
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory to mark `rejected`, matched on org, namespace, agent, user and key. |
-| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`; empty stores none. |
+| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`, at most 2000 characters; empty stores none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
