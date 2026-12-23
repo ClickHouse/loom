@@ -175,6 +175,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_ask_precedents",
         "loom.memory_belief_sources",
         "loom.memory_categories",
+        "loom.memory_change_requests",
         "loom.memory_chunk_sources",
         "loom.memory_chunks",
         "loom.memory_code_link_queue",
@@ -281,6 +282,7 @@ _DATA_TABLES = frozenset(
         "loom.tasks",
         "loom.upstream_budgets_km",
         "loom.user_state",
+        "loom.vector_centroids",
         "loom.working_memory",
     }
 )

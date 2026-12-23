@@ -288,6 +288,28 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   under the Postgres authority, in databases of its own and a Postgres database it creates
   on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
   `docker compose -f <file> down -v` removes the stack.
+- **Recovery from a lost replica and the restore drill.**
+  `tests/integration/test_two_replica_recovery.py` loses a replica of the two-replica
+  stack and follows the `LoomReplicaDown` runbook back; it runs only with
+  `LOOM_TEST_REPLICA_LOSS=1`, and its ClickHouse authority case needs
+  `LOOM_TEST_S3_ENDPOINT`, a local S3-compatible store that holds the governance journal.
+  `tests/integration/test_restore_drill.py` runs `loom restore-drill` into a second, empty
+  ClickHouse at `LOOM_TEST_DRILL_CH_PORT` that shares the first's `backups` directory
+  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`); its ClickHouse authority case
+  needs `LOOM_TEST_S3_ENDPOINT` and its Postgres authority case `LOOM_PG_DSN`. The
+  `ClickHouse nightly` workflow runs both under each authority, with `-p tests._no_skips`,
+  which fails a run where a case skipped. It runs each night, and on a pull request that
+  changes these tests, the backup, restore, reconcile, upgrade and vector index build code
+  they run, or the scripts that start their stacks (its `paths` list).
+- **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
+  stack with its first replica on the oldest release Loom runs on and its second on the
+  release `latest` names, both pinned with `compatibility` to the older line, and prints
+  the `LOOM_CH_*` exports; `eval "$(dev/clickhouse_mixed_pair.sh up)"` takes them.
+  `tests/integration/test_clickhouse_mixed_versions.py` writes through each replica, reads
+  through the other, then runs `dev/clickhouse_mixed_pair.sh roll`, which restarts the
+  first replica on the second's release, as an upgrade's last restart does. The
+  `ClickHouse nightly` workflow runs it too; `dev/clickhouse_mixed_pair.sh down` removes
+  the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch
@@ -494,9 +516,12 @@ a pull request that changes a statement's shape shows the new head in its diff.
 
 ```bash
 pytest tests/analyzer -q                              # what CI runs
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors
 ```
+
+`--write` needs no ClickHouse. `LOOM_ENV_FILE=` loads no `.env`, so a local one does not
+change what it renders.
 
 The [analyzer README](../../tests/analyzer/README.md) covers the case format, the
 migrated-target requirement and importing production shapes captured with
@@ -582,7 +607,7 @@ repository access (`permissions: contents: read`).
 | `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `format`               | Biome, Prettier, Taplo and shfmt checks at pinned versions, and Biome's accessibility lint on `frontend/src`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `helm`                 | `helm lint --strict` and kubeconform on every overlay, kubeconform on `deploy/okf-sync/cronjob.yaml`, the values the chart must refuse, and `scripts/gates/helm_extractor_isolation.py`, `helm_transcriber_isolation.py`, `helm_metadata_egress.py`, `helm_assistant_isolation.py` and `helm_secret_name.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `agent-plugins`        | `node --test` for the plugin hooks, the grep shim and the labelled failures replayed through the recall hooks, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), part 2 also runs `tests/integration/test_governance_outbox.py` against a second server whose originals go to a local S3-compatible store, which makes it write the ClickHouse governance outbox, the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider), the usage meter's cases and the history policy's cases of an update by id, of a cap by agent and of a breadth leaf by agent after a marked call (a third, enforcing the history policy) and `pytest tests/analyzer`                            |
@@ -595,6 +620,10 @@ repository access (`permissions: contents: read`).
 | `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12 at the newest release each extra allows, and on Python 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                                                                                                                                                                                                                                                                                                                          |
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+
+After its fence is read, `no-network` starts a second server outside it on the same model
+and database and runs the small set of `bench/memory_degradation.py`: recall under noise
+([noise tiers](../benchmarks/methodology.md#noise-tiers)).
 
 `.github/workflows/plugin-platforms.yml` runs when a change touches `integrations/`, a
 plugin marketplace, `.gitattributes` or the workflow itself: the plugin and grep-shim

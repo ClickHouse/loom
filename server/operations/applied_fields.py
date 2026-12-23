@@ -89,7 +89,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
-    # A server that does not restrict names `classification` and stores nothing of it.
+    # A server that does not restrict names `classification` and stores nothing of it, and
+    # one that does not keep the memory protection names it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -101,14 +102,20 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "dry_run": "",
         "link_suggestions": "",
+        "memory_protection": "memory_protection",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server a release behind stores the entry without its vocabulary fields and names
-    # them in `ignored_args`.
-    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    # A server a release behind stores the entry without its vocabulary fields, or over
+    # whatever is stored without checking a digest, and names them in `ignored_args`.
+    "namespace.register_ontology": {
+        "code_refs": "",
+        "if_match_sha256": "",
+        "transitive": "",
+        "usage_notes": "",
+    },
     # A server a release behind answers every entry, unfiltered, and names `names` in
     # `ignored_args`.
     "namespace.list_ontology": {"names": ""},
@@ -332,6 +339,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "replaces": "",
     },
+    # A server a release behind sets the documents method of the whole namespace in place
+    # of the class and scope asked for, and answers every class's status in the old flat
+    # shape; it names `vector_class` and `scope` in `ignored_args`.
+    "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
+    "knowledge.vector_search_status": {"vector_class": ""},
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},
@@ -374,6 +386,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
+    # A server a release behind opens the run without linking it to the run it continues,
+    # and names `parent_run` in `ignored_args`; one that links it echoes it.
+    "run.begin": {"parent_run": "parent_run"},
     # A window and the tag fields, as for memory.search; `include_turns` as for
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits

@@ -33,8 +33,9 @@ CHECK_INTERVAL_S = 60.0
 # Ops that never take the session run: the ledger's own verbs (an explicit
 # `run.begin` must mint its own id; a `run.complete` without an id must not
 # close the session's run by accident), the code plane (its identity is
-# the deployment's, resolved in the handler) and questions (a question is asked
-# on the run the call names or claims, never on the session's own).
+# the deployment's, resolved in the handler; its receipted reads are labelled by
+# name, `_LABELLED_READS`) and questions (a question is asked on the run the call
+# names or claims, never on the session's own).
 _NEVER_STAMPED_PREFIXES = ("run.", "code.", "question.")
 # Ops that take the run the X-Loom-Run-Id header claims when they name none
 # (`mcp_call._stamp_claimed_run`), so an agent whose plugin or application began the run
@@ -56,20 +57,33 @@ _RUN_SCOPED_OPS = frozenset({"conversation.update", "session.brief_save"})
 # namespace, so such an op takes it only in a call addressed there (`addressed_home`),
 # and only once the run's row is written (`row_written`). They stay labelled on the ledger.
 _RUN_READ_OPS = frozenset({"knowledge.reports.submit"})
-# Reads the session run labels although their input carries no `run_id`: every op of
-# that kind that writes a read receipt. A receipt is filed under the label of its request
-# and cannot take one later, so one written without it joins no run. An assistant call of
-# `knowledge.search` is filed under its answer instead.
+# Reads the session run labels although their input carries no `run_id` of the caller's:
+# every op of that kind that writes a read receipt. A receipt is filed under the label of
+# its request and cannot take one later, so one written without it joins no run. The
+# `run_id` of `run.get` names the run it reads, and its receipts take the label. An
+# assistant call of `knowledge.search` is filed under its answer instead.
 _LABELLED_READS = frozenset(
     {
+        "run.get",
         "search.query",
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",
         "skill.get",
+        "live.query",
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+        "memory.inspect",
     }
 )
 
@@ -176,6 +190,9 @@ class SessionRun:
     checked_at: float
     # The caller's ClickHouse quota key, which the detached begins and checks carry.
     quota_key: str = ""
+    # The verified token of the call that last began or checked the run, which the
+    # detached begin binds: the run's begin row names its writer from it.
+    auth: AuthInfo | None = None
     begin_task: asyncio.Task[None] | None = None
 
 
@@ -302,11 +319,13 @@ async def ensure(
     run_id = run_id_for(session_id, defaults, caller, now=now)
     if run_id is None:
         return None
+    from server.auth.context import current_auth
+
     run = _RUNS.get(run_id)
     if run is not None:
         if now - run.checked_at >= CHECK_INTERVAL_S:
             # A DELETE or the idle sweep may have closed it since: re-open it if so.
-            run.checked_at = now
+            run.checked_at, run.auth = now, current_auth()
             run.begin_task = _PENDING.spawn(
                 _begin(run, now=now, first=False), name=f"mcp-run-check:{run_id}", detached=True
             )
@@ -325,6 +344,7 @@ async def ensure(
         started_at=naive_utc_now(),
         checked_at=now,
         quota_key=quota_key_var.get(),
+        auth=current_auth(),
     )
     _RUNS.put(run_id, run)
     _BEGIN_FAILED_AT.pop(run_id)
@@ -335,8 +355,13 @@ async def ensure(
 
 
 async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
-    """`run.begin` for a registered run unless a web process began it already. A
-    failed `first` begin forgets the run for CHECK_INTERVAL_S; a failed check keeps it."""
+    """`run.begin` for a registered run unless a web process began it already, as the
+    caller whose call began or checked it, so its begin row names that caller's run
+    family. A failed `first` begin forgets the run for CHECK_INTERVAL_S; a failed check
+    keeps it."""
+    from server.auth.context import set_current_auth
+
+    set_current_auth(run.auth)
     _attribute(run.quota_key)
     try:
         from server.core.datetimes import naive_utc_now

@@ -1772,7 +1772,19 @@
               "body",
               "options"
             ],
+            "change_request_decide": [
+              "body",
+              "options"
+            ],
+            "change_requests": [
+              "body",
+              "options"
+            ],
             "changes": [
+              "body",
+              "options"
+            ],
+            "clean_up": [
               "body",
               "options"
             ],
@@ -1944,6 +1956,10 @@
               "body",
               "options"
             ],
+            "move_to_team": [
+              "body",
+              "options"
+            ],
             "outcome": [
               "body",
               "options"
@@ -2053,6 +2069,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggest_change": [
               "body",
               "options"
             ],
@@ -3669,6 +3689,9 @@
             "ratelimit_set": [
               "body"
             ],
+            "request_alerts": [
+              "body"
+            ],
             "reset_model_configuration": [
               "body"
             ],
@@ -4392,7 +4415,8 @@
           "known_as_of",
           "stated_dates_only",
           "cursor",
-          "include_per_item"
+          "include_per_item",
+          "private_to"
         ],
         "lock": [
           "memory_key",
@@ -4767,7 +4791,8 @@
           "namespace"
         ],
         "get": [
-          "namespace"
+          "namespace",
+          "protected_counts"
         ],
         "list": [
           "active_only",
@@ -4796,6 +4821,7 @@
           "tag_registry",
           "retrieval_defaults",
           "review_policy",
+          "memory_protection",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",
@@ -5072,7 +5098,8 @@
           "head_sha",
           "base_commit",
           "task_id",
-          "presence"
+          "presence",
+          "parent_run"
         ],
         "compare_revisions": [
           "key",

@@ -40,6 +40,11 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
 KINDS = ("gdrive", "github", "linear", "notion", "recording", "slack")
+# The kind a worker source's row and listings carry (`wire_kind`).
+WORKER_KIND = "mcp"
+# Every kind a source row carries and a search's `kinds` selects sources by: a key kind
+# may take none of them.
+ROW_KINDS: frozenset[str] = frozenset((*KINDS, WORKER_KIND))
 # The kind whose items are chat channels, each a container of its own copies.
 CHAT_KIND = "slack"
 
@@ -555,6 +560,26 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
     namespace, _tag = home(src)
     who = src.source_id if src.access == MIRRORED_ACCESS else src.name
     return namespace, BACKFILL_KEY_PREFIX + who
+
+
+# The re-derivation's state of a source, which its turn lease holder writes, and the
+# cancel or resume a namespace admin writes beside it (`item_derive_keys`).
+DERIVE_KEY_PREFIX = "item_derive:"
+DERIVE_CONTROL_PREFIX = "item_derive_control:"
+# The key of the alias catch-up's row of a namespace, and of its org row (namespace '').
+DERIVE_ALIASES_KEY = "item_derive_aliases"
+# The key of the alias repair's row of the namespace a check cut short stopped in: the
+# last address it reached there, under that namespace, so the namespace's erasure
+# deletes it.
+DERIVE_ALIAS_REPAIR_KEY = "item_derive_alias_repair"
+
+
+def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
+    """The `loom.code_index_state` keys of the re-derivation's state and control rows for
+    `src`, which live where its copies do (`home`): by name, or for a mirrored source,
+    whose addresses are its mirror's, by id, as its turn backfill's."""
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return DERIVE_KEY_PREFIX + who, DERIVE_CONTROL_PREFIX + who
 
 
 def source_tags(tags: list[str]) -> set[str]:
@@ -1183,7 +1208,7 @@ def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
 def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
     """Recognize any marker on the raw columns, as `WORKER_HISTORY` does; a partially
     written worker row is never native."""
-    return "mcp" in (source_kind, legacy_kind) or mode == "worker"
+    return WORKER_KIND in (source_kind, legacy_kind) or mode == "worker"
 
 
 def is_worker_source(src: KnowledgeSource) -> bool:
@@ -1203,7 +1228,7 @@ def always_withholds(src: KnowledgeSource) -> bool:
 def wire_kind(src: KnowledgeSource) -> str:
     """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
     can tell every worker row apart."""
-    return "mcp" if is_worker_source(src) else src.kind
+    return WORKER_KIND if is_worker_source(src) else src.kind
 
 
 # The migration that adds `worker_subject`: an assigned source is written only once
@@ -2118,6 +2143,10 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DERIVE_ALIASES_KEY",
+    "DERIVE_ALIAS_REPAIR_KEY",
+    "DERIVE_CONTROL_PREFIX",
+    "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
@@ -2179,6 +2208,7 @@ __all__ = [
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
@@ -2195,6 +2225,7 @@ __all__ = [
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
+    "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
@@ -2226,6 +2257,7 @@ __all__ = [
     "is_worker_source",
     "item_bounds",
     "item_data_sets",
+    "item_derive_keys",
     "item_ids",
     "item_key",
     "items_from_config",

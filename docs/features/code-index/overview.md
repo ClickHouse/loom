@@ -651,8 +651,14 @@ generated from the same schemas.
   without it, in a namespace a group holds beside another repository, they end with
   `cross_repo_not_searched:<group>`
   ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
-  History answers are always `lower_bound`. No static index sees dispatch through
+  History answers are always `lower_bound`. With `pr_number`, the compiler tier covers no
+  file that is read at the pull request's head. No static index sees dispatch through
   function pointers.
+- **A function without a caller can still be called.** One that only a table, an event or a
+  list holds has no edge. `registrations` on `code.symbol` and `code.callers` says where it
+  is registered, and, for an event or a signal in JavaScript, TypeScript and Python,
+  `candidate_sites` says which calls may reach it
+  ([structure and change](operations.md#structure-and-change)).
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
 - **Literal cost.** Literals are answered from a 3-gram index. A rare identifier is
@@ -664,13 +670,18 @@ generated from the same schemas.
 
 - Only merged code on configured branches. Your working tree is yours to grep: the
   code hook answers only for files unchanged since the indexed commit, and never lays
-  your changes over the index.
+  your changes over the index. A request can: seven reads take your edited files
+  ([how](freshness.md#ask-with-your-edited-files)).
 - The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
-- Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
-  overlays one open PR's post-image when the mirror holds its head
-  (`git_fetch_pr_heads`); those edges carry tier `overlay`.
+- Open pull requests are not indexed. `pr_number` on `code.callers`, `code.callees` and
+  `code.impact` overlays one open PR's post-image when the mirror holds its head
+  (`git_fetch_pr_heads`) or the request sends it (`pr_files`). The calls of a file the PR
+  changes are then those of its text at the head, with tier `overlay`. An edge of
+  `code.callers` or `code.callees` to a definition the PR removes or renames carries
+  `resolved: false`
+  ([how](../../architecture/code-index-architecture.md#an-open-pull-requests-files)).
 - Renames are planned, never applied on the server: `code.rename_plan` answers a diff
   that you apply to your checkout ([rename a symbol](../../guides/rename-a-symbol.md)).
   Moving a definition or changing its signature is out of its scope.

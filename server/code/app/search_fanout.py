@@ -14,14 +14,20 @@ gets only what is left of that budget, so queueing never stretches the reply pas
 (`fanout_timeout_ms`, `budget_left`). Every namespace is authorized before anything
 runs, because the transport bound only `namespace`: one unreadable namespace refuses
 the whole request; nothing is silently dropped. A repository group's members arrive
-authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them.
+authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them. Each
+namespace authorized here counts as one the reply serves from (`request_work.note_served`),
+whatever its search finds: the run's record of its reads names every namespace the answer
+speaks of.
 
 Under an audience that narrows what the caller reads, the list is authorized on the
 caller's own grants, then cut to the namespaces the audience reads, and only those are
 searched. The rest are counted, not searched: one statement counts their lexical
 candidates, at most `_POOL` each, inside the fan-out's deadline, and the reply's coverage
 marks the code leg partly read and carries the count as `withheld.audience`, left out
-when it is zero or was not counted in time. A count names no namespace, row or score.
+when it is zero or was not counted. A count that fails or does not finish in time is
+named in `degraded` (`code_index: audience_uncounted`), so a reply with no count says
+whether the count found none or went uncounted. A count names no namespace, row or
+score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -46,7 +52,7 @@ from server.code.app import shipments
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
-from server.core import cut_deadline
+from server.core import cut_deadline, request_work
 from server.core.ch import stops_when_cut
 from server.core.listed_names import quoted_name, quoted_names
 from server.core.read_envelope import LegCoverage, present_coverage
@@ -210,16 +216,25 @@ async def settle(rnd: shipments.Round | None, answered: Answered) -> None:
 async def _count_withheld(
     org: str, inp: CodeSearchInput, withheld: list[str], timeout_ms: int
 ) -> int | None:
-    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, from
-    the plan the lexical leg starts from, with no corpus-statistics read and no ranking.
-    None when the count fails or does not finish inside `timeout_ms`: the reply is then
-    served with no count. The vector leg's candidates are not counted, so the count is a
-    lower bound on what the audience lost."""
+    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, gated on
+    the first `LEXICAL_TOKEN_CAP` lexemes of the question alone (`query_trim.plan` with no
+    `extra_terms`: past `code_search_query_max_tokens` lexemes, those left once the
+    template headings are stripped), with no corpus-statistics read and no ranking. None
+    when the count fails or does not finish inside `timeout_ms`: the reply is then served
+    with no count and names `code_index: audience_uncounted` in `degraded`.
+    The vector leg's candidates are not counted, so while the lexical leg's trim is off
+    (the setting at 0, or a question within it with the identifiers `expand` adds) the
+    count is a lower bound on what the audience lost: the leg's first `LEXICAL_TOKEN_CAP`
+    lexemes of the question and those identifiers hold the count's. With the trim on, the
+    leg searches the rarest lexemes, which only the corpus statistics tell
+    (`query_trim.select_rarest`), so the count can be higher or lower than the leg's
+    candidates; a short question that `expand` takes past the setting can count higher."""
     from server.code.app.search.handler import _embedding_model_name
     from server.code.app.search.shared import _scope_of
     from server.code.app.search.state import _POOL
     from server.code.domain.index import query_trim
     from server.code.store.index import CodeRepo
+    from server.observability import degradations
 
     tokens = query_trim.plan(inp.query, [], settings.code_search_query_max_tokens, {}).tokens
     if not tokens:
@@ -244,10 +259,12 @@ async def _count_withheld(
                 ),
                 timeout=seconds,
             )
-    except TimeoutError:
+    except TimeoutError as e:
+        degradations.partial("code_index", "audience_uncounted", e)
         return None
     except Exception as e:  # noqa: BLE001 — a count that fails leaves the read served
         log.warning("code.search: the audience's withheld count failed: %s", type(e).__name__)
+        degradations.partial("code_index", "audience_uncounted", e)
         return None
     return sum(counts.values())
 
@@ -255,8 +272,8 @@ async def _count_withheld(
 def _audience_coverage(out: CodeSearchOutput, n: int | None) -> None:
     """`out`'s coverage under an audience that cut namespaces: the code leg read partly
     for the audience, and `n` lexical candidates withheld; no count when `n` is zero or
-    None (not counted in time). An answer with no namespace left to search abstains and
-    says why."""
+    None (not counted, which `_count_withheld` names in `degraded`). An answer with no
+    namespace left to search abstains and says why."""
     if not out.fanout.get("namespaces"):
         out.abstain_code = "no_match"
         out.abstain_reason = _NONE_FOR_AUDIENCE
@@ -273,7 +290,8 @@ def _audience_coverage(out: CodeSearchOutput, n: int | None) -> None:
 async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
     """Fail closed: every namespace must be readable by the principal, else the request
     is refused (403) — never trimmed to the readable subset. Shared with the presence
-    mode of code.symbol / code.grep."""
+    mode of code.symbol / code.grep. Once admitted, each counts as one the reply serves
+    from."""
     from server.auth.authz import row_in_scope, scope_refusal
     from server.operations.base import Role
 
@@ -292,6 +310,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             org,
             *refused,
         )
+    for ns in namespaces:
+        request_work.note_served(ns)
 
 
 async def readable_subset(
@@ -301,7 +321,8 @@ async def readable_subset(
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
     fails closed. One whose grant could not be read is skipped too and noted
-    (`identity: fanout_unverified`), naming no namespace."""
+    (`identity: fanout_unverified`), naming no namespace. Each readable one counts as one
+    the reply serves from."""
     from server.auth.authz import row_reach
     from server.observability import degradations
     from server.operations.base import Role
@@ -310,6 +331,8 @@ async def readable_subset(
     if None in verdicts:
         degradations.partial("identity", "fanout_unverified")
     readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
+    for ns in readable:
+        request_work.note_served(ns)
     skipped = [
         {"namespace": ns, "reason": "not_readable"}
         for ns, ok in zip(namespaces, verdicts, strict=True)

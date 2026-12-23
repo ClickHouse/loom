@@ -58,6 +58,7 @@ from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
 from server.memory.app import kind_status, upstream, webhooks
 from server.memory.app import ops as _ops
+from server.memory.app import provenance as app_provenance
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import write as write_mod
 from server.memory.app.kind_records import require_kinds_open
@@ -73,6 +74,7 @@ from server.memory.domain.delete_marks import (
 from server.memory.domain.memory_types import KIND_TYPES, is_searchable_type
 from server.memory.domain.record_kinds import (
     EVIDENCE_RELATIONS,
+    PRIVATE_TO,
     RESERVED,
     SET_ASIDE,
     holds_reserved,
@@ -82,7 +84,7 @@ from server.memory.domain.record_kinds import (
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.upstream import WATCHED, counted
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import operator_edges, upstream_reads
+from server.memory.store import operator_edges, protection_gate, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
 
 if TYPE_CHECKING:
@@ -157,8 +159,9 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
     set-aside and decision people) are the source's own when it is a kind row
-    (`_carries_state`), else none; never the caller's. Raises the 422 of a write where
-    the value to carry is a string the source does not hold (`serves_unread_text`)."""
+    (`_carries_state`), else only the team of a private note; never the caller's. Raises
+    the 422 of a write where the value to carry is a string the source does not hold
+    (`serves_unread_text`)."""
     from server.core.errors import AuthInsufficientError
     from server.memory.domain.proposal_review import pending_review
 
@@ -168,8 +171,11 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         raise write_mod.nested_value_refusal()
     source_class = str(getattr(source, "source_class", "") or "")
     tags = list(source.tags or []) if input.tags is None else list(input.tags)
-    state = [t for t in source.tags if t.startswith(RESERVED)] if _carries_state(source) else []
-    tags = [*(t for t in tags if not is_reserved(t)), *state]
+    kept = RESERVED if _carries_state(source) else PRIVATE_TO
+    tags = [
+        *(t for t in tags if not is_reserved(t)),
+        *(t for t in source.tags if t.startswith(kept)),
+    ]
     return MemorySetInput(
         org=source.org,
         namespace=source.namespace,
@@ -437,6 +443,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         _lock.assert_unlocked(source, "value", op="memory.move")
     else:
         _lock.assert_unlocked(source, "delete", op="memory.move")
+    # The new key is written first: refused at the old one's retirement, both would be live.
+    await protection_gate.refuse_early([source], "move")
     set_input = _destination_input(input, source)
     if input.dry_run:
         return MemoryMoveOutput(
@@ -468,6 +476,9 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
+    if served_content_sha256(set_input.value) == served_content_sha256(source.value):
+        # The text keeps the pin it had, whoever renames it.
+        set_input._carried_pin = await app_provenance.carried_pin(source)
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.

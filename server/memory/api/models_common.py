@@ -7,15 +7,19 @@ than duplicating.
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.conflicts import pinned_peer_text
+from server.memory.domain.excerpt import readable_json
+from server.memory.domain.fact_scope import private_to
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
 
@@ -142,9 +146,10 @@ SET_PEERS_MAX = 5
 
 
 def set_peer_excerpt(value: str, limit: int = SET_PEER_EXCERPT_CHARS) -> str:
-    """The stored value as one line, clipped. A JSON string loses its quotes
-    so the agent reads the fact, not its encoding."""
-    text = (value or "").strip()
+    """The stored value as one line, clipped, its non-ASCII characters as themselves
+    (`readable_json`). A JSON string loses its quotes so the agent reads the fact, not its
+    encoding."""
+    text = readable_json((value or "").strip())
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
         text = text[1:-1]
     text = " ".join(text.split())
@@ -289,6 +294,30 @@ def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
         if data.get(name, default) == default:
             data.pop(name, None)
     return data
+
+
+class PrivateNoteOptional(BaseModel):
+    """What a served row says of itself when it is a person's private note; both fields are
+    left out of the answer for any other row."""
+
+    # True on a person's private note: that person, the agents that use their token and
+    # their organisation's admins can read it, and the team it is about cannot.
+    private: bool = Field(default=False, exclude_if=operator.not_)
+    # The team's namespace the private note is about.
+    private_to: str = Field(default="", exclude_if=operator.not_)
+
+    def mark_private(self, tags: Iterable[str]) -> None:
+        """Set both from the row's stored `tags`."""
+        self.private_to = private_to(tags)
+        self.private = bool(self.private_to)
+
+
+class HoldsPrivateNotes(BaseModel):
+    """An answer that can carry the caller's private notes beside the team's rows."""
+
+    # The answer as the team's rows alone make it, set when it carries more: what a ledger
+    # row filed in the team counts (`private_notes.team_part`). Never on the wire.
+    _team_part: Any = PrivateAttr(default=None)
 
 
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:

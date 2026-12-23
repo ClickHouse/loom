@@ -1,14 +1,16 @@
 """Source profiles (docs/architecture/links.md#profiles-and-trust): what a source's
 items state beyond their text. Field rules turn stored metadata fields into declared
 links, `link_edges` writes the links absolute URLs in the text state, `person_edges`
-lets field rules name people, and `trust` names the origins whose links are strong.
+lets field rules name people, `extractors` run reference rules over each item's title
+and body, `container` reads an item's own container and number from its address, and
+`trust` names the origins whose links are strong.
 
 A profile is stored as rows of the source's rules table under the kinds
 `PROFILE_RULE_KINDS` reserves (docs/architecture/source-governance.md#profile-rows): one
-`profile` row (`PROFILE_ROW_ID`) holding the switches and field rules, and one `trust`
-row per entry. A build reads and writes only the kinds it runs (`RUN_KINDS`): a row of
-another kind, and a key of the `profile` row it does not know, are a later build's, kept
-as stored. Pure: no I/O."""
+`profile` row (`PROFILE_ROW_ID`) holding the switches, the field rules and the container
+rule, one `trust` row per entry and one `reference` row per extractor. A build reads
+and writes only the kinds it runs (`RUN_KINDS`): a row of another kind, and a key of the
+`profile` row it does not know, are a later build's, kept as stored. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -17,13 +19,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Discriminator, Field, Tag, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.hashing import canonical_json, sha256_text, sha256_value
 from server.core.input_bounds import ClosedModel
+from server.knowledge.domain import reference_rules
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import RelationName
+from server.knowledge.domain.reference_rules import RULE_ID, ReferenceRule
 
 # Never joins source_rules.RULE_KINDS: a rule of that list deletes the items it matches
 # for good, a profile rule changes only what is derived from them.
@@ -37,24 +41,39 @@ PROFILE_RULE_KINDS: Final = (
 )
 PROFILE_KIND: Final = "profile"
 TRUST_KIND: Final = "trust"
+REFERENCE_KIND: Final = "reference"
 # The profile row kinds this build decodes and rewrites.
-RUN_KINDS: Final = (PROFILE_KIND, TRUST_KIND)
+RUN_KINDS: Final = (PROFILE_KIND, TRUST_KIND, REFERENCE_KIND)
+# The profile's lists stored one row an entry, by field, and the kind of their rows.
+_LIST_KINDS: Final = {"trust": TRUST_KIND, "extractors": REFERENCE_KIND}
+# The kinds stored one row an entry: an apply writes removed the rows of the entries a
+# profile no longer holds.
+ENTRY_KINDS: Final = tuple(_LIST_KINDS.values())
 PROFILE_ROW_ID: Final = "p_profile"
 # The rule id of the stated-link origin: a trust entry's `rule` names it, so no field
 # rule may take it.
 RESERVED_RULE_IDS: Final = frozenset({"text"})
 LINK_FIELD_RULES_MAX: Final = 64  # not a setting: the rules one profile row holds
 TRUST_ENTRIES_MAX: Final = 64  # not a setting: the trust rows of one source
-# The live rows of the kinds this build runs that one source holds: its profile row and
-# one row a trust entry.
-PROFILE_ROWS_MAX: Final = 1 + TRUST_ENTRIES_MAX
+# not a setting: the extractor entries one profile holds, past which no setting reaches
+# (`knowledge_extractors_per_source_max` refuses fewer)
+EXTRACTORS_MAX: Final = 512
+# The live rows of the kinds this build runs that one source holds: its profile row, one
+# row a trust entry and one row an extractor.
+PROFILE_ROWS_MAX: Final = 1 + TRUST_ENTRIES_MAX + EXTRACTORS_MAX
 FIELD_VALUES_MAX: Final = 100  # not a setting: the values one field rule reads of one item
-# The keys of the profile row beside the profile's own: its version and digest.
-_ROW_KEYS: Final = ("profile_version", "digest")
-# The profile fields each digest class covers; `trust` joins every class.
+# The keys of the profile row beside the profile's own: its version, its digest and the
+# key kinds its extractors declare (`key_kinds`), which a search's source filter reads.
+_ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
+# The profile fields each digest class covers; `trust` joins every class but `keys`.
+# The `extractors` class covers the effective extractors with a link or mention output
+# and the container rule (`_extractors_covered`), the `keys` class those with a key
+# output and the container rule (`_keys_covered`).
 CLASS_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
     "links": ("link_edges", "person_edges", "links"),
 }
+EXTRACTORS_CLASS: Final = "extractors"
+KEYS_CLASS: Final = "keys"
 _CLASS_DIGEST_CHARS: Final = 16
 
 RuleId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
@@ -66,6 +85,10 @@ def is_profile_kind(kind: str) -> bool:
 
 def trust_row_id(entry_id: str) -> str:
     return f"p_trust_{entry_id}"
+
+
+def reference_row_id(extractor_id: str) -> str:
+    return f"p_reference_{extractor_id}"
 
 
 class ProfileUnreadable(Exception):
@@ -136,10 +159,45 @@ class TrustEntry(ClosedModel):
         return self
 
 
+class DefaultExtractor(ClosedModel):
+    """One of the reference rules Loom ships, run at its shipped version."""
+
+    default: str = Field(pattern=RULE_ID)
+
+    @property
+    def id(self) -> str:
+        return self.default
+
+
+def _extractor_tag(v: Any) -> str:
+    if isinstance(v, dict):
+        return "default" if "default" in v else "rule"
+    return "default" if isinstance(v, DefaultExtractor) else "rule"
+
+
+# An extractor entry: a shipped rule by id, or an inline reference rule.
+ExtractorEntry = Annotated[
+    Annotated[DefaultExtractor, Tag("default")] | Annotated[ReferenceRule, Tag("rule")],
+    Discriminator(_extractor_tag),
+]
+
+
+class ContainerRule(ClosedModel):
+    """How an item's own container and number are read from its address."""
+
+    # RE2 over the item's canonical address: its named groups are the container's fields
+    # (an owner and a repository, say), and a group named `number` is the item's number.
+    pattern: str = Field(min_length=1, max_length=512)
+    # The address prefix the container's items share, with {field} placeholders: the
+    # highest known number of the container is read under it.
+    prefix: str = Field(min_length=1, max_length=512)
+
+
 class SourceProfile(ClosedModel):
     """A source's link profile."""
 
-    # Write links from this source's items at all (field rules and URLs in text).
+    # Write links from this source's items at all (field rules, URLs in text and
+    # extractors).
     link_edges: bool = True
     # Allow field rules whose values name people; off by default.
     person_edges: bool = False
@@ -147,10 +205,22 @@ class SourceProfile(ClosedModel):
     links: list[LinkFieldRule] = Field(default_factory=list, max_length=LINK_FIELD_RULES_MAX)
     # Origins whose links are strong; the first entry that matches decides.
     trust: list[TrustEntry] = Field(default_factory=list, max_length=TRUST_ENTRIES_MAX)
+    # Reference extractors run over each item's title and body, in this order: inline
+    # rules, or Loom's defaults by id.
+    extractors: list[ExtractorEntry] = Field(
+        default_factory=list, max_length=EXTRACTORS_MAX, fail_fast=True
+    )
+    # How an item's own container and number are read from its address, so a bare
+    # reference resolves in it; none by default.
+    container: ContainerRule | None = None
 
     @model_validator(mode="after")
     def _ids_unique(self) -> Self:
+        # An extractor's id repeated is the profile check's (`extractor_duplicate`), which
+        # names the entry at fault.
         for key in list_keys(self):
+            if key == "extractors":
+                continue
             ids = [entry_id(e) for e in getattr(self, key)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{key}: each id once")
@@ -185,8 +255,58 @@ def _scalar_keys(p: SourceProfile) -> list[str]:
 
 
 def entry_id(entry: Any) -> str:
-    """A rule list entry's id: its `id`, or the entry itself in a list of strings."""
+    """A rule list entry's id: its `id` (a default extractor's is the id it names), or the
+    entry itself in a list of strings."""
     return entry if isinstance(entry, str) else str(entry.id)
+
+
+ExtractorOrigin = Literal["default", "deployment"]
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractorSpec:
+    """One extractor a profile runs: where its rule comes from, and the rule."""
+
+    origin: ExtractorOrigin
+    rule: ReferenceRule
+
+    @property
+    def label(self) -> str:
+        """`<origin>/<id>@<version>`: the extractor's name in counters and previews."""
+        return f"{self.origin}/{self.rule.id}@{self.rule.version}"
+
+    @property
+    def rule_json(self) -> str:
+        """The rule's canonical JSON, the compile cache's key and the digest's input:
+        built where it is read, so a reader of ids and versions alone builds none."""
+        return reference_rules.canonical_json(self.rule)
+
+    @property
+    def emits_keys(self) -> bool:
+        """Whether it has a key output, which the write path stores."""
+        return any(o.type == "key" for o in self.rule.output)
+
+    @property
+    def asserts(self) -> bool:
+        """Whether it has a link or mention output, which a derive asserts."""
+        return any(o.type != "key" for o in self.rule.output)
+
+
+def extractor_specs(
+    entries: Sequence[DefaultExtractor | ReferenceRule], defaults: Sequence[ReferenceRule]
+) -> tuple[ExtractorSpec, ...]:
+    """The extractors a profile's entries run, in profile order: a `{default: id}` entry
+    runs the shipped rule of that id (origin `default`) and an inline rule runs as given
+    (origin `deployment`). A default this build does not ship, a later build's, runs
+    nothing: the profile check refuses one sent."""
+    shipped = {r.id: r for r in defaults}
+    out: list[ExtractorSpec] = []
+    for e in entries:
+        if isinstance(e, ReferenceRule):
+            out.append(ExtractorSpec("deployment", e))
+        elif (rule := shipped.get(e.default)) is not None:
+            out.append(ExtractorSpec("default", rule))
+    return tuple(out)
 
 
 def digest(p: SourceProfile) -> str:
@@ -195,18 +315,54 @@ def digest(p: SourceProfile) -> str:
 
 
 def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
-    """Each of `classes` -> the first 16 hex of the SHA-256 of its fields with `trust`;
-    '' for a class this build does not know, which no rule of this profile drives."""
+    """Each of `classes` -> the first 16 hex of the SHA-256 of its fields with `trust`
+    (the `keys` class without: a key carries no authority); '' for a class this build
+    does not know, for the `extractors` class of a profile whose derive runs no extractor
+    and for the `keys` class of one with no key output, so no rule of this profile drives
+    it."""
     dump = p.model_dump(mode="json")
     out: dict[str, str] = {}
     for c in classes:
-        fields = CLASS_FIELDS.get(c)
-        if fields is None:
-            out[c] = ""
-            continue
-        covered = {f: dump[f] for f in (*fields, "trust")}
-        out[c] = sha256_value(covered)[:_CLASS_DIGEST_CHARS]
+        if c == EXTRACTORS_CLASS:
+            covered = _extractors_covered(p, dump)
+        elif c == KEYS_CLASS:
+            covered = _keys_covered(p, dump)
+        elif (fields := CLASS_FIELDS.get(c)) is not None:
+            covered = {f: dump[f] for f in (*fields, "trust")}
+        else:
+            covered = None
+        out[c] = sha256_value(covered)[:_CLASS_DIGEST_CHARS] if covered is not None else ""
     return out
+
+
+def _extractors_covered(p: SourceProfile, dump: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the `extractors` class digests: the canonical JSON of each effective extractor
+    with a link or mention output, the ones a derive runs, in profile order (a default at
+    its shipped version, so a new shipped version is a change), the container rule and
+    `trust`; None when the derive runs no extractor. An extractor whose outputs are all
+    keys is the `keys` class's alone, so a change to it derives no copy again."""
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    rules = [[s.origin, s.rule_json] for s in specs if s.asserts]
+    if not rules:
+        return None
+    return {"extractors": rules, "container": dump["container"], "trust": dump["trust"]}
+
+
+def _keys_covered(p: SourceProfile, dump: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the `keys` class digests: the container rule and the canonical JSON of each
+    effective extractor with a key output, so a change to any field a key match reads
+    moves it, in profile order, as they share the item's match limit and scan budget in
+    that order (`extraction.key_matches`); None when no extractor has a key output."""
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    keyed = [s.rule_json for s in specs if s.emits_keys]
+    return {"keys": keyed, "container": dump["container"]} if keyed else None
+
+
+def key_kinds(p: SourceProfile) -> list[str]:
+    """The key kinds the effective extractors of `p` declare in their key outputs,
+    sorted, each once: what the profile row holds for a search that names one in `kinds`."""
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
 
 
 def digest_text(classes: Mapping[str, str]) -> str:
@@ -294,8 +450,11 @@ def encode(
     p: SourceProfile, version: int, *, extra: Mapping[str, Any]
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """The rows of `p` at `version`, as (kind, rule id, value): the profile row, with the
-    keys of `extra` a later build wrote kept, then one trust row per entry, whose
-    `position` keeps the policy's order, which `decide` reads first match first."""
+    keys of `extra` a later build wrote kept and the key kinds of its extractors
+    (`key_kinds`), then one trust row per entry, whose `position` keeps the policy's
+    order, which `decide` reads first match first, then one reference row per extractor,
+    its entry's canonical JSON under `rule` and its `position` keeping the profile's
+    order, which the per-item cap reads first first."""
     dump = p.model_dump(mode="json")
     row = {
         **extra,
@@ -303,13 +462,27 @@ def encode(
         "link_edges": dump["link_edges"],
         "person_edges": dump["person_edges"],
         "links": dump["links"],
+        "container": dump["container"],
         "digest": digest(p),
+        "key_kinds": key_kinds(p),
     }
     trust = [
         (TRUST_KIND, trust_row_id(entry["id"]), {**entry, "position": i})
         for i, entry in enumerate(dump["trust"])
     ]
-    return [(PROFILE_KIND, PROFILE_ROW_ID, row), *trust]
+    references = [
+        (REFERENCE_KIND, reference_row_id(entry_id(e)), {"rule": _entry_json(e), "position": i})
+        for i, e in enumerate(p.extractors)
+    ]
+    return [(PROFILE_KIND, PROFILE_ROW_ID, row), *trust, *references]
+
+
+def _entry_json(entry: DefaultExtractor | ReferenceRule) -> str:
+    """An extractor entry's canonical JSON, a rule's without the fields at their default
+    (`reference_rules.canonical_json`), so a field a later build adds changes no row."""
+    if isinstance(entry, DefaultExtractor):
+        return canonical_json({"default": entry.default})
+    return reference_rules.canonical_json(entry)
 
 
 def _value(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -326,6 +499,7 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
     to `extra`. ProfileUnreadable, naming the row, for a row that does not decode."""
     profile_row: Mapping[str, Any] | None = None
     trust: list[tuple[int, TrustEntry]] = []
+    extractors: list[tuple[int, Any]] = []
     at = PROFILE_ROW_ID  # the row read when a decode fails
     try:
         for row in rows:
@@ -336,7 +510,11 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
                 at = str(row.get("rule_id") or "")
                 value = _value(row)
                 trust.append((int(value.pop("position", 0)), TrustEntry.model_validate(value)))
-        if profile_row is None and not trust:
+            elif kind == REFERENCE_KIND:
+                at = str(row.get("rule_id") or "")
+                value = _value(row)
+                extractors.append((int(value.get("position", 0)), json.loads(value["rule"])))
+        if profile_row is None and not trust and not extractors:
             return StoredProfile(SourceProfile())
         at = PROFILE_ROW_ID
         stored = _value(profile_row) if profile_row is not None else {}
@@ -344,13 +522,16 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
         own = {k: stored.pop(k) for k in SourceProfile.model_fields if k in stored}
         extra = {k: v for k, v in stored.items() if k not in _ROW_KEYS}
         entries = [entry for _, entry in sorted(trust, key=lambda pe: pe[0])]
+        rules = [entry for _, entry in sorted(extractors, key=lambda pe: pe[0])]
         try:
-            profile = SourceProfile.model_validate({**own, "trust": entries})
+            profile = SourceProfile.model_validate({**own, "trust": entries, "extractors": rules})
         except PydanticValidationError as e:
-            # Each entry decoded alone: a refusal of `trust` is of the entries as one policy.
-            if any(err["loc"][:1] == ("trust",) for err in e.errors()):
-                at = TRUST_KIND
+            # Each entry decoded alone: a refusal of a list read from rows of one kind is of
+            # its entries as one list, so it names the kind.
+            for key, kind in _LIST_KINDS.items():
+                if any(err["loc"][:1] == (key,) for err in e.errors()):
+                    at = kind
             raise
-    except (ValueError, TypeError) as e:  # a pydantic ValidationError is a ValueError
+    except (ValueError, TypeError, KeyError) as e:  # a pydantic ValidationError is a ValueError
         raise ProfileUnreadable(at, type(e).__name__) from e
     return StoredProfile(profile, version, extra)

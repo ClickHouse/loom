@@ -987,7 +987,12 @@ def _site_key(site: vcr.Site) -> tuple[str, str, str, str, str]:
     return (site.file, site.function, site.resolved, table, site.column)
 
 
-_UNPROBED = (*vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS)
+_UNPROBED = (
+    *vcr.SECOND_LABEL_READS,
+    *vcr.SKIPPED_SHAPES,
+    *vcr.BOUNDED_READS,
+    *vcr.SAME_STATEMENT_READS,
+)
 
 
 def test_every_codes_first_call_has_exactly_one_entry() -> None:
@@ -1032,6 +1037,21 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         assert shapes[site.function] in _function_source(site.file, site.function), site.name
+    # The audience count scans the chunks under the scope the knowledge scan's statement
+    # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
+    (cut,) = vcr.SAME_STATEMENT_READS
+    scan = _function_source(cut.file, "nearest_rows")
+    counted = _function_source(cut.file, cut.function)
+    for part in (
+        "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
+        "FROM loom.chunks",
+        "ORDER BY distance ASC",
+        "LIMIT {{top_k:UInt32}}",
+    ):
+        assert part in scan and part in counted, part
+    assert 'vector_search_settings(limit=int(q.top_k), table="loom.chunks")' in counted
+    assert "return await _common_where(q)" in _function_source(cut.file, "cut_where")
+    assert "await _common_where(" in _function_source(cut.file, "_held_where")
 
 
 def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:

@@ -18,6 +18,22 @@ vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof i
 
 const FIXED = { id: "fixed_by", field: "fixed_by", relation: "fixed_by", to: "address", template: "{value}" };
 const STORED: SourceProfile = { link_edges: true, person_edges: false, links: [FIXED], trust: [] };
+const TICKETS = {
+  id: "ticket_refs",
+  pattern: "\\b(?P<project>[A-Z]{2,5})-(?P<number>[0-9]{1,6})\\b",
+  address: { template: "https://tracker.example.com/{project}/{number}", context: "none" },
+  output: [{ type: "link", relation: "references" }],
+};
+const CONTAINER = {
+  pattern: "^https://tracker\\.example\\.com/(?P<project>[A-Z]+)/(?P<number>[0-9]+)$",
+  prefix: "https://tracker.example.com/{project}/",
+};
+/** A profile as a server that runs reference extractors answers it. */
+const EXTRACTING: SourceProfile = { ...STORED, extractors: [TICKETS], container: null };
+const DEFAULTS = [
+  { id: "closing_references", version: 2 },
+  { id: "code_references", version: 1 },
+];
 const PREVIEW: ProfilePreview = {
   sampled: 200,
   items: [
@@ -74,10 +90,12 @@ const updates = (calls: Call[]) => calls.filter((c) => c.path === "/v1/knowledge
 const inspects = (calls: Call[]) => calls.filter((c) => c.path === "/v1/knowledge.source.inspect");
 
 /** The section as the dialog mounts it, over the dialog's inspect answer. */
-const section = (detail: ProfileDetail) => <SourceProfileSection org="acme" namespace="eng" detail={detail} />;
+const section = (detail: ProfileDetail, defaults?: typeof DEFAULTS) => (
+  <SourceProfileSection org="acme" namespace="eng" detail={detail} extractorDefaults={defaults} />
+);
 
-const open = async (profile: SourceProfile = STORED) => {
-  const view = render(section({ name: "tickets", profile }));
+const open = async (profile: SourceProfile = STORED, defaults?: typeof DEFAULTS) => {
+  const view = render(section({ name: "tickets", profile }, defaults));
   await screen.findByRole("heading", { name: "Link profile" });
   return view;
 };
@@ -284,9 +302,236 @@ describe("SourceProfileSection", () => {
     expect(calls).toEqual([]);
   });
 
+  it("offers each shipped extractor the profile does not name and sends only the extractors", async () => {
+    const calls = server(EXTRACTING, { name: "tickets", preview: PREVIEW });
+    await open({ ...EXTRACTING, extractors: [] }, DEFAULTS);
+    const list = screen.getByRole("region", { name: "Extractors" });
+    await userEvent.click(within(list).getByRole("button", { name: "Add rule to Extractors" }));
+    const menu = await screen.findByRole("menu", { name: "Add rule to Extractors" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Inline rule", "Default closing_references v2", "Default code_references v1"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Default code_references v1" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const [row] = within(list).getAllByRole("listitem");
+    expect(row).toHaveTextContent("code_references");
+    expect(row).toHaveTextContent("default rule");
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)).toEqual([
+      {
+        org: "acme",
+        namespace: "eng",
+        name: "tickets",
+        profile: { extractors: [{ default: "code_references" }] },
+        dry_run: true,
+      },
+    ]);
+  });
+
+  it("lists only the defaults the profile does not name, and Inline rule alone without them", async () => {
+    server(EXTRACTING);
+    await open({ ...EXTRACTING, extractors: [TICKETS, { default: "closing_references" }] }, DEFAULTS);
+    const rows = within(screen.getByRole("region", { name: "Extractors" })).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("ticket_refs");
+    expect(rows[0]).toHaveTextContent("link -> references");
+    expect(rows[1]).toHaveTextContent("closing_references");
+    await userEvent.click(screen.getByRole("button", { name: "Add rule to Extractors" }));
+    let menu = await screen.findByRole("menu", { name: "Add rule to Extractors" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Inline rule", "Default code_references v1"]);
+    await userEvent.keyboard("{Escape}");
+    cleanup();
+    await open(EXTRACTING);
+    await userEvent.click(screen.getByRole("button", { name: "Add rule to Extractors" }));
+    menu = await screen.findByRole("menu", { name: "Add rule to Extractors" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual(["Inline rule"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Inline rule" }));
+    const field = await screen.findByRole("textbox", { name: "Rule JSON" });
+    expect(JSON.parse((field as HTMLTextAreaElement).value)).toMatchObject({ id: "ticket_refs" });
+  });
+
+  it("sends only the field rules on a server that runs no extractor", async () => {
+    const edited = { ...FIXED, relation: "references" };
+    const calls = server(STORED, { name: "tickets", preview: PREVIEW });
+    await open(STORED, DEFAULTS);
+    expect(screen.getByText("This server does not run profile.extractors yet")).toBeInTheDocument();
+    expect(screen.getByText("This server does not run profile.container yet")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for fixed_by" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Rule JSON" }), { target: { value: JSON.stringify(edited) } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({ links: [edited] });
+  });
+
+  it("shows an extractor's refusal under its row", async () => {
+    const text = "profile.extractors[0].pattern: extractor 'ticket_refs': does not compile";
+    server(EXTRACTING, refusal(422, "VALIDATION_FAILED", text, { field: "profile.extractors[0].pattern" }));
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByRole("alert")).toHaveTextContent("field profile.extractors[0].pattern");
+    const [row] = within(screen.getByRole("region", { name: "Extractors" })).getAllByRole("listitem");
+    expect(row).toHaveTextContent(text);
+  });
+
+  it("holds one container rule and sends null when it is removed", async () => {
+    const calls = server(EXTRACTING, { name: "tickets", preview: PREVIEW });
+    await open({ ...EXTRACTING, container: CONTAINER });
+    const list = screen.getByRole("region", { name: "Container" });
+    expect(within(list).getByRole("listitem")).toHaveTextContent(`${CONTAINER.pattern} under ${CONTAINER.prefix}`);
+    expect(within(list).getByRole("button", { name: "Add rule to Container" })).toBeDisabled();
+    await userEvent.click(within(list).getByRole("button", { name: "Actions for container" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    expect(within(list).getByText("No rules.")).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Add rule to Container" })).toBeEnabled();
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(updates(calls)[0].profile).toEqual({ container: null });
+  });
+
+  it("renders each match in its context with its outcome, and counts the ones not listed", async () => {
+    const matched: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          matches: [
+            {
+              extractor: "deployment/ticket_refs@1",
+              field: "body",
+              span: [10, 17],
+              text: "ENG-204",
+              before: "Fixed in ",
+              after: " last week",
+              address: "https://tracker.example.com/ENG/204",
+              outcome: "accepted",
+            },
+            {
+              extractor: "deployment/ticket_refs@1",
+              field: "title",
+              span: [0, 6],
+              text: "UTF-8",
+              before: "",
+              after: " decoding",
+              address: "",
+              outcome: "range_unchecked",
+            },
+          ],
+          matches_total: 5,
+        },
+      ],
+    };
+    server(EXTRACTING, { name: "tickets", preview: matched });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const matches = await screen.findByRole("list", { name: "Matches in tracker://acme/ENG-1" });
+    const [first, second] = within(matches).getAllByRole("listitem");
+    expect(first).toHaveTextContent("Fixed in ENG-204 last week");
+    expect(within(first).getByText("ENG-204").tagName).toBe("MARK");
+    expect(first).toHaveTextContent(
+      "deployment/ticket_refs@1 in body: accepted -> https://tracker.example.com/ENG/204",
+    );
+    expect(second).toHaveTextContent("deployment/ticket_refs@1 in title: range unchecked");
+    expect(screen.getByText("3 more matches")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Items previewed" })).toHaveTextContent(
+      "+ fixed_by tracker://acme/ENG-1 -> tracker://acme/ENG-2",
+    );
+  });
+
+  it("lists each item's keys and counts the ones not listed", async () => {
+    const keyed: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          keys: [
+            { kind: "error_code", value: "62", span: [12, 20] },
+            { kind: "error_code", value: "7", span: [30, 37] },
+          ],
+          keys_total: 7,
+        },
+      ],
+      truncated: true,
+    };
+    server(EXTRACTING, { name: "tickets", preview: keyed });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    const keys = await screen.findByRole("list", { name: "Keys of tracker://acme/ENG-1" });
+    expect(
+      within(keys)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["error_code:62", "error_code:7"]);
+    expect(screen.getByText("+5 more")).toBeInTheDocument();
+    expect(screen.getByText("More items, links or keys than listed.")).toBeInTheDocument();
+  });
+
+  // Fails when the dry run does not say how many stored items the apply's backfill would
+  // re-derive, or says it for a change that re-derives none.
+  it("says how many items the apply would re-derive", async () => {
+    server(
+      STORED,
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 30, classes: ["links"] } } },
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 0, classes: [] } } },
+    );
+    await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByText("30 items will be re-derived")).toBeInTheDocument();
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(screen.queryByText(/will be re-derived$/)).not.toBeInTheDocument());
+    expect(await screen.findByText("Previewed 200 items")).toBeInTheDocument();
+  });
+
+  it("shows no key list for an item without keys", async () => {
+    server(EXTRACTING, { name: "tickets", preview: PREVIEW });
+    await open(EXTRACTING);
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await screen.findByText("Previewed 200 items");
+    expect(screen.queryByRole("list", { name: /^Keys of / })).not.toBeInTheDocument();
+  });
+
   it("passes axe at desktop and phone width", async () => {
-    server(STORED, { name: "tickets", preview: PREVIEW });
-    const { baseElement } = await open();
+    const withMatch: ProfilePreview = {
+      ...PREVIEW,
+      items: [
+        {
+          ...PREVIEW.items[0],
+          keys: [{ kind: "error_code", value: "62", span: [0, 8] }],
+          keys_total: 2,
+          matches: [
+            {
+              extractor: "default/closing_references@2",
+              field: "body",
+              span: [6, 9],
+              text: "#12",
+              before: "Fixes ",
+              after: ".",
+              address: "tracker://acme/ENG-12",
+              outcome: "accepted",
+            },
+          ],
+          matches_total: 1,
+        },
+      ],
+    };
+    server(EXTRACTING, { name: "tickets", preview: withMatch });
+    const { baseElement } = await open({ ...EXTRACTING, container: CONTAINER }, DEFAULTS);
     await userEvent.click(personEdges());
     await userEvent.click(dryRun());
     await screen.findByText("Previewed 200 items");

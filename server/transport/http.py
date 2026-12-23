@@ -66,13 +66,14 @@ from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.identity.app.request_scope import request_narrowed
-from server.memory.app import read_receipts
+from server.memory.app import private_notes, read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
@@ -552,6 +553,15 @@ async def _resolve_branch_name(
         raise
 
 
+async def _address_private(op: Operation, call: _HttpCall, args: dict[str, Any]) -> None:
+    """A private save addressed to the person's own namespace, in `args`
+    (`private_notes.address`), or its refusal."""
+    try:
+        await private_notes.address(op.name, args, call.auth)
+    except LoomServerError as e:
+        raise _refuse_error(op, call, e) from e
+
+
 def _refuse(
     op: Operation,
     call: _HttpCall,
@@ -786,6 +796,8 @@ async def _bind_context_and_policy(
     # the automatic surfaces only on that line.
     set_request_lineage(request.headers.get("X-Loom-Lineage"))
     set_request_branch(request.headers.get("X-Loom-Branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("X-Loom-Repo-Ids"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.
@@ -1148,12 +1160,17 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             token_org = ratelimit.caller_org(auth)
             if token_org:
                 _hold_tenant_slot(op, call, None, slots)
-            await gates.session_content(op, auth)
+            await gates.session_content(op, auth, body)
+            if isinstance(body, dict):  # before a check of the body leaves a row
+                private_notes.file_apart(op.name, body, auth)
             body = _checked_body(op, request_id, body)
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
             call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
             resolved = gates.with_resolved_org(op, raw_body, auth, fill_missing=True)
+            await _address_private(op, call, resolved)
+            if private_notes.addressed():
+                call.raw_body = raw_body = resolved
             payload = _validate_payload(op, request_id, resolved)
             payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
             call.raw_body = raw_body
@@ -1225,7 +1242,8 @@ def _success_headers(
     if request_work.replayed():
         response.headers["X-Loom-Idempotent-Replay"] = "committed"
         response.headers["X-Idempotent-Replay"] = "true"
-    _mentor_headers(op, raw_body, result, response)
+    # The hint's code is in the ledger row.
+    _mentor_headers(op, raw_body, private_notes.team_part(result), response)
     ignored = arg_header_value(op, raw_body, result)
     if ignored:
         response.headers["X-Loom-Ignored-Args"] = ignored
@@ -1307,7 +1325,7 @@ def _emit_event(
         memory_key=memory_key,
         impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
-        result=result,
+        result=private_notes.team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
         keep_result_names=ledger_keeps_result_names(op.name),

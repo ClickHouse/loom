@@ -73,9 +73,9 @@ class ReadableCode:
     repositories: tuple[ReadableRepo, ...]  # by name
 
 
-# How long a caller granted a second repository keeps the first as its default: each
-# answer names the repository, and the gate decides each call.
-READABLE_TTL_S: Final = 60.0  # not a setting
+# not a setting: how long a caller granted a second repository keeps the first as its
+# default; each answer names the repository, and the gate decides each call.
+READABLE_TTL_S: Final = 60.0
 # By org, token id and subject: a trusted caller's one token acts for many.
 _readable: TtlCache[tuple[str, str, str], ReadableCode] = TtlCache(
     READABLE_TTL_S, name="code.readable", maxsize=2048
@@ -113,7 +113,7 @@ async def resolve_code_source(
         # A scope of another org says where the checkout is indexed, so this org not
         # holding it does not make it unindexed.
         unindexed = bool(scoped or (checkout and scope is None))
-        if default := _default(org):
+        if default := served_default(org):
             return CodeSource(
                 default,
                 "deployment_default",
@@ -252,8 +252,9 @@ def _branch(org: str, namespace: str) -> str:
     return cfg.git_branch
 
 
-def _default(org: str) -> str:
-    """The deployment's default code namespace; "" for one it refuses."""
+def served_default(org: str) -> str:
+    """The deployment's default code namespace, which a code tool that names none reads;
+    "" for one it refuses."""
     try:
         return default_code_namespace(org)
     except ValidationError:

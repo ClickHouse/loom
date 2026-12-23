@@ -5,18 +5,13 @@
 import type { MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
+import { codeMark } from "./codeState";
 import { eventPhrase, utcDate } from "./eventPhrase";
 import { actorName } from "./grantSubject";
 
 // ===== The Memory inspector =====
 
 export const STILL_TRUE_TITLE = "Mark as still true, signed as you?";
-export const STILL_TRUE_DONE = "Marked still true; the out-of-date label is cleared.";
-export const RECHECK_DONE = "Marked still true; it is no longer due for a recheck.";
-export const BOTH_DONE = "Marked still true; the out-of-date label is cleared, and it is no longer due for a recheck.";
-/** What Still true answers: an event that made the memory out of date, or a recheck time
- *  its writer set that has passed. */
-export type StillTrueFor = "event" | "recheck";
 /** Still true where sign-in is off and no single user exists (a container stack): a
  *  verify there must name an actor, which only the agent's keep does. */
 export const NO_PERSON_HERE =
@@ -46,20 +41,62 @@ export function recheckLine(detail: MemoryDetail): string | null {
   return `Due for a recheck${since}: check it at its source, then mark it still true or edit it.`;
 }
 
-/** The Still true confirm's message. `writer` is the actor of the memory's current
- *  version and `attester` the actor the attestation records. The second sentence follows
- *  the server's rule for "verified by another person" (a person's attestation whose actor
- *  is not the writer's), so the signer knows the memory will pass that filter. */
-export function stillTrueMessage(writer: string, attester: string, what: StillTrueFor): string {
-  const signs =
-    what === "event"
-      ? "This signs the memory as checked by you after the event."
-      : "This signs the memory as checked by you now.";
+/** The marks that stand on a memory and that Still true clears. */
+export interface StandingMarks {
+  /** A PR or issue it calls unfinished merged or closed. */
+  event: boolean;
+  /** Its linked code changed, or code that its linked code relies on did. */
+  code: boolean;
+  /** The recheck time its writer set passed: an attestation confirms it, so it moves on
+   *  or goes. */
+  recheck: boolean;
+}
+
+export function standingMarks(detail: MemoryDetail): StandingMarks {
+  return {
+    event: outOfDateLines(detail).events.length > 0,
+    code: codeMark(detail) !== null,
+    recheck: !!detail.recheck_due,
+  };
+}
+
+export const anyMark = (marks: StandingMarks) => marks.event || marks.code || marks.recheck;
+
+/** The Still true confirm's message for a memory with a mark. `writer` is the actor of the
+ *  memory's current version and `attester` the actor the attestation records. The second
+ *  sentence follows the server's rule for "verified by another person" (a person's
+ *  attestation whose actor is not the writer's), so the signer knows the memory will pass
+ *  that filter. A memory only past its recheck time is signed as checked now. */
+export function stillTrueMessage(writer: string, attester: string, marks: StandingMarks): string {
+  const against = [marks.event && "after the event", marks.code && "against the code as it is now"].filter(Boolean);
+  const signs = `This signs the memory as checked by you ${against.length > 0 ? against.join(" and ") : "now"}.`;
   if (!writer) return `${signs} Because no writer is recorded on it, it will count as verified by another person.`;
   if (writer !== attester)
     return `${signs} Because ${actorName(writer)} wrote it, it will count as verified by another person.`;
   return signs;
 }
+
+/** What Still true cleared, one clause each, for its done line: "the out-of-date label and
+ *  the code mark are cleared", then "it is no longer due for a recheck"; none when no mark
+ *  stood. */
+export function clearedMarks(marks: StandingMarks): string[] {
+  const cleared = [marks.event && "the out-of-date label", marks.code && "the code mark"].filter(Boolean);
+  return [
+    ...(cleared.length > 0 ? [`${cleared.join(" and ")} ${cleared.length > 1 ? "are" : "is"} cleared`] : []),
+    ...(marks.recheck ? ["it is no longer due for a recheck"] : []),
+  ];
+}
+
+/** Clauses as one list: "a", "a, and b", "a, b, and c". */
+export function clauseList(clauses: string[]): string {
+  return clauses.length < 2 ? (clauses[0] ?? "") : `${clauses.slice(0, -1).join(", ")}, and ${clauses.at(-1)}`;
+}
+
+/** Still true's done line on a memory that rests on no changed upstream: "Marked still
+ *  true; the code mark is cleared, and it is no longer due for a recheck."; "Marked still
+ *  true." when it cleared nothing. */
+export const stillTrueDoneLine = (cleared: string[]) =>
+  cleared.length > 0 ? `Marked still true; ${clauseList(cleared)}.` : "Marked still true.";
 
 // ===== The Memories page's chip =====
 

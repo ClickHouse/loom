@@ -8,11 +8,13 @@ import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
-import type { KnowledgeSourceDetail } from "../lib/knowledgeSources";
+import type { ExtractorDefault, KnowledgeSourceDetail } from "../lib/knowledgeSources";
 import {
   canonicalJson,
   changedKeys,
+  type PreviewItem,
   type PreviewLink,
+  type PreviewMatch,
   type ProfileAnswer,
   type ProfilePreview,
   type ProfileRule,
@@ -24,7 +26,7 @@ import {
   unservedKeyRetry,
   unservedProfileKey,
 } from "../lib/sourceProfile";
-import { PROFILE_RULE_KINDS } from "./profileRuleKinds";
+import { PROFILE_RULE_KINDS, type ProfileRuleKind } from "./profileRuleKinds";
 import { ProfileRuleList } from "./ProfileRuleList";
 
 export const PROFILE_PREVIEWING = "Previewing up to 200 items…";
@@ -49,6 +51,8 @@ const SWITCHES = [
 
 /** "Previewed 1 item", "Previewed 200 items". */
 export const previewedLine = (n: number) => `Previewed ${fmtInt(n)} ${n === 1 ? "item" : "items"}`;
+/** How many stored items the apply's backfill would re-derive. */
+export const backfillLine = (n: number) => `${fmtInt(n)} ${n === 1 ? "item" : "items"} will be re-derived`;
 
 const counted = (counts: Readonly<Record<string, number>> | undefined) =>
   Object.entries(counts ?? {})
@@ -60,8 +64,72 @@ const counted = (counts: Readonly<Record<string, number>> | undefined) =>
 const linkLine = (sign: string, l: PreviewLink) =>
   `${sign} ${l.relation} ${l.from} -> ${l.to} (${l.authority}${l.authority_rule ? `, ${l.authority_rule}` : ""}, ${l.asserter})`;
 
-/** A dry run's answer: how many items it read, the rule changes, the totals and each
- *  listed item's links, added (+), rewritten (~) and removed (-). */
+/** One extractor's match: its text marked in its context, then where it came from and
+ *  what it asserted. */
+function MatchLine({ match }: { match: PreviewMatch }) {
+  const asserted = match.address ? ` -> ${match.address}` : "";
+  return (
+    <li className="py-0.5">
+      <div className="break-all font-mono">
+        <span className="text-text-muted">{match.before}</span>
+        <mark className="bg-accent/15 font-medium text-text">{match.text}</mark>
+        <span className="text-text-muted">{match.after}</span>
+      </div>
+      <div className="break-all text-text-muted">
+        {match.extractor} in {match.field}: {match.outcome.replaceAll("_", " ")}
+        {asserted}
+      </div>
+    </li>
+  );
+}
+
+/** An item's matches, and how many more its extractors found than are listed. */
+function Matches({ item }: { item: PreviewItem }) {
+  const matches = item.matches ?? [];
+  const more = (item.matches_total ?? matches.length) - matches.length;
+  if (matches.length === 0 && more <= 0) return null;
+  return (
+    <>
+      {matches.length > 0 && (
+        <ul aria-label={`Matches in ${item.source_uri}`}>
+          {matches.map((m, i) => (
+            <MatchLine key={`${i}:${m.extractor}`} match={m} />
+          ))}
+        </ul>
+      )}
+      {more > 0 && (
+        <div className="text-text-muted">
+          {fmtInt(more)} more {more === 1 ? "match" : "matches"}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The exact keys a write under the previewed profile gives an item's chunks, and how many
+ *  more it would get than are listed; nothing when no extractor has a key output. */
+function Keys({ item }: { item: PreviewItem }) {
+  const keys = item.keys ?? [];
+  const more = (item.keys_total ?? keys.length) - keys.length;
+  if (keys.length === 0 && more <= 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Keys: </span>
+      <ul aria-label={`Keys of ${item.source_uri}`} className="inline">
+        {keys.map((k, i) => (
+          <li key={`${i}:${k.kind}:${k.value}`} className="mr-2 inline break-all font-mono">
+            {k.kind}:{k.value}
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <span className="text-text-muted">+{fmtInt(more)} more</span>}
+    </div>
+  );
+}
+
+/** A dry run's answer: how many items it read, how many the apply would re-derive, the
+ *  rule changes, the totals and each listed item's extractor matches, keys and links,
+ *  added (+), rewritten (~) and removed (-). */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -72,6 +140,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
   return (
     <div className="space-y-1 text-xs">
       <p className="text-sm font-semibold">{previewedLine(preview.sampled)}</p>
+      {!!preview.backfill?.items && <p>{backfillLine(preview.backfill.items)}</p>}
       {rules.length > 0 && (
         <ul aria-label="Rule changes">
           {rules.map((line) => (
@@ -86,6 +155,8 @@ function Preview({ preview }: { preview: ProfilePreview }) {
             <li key={item.source_uri} className="space-y-0.5 py-1">
               <div className="break-all font-mono">{item.source_uri}</div>
               {item.title && <div>{item.title}</div>}
+              <Matches item={item} />
+              <Keys item={item} />
               {(
                 [
                   ["+", item.added],
@@ -112,7 +183,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
           ))}
         </ul>
       )}
-      {preview.truncated && <p className="text-text-muted">More items or links than listed.</p>}
+      {preview.truncated && <p className="text-text-muted">More items, links or keys than listed.</p>}
     </div>
   );
 }
@@ -123,32 +194,62 @@ function errorText(error: unknown): string {
   return key ? unservedKeyRetry(key) : humanizeError(error);
 }
 
+/** The row of a kind's list a refusal's `field` names: a single kind's one row for any
+ *  field under its key (`profile.container.pattern`). */
+function kindRow(field: string, kind: ProfileRuleKind): number | null {
+  if (!field) return null;
+  if (!kind.single) return refusedRow(field, kind.key);
+  const key = `profile.${kind.key}`;
+  return field === key || field.startsWith(`${key}.`) ? 0 : null;
+}
+
 /** The refusal text under each list's rows, by list key and row. */
 function rowRefusals(error: unknown): Map<string, Map<number, string>> {
   const field = refusalField(error);
   const text = error instanceof ApiError ? error.serverMessage || humanizeError(error) : "";
   const out = new Map<string, Map<number, string>>();
   for (const kind of PROFILE_RULE_KINDS) {
-    const row = field ? refusedRow(field, kind.key) : null;
+    const row = kindRow(field, kind);
     if (row !== null) out.set(kind.key, new Map([[row, text]]));
   }
   return out;
 }
 
+/** A kind's rules in the draft: a single kind's rule as a list of at most one. */
+function draftRules(draft: SourceProfile, kind: ProfileRuleKind): ProfileRule[] {
+  const value = draft[kind.key];
+  if (kind.single) return value ? [value as ProfileRule] : [];
+  return (value as ProfileRule[] | undefined) ?? [];
+}
+
+/** The draft with a kind's rules replaced: a single kind's first rule, or null. */
+const withRules = (draft: SourceProfile, kind: ProfileRuleKind, rules: ProfileRule[]): SourceProfile => ({
+  ...draft,
+  [kind.key]: kind.single ? (rules[0] ?? null) : rules,
+});
+
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
  * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
  * run" previews the keys that differ from it; "Apply" writes exactly the body the last
- * successful dry run previewed, and the profile is read again after it.
+ * successful dry run previewed, and the profile is read again after it. The Extractors
+ * list offers each of `extractorDefaults` the profile does not name.
  */
 export function SourceProfileSection({
   org,
   namespace,
   detail,
+  extractorDefaults,
+  onApplied,
 }: {
   org: string;
   namespace: string;
   detail: ProfileDetail;
+  /** The reference extractors the server ships, from its list answer; absent before that
+   *  answer, and from an older server. */
+  extractorDefaults?: readonly ExtractorDefault[] | null;
+  /** The server stored a change: what the source runs may differ. */
+  onApplied?: () => void;
 }) {
   const { name } = detail;
   const headingId = useId();
@@ -216,9 +317,11 @@ export function SourceProfileSection({
     setBusy("apply");
     setError(null);
     try {
-      setApplied(await setSourceProfile({ org, namespace }, name, body));
+      const answer = await setSourceProfile({ org, namespace }, name, body);
+      setApplied(answer);
       setPreviewed(null);
       setApplies((n) => n + 1);
+      if (answer.changed) onApplied?.();
     } catch (e) {
       setError(e);
     } finally {
@@ -232,8 +335,7 @@ export function SourceProfileSection({
       <SectionHeading id={headingId} label="Link profile" level={4} />
       <p className="text-sm text-text-muted">
         How this source's items link to each other and to people. A dry run previews a change on a sample of the items;
-        an apply writes it. Each item takes it when it is derived again: at its next write or, for a source whose sync
-        compares its stored copies, at the sync turns that follow, up to 2,000 items a turn.
+        an apply writes it and starts a backfill that derives the stored items again, which Jobs shows and cancels.
       </p>
       {SWITCHES.map((s) =>
         s.key in loaded ? (
@@ -255,22 +357,26 @@ export function SourceProfileSection({
           </p>
         ),
       )}
-      {PROFILE_RULE_KINDS.map((kind) =>
-        kind.key in loaded ? (
+      {PROFILE_RULE_KINDS.map((kind) => {
+        if (!(kind.key in loaded))
+          return (
+            <p key={kind.key} className="text-xs text-text-muted">
+              {unservedKeyLine(kind.key)}
+            </p>
+          );
+        const rules = draftRules(draft, kind);
+        return (
           <ProfileRuleList
             key={kind.key}
             kind={kind}
-            rules={(draft[kind.key] as ProfileRule[] | undefined) ?? []}
-            onChange={(rules) => edit({ ...draft, [kind.key]: rules })}
+            rules={rules}
+            onChange={(next) => edit(withRules(draft, kind, next))}
             refusals={refusals.get(kind.key)}
             disabled={busy !== null}
+            presets={kind.presets?.(rules, extractorDefaults ?? undefined)}
           />
-        ) : (
-          <p key={kind.key} className="text-xs text-text-muted">
-            {unservedKeyLine(kind.key)}
-          </p>
-        ),
-      )}
+        );
+      })}
       {error !== null && (
         <div role="alert" className="space-y-1">
           <Alert state="danger" text={errorText(error)} />

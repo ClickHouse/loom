@@ -280,9 +280,9 @@ class AuthorizationClaims:
     # The agent an end-user token names (`agent:<id>`, signed by its issuer),
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
-    # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
-    # (server/auth/bot_flags.py); NO_FLAGS for every other token. A `read_only` one holds
-    # `roles` and `ns_roles` at viewer (`verify_token`).
+    # `bot_flags` claim: a registered bot's narrowing and run flags (`BotFlags.in_token`),
+    # copied from its row at mint (server/auth/bot_flags.py); NO_FLAGS for every other
+    # token. A `read_only` one holds `roles` and `ns_roles` at viewer (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
     # `subject` under their consent `delegation_id` (server/auth/consent.py); '' on every
@@ -648,6 +648,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
     _check_org_scim(decoded, org)
+    _check_revoked_in_org(decoded, org)
     act, delegation_id, delegation_group = _delegation_claims(decoded)
     aud_principal = _aud_principal_claim(decoded)
     exp = decoded.get("exp")
@@ -1174,6 +1175,25 @@ def _check_org_scim(decoded: dict[str, Any], org: str) -> None:
     if any(s and is_revoked(org_scim_key(org, s), issued_at=iat) for s, iat in held):
         raise TokenError(
             f"this token's subject was deprovisioned in its org{REVOKED_PRINCIPAL_NEXT}",
+            reason="revoked",
+        )
+
+
+def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token of `org` whose holders (`_holders`) are revoked in `org`
+    (`revocation.in_org_key`), each judged by its iat as `_check_not_revoked` judges a
+    subject's own row. A token of no one org ('' or `*`) may act in every org, so a
+    revocation of its holder in any org refuses it. The same subject name revoked in
+    another org is another account, untouched."""
+    from server.auth.revocation import revoked_in, token_scope
+
+    scope = token_scope(org)
+    (sub, issued_at), *made_from = _holders(decoded)
+    if sub and revoked_in(sub, scope, issued_at=issued_at):
+        raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
+    if any(s and revoked_in(s, scope, issued_at=iat) for s, iat in made_from):
+        raise TokenError(
+            f"a subject this token was made from is revoked{REVOKED_PRINCIPAL_NEXT}",
             reason="revoked",
         )
 

@@ -170,13 +170,21 @@ add refuses any other, so the two spell a host alike.
 
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
-password under `ssh://`, no query, no fragment and no character that does not print (a
-tab among them; percent-encoded where a URL's path holds one). A token goes in
-`github_token` or
-`LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
-and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
-non-printing character in them, written or percent-encoded, and the URL is shown with
-them to the viewers of the entry's namespace. For any other remote that is no path and
+query, no fragment and no character that does not print (a tab among them;
+percent-encoded where a URL's path holds one). A token goes in `github_token` or
+`LOOM_CODE_GITHUB_TOKEN`, never in the URL: git receives it as a header, under the user
+name `x-access-token` for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2`
+for any other host. An entry
+whose `git_remote` holds a user name under `https://`, or a password under `https://`
+or `ssh://`, is not read: the remote is stored in the index state, returned to the
+viewers of the entry's namespace and written to the server log. The same holds for the
+scalar entry when `LOOM_CODE_GIT_REMOTE` holds one, and for an entry that inherits it.
+The server logs the reason once, naming the entry and no part of the URL, and counts
+the entry in `loom.code.repos_config_errors`
+([upgrading such an entry](upgrades.md#credentials-in-a-repository-remote)). The
+scalar entry does not stand in for an entry skipped this way, and a `loom code`
+command that reads the entry, run for its namespace, exits with the reason. For any
+other remote that is no path and
 no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
 as `local/<10 hex>/<name>`, the name of a
 [repository added by path](#repositories-added-by-path), no clone and no fetch starts:
@@ -316,8 +324,9 @@ and a `.loomignore` file at the indexed commit are honoured as excludes. A depen
 vendored as a git submodule is not in the bare mirror; give it its own entry and name it
 in `depends_on`. The gauge `loom.code.repos_config_errors` reports entries the server
 could not use (invalid JSON, a nameless entry, a namespace with `.` or `/`, a duplicate
-namespace, a clone an earlier entry holds with another remote, an `indexer` that is
-neither `local` nor `external`); 0 means the value parsed
+namespace, a clone an earlier entry holds with another remote, a `git_remote` that
+holds a credential, an `indexer` that is neither `local` nor `external`); 0 means the
+value parsed
 clean. While it is not 0 the mirror sweep removes nothing on any host, so the mirrors,
 checkouts and lock files of removed repositories stay until the error is fixed. Entries
 that share a `git_dir` share its clone only when their `git_remote` values, after the
@@ -2861,11 +2870,12 @@ leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit`
 `--languages` (exit 2). After a rollback, run it again once the newer build serves.
 
 **Registration facts.** The [registration facts](../architecture/code-index-architecture.md#registration-facts)
-of C and C++ files, which say where a function is put in a table and where code calls
-through one, need no command. Each file gets them when it is indexed, and `code_ingest`
-reads those of the files indexed before, at most 2,000 a pass, with the budget its
-reconciliation and re-extraction leave. The pass reports the files read as
-`registration_files` and the rows written, tombstones included, as `registration_rows`.
+of C, C++, JavaScript, TypeScript and Python files, which say where a function is put in a
+table or handles an event and where code calls through one, need no command. Each file gets
+them when it is indexed, and `code_ingest` reads those of the files indexed before, at most
+2,000 a pass, with the budget its reconciliation and re-extraction leave. The pass reports
+the files read as `registration_files` and the rows written, tombstones included, as
+`registration_rows`.
 `LOOM_CODE_REGISTRATION_FACTS=false` stops the writes and the reads and keeps the rows as
 they are; turned on again, the pass reads what changed meanwhile within a day. A file
 whose parse or extraction fails has none until a repair or a later look, at most one a day,

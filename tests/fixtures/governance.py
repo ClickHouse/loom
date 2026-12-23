@@ -22,7 +22,7 @@ import contextlib
 import hashlib
 import struct
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -65,6 +65,9 @@ class AuditKeyRing:
         return audit_keys.vkey(self.keys[kid].public_key)
 
     async def sign_note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
+        return self.note(body, kids=kids)
+
+    def note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
         assert body.endswith("\n")
         lines = []
         for kid in kids if kids is not None else [self.active_kid]:
@@ -392,12 +395,50 @@ def outbox_row(
     }
 
 
+def restore_row(
+    ring: AuditKeyRing,
+    point: datetime,
+    *,
+    ended: datetime | None = None,
+    body: dict[str, Any] | None = None,
+    kid: str | None = None,
+) -> dict[str, Any]:
+    """A `restore.reconciled` outbox row as `loom reconcile --apply` writes it: a run to
+    `point` that ended at `ended` (now), its note signed by `kid` (the ring's active key),
+    then its body updated with `body`."""
+    import json
+
+    from server.core import governance_journal
+    from server.core.datetimes import iso_utc_ms
+    from server.insights.domain import audit_chain as chain
+
+    run_id, ended = str(uuid.uuid4()), ended or datetime.now(UTC)
+    text = chain.mark_text(run_id, chain.epoch(point), chain.epoch(ended))
+    signed = {
+        "run_id": run_id,
+        "points": [["clickhouse", iso_utc_ms(point)]],
+        "reconciled_at": iso_utc_ms(ended),
+        "note": ring.note(text, kids=[kid or ring.active_kid]),
+        "key_id": kid or ring.active_kid,
+    }
+    record_id = governance_journal.stable_record_id("restore.reconciled", run_id)
+    row = outbox_row(datetime.now(UTC), kind="restore.reconciled", record_id=record_id)
+    row["body"] = json.dumps({**signed, **(body or {})})
+    return {**row, "org": "", "namespace": "", "filed_on": "deployment"}
+
+
 def genesis_pending(
-    ring: AuditKeyRing, *, store: str = "bucket", at: datetime | None = None
+    ring: AuditKeyRing,
+    *,
+    store: str = "bucket",
+    at: datetime | None = None,
+    coverage_start: str = "2026-03-01T09:58:00.000000Z",
+    previous_store: Mapping[str, Any] | None = None,
 ) -> journal_store.Pending:
-    """The genesis the drainer appends, naming every key of `ring`."""
+    """The genesis the drainer appends, naming every key of `ring` and the store the
+    deployment journalled to before, if any."""
     body = {
-        "coverage_start": "2026-03-01T09:58:00.000000Z",
+        "coverage_start": coverage_start,
         "outbox_migration": 279,
         "store": store,
         "failure_domain": "zone-b",
@@ -410,7 +451,7 @@ def genesis_pending(
             }
             for k in ring.keys.values()
         ],
-        "previous_store": None,
+        "previous_store": previous_store,
     }
     start = at or datetime(1970, 1, 1, tzinfo=UTC)
     return journal_store.control("genesis", journal_store.genesis_id(), start, body)

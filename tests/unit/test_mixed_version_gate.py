@@ -3779,3 +3779,225 @@ def test_an_item_s_links_are_followed_page_by_page_on_the_builds_in_turn(
     assert [len(old.calls), len(new.calls)] == [3, 4]
     assert expected[0] == ("kb://tasks/299.md", "strong") and expected[-1][1] == "lead"
     assert ("kb://changes/7.md", "strong") in expected and len(expected) == 301
+
+
+_PROFILE_WITHOUT_EXTRACTORS = "class SourceProfile(ClosedModel):\n    links: list = []\n"
+_PREVIEWED = {"preview": {"sampled": 0, "rules": {"extractors": {"added": ["url_references"]}}}}
+
+
+@pytest.mark.parametrize(
+    ("model", "refused", "previewed", "failures"),
+    [
+        pytest.param(_PROFILE_WITHOUT_EXTRACTORS, 422, _PREVIEWED, 0, id="base-refuses"),
+        pytest.param(_PROFILE_WITHOUT_EXTRACTORS, 200, _PREVIEWED, 1, id="base-serves"),
+        pytest.param(_PROFILE_WITHOUT_EXTRACTORS, 422, {}, 1, id="n-answers-no-preview"),
+        pytest.param(
+            _PROFILE_WITHOUT_EXTRACTORS + "    extractors: list = []\n",
+            200,
+            {},
+            0,
+            id="base-takes-extractors",
+        ),
+        pytest.param("", 200, {}, 0, id="base-has-no-profile"),
+    ],
+)
+def test_a_profile_with_extractors_is_checked_as_the_base_build_reads_profiles(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    refused: int,
+    previewed: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when a base build whose profile takes no extractors serves a change that
+    sends them, or when N does not preview it; nothing is sent beside a base build with
+    no profile or one that takes extractors."""
+    if model:
+        path = tmp_path / "server" / "knowledge" / "domain" / "source_profile.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(model)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    sent: list[tuple[str, dict[str, object]]] = []
+    inserted: list[str] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "knowledge.source.update")
+        sent.append((build, body))
+        return previewed
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op) == ("N-1", "knowledge.source.update")
+        sent.append((build, body))
+        return refused, {"code": "VALIDATION_ERROR"} if refused == 422 else {}
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, query: inserted.append(query) or "")
+    scenario.profile_extractors_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    runs = "extractors" not in model and bool(model)
+    assert [build for build, _ in sent] == (["N-1", "N"] if runs else [])
+    for _, body in sent:
+        assert body["dry_run"] is True
+        assert body["profile"] == {"extractors": [{"default": "url_references"}]}
+    assert len(inserted) == (1 if runs else 0)
+
+
+@pytest.mark.parametrize(
+    ("synced", "linked", "state", "failures"),
+    [
+        # A base build that derives the mention and skips the key output.
+        ({"wrote": True, "deferred": 0}, "1", "current", 0),
+        # One that raises on the key output: its wave is deferred and the record pending.
+        ({"wrote": True, "deferred": 1}, "0", "pending", 3),
+        # One that writes the item but derives no link of the extractor.
+        ({"wrote": True, "deferred": 0}, "0", "current", 1),
+    ],
+)
+def test_the_base_build_derives_the_mention_of_a_profile_with_a_key_output(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, synced: dict, linked: str, state: str, failures: int
+) -> None:
+    """Fails when the gate passes a base build whose derive under N's profile with a key
+    output writes no mention, defers the wave or leaves the record pending, when N is not
+    the build that applies the profile, or when the source is left active."""
+    from server.knowledge.store import sources as sources_store
+
+    (tmp_path / "server/knowledge/domain").mkdir(parents=True)
+    (tmp_path / "server/knowledge/domain/extraction.py").write_text("")
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    stored: list[bool] = []
+
+    async def insert_source(src: object, *, ch: object) -> None:
+        stored.append(src.active)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(sources_store, "insert_source", insert_source)
+    read: list[str] = []
+
+    def sql(_port: int, query: str, params: dict[str, str]) -> str:
+        read.append(params["uri"])
+        return linked if "item_links" in query else state
+
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    asked: list[tuple[str, str, dict]] = []
+
+    def call(build: str, op: str, body: dict, _token: str) -> dict:
+        asked.append((build, op, body))
+        return {}
+
+    def sync_write(build: str, source: object, uri: str, text: str) -> dict:
+        asked.append((build, "sync", {"uri": uri, "text": text}))
+        return synced
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.sync_write = sync_write  # type: ignore[method-assign]
+    scenario.key_outputs_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    (apply, sync) = asked
+    assert apply[:2] == ("N", "knowledge.source.update")
+    assert apply[2]["profile"] == {"extractors": [mixed_version.KEY_EXTRACTOR]}
+    assert sync[:2] == ("N-1", "sync") and "error 62" in sync[2]["text"]
+    assert stored == [True, False] and read == [sync[2]["uri"]] * 2
+
+
+def test_no_key_output_is_checked_beside_a_base_build_without_extractors(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.failures = []
+    scenario.key_outputs_across()
+    assert scenario.failures == [] and "skip  key outputs" in capsys.readouterr().out
+
+
+def test_the_sync_write_runs_in_the_builds_tree_and_reads_its_last_line(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[dict] = []
+
+    def run(cmd: list[str], **kw: object) -> SimpleNamespace:
+        ran.append({"cmd": cmd, **kw})
+        return SimpleNamespace(returncode=0, stdout='log line\n{"wrote": true, "deferred": 0}\n')
+
+    monkeypatch.setattr(mixed_version.subprocess, "run", run)
+    scenario = object.__new__(mixed_version.Scenario)
+    build = SimpleNamespace(tree=tmp_path, env=lambda: {"PYTHONPATH": str(tmp_path)})
+    scenario.builds = {"N-1": build}  # type: ignore[dict-item]
+    source = SimpleNamespace(org="org", namespace="ns", name="gate-keys")
+    uri = "https://tracker.example.com/acme/62"
+    got = scenario.sync_write("N-1", source, uri, "error 62")
+    assert got == {"wrote": True, "deferred": 0}
+    (sent,) = ran
+    assert sent["cwd"] == tmp_path and sent["env"] == {"PYTHONPATH": str(tmp_path)}
+    assert sent["cmd"][1:3] == ["-c", mixed_version.SYNC_WRITE]
+    assert sent["cmd"][3:] == ["org", "ns", "gate-keys", uri, "error 62"]
+    compile(mixed_version.SYNC_WRITE, "sync_write", "exec")
+
+
+@pytest.mark.parametrize(
+    ("carried", "rows", "base_answer", "failures"),
+    [
+        pytest.param((), "0", {"run_id": "r2", "ignored_args": ["parent_run"]}, 0, id="waits"),
+        pytest.param((), "2", {"run_id": "r2", "ignored_args": ["parent_run"]}, 1, id="recorded"),
+        pytest.param((), "0", {"run_id": "r2", "ignored_args": []}, 1, id="parent-applied"),
+        pytest.param(
+            (),
+            "0",
+            {"run_id": "r2", "ignored_args": ["parent_run"], "parent_run": "r1"},
+            1,
+            id="parent-linked",
+        ),
+        pytest.param(("373_run_reads.sql",), "5", {}, 0, id="base-carries-the-table"),
+    ],
+)
+def test_n_records_no_run_read_while_a_base_build_without_the_table_serves(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    rows: str,
+    base_answer: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when N records a run's read or refuses a writing bot's read beside a base
+    build without the table, or when the base build applies `parent_run` or does not name
+    it in `ignored_args`; asks nothing of a base build that carries the table."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    calls: list[tuple[str, str, dict[str, object], dict[str, str] | None]] = []
+
+    def n_call(
+        token: str, op: str, body: dict[str, object], headers: dict[str, str] | None = None
+    ) -> dict[str, object]:
+        calls.append(("N", op, body, headers))
+        return {"memory": {"memory_key": body.get("memory_key")}}
+
+    def call(build: str, op: str, body: dict[str, object], token: str | None = None) -> object:
+        calls.append((build, op, body, None))
+        return {"run_id": "r1"} if build == "N" else base_answer
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(tree=tmp_path),
+        "N": SimpleNamespace(call=n_call),
+    }
+    scenario.org, scenario.failures, scenario.token, scenario.ch_port = "org", [], "t", 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda port, query, params=None: rows)
+    scenario.run_reads_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert calls == []
+        return
+    assert ("N", "memory.get") in {(b, op) for b, op, _, _ in calls}
+    read = next(c for c in calls if c[1] == "memory.get")
+    assert read[3] == {"X-Loom-Run-Id": "r1"}
+    begun = next(c for c in calls if c[0] == "N-1")
+    assert begun[1] == "run.begin" and begun[2]["parent_run"] == "r1"

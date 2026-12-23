@@ -13,18 +13,25 @@ twin: tests/unit/test_fact_scope.py checks both on the same rows); a request tha
 line serves no session or branch row. Explicit reads serve every row with its scope.
 Scope is relevance, never authorization: it only narrows what a read already reaches.
 
+A `repo:` tag without `scope:branch` says where a row was learned. Those surfaces leave
+out a row tagged only with repositories the request does not name (`same_repository`, and
+`same_repository_sql`, its twin); a request that names none is served them all.
+
 On the write side, a step that lets one row or fact retire, absorb, fold, deduplicate,
 replace or refuse another compares only rows of one scope key (`scope_key`): an everywhere
 fact is never absorbed by a session row, and a one-time override never disputes or
 replaces the standing rule. `peers_for` keeps a peer read's rows of the write's key, and
-`peer_sql` is its ClickHouse twin for the statements that carry their own `LIMIT`.
+`peer_sql` is its ClickHouse twin for the statements that carry their own `LIMIT`. A row
+stands for a write of the same words only where the write would be served
+(`covers_repositories`), and one said again in another repository is served in both
+(`joined_repositories`).
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -32,6 +39,7 @@ from typing import Any, Final, Literal
 from server.core.ascii_case import ascii_lower
 from server.core.errors import ScopeUnknownError, ValidationError
 from server.memory.domain.decision_schema import PROPOSED_TAG
+from server.memory.domain.record_kinds import PRIVATE_TO
 
 FactScope = Literal["everywhere", "session", "branch", "person"]
 # What a direct save may be kept to (`said_tags`); "" is everywhere.
@@ -49,7 +57,14 @@ LINEAGE_PREFIX: Final = "lineage:"
 REPO_PREFIX: Final = "repo:"
 
 # The prefixes of the tags a scope key reads (`scope_key`, `scope_tag_subset`).
-SCOPE_TAG_PREFIXES: Final = ("scope:", PERSON_PREFIX, LINEAGE_PREFIX, REPO_PREFIX, BRANCH_PREFIX)
+SCOPE_TAG_PREFIXES: Final = (
+    "scope:",
+    PERSON_PREFIX,
+    LINEAGE_PREFIX,
+    REPO_PREFIX,
+    BRANCH_PREFIX,
+    PRIVATE_TO,
+)
 EVERYWHERE_KEY: Final = ("everywhere",)
 # The number of schemas/migrations/211_scope_ending.sql. The pipeline stamps no scope tag
 # until every replica runs it (`line_isolation.hold_scoped_until_fleet`): a build without
@@ -65,6 +80,17 @@ SCOPE_MARK: Final[dict[str, str]] = {
 KEPT_ADVISORY: Final = (
     "scope_kept: this text is stored for one session, branch or person and still applies "
     "only there; memory.apply_everywhere makes it apply everywhere."
+)
+# What memory.set advises when a restatement's `repo:` tag was left out of its row's.
+EVERYWHERE_ADVISORY: Final = (
+    "everywhere_kept: this text is stored with no `repo:` tag and still applies in every "
+    "repository; memory.update with the tag in `tags` limits it to that one."
+)
+# What memory.set advises when it was left out because a person stands behind the row.
+PROTECTED_ADVISORY: Final = (
+    "repository_kept: a person pinned or verified this text, so it still applies only in the "
+    "repositories it was stored for and this save's `repo:` tag was not added; a person can add "
+    "it with memory.update and `tags`."
 )
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
@@ -106,6 +132,11 @@ def is_scoped(tags: Iterable[str]) -> bool:
 def tag_value(tags: Iterable[str], prefix: str, default: str = "") -> str:
     """The rest of the first tag with `prefix`; `default` when no tag has it."""
     return next((t[len(prefix) :] for t in map(str, tags) if t.startswith(prefix)), default)
+
+
+def private_to(tags: Iterable[str]) -> str:
+    """The team a row with `tags` is a person's private note about; "" for any other row."""
+    return tag_value(tags, PRIVATE_TO)
 
 
 def wire_of(tags: Iterable[str]) -> tuple[FactScope, str]:
@@ -193,6 +224,66 @@ def in_line_params(line: ServeLine) -> dict[str, Any]:
         "fs_person": line.person,
         "fs_person_tag": PERSON_PREFIX + line.person,
     }
+
+
+def _repo_tags(tags: Iterable[str]) -> set[str]:
+    return {t for t in map(str, tags) if t.startswith(REPO_PREFIX)}
+
+
+def same_repository(tags: Iterable[str], repo_tags: Collection[str]) -> bool:
+    """Whether an automatic surface serves a row with `tags` to a request from the
+    repositories `repo_tags` (`repo:<id>`; none = the request named none, and every row is
+    served): it has no `repo:` tag, or one of them. `same_repository_sql` is its twin."""
+    held = _repo_tags(tags)
+    return not repo_tags or not held or not held.isdisjoint(repo_tags)
+
+
+def same_repository_sql(alias: str = "") -> str:
+    """`same_repository` as a ClickHouse predicate, on the bound `repo_tags`."""
+    return (
+        "(empty({repo_tags:Array(String)})"
+        f" OR NOT arrayExists(t -> startsWith(t, '{REPO_PREFIX}'), {alias}tags)"
+        f" OR hasAny({alias}tags, {{repo_tags:Array(String)}}))"
+    )
+
+
+SAME_REPOSITORY_SQL: Final = same_repository_sql()
+
+
+def covers_repositories(kept: Iterable[str], written: Iterable[str]) -> bool:
+    """Whether a row with `kept` tags is served in every repository one with `written` tags
+    would be, so that a write of the same words may fold into it: it has no `repo:` tag, or
+    each one the write has. A write with none applies everywhere, which no tagged row does."""
+    held, said = _repo_tags(kept), _repo_tags(written)
+    return not held or (bool(said) and said <= held)
+
+
+def adds_repository(tags: Iterable[str], stored: Iterable[str]) -> bool:
+    """Whether a restatement with `tags` names a repository its row, with `stored` tags, is
+    not served in (`joined_repositories` then adds it)."""
+    said, held = list(tags), list(stored)
+    return (
+        bool(_repo_tags(said))
+        and not is_scoped([*said, *held])
+        and not covers_repositories(held, said)
+    )
+
+
+def joined_repositories(
+    tags: Iterable[str], stored: Iterable[str], *, protected: bool = False
+) -> list[str]:
+    """`tags` of a restatement of a row with `stored` tags, neither of them scoped: one that
+    names a repository leaves the row served wherever it was, so it keeps the row's `repo:`
+    tags beside its own, and has none when the row has none. Over a row a person stands
+    behind, on a call not their own (`protected`: `protection_gate.holds`), it has the row's
+    alone."""
+    said, held = list(tags), list(stored)
+    if not (protected or _repo_tags(said)) or is_scoped([*said, *held]):
+        return said
+    repos = _repo_tags(held)
+    if protected or not repos:
+        said = [t for t in said if t in repos or not t.startswith(REPO_PREFIX)]
+    return list(dict.fromkeys([*said, *(t for t in held if t in repos)]))
 
 
 def scoped_sql(alias: str = "") -> str:
@@ -305,16 +396,31 @@ def said_tags(
     return list(dict.fromkeys([*line, *said]))
 
 
-def restated_tags(tags: Iterable[str], stored: Sequence[str]) -> list[str]:
+def restated_tags(
+    tags: Iterable[str], stored: Sequence[str], *, protected: bool = False
+) -> list[str]:
     """`tags` of a restatement of a row with `stored` tags. One that names no scope keeps
     the row's, which only memory.apply_everywhere lifts: the same words said again do not
     turn a one-off instruction into a rule. Its own `repo:`, `branch:` and `lineage:` tags
-    go: `in_line` serves a row on any line its tags name, so one would widen the scope."""
+    go: `in_line` serves a row on any line its tags name, so one would widen the scope. An
+    unscoped row keeps its repositories (`joined_repositories`)."""
     said = list(tags)
     if is_scoped(said) or not is_scoped(stored):
-        return said
+        return joined_repositories(said, stored, protected=protected)
     plain = (t for t in said if not t.startswith(SCOPE_TAG_PREFIXES))
     return list(dict.fromkeys([*scope_tag_subset(stored), *plain]))
+
+
+def kept_advisory(tags: Iterable[str], kept: Iterable[str]) -> str:
+    """What memory.set advises when a restatement sent with `tags` is stored with `kept`
+    (`restated_tags`): "" when every repository it names is stored."""
+    kept = list(kept)
+    if is_scoped(kept):
+        return KEPT_ADVISORY
+    repos = _repo_tags(kept)
+    if _repo_tags(tags) <= repos:
+        return ""
+    return PROTECTED_ADVISORY if repos else EVERYWHERE_ADVISORY
 
 
 def scope_mark(kind: str) -> str:
@@ -331,15 +437,18 @@ def lineage_of(tags: Iterable[str], session: str) -> str:
 def scope_key(tags: Iterable[str], session: str) -> tuple[str, ...]:
     """Which rows a row with `tags`, written in `session`, is one scope with: its session
     lineage (its `lineage:` tag, else its session id as ClickHouse `lower` folds it), its
-    repository and branch, its person, or everywhere. `scope_id_sql` is its twin."""
+    repository and branch, its person, or everywhere; a private note's ends with the tag
+    that names its team. `scope_id_sql` is its twin."""
     held = [str(t) for t in tags]
+    private = [t for t in held if t.startswith(PRIVATE_TO)][:1]
     if "scope:session" in held:
-        return ("session", lineage_of(held, session))
+        return ("session", lineage_of(held, session), *private)
     if "scope:branch" in held:
-        return ("branch", tag_value(held, REPO_PREFIX), tag_value(held, BRANCH_PREFIX))
+        repo, branch = tag_value(held, REPO_PREFIX), tag_value(held, BRANCH_PREFIX)
+        return ("branch", repo, branch, *private)
     if "scope:person" in held:
-        return ("person", tag_value(held, PERSON_PREFIX))
-    return EVERYWHERE_KEY
+        return ("person", tag_value(held, PERSON_PREFIX), *private)
+    return (*EVERYWHERE_KEY, *private)
 
 
 def scope_id(tags: Iterable[str], session: str) -> str:
@@ -380,12 +489,13 @@ def scope_tags_sql(alias: str = "") -> str:
 def scope_id_sql(alias: str = "") -> str:
     """`scope_id` as a ClickHouse expression."""
     a = alias
+    private = f"arrayFirst(t -> startsWith(t, '{PRIVATE_TO}'), {a}tags)"
     return (
-        f"multiIf(has({a}tags, 'scope:session'), concat('session|', {lineage_sql(a)}),"
+        f"concat(multiIf(has({a}tags, 'scope:session'), concat('session|', {lineage_sql(a)}),"
         f" has({a}tags, 'scope:branch'), concat('branch|', {_tag_rest_sql(a, REPO_PREFIX)},"
         f" '|', {_tag_rest_sql(a, BRANCH_PREFIX)}),"
         f" has({a}tags, 'scope:person'), concat('person|', {_tag_rest_sql(a, PERSON_PREFIX)}),"
-        " 'everywhere')"
+        f" 'everywhere'), if({private} = '', '', concat('|', {private})))"
     )
 
 

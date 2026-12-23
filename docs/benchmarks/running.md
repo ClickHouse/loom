@@ -85,6 +85,55 @@ upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the 
 repository and the link worker. Nothing in the bench's protocol changes. This repository
 does not open that change.
 
+## Changed dependencies of linked notes
+
+`bench/dependency_marks.py` draws notes from a repository's commit messages, replays its
+history over them and collects the marks `memory.get` would have shown for a changed
+function, method or constant that a note's linked code calls or reads. A person or an agent
+then labels a seeded sample. It needs a migrated ClickHouse of its own, named in `.env`,
+and no server, model or key.
+
+The commands below are the run that produced the
+[measured result](./results.md#changed-dependencies-of-linked-notes): over
+golang/tools at `d0483fd67e762fc4b10453bf266a5980040e3439` and ClickHouse/loom at
+`749c0d0d2c6b6c9813ca587ddf606f1afdede9a1`, with the server code of
+`860a511b40ca243697e208599769ec5346eeb44e`.
+
+```bash
+export PYTHONPATH="$PWD" MARKS=/tmp/dependency-marks
+mkdir -p "$MARKS"
+git clone --bare https://github.com/golang/tools.git "$MARKS/tools.git"
+git clone --bare https://github.com/ClickHouse/loom.git "$MARKS/loom.git"
+marks() { # name, commit, remote, commits, notes, commits a step, a --prefix for each path
+  local name=$1 rev=$2 remote=$3 commits=$4 size=$5 every=$6
+  shift 6
+  .venv/bin/python bench/dependency_marks.py notes --git-dir "$MARKS/$name.git" \
+    --rev "$rev" --commits "$commits" "$@" --size "$size" --out "$MARKS/$name-notes.json"
+  .venv/bin/python bench/dependency_marks.py replay --env-file .env \
+    --git-dir "$MARKS/$name.git" --rev "$rev" --remote "$remote" "$@" \
+    --export "$MARKS/$name-notes.json" --run "$name-1" --commits "$commits" \
+    --every "$every" --out "$MARKS/$name.json"
+}
+marks tools d0483fd67e762fc4b10453bf266a5980040e3439 https://github.com/golang/tools.git \
+  2000 800 20 --prefix gopls/internal/ --prefix go/ --prefix internal/
+marks loom 749c0d0d2c6b6c9813ca587ddf606f1afdede9a1 https://github.com/ClickHouse/loom.git \
+  1000 1500 50 --prefix server/
+.venv/bin/python bench/dependency_marks.py sample "$MARKS/tools.json" "$MARKS/loom.json" \
+  --out "$MARKS/labels.json"
+```
+
+Each `worth_a_look` of the sample is then set to `true` or `false`, by the definition in
+`bench/dependency_marks.py --help`, by a labeller that is given that definition and the
+marks alone: not the repositories, the bar or an expected share. The committed labels are
+that file with the reason for each label in `why`, and without each mark's `note` and
+`diff`, since no third-party text is committed. `memory_key` holds the first 12 characters
+of the note's commit and the index of its paragraph, from 0, among those that `stated` in
+`bench/dependency_marks.py` keeps. The change is in `commit`. Their count:
+
+```bash
+.venv/bin/python bench/dependency_marks.py score bench/fixtures/dependency_marks_labels.json
+```
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
@@ -360,6 +409,31 @@ PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
 ```
 
 These prove the scorers, not Loom. They exit non-zero when a self-check fails.
+
+### Names a replaced decision was about
+
+`bench/names_replaced.py` scores which notes
+[`names_replaced`](../features/memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)
+marks. It runs the server's own text rule over a labelled set, with no server and no model:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py           # the numbers
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --wrong   # and the false marks of `build`
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --write   # and store the numbers
+```
+
+Each case is a decision's text, what stands in its place, the decisions written since, and
+six notes labelled by one question: would you look at this note again before relying on it?
+The gate is the `held_out` split: at least 80% of the marks are worth a look, over at least
+30 marks. Its notes are labelled twice: the second labeller did not write the cases and sees
+only `old`, `new` and the note's text, not the first label or a mark. Notes that should be
+marked and are not are printed as `missed` and not gated. What needs a store, such as a
+confirmation of the note or how many memories use the name, is not scored.
+
+To change the words or patterns of `server/memory/domain/replaced_names.py`, read the false
+marks of `build` only, add held-out cases, labelled twice, before you score the change, then
+`--write`. `tests/unit/test_bench_names_replaced.py` fails when the stored numbers are not the
+scorer's or miss the gate.
 
 ### Release and regression gates
 
@@ -2455,23 +2529,26 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
-The repository commits only data written for it: one synthetic memory QA set, fixtures
-under `bench/fixtures/`, the skill-eval tasks and replays, the judge rubric and the
-`code.ask` cache pairs. **Nothing third-party is committed.** `bench/datasets/` has its
-own `.gitignore` that keeps only `synthetic_memory_qa.json`; downloads go there or
-wherever `--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py`
-skips paths with a `datasets` segment.
+The repository commits only data written for it: two synthetic memory sets, a labelled set
+of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
+the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
+`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
+scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
+`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
 
 ### In-house datasets and fixtures
 
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
+| `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
+| `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |

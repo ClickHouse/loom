@@ -34,6 +34,7 @@ from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store import conflict_resolver as queue
+from server.memory.store import protection_gate
 from server.observability.genai import llm_stage
 from server.settings import settings
 
@@ -85,6 +86,7 @@ class Counts:
     cleared: int = 0
     skipped_no_action: int = 0
     skipped_changed: int = 0
+    # Pinned rows, and those only a person may retire: a person settles their conflicts.
     skipped_pinned: int = 0
     skipped_budget: int = 0
     # Rows held back while a flagged peer's change is not yet in ClickHouse.
@@ -526,7 +528,8 @@ async def _settle_locked_pair(
         # hypothesis (a type-only rewrite keeps the hash).
         counts.skipped_changed += 1
         return None, None
-    if row.pinned or head.pinned:
+    leaves = await protection_gate.skipper(org, namespace, "retire")
+    if row.pinned or head.pinned or leaves(row) or leaves(head):
         counts.skipped_pinned += 1
         return None, None
     # Right before the write: an erasure requested meanwhile deletes what this writes.
@@ -759,7 +762,8 @@ async def resolve_row(
     if not _eligible(row) or policy == "append_only":
         await queue.stamp_judged(q)
         return None
-    if row.pinned:
+    leaves = await protection_gate.skipper(org, namespace, "retire")
+    if row.pinned or leaves(row):
         counts.skipped_pinned += 1
         await queue.stamp_judged(q)
         return None

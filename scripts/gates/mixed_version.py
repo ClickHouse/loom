@@ -130,6 +130,10 @@ Then it writes from each build and reads from the other, and checks:
   the source; N-1 names `reads_as` in `ignored_args` beside a discovery switch it sets,
   and its rewrite of the row drops the mapping, which narrows what a bot reads (skipped
   where N-1 maps labels on sources);
+- while N-1 serves, N records no run's reads and refuses none: a bot that can write reads
+  under a run N opened and is served, and `loom.run_reads` holds no row of the gate's org;
+  a `run.begin` sent to N-1 with `parent_run` opens the run and names the field in
+  `ignored_args` (skipped where N-1 carries the run reads migration);
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
@@ -172,6 +176,9 @@ Then it writes from each build and reads from the other, and checks:
   search of the repository under that group, which it serves the caller alone, so no
   audience reads more than the org-readable code there, which is narrower (skipped
   where N-1 declares the field; the search, where N-1 carries no audience gate);
+- a source profile change that sends `extractors` is refused with a 422 by a base build
+  whose profile has none, and N previews it writing nothing (skipped where N-1 has no
+  source profile, or one with extractors);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -330,6 +337,10 @@ Then it writes from each build and reads from the other, and checks:
   next claim binds the revision again and N records the report its last commit carries
   (skipped where N-1 lists `link_patterns` or not `contract_declared`, or serves no
   worker turn);
+- N applies a source profile whose extractor has a `mention` and a `key` output, and
+  N-1's sync write of an item that matches it, run in N-1's tree, derives the
+  `mentions` link, defers no document and leaves the item's record `current` (skipped
+  where N-1 runs no reference extractor);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -509,6 +520,48 @@ elif step == "open":
     print(secrets_at_rest.unseal(purpose, value, warn=False))
 else:
     print(secrets_at_rest.sealed_root(purpose, value))
+"""
+# A reference extractor whose match both mentions an entity and keys the chunk that
+# holds it: a build before key outputs derives the mention and skips the key.
+KEY_EXTRACTOR: dict[str, Any] = {
+    "id": "error_codes",
+    "pattern": r"\berror (?P<code>[0-9]{1,5})\b",
+    "address": {"template": "error:{code}", "context": "none"},
+    "output": [
+        {"type": "mention", "entity_kind": "error_code", "capture": "code"},
+        {"type": "key", "kind": "error_code", "capture": "code"},
+    ],
+}
+# One item written in a build's own tree as its sync worker writes one, through the
+# store helper of that tree's tests, which waits for the work the write left (its
+# derive among it). Arguments: org, namespace, source name, address, text. Prints
+# whether it wrote and the documents whose links its derive deferred, which
+# `loom_links_derive_deferred_total` counts.
+SYNC_WRITE = """
+import asyncio, json, sys
+from datetime import UTC, datetime
+from server.knowledge.app import item_links_write, source_sync
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import sources
+from server.memory.domain.provenance import pipeline_actor
+from tests.integration._in_process import stores
+
+org, namespace, name, uri, text = sys.argv[1:]
+deferred = []
+item_links_write.record_links_deferred = deferred.append
+
+
+async def main():
+    async with stores():
+        src = await sources.get_source(org, namespace, name)
+        changed = datetime.now(UTC).replace(microsecond=0).isoformat()
+        item = {"id": uri.rsplit("/", 1)[-1], "name": "Ticket", "modifiedTime": changed}
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            wrote = await source_sync.write_document(src, item, uri, text, ingested_format="")
+    print(json.dumps({"wrote": wrote, "deferred": sum(deferred)}))
+
+
+asyncio.run(main())
 """
 
 
@@ -1045,6 +1098,7 @@ class Scenario:
         self.consent_revoke_across()
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
+        self.run_reads_wait_for_the_fleet()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
@@ -1054,6 +1108,7 @@ class Scenario:
         self.vocabulary_fields_across()
         self.branch_access_across()
         self.repo_audience_across()
+        self.profile_extractors_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -1091,6 +1146,7 @@ class Scenario:
         self.put_dates_across()
         self.link_pattern_across()
         self.revision_turn_across()
+        self.key_outputs_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -3129,6 +3185,46 @@ class Scenario:
         finally:
             asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
 
+    def run_reads_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N writes no row of a run's reads and refuses no read: N-1's
+        erasure has no step for the table, so N records nothing until every replica runs
+        its migration, and a bot that can write is served as before. N-1 opens a run sent
+        with `parent_run` and names the field in `ignored_args`, as it does any field it
+        does not know. A base build that carries the migration is no such replica."""
+        if any((self.builds["N-1"].tree / "schemas" / "migrations").glob("*_run_reads.sql")):
+            print("  skip  run reads: N-1 carries the run reads migration")
+            return
+        goal = {**self.ident, "goal": "mixed-version run reads"}
+        try:
+            run_id = str(self.call("N", "run.begin", goal).get("run_id") or "")
+            read = self.builds["N"].call(
+                self.token,
+                "memory.get",
+                {**self.ident, "memory_key": "facts/N"},
+                headers={"X-Loom-Run-Id": run_id},
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            run_id, read = "", {}
+        self.check(bool(run_id) and bool(read), "N serves a writing bot's read under its run")
+        held = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.run_reads WHERE org = {org:String}",
+            {"org": self.org},
+        )
+        self.check(held == "0", f"N records no run read while N-1 serves ({held} rows)")
+        try:
+            child = self.call("N-1", "run.begin", {**goal, "parent_run": run_id or "absent"})
+        except AssertionError as e:
+            print(f"  {e}")
+            child = {}
+        self.check(
+            bool(child.get("run_id"))
+            and "parent_run" in (child.get("ignored_args") or [])
+            and not child.get("parent_run"),
+            "N-1 opens a run sent with parent_run, naming the field in ignored_args",
+        )
+
     def audience_across(self) -> None:
         """A `knowledge.search` sent for the audience `everyone`, in the field or the
         `X-Loom-Audience` header. N-1 serves it for the caller alone: the field is named
@@ -4112,6 +4208,58 @@ class Scenario:
                 f"N refuses {name} with a 503 and a 30-second retry while N-1 serves",
             )
 
+    def profile_extractors_across(self) -> None:
+        """A dry run of a source profile change that sends `extractors`. A base build
+        whose closed profile model has no such key refuses it with a 422, so an
+        administrator applies the change on N, and an edit that leaves the extractors
+        alone sends no such key and is served by either build. N previews it over the
+        source's stored items, here none, and writes nothing. Skipped where N-1 has no
+        source profile, or one that takes extractors."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        model = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "source_profile.py"
+        if not model.exists():
+            print("  skip  profile extractors: N-1 has no source profile")
+            return
+        if "    extractors:" in model.read_text(encoding="utf-8"):
+            print("  skip  profile extractors: N-1's profile takes extractors")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-profile",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        body = {
+            **scope,
+            "name": source.name,
+            "dry_run": True,
+            "profile": {"extractors": [{"default": "url_references"}]},
+        }
+        status, detail = self.answer("N-1", "knowledge.source.update", body)
+        self.check(
+            status == 422,
+            "N-1, whose profile takes no extractors, refuses profile.extractors with a 422 "
+            f"({status} {detail.get('code')})",
+        )
+        try:
+            preview = self.call("N", "knowledge.source.update", body).get("preview") or {}
+        except AssertionError as e:
+            print(f"  {e}")
+            preview = {}
+        added = ((preview.get("rules") or {}).get("extractors") or {}).get("added")
+        self.check(
+            preview.get("sampled") == 0 and added == ["url_references"],
+            f"N previews a profile change with extractors while N-1 serves ({preview})",
+        )
+
     def lifecycle_across(self) -> None:
         """An archive on a mixed fleet. N-1 does not know a search's `lifecycle` option
         and names it in `ignored_args`; on a card write of a source it stores the
@@ -4166,7 +4314,8 @@ class Scenario:
                 "N-1, which has no source card, refuses a write of card fields alone with a "
                 f"422 BAD_CONFIG ({status} {detail.get('code')})",
             )
-        register = {**scope, "owner_email": "owner@example.com", "archived_on": "2026-01-31"}
+        # The token's own subject: N takes it as owner with no read, then answers the date.
+        register = {**scope, "owner_email": "sa:mixed-version", "archived_on": "2026-01-31"}
         status, detail = self.answer("N", "namespace.register", register)
         self.check(
             (status, detail.get("retry_after_s"), detail.get("reason"))
@@ -5255,12 +5404,13 @@ class Scenario:
         a later build that serves `ivf` writes them, in an org of its own so that no
         build holds its state from before the rows. Each build reads a method it does
         not serve as the scan: a search returns what one that asks for brute force
-        returns. Each answers the namespace's status, N with a default method for every
-        vector class (a base build that predates them answers without them). A
-        `brute_force` set through N writes its row over `ivf`, which a base build that
-        compares the request with `hnsw` alone would answer as no change, and the base
-        build then searches by the scan. A base build with no vector search method is
-        checked for nothing here."""
+        returns. Each answers the namespace's status: N one block per vector class with
+        its default, and the documents namespace-wide scope configured `ivf` by its
+        override, in a phase of an `ivf` build; a base build that predates the blocks
+        its flat `brute_force` method. A `brute_force` set through N writes the class's
+        scan over `ivf`, which a base build that compares the request with `hnsw` alone
+        would answer as no change, and the base build then searches by the scan. A base
+        build with no vector search method is checked for nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -5301,16 +5451,25 @@ class Scenario:
 
         added = answered("N", "knowledge.bulk_add", {**scope, "entries": entries}) or {}
         self.check(len(added.get("written") or []) == len(texts), "N adds the documents")
+        # An `ivf` scope's phases before, during and after its build: a worker can take
+        # the namespace's turn while the builds read it.
+        ivf_phases = ("queued", "clustering", "verifying", "ready", "failed")
         scans: dict[str, list[tuple[Any, Any]]] = {}
         for label in self.builds:
             status = answered(label, "knowledge.vector_search_status", scope)
             if status is None and label == "N-1":
                 print("  skipped: N-1 has no vector search method")
                 continue
-            defaults = [d.get("vector_class") for d in (status or {}).get("class_defaults") or []]
+            blocks = (status or {}).get("classes") or []
+            documents = next((c for c in blocks if c.get("vector_class") == "documents"), {})
+            whole = next((s for s in documents.get("scopes") or [] if s.get("scope") == ""), {})
             self.check(
-                (status or {}).get("method") == "brute_force"
-                and (defaults == list(VECTOR_CLASSES) or (label == "N-1" and not defaults)),
+                (
+                    [c.get("vector_class") for c in blocks] == list(VECTOR_CLASSES)
+                    and (whole.get("configured"), whole.get("source")) == ("ivf", "override")
+                    and whole.get("phase") in ivf_phases
+                )
+                or (label == "N-1" and (status or {}).get("method") == "brute_force"),
                 f"{label} answers the status of a namespace whose stored method is ivf",
             )
             served = answered(label, "knowledge.search", search)
@@ -5330,8 +5489,8 @@ class Scenario:
             {"org": org, "ns": scope["namespace"]},
         )
         self.check(
-            (changed or {}).get("changed") is True and stored == "brute_force",
-            "N writes a brute_force set over a stored ivf",
+            (changed or {}).get("changed") is True and stored in ("exact", "codes_first"),
+            "N writes a brute_force set over a stored ivf as the class's scan",
         )
         if "N-1" in scans:
             after = answered("N-1", "knowledge.search", search)
@@ -6225,6 +6384,91 @@ class Scenario:
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-revision"}, admin
                 )
 
+    def key_outputs_across(self) -> None:
+        """N applies a profile whose extractor has a `mention` and a `key` output, then
+        N-1's sync writes an item that says "error 62": N-1's derive writes the
+        `mentions` link to `entity:error_code/62`, defers no document and leaves the
+        item's record `current`, not `pending`, so a build before key outputs derives
+        under such a profile and skips its keys. The write runs in N-1's tree in a
+        process of its own (`sync_write`), as its sync worker writes; the source is
+        retired after (skipped where N-1 runs no reference extractor)."""
+        if not (self.builds["N-1"].tree / "server/knowledge/domain/extraction.py").exists():
+            print("  skip  key outputs: N-1 runs no reference extractor")
+            return
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        scope = {"org": self.org, "namespace": "mixed-keys"}
+        rows = StoreRows(self.ch_port)
+        source = KnowledgeSource(
+            **scope,
+            name="gate-keys",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            created_by="sa:mixed-version",
+        )
+        uri = "https://tracker.example.com/acme/62"
+        profile = {"extractors": [KEY_EXTRACTOR]}
+        try:
+            asyncio.run(sources_store.insert_source(source, ch=rows))
+            self.call(
+                "N",
+                "knowledge.source.update",
+                {**scope, "name": source.name, "profile": profile},
+                mint(self.org, scope["namespace"]),
+            )
+            synced = self.sync_write("N-1", source, uri, "The deploy failed with error 62.")
+        except (AssertionError, RuntimeError, ValueError) as e:
+            print(f"  {e}")
+            self.check(False, "N applies a profile with a key output and N-1 syncs under it")
+            return
+        finally:
+            asyncio.run(
+                sources_store.insert_source(dataclasses.replace(source, active=False), ch=rows)
+            )
+        where = {"org": self.org, "ns": scope["namespace"], "uri": uri}
+        linked = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.item_links FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND owner_uri = {uri:String} "
+            "AND relation = 'mentions' AND to_address = {to:String} AND removed = 0",
+            {**where, "to": "entity:error_code/62"},
+        )
+        state = sql(
+            self.ch_port,
+            "SELECT state FROM loom.item_derivations FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND source_uri = {uri:String}",
+            where,
+        )
+        self.check(synced.get("wrote") is True, "N-1's sync writes the item")
+        self.check(linked == "1", f"N-1's derive writes the mentions link to the entity ({linked})")
+        self.check(
+            synced.get("deferred") == 0,
+            f"N-1's derive defers no document ({synced.get('deferred')})",
+        )
+        self.check(state == "current", f"N-1 leaves the item's record current ({state!r})")
+
+    def sync_write(self, build: str, source: Any, uri: str, text: str) -> dict[str, Any]:
+        """What `build`'s sync write of `uri` with `text` in `source` answered
+        (SYNC_WRITE), run in that build's tree on its environment. RuntimeError, with
+        what it printed last, when the process fails or outlasts two calls."""
+        srv = self.builds[build]
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", SYNC_WRITE, source.org, source.namespace, source.name]
+                + [uri, text],
+                cwd=srv.tree,
+                env=srv.env(),
+                capture_output=True,
+                text=True,
+                timeout=CALL_TIMEOUT_S * 2,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"{build}'s sync write did not end in {e.timeout:.0f} s") from e
+        if done.returncode != 0:
+            raise RuntimeError(f"{build}'s sync write failed:\n{done.stderr[-LOGGED_MAX:]}")
+        return dict(json.loads(done.stdout.strip().rsplit("\n", 1)[-1]))
+
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
         them, which deletes the pair's row link with a lightweight `DELETE`. The link
@@ -6364,8 +6608,7 @@ class Scenario:
             self.check(False, "loom.analysis_secrets opens under the servers' sealing root")
             return
         secrets = boundary.key_spellings(opened[0])
-        # An older build's probe errors can hold the pads in clear in the
-        # server log: its search starts now.
+        # N's entities are written: a refused read from now on quotes N's policies.
         since = sql(self.ch_port, "SELECT now()")
         self.logs_hold_no_key(since, {"k": "[" + ", ".join(map(sql_string, secrets)) + "]"})
 
@@ -6493,9 +6736,12 @@ class Scenario:
             time.sleep(2)
 
     def logs_hold_no_key(self, since: str, needles: dict[str, str]) -> None:
-        """No statement text or error in query_log, and no server log error
-        since `since`, holds a spelling of the key; each search first shows a
-        refused read of the probe reached that log."""
+        """No statement text or error in query_log, and no server log error,
+        holds a spelling of the key. Both logs are searched whole. query_log's
+        search covers both builds' entity writes, whose text holds the key. The
+        server log's search reads only Error lines, so it covers any error those
+        writes raised. Each search first shows that a refused read of the probe
+        reached its log, in the server log one since `since`."""
         sql(self.ch_port, "SYSTEM FLUSH LOGS query_log")
         refused = sql(
             self.ch_port,
@@ -6532,9 +6778,9 @@ class Scenario:
         self.check(quoted != "0", f"a probe's refused read reached the server log ({quoted})")
         errors = sql(
             self.ch_port,
-            "SELECT count() FROM system.text_log WHERE event_time >= {since:DateTime} "
-            "AND level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
-            {"since": since, **needles},
+            "SELECT count() FROM system.text_log "
+            "WHERE level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
+            needles,
             boundary.LOG_TEXT_CUT,
         )
         self.check(errors == "0", "no server log error holds the scope key")

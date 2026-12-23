@@ -42,6 +42,10 @@ the worst of its links. When the code changed, was not found again or is gone,
 caller may not read, carries neither field. `changed`, `unresolved` and `missing` ask the
 reader to check the code before acting on the memory.
 
+`memory.get` also names code that the linked code calls or reads and that changed since the
+memory was written, in `dependencies_changed`, with a sentence for the reader in
+`dependencies_note`. The other three reads leave it out.
+
 `known_version` on `memory.list` compares the memories, not their code: an `unchanged`
 answer reads no link. When the links cannot be read in time, the rows come without a state
 and `degraded` holds `<op>: code_links_dropped`, for example
@@ -168,11 +172,11 @@ A chunk of a row's value is tested by its key, among the rows the read reaches (
 session and run bounds): it is served when some live row of that key passes the required
 tags and none carries an excluded tag, so another writer's row under the same key decides
 for it too. Records, entity summaries and `derived_aggregate` carry no tags to check, so a
-search with a hard tag filter serves none of them. A session digest is written from a
-session's turns, not from memory rows, and is served as without the filter. A `page` call
-reads the rows the first page's filter kept: one whose hard tag filter (`tags` without
-`tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other rows than the
-first page's answers 422, and one that sends none reads the page as parked.
+search with a hard tag filter serves none of them. A session digest repeats the texts of
+its session's memories, is not checked for their tags, and is served as without the filter.
+A `page` call reads the rows the first page's filter kept: one whose hard tag filter
+(`tags` without `tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other
+rows than the first page's answers 422, and one that sends none reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -202,7 +206,8 @@ says what taking a namespace up is).
   `candidates_total`, the page handle and `next` are those of the same request with
   `this`. The taken-up hits are answered whether or not the home search abstains.
 - **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
-  once, for three rows, by the dense leg with the request's query vector and filters.
+  once, for three rows, by the dense leg with the request's query vector and filters. A
+  `context.pack` reads ten more of each, as it drops some of them.
   The reinforcement boost (`reinforcement_weight`) and the recency re-rank
   (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
   similarity alone. No model is called and the query is not embedded again.
@@ -271,6 +276,27 @@ says what taking a namespace up is).
 `taken_up_memories` section ([`context.pack`](../unified-search.md#contextpack)).
 `memory.ask`, `memory.search_trace`, `search.query` and the other operations with a
 `namespace_scope` answer 422 to it.
+
+`private_results` holds up to three of the caller's own
+[private notes](../../architecture/security.md#private-notes) about the addressed namespace,
+whatever the `namespace_scope`. Each carries `private: true`, `private_to`, the caller's own
+`namespace` and its `author`.
+
+- **Only their owner is answered them.** Anybody else's answer is the one it would be with
+  no note written, and has no such field. Neither has the answer to a caller who has none,
+  to a later `page`, or to a search at another time.
+- **The namespace's results do not move.** `results`, their counts, their verdict and
+  `coverage` are those of the same search without the notes. A note that `all_mine` found
+  is in `results` with the same two fields and is not listed twice.
+- **Its bounds.** The notes are read as a taken-up namespace is: beside the search, by
+  similarity alone, over the threshold of the caller's own namespace, adding at most 300 ms.
+  A read that fails or is slow answers none, and `degraded` says
+  `memory.search: private_notes_unread`. The filters of the request hold but `agent`: a note
+  is the person's, whichever agent saved it. A reply over its
+  [budget](../../reference/read-envelope.md#reply-budget) leaves the notes out before any of
+  `results`, with the same word in `degraded`.
+- **Where it is recorded.** The served counters and the read receipts of a note are those of
+  the caller's own namespace.
 
 #### Reviewed rows only
 
@@ -407,6 +433,30 @@ lineage the request names with `X-Loom-Lineage`, the branch it names with
 ([headers](../../reference/http-api.md#headers)). A request that names no line is served
 no session or branch memory. `loom_search` serves every scoped memory, labelled, when the
 call sets `include_scoped: true`, as an agent does to review the notes kept for its task.
+
+Of these surfaces, all but `loom_search` also leave out two kinds of memory, in every mode:
+
+- one nobody decided (`stage=undecided`, see
+  [stage and speaker](extraction.md#stage-and-speaker)), until a person decides it, as a
+  pin does; a pack also leaves out the copy `memory.promote` made of one, while the memory
+  holds the copied text;
+- one tagged only with repositories the request does not name: a memory with no `repo:`
+  tag, or with one of the request's, is served. `context.pack` and `memory.stack` take
+  the request's repositories from `X-Loom-Repo-Ids`, which lists every repository the
+  checkout answers to, a fork and its upstream for example; `memory.for_file` takes them
+  from the `repo:` tags of its `tags`. A request that names none is served every
+  repository's memories, except that `memory.for_file` then reads only the untagged ones
+  of a namespace the caller took up.
+
+Such a memory leaves before the limit, so the next one takes its place; a pack with a query
+drops the undecided ones at the end of its search, which looks for a few more hits and does
+not count them for its confidence. A chunk of a session's raw turns is judged by its
+memory's repository alone, so the turns an undecided or scoped memory came from can still be
+printed. A count or a sum a pack prints rests only on memories it would serve, so on none
+kept for another session, branch or person either. A session digest that repeats a memory
+the pack leaves out is not printed. A pack prints no date difference, no current-state
+observation and no entity summary. `memory.search`, `memory.list` and `loom_search` still
+serve both kinds, the undecided one labelled.
 
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and
@@ -631,7 +681,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 The SDK returns a `MemorySearchResult`: a list of `MemorySearchHit` with the envelope
 (`abstain`, `abstain_code`, `retrieval_risk`, `pending_extraction`, `degraded`, `next`)
 as attributes. Under `namespace_scope="taken_up"` the hits of the taken-up namespaces are
-in its `taken_up_results`, apart from the list. Over HTTP it is `POST /v1/memory.search`;
+in its `taken_up_results`, apart from the list, and the caller's private notes in its
+`private_results`. Over HTTP it is `POST /v1/memory.search`;
 from a terminal, `loom memory-search --namespace support --query "deploy window"`.
 
 ## `memory.search_trace`

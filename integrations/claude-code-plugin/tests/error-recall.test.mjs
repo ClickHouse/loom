@@ -34,8 +34,9 @@ async function inTmp(t, fn) {
 test("the labelled failures: at least 98% of those with no fitting note bring none, and 90% of the others bring it", (t) => {
   const rows = JSON.parse(fs.readFileSync(new URL("./fixtures/error-recall.json", import.meta.url), "utf8"));
   const wrong = { true: [], false: [] };
-  for (const { command, output, note, shown } of rows) {
-    const ask = errorAsk({ tool_name: "Bash", tool_input: { command }, error: `Exit code 1\n${output}` });
+  for (const { command, output, is_interrupt, note, shown } of rows) {
+    const error = `Exit code 1\n${output}`;
+    const ask = errorAsk({ tool_name: "Bash", tool_input: { command }, error, is_interrupt });
     const line = `- [memory:acme/note by=human:dana date=2026-11-20] ${JSON.stringify(note)}`;
     if (Boolean(ask && note && record(pack([line]), { ask })) !== shown) wrong[shown].push(`${command}: ${note}`);
   }
@@ -79,6 +80,17 @@ test("the record of a failure is the first in the pack that names it, not seen a
   // The key names it too; what the server says of the code does not.
   assert.equal(cite(['- [memory:acme/ports/9000] "Start the stack first."']), "memory:acme/ports/9000");
   assert.equal(cite(['- [memory:acme/a] (code moved: `a` is now at ops/9000.py) "Start it first."']), undefined);
+});
+
+test("the lead of a replaced decision matches no token", () => {
+  const lead = "names `DB_HOST`; a decision about port 9000 was replaced on 3 December (acme/ports/9000). ";
+  const line = (text) => `- [memory:acme/a by=human:dana] (undecided) ${lead}${JSON.stringify(text)}`;
+  const variable = { tokens: [{ kind: "variable", text: "DB_HOST" }] };
+  for (const ask of [PORT, variable]) assert.equal(record(pack([line("Start the stack first.")]), { ask }), null);
+  // A note that names it itself is shown with the lead, also when it is cut.
+  assert.equal(record(pack([line("Set DB_HOST.")]), { ask: variable }).line, line("Set DB_HOST."));
+  const long = record(pack([line(`Set DB_HOST. ${"Start it before the tests. ".repeat(60)}`)]), { ask: variable }).line;
+  assert.ok(long.length <= ERROR_RECORD_MAX && long.startsWith(line("Set DB_HOST. Start").slice(0, -1)), long);
 });
 
 test("the text of a decision keeps its backslashes, which only a quoted value escapes", () => {

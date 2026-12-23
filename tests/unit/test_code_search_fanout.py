@@ -13,6 +13,7 @@ single-namespace ones.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from typing import Any
 from unittest.mock import patch
 
@@ -26,7 +27,9 @@ from server.auth.jwt import AuthInfo
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import search_fanout as fo
 from server.code.app.search import handler as h
+from server.code.domain import search_scope
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
+from server.core.caller_regex import compile_caller_regex
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.operations.base import Role
 
@@ -491,20 +494,36 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     assert withheld == {"s", "b"}
 
 
-def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_with_no_count(
+def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a withheld count that fails or does not finish inside the fan-out's
+    deadline is left out of `degraded`: the reply then reads as if the audience lost no
+    lexical candidate, since `withheld.audience` is left out for a count of zero too."""
+    from server.observability import degradations
     from server.settings import settings
 
+    async def run() -> tuple[CodeSearchOutput, list[str]]:
+        degradations.begin()
+        with reach.bound(reach.Reach(org="acme", audience=_GROUP_G)):
+            out = await fo.fan_out(_inp(namespaces=["a", "s"]), single)
+        return out, degradations.current()
+
     single = _Single({"a": _out("a", 2), "s": _out("s", 2)})
-    for counts in (_Counts({}, fails=True), _Counts({"s": 4}, delay=2.0)):
-        monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    monkeypatch.setattr(settings, "code_search_fanout_timeout_ms", 100)
+    cases = {
+        "fails": (_Counts({}, fails=True), ["code_index: audience_uncounted (RuntimeError)"]),
+        "late": (_Counts({"s": 4}, delay=2.0), ["code_index: audience_uncounted (TimeoutError)"]),
+        "answers": (_Counts({}), []),
+    }
+    for case, (counts, noted) in cases.items():
         _narrowed(monkeypatch, {"a"}, counts)
-        out, _ = _fan_under(_GROUP_G, _inp(namespaces=["a", "s"]), single)
+        out, notes = asyncio.run(run())
         assert len(out.results) == 2 and not out.abstain
         assert out.coverage is not None and not out.coverage.complete
         assert out.coverage.withheld == {}
         assert [(leg.state, leg.reason) for leg in out.coverage.legs] == [("partial", "audience")]
+        assert notes == noted, case
 
 
 def test_an_audience_that_reads_none_of_the_list_searches_nothing(
@@ -737,3 +756,59 @@ def test_under_an_audience_the_gate_checks_a_list_or_group_search_for_the_caller
         "one withheld namespace": False,
         "one namespace the audience reads": True,
     }
+
+
+# ---- a regex pattern -------------------------------------------------------------------
+
+
+def _compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every pattern a search scope compiles from here on, in order."""
+    compiled: list[str] = []
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    monkeypatch.setattr(search_scope, "compile_caller_regex", counted)
+    return compiled
+
+
+class _Scoped(_Single):
+    """A member that builds the request's scope first, as the single-namespace search
+    does."""
+
+    async def __call__(self, inp: CodeSearchInput) -> CodeSearchOutput:
+        h._scope_of(inp)
+        return await super().__call__(inp)
+
+
+def test_a_fan_out_compiles_a_regex_pattern_once_for_its_members_and_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each member builds the request's scope, and so does the count of what the audience
+    is withheld. RE2's verdict on the pattern is kept, so the fan-out compiles it once."""
+    compiled = _compiles(monkeypatch)
+    counts = _Counts({"s": 3})
+    _narrowed(monkeypatch, {"a", "b", "c"}, counts)
+    single = _Scoped({ns: _out(ns, 1) for ns in "abc"})
+    # A pattern no other test's scope holds.
+    pattern = rf"quota_{uuid.uuid4().hex}\w+"
+    inp = _inp(namespaces=["a", "b", "c", "s"], pattern=pattern, regex=True)
+    out, _ = _fan_under(_GROUP_G, inp, single)
+    assert [c.namespace for c in single.calls] == ["a", "b", "c"] and len(out.results) == 3
+    [count] = counts.calls
+    assert (count["namespaces"], count["scope"].pattern) == (["s"], pattern)
+    assert compiled == [pattern]
+    # The other case is another program, so another verdict.
+    h._scope_of(inp.model_copy(update={"case_sensitive": True}))
+    assert compiled == [pattern, pattern]
+
+
+def test_a_refused_regex_pattern_is_refused_at_each_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refusal is not kept: each scope built on the pattern compiles it and refuses it."""
+    compiled = _compiles(monkeypatch)
+    refused = _inp(pattern="quota(", regex=True)
+    for _ in range(2):
+        with pytest.raises(ValidationError, match=r"missing \)"):
+            h._scope_of(refused)
+    assert compiled == ["quota(", "quota("]

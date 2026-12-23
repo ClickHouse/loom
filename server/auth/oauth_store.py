@@ -282,19 +282,20 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
     }
 
 
-async def session_families(subject: str) -> dict[str, int]:
-    """The sign-in sessions of `subject`, in any org, that hold a refresh token
-    not yet expired, ended ones included: each family, and when its newest
+async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
+    """The sign-in sessions of `subject`, in `org` ('' for any org), that hold a refresh
+    token not yet expired, ended ones included: each family, and when its newest
     refresh token was written (unix seconds), which a refresh is judged by."""
     from server.core.ch import get_client
 
     if pg.enabled():
-        return await pg_oauth_store.session_families(subject)
+        return await pg_oauth_store.session_families(subject, org=org)
+    in_org = " AND org = {o:String}" if org else ""
     rows = await get_client().query_all(
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
-        "AND expires_at > toUInt32(now()) GROUP BY family",
-        params={"t": _REFRESH_TYPE, "s": subject},
+        f"AND expires_at > toUInt32(now()){in_org} GROUP BY family",
+        params={"t": _REFRESH_TYPE, "s": subject, **({"o": org} if org else {})},
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 

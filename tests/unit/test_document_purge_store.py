@@ -157,9 +157,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.hold_reads.append(list(shas))
         return set(shas) & w.held
 
-    async def rewrite(org: str) -> None:
-        w.log.append(f"key_rewrite.rewrite {org}")
-
     monkeypatch.setattr(document_purge.documents, "head_facts", head_facts)
     monkeypatch.setattr(document_purge.chunks, "delete_versions", delete_versions)
     monkeypatch.setattr(document_purge.index_state, "request_purge_within", request_purge_within)
@@ -167,7 +164,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(document_purge.blobs, "needed", needed)
     monkeypatch.setattr(document_purge.blobs, "delete", delete)
     monkeypatch.setattr(document_purge.legal_holds, "held_originals", held_originals)
-    monkeypatch.setattr(document_purge.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(document_purge.pg, "enabled", lambda: False)
     return w
 
@@ -567,6 +563,33 @@ async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(
     (rows,) = ch.statements("DELETE FROM loom.dataset_rows")
     assert rows.params["ids"] == ["ds-a.md"] and rows.params["vers"][1] == 0
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [4, 0]
+
+
+@pytest.mark.parametrize("sagas", [[], ["e1"], ["e1", "e2"]])
+async def test_the_postgres_purge_names_the_erasure_that_purges(
+    world: _World, monkeypatch: pytest.MonkeyPatch, sagas: list[str]
+) -> None:
+    """The erasures a purge runs for reach the Postgres delete, whose mark raises their
+    receipts to the keys it deletes; a purge of no erasure names none."""
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    named: list[list[str]] = []
+
+    async def delete_pg(org: str, ns: str, uris: list[str], **kw: Any) -> set[str]:
+        named.append(list(kw["sagas"]))
+        return set()
+
+    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_purge.pg_documents, "delete_pg_knowledge_by_uris", delete_pg)
+    await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["a.md"],
+        **_removed({"a.md": {"A"}}),
+        vectors="window",
+        ch=_client(world),
+        sagas=sagas,
+    )
+    assert named == [sagas]
 
 
 async def test_an_address_found_empty_and_written_since_keeps_its_rows(world: _World) -> None:
@@ -1014,55 +1037,6 @@ async def test_under_the_postgres_authority_a_purge_reaches_no_pre_copy(
         ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=_residue_client({})
     )
     assert left == {} and calls == []
-
-
-async def test_under_the_postgres_authority_a_purge_rewrites_the_key_partition_before_it_answers(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The Postgres transaction may delete a source's content key, whose dead row stays in
-    the org's key partition until a rewrite: the call rewrites it after its last delete,
-    and a rewrite that fails fails the call, so no address is answered done before it ran.
-    A call that names no address rewrites nothing, nor one whose caller rewrites."""
-
-    async def delete_pg(org: str, ns: str, uris: list[str], **kw: Any) -> set[str]:
-        world.log.append("postgres")
-        return set()
-
-    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
-    monkeypatch.setattr(document_purge.pg_documents, "delete_pg_knowledge_by_uris", delete_pg)
-    world.heads = {"a.md": _head(1, "A", live=False)}
-    result = await document_purge.purge_documents(
-        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
-    )
-    assert result.done == ["a.md"]
-    assert world.log[0] == "postgres"
-    assert world.log[-2:] == ["DELETE FROM loom.documents", f"key_rewrite.rewrite {ORG}"]
-
-    async def fails(org: str) -> None:
-        raise RuntimeError("loom.content_keys_7 was not rewritten in 3 tries")
-
-    monkeypatch.setattr(document_purge.key_rewrite, "rewrite", fails)
-    with pytest.raises(RuntimeError, match="not rewritten"):
-        await document_purge.purge_documents(
-            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
-        )
-    world.heads, world.log = {"a.md": _head(3, "A", live=True)}, []
-    result = await document_purge.purge_documents(
-        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
-    )
-    assert result.done == [] and world.log == []
-    # `rewrite` still raises: a purge done here ran none.
-    world.heads = {"a.md": _head(1, "A", live=False)}
-    result = await document_purge.purge_documents(
-        ORG,
-        NS,
-        ["a.md"],
-        **_removed({"a.md": {"A"}}),
-        vectors="window",
-        rewrite_keys=False,
-        ch=_client(world),
-    )
-    assert result.done == ["a.md"]
 
 
 async def test_a_pre_copy_that_refuses_the_removal_fails_the_purge(

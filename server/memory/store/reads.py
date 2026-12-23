@@ -5,7 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
@@ -34,7 +34,12 @@ from server.memory.domain.delete_marks import (
     TRACE_BODY_SQL,
     WITHDRAW_VERSION_TRACE,
 )
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
+from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.expire_reasons import (
+    ANONYMIZED_REASON,
+    MOVED_TO_TEAM,
+    SWEEP_REASON_PREFIX,
+)
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.lock import locked_predicate
@@ -843,6 +848,7 @@ async def memory_rows_by_identity_keys(
 
 _GUIDANCE_COLUMNS = (
     "memory_id",
+    "memory_type",
     "version",
     "source_class",
     "status",
@@ -866,6 +872,9 @@ _GUIDANCE_COLUMNS = (
     "actor",
     # A pin decides an undecided row (`memory_stage.row_stage`).
     "pinned",
+    # Who made the pin and the attestation (`protection.is_protected`).
+    "pinned_by",
+    "verified_via",
 )
 
 
@@ -2191,7 +2200,7 @@ async def find_related_by_entities(
     }
     excerpts = await ch.query_all(
         f"""
-        SELECT memory_id, version, substring(value_preview, 1, 1200) AS content_excerpt
+        SELECT memory_id, version, value_preview
         FROM loom.memory
         WHERE org = {{org:String}}
           AND {label_scope.key_sql(label, excerpt_params)}
@@ -2200,7 +2209,11 @@ async def find_related_by_entities(
         """,
         params=excerpt_params,
     )
-    by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
+    # Cut as a search excerpt is (`build_excerpt`), after the preview's escapes are read back.
+    by_pair = {
+        (str(e["memory_id"]), int(e["version"])): build_excerpt(str(e["value_preview"] or ""))
+        for e in excerpts
+    }
     # A hit whose version the fetch did not return was merged away under a newer version
     # of its key, or erased, after the scan: it is left out, and the rest keep their order.
     hits: list[dict[str, Any]] = []
@@ -2242,13 +2255,15 @@ def memory_id_where(
     applies: str = "",
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
+    private_tag: str | None = None,
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
     the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
-    filter), and only memories kept for the scope `applies` names ('' = any,
+    filter), only memories kept for the scope `applies` names ('' = any,
     `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
-    branches as (repo tag, branch tag, merged at)."""
+    branches as (repo tag, branch tag, merged at); and the private notes `private_tag` asks
+    for (`record_kinds.private_where`), less the ones the team was given."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
@@ -2260,6 +2275,9 @@ def memory_id_where(
     if applies == "ended":
         params["fs_ended_lineages"] = list(ended_lineages)
         params["fs_merged"] = list(merged)
+    where.extend(record_kinds.private_where(private_tag, params))
+    if private_tag:
+        where.append(f"expire_reason != '{MOVED_TO_TEAM}'")
 
 
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
@@ -2343,6 +2361,7 @@ async def list_by_namespace(
     applies: str = "",
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
+    private_tag: str | None = None,
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -2358,6 +2377,7 @@ async def list_by_namespace(
     exclude_memory_types: Sequence[str] = (),
     standing_only: bool = False,
     line: ServeLine | None = None,
+    repo_tags: Collection[str] | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -2373,8 +2393,8 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
-      - ref_states, id_prefix, applies, ended_lineages, merged: memory.list's id
-                     filters (`memory_id_where`)
+      - ref_states, id_prefix, applies, ended_lineages, merged, private_tag:
+                     memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
@@ -2384,6 +2404,8 @@ async def list_by_namespace(
                      `record_kinds.NOT_CURRENT_SQL`), as session start lists
       - line: only rows an automatic surface serves on that line of work
                      (`fact_scope.in_line_sql`); None = every row
+      - repo_tags: no row tagged only with other repositories than these `repo:` tags
+                     (`fact_scope.SAME_REPOSITORY_SQL`); none = every row
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -2434,6 +2456,9 @@ async def list_by_namespace(
     if line is not None:
         where.append(fact_scope.in_line_sql())
         params.update(fact_scope.in_line_params(line))
+    if repo_tags:
+        where.append(fact_scope.SAME_REPOSITORY_SQL)
+        params["repo_tags"] = list(repo_tags)
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     _content_where(
@@ -2457,6 +2482,7 @@ async def list_by_namespace(
         applies=applies,
         ended_lineages=ended_lineages,
         merged=merged,
+        private_tag=private_tag,
     )
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
@@ -2695,15 +2721,18 @@ async def live_keys(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The identity and key of every live row of the namespace, as one statement reads
-    them: the rows memory.list serves with every identity at "*" and superseded and
-    duplicate rows included (a proposed row, on trial, is not), under the same label scope.
+    """The identity and key of every row memory.list serves with every identity at "*" and
+    superseded and duplicate rows included, as one statement reads them, under the same
+    label scope: no deleted row, no rejected row and no proposed row, which is on trial.
     At most `limit` + 1, so a caller can tell it was cut."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
         await label_scope.where(params, org=org, targets=[namespace]),
+        # list_by_namespace's predicates: an exporter reads a key outside its listing as
+        # a row its pages skipped.
+        "status != 'rejected'",
         "tombstoned_at IS NULL",
         "status != 'proposed'",
         *scope_where(scope, params),
@@ -2755,6 +2784,7 @@ async def count_by_namespace(
     applies: str = "",
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
+    private_tag: str | None = None,
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -2809,6 +2839,7 @@ async def count_by_namespace(
         applies=applies,
         ended_lineages=ended_lineages,
         merged=merged,
+        private_tag=private_tag,
     )
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")

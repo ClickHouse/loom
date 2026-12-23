@@ -93,8 +93,8 @@ async def test_a_declared_downgrade_reaches_every_extracted_fact(
     async def no_evidence(*a: Any, **k: Any) -> list[str]:
         return []
 
-    async def cold(org: str, ns: str) -> dict[str, Any]:
-        return {}
+    async def cold(org: str, ns: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     async def no_conflict_policy(state: Any) -> bool:
         return False
@@ -113,7 +113,7 @@ async def test_a_declared_downgrade_reaches_every_extracted_fact(
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", nothing)
     monkeypatch.setattr(mx, "write_memory_chunks", nothing)
     monkeypatch.setattr(mx, "_write_session_summary", nothing)
-    monkeypatch.setattr(ont, "load_namespace_ontology", cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", cold)
     settings_override(
         memory_extract_declared_source_class=True,
         memory_extract_coverage_sweep_auto_min_statements=0,

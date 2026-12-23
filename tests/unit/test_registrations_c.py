@@ -49,7 +49,7 @@ def test_a_table_of_structs_meets_the_calls_through_its_members() -> None:
         ("*.getkeys", "getkeys"),
     ]
     assert _keys(found, "table") == [
-        ("command#3", "getCommand"),
+        ("command#3", "src/a.c::getCommand"),
         ("command.proc", "setCommand"),
         ("command.getkeys", "setGetKeys"),
     ], "NULL is no function, a string and a number are none"
@@ -319,6 +319,23 @@ void pointer(int i) { own[i](1); }
     assert [(f.key, f.receiver) for f in found if f.role == "table"] == [("hs[]", "")]
 
 
+def test_a_function_of_the_file_is_named_under_its_path() -> None:
+    source = b"""namespace x { int init(int n) { return n; } int only(int n) { return n; } }
+namespace y { int init(int n) { return n; } }
+struct ops o = { .a = x::init, .b = init, .c = only, .d = z::only, .e = elsewhere };
+template <class T> int Box<T>::run(int n) { return n; }
+template <class T> struct ops Box<T>::own = { .f = &Box<T>::run };
+"""
+    assert _keys(_facts(source, "src/a.cpp"), "table") == [
+        ("ops.a", "src/a.cpp::x::init"),
+        ("ops.b", "init"),
+        ("ops.c", "src/a.cpp::x::only"),
+        ("ops.d", "only"),
+        ("ops.e", "elsewhere"),
+        ("ops.f", "src/a.cpp::Box::run"),
+    ], "a name of two functions of the file, or of none, stays bare"
+
+
 def test_a_macro_that_names_a_function_is_a_table() -> None:
     found = _facts(b'MODULE_INIT(my_init)\nstruct cmd t[] = { MAKE_CMD("x", x_command) };\n')
     assert _keys(found, "table") == [("MAKE_CMD()", "x_command"), ("MODULE_INIT()", "my_init")]
@@ -396,7 +413,8 @@ void f(int a) {
     struct pair p = { a, f };
 }
 """
-    assert _keys(_facts(source), "table") == [("pair#1", "f")], "`a` may be a parameter"
+    found = _keys(_facts(source), "table")
+    assert found == [("pair#1", "src/a.c::f")], "`a` may be a parameter"
 
 
 def test_a_variable_of_the_file_is_no_function() -> None:
@@ -471,5 +489,3 @@ def test_the_caps_bound_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _facts(TABLE) == whole[:2]
     monkeypatch.setattr(facts, "MAX_KEY", len("*.proc"))
     assert [f.key for f in _facts(TABLE)] == ["*.proc"], "a longer key is dropped, not cut"
-    monkeypatch.setattr(facts, "MAX_SOURCE_BYTES", len(TABLE) - 1)
-    assert _facts(TABLE) == []

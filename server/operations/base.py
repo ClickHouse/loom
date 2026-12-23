@@ -189,6 +189,10 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    # Fields that hold session content on an op whose other calls hold none (the edited
+    # files of a checkout): a call that fills one is protected as `session_content` is, and
+    # one without them is answered as an ordinary read.
+    session_content_fields: frozenset[str] = frozenset()
     maturity: Maturity = "stable"
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
@@ -238,6 +242,10 @@ class Operation:
     # now, the role an invitation's accepter holds now or a status that asks for a retry
     # (`overloaded`). A read-only op stores no answer whatever it declares.
     replays: bool = True
+    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
+    # true. Such a call changes nothing and answers a read under the caller's access now,
+    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
+    dry_run_replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

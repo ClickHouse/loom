@@ -143,6 +143,12 @@ async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
+def _whole(answer: httpx.Response) -> dict[str, Any]:
+    """The documents whole-namespace scope of a status; {} when it lists none."""
+    (documents,) = [c for c in answer.json()["classes"] if c["vector_class"] == "documents"]
+    return next((s for s in documents["scopes"] if s["scope"] == ""), {})
+
+
 async def _status(http: httpx.AsyncClient, token: str, org: str, ns: str) -> httpx.Response:
     body = {"org": org, "namespace": ns}
     headers = {"Authorization": f"Bearer {token}"}
@@ -183,11 +189,11 @@ async def test_an_org_past_its_share_is_held_and_another_org_builds(
     admin_a = mint_test_token(org=a.org, namespaces=[NS], roles=["admin"], subject="ada")
     mine = await _status(http, admin_a, a.org, NS)
     assert mine.status_code == 200, mine.text[:300]
-    assert (mine.json()["reason"], mine.json()["budget_limit"]) == ("held", SHARE), mine.text
+    assert (_whole(mine)["reason"], _whole(mine)["budget_limit"]) == ("held", SHARE), mine.text
     admin_b = mint_test_token(org=b.org, namespaces=[NS], roles=["admin"], subject="bea")
     theirs = await _status(http, admin_b, b.org, NS)
     assert theirs.status_code == 200, theirs.text[:300]
-    assert theirs.json()["budget_limit"] == "", theirs.text
+    assert _whole(theirs)["budget_limit"] == "", theirs.text
     for leaked in (a.org, SHARE, "elsewhere"):
         assert leaked not in theirs.text, leaked
 
@@ -240,8 +246,8 @@ async def test_builds_wait_for_a_slot_and_fill_at_background_priority() -> None:
 async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
     http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
-    """With a budget of one byte the set is refused with the setting's name, and the
-    namespace keeps its method."""
+    """With a budget of one byte the set is refused with the setting's name and the
+    graph's own need, and the namespace keeps the method it had: none of its own."""
     org = unique_org("budget-set")
     admin = mint_test_token(org=org, namespaces=[NS], roles=["admin", "writer"], subject="ada")
     headers = {"Authorization": f"Bearer {admin}"}
@@ -257,17 +263,15 @@ async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
     try:
         added = await post("knowledge.add", source_uri="doc://one", content="one short note")
         assert added.status_code == 200, added.text[:300]
-        refused = await post("knowledge.vector_search_set", method="hnsw")
-        assert refused.status_code == 409, refused.text[:300]
-        detail = refused.json()["detail"]
-        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "not_eligible")
-        assert f"Ask a platform admin to raise {BUDGET}" in detail["message"], detail
+        for dry_run in (True, False):
+            refused = await post("knowledge.vector_search_set", method="hnsw", dry_run=dry_run)
+            assert refused.status_code == 422, refused.text[:300]
+            detail = refused.json()["detail"]
+            assert detail["reason"] == "budget_exceeded", detail
+            assert f"budget ({BUDGET}). Ask a platform admin to raise it" in detail["message"]
         status = await post("knowledge.vector_search_status")
         assert status.status_code == 200, status.text[:300]
-        assert (status.json()["method"], status.json()["refusal"]) == (
-            "brute_force",
-            detail["message"],
-        )
+        assert (_whole(status)["configured"], _whole(status)["source"]) == ("hnsw", "default")
     finally:
         for name in (BUDGET, MIN_CHUNKS):
             r = await http.post("/v1/admin/settings.set", json={"name": name, "clear": True})

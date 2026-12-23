@@ -14,6 +14,8 @@ from typing import Any
 from server.core import label_scope
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_types import RowKey
 from tests.analyzer.cases._common import (
     AGENT,
@@ -103,7 +105,8 @@ _LEXICAL_ROWS = rows_by_substring(
 
 def _leg_input(c: dict[str, Any]) -> Any:
     """A request as the handler's leg predicates read it (agent, run, tags). `tags` is
-    False, True (any one tag) or "every" (every one of two, with an excluded tag)."""
+    False, True (any one tag) or "every" (every one of two, with an excluded tag, for the
+    checkout of one repository)."""
     from types import SimpleNamespace
 
     every = c.get("tags") == "every"
@@ -121,6 +124,7 @@ def _leg_input(c: dict[str, Any]) -> Any:
         tags_soft=False,
         tags_every=every,
         exclude_tags=["wip"] if every else [],
+        _repo_tags=("repo:0123456789",) if every else (),
         include_duplicates=None,
     )
 
@@ -239,9 +243,12 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         object_like="tea" if c["triples"] else None,
         subject_canonical_expanded=["user", "me"] if c["accessible"] else None,
         since=_AS_OF if c["accessible"] else None,
+        rule=_PACK_RULE if c["accessible"] else None,
     )
 
 
+# What a pack asks its computed rows to rest on: the memories it would serve.
+_PACK_RULE = PackRule(ServeLine(), ("repo:0123456789",))
 # A search's hard tag filter at its widest: every one of two tags, none of another.
 _SUMMARY_TAGS = TagFilter(("kind:lesson", "kind:fact"), "exact_all", ("wip",))
 
@@ -378,6 +385,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
+        repo_tags=None if c["as_of"] else ["repo:0123456789"],
         scope=WHOLE_NAMESPACE,
     )
     await M.count_by_namespace(
@@ -599,6 +607,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
     # the digest match of those probes: the candidates, then the anchors of a long text
     await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
+    # the sizes leg as a statement of its own, as a write reads it to name the rows of a
+    # batch a deletion refuses
+    await refusals._read_sizes(ch, probes)
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )
@@ -1256,6 +1267,47 @@ _REF_ROWS = rows_by_substring(
 )
 
 
+async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import change_requests
+
+    # one memory's open changes, or a page of the namespace's below the one before
+    [first] = await change_requests.open_page(ORG, NS, ch=ch)
+    if c["scoped"]:
+        await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
+    else:
+        await change_requests.open_page(ORG, NS, after=first, ch=ch)
+    await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
+    await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
+    await change_requests.purge_keys(ORG, NS, [("a", "-", "-", "k")], ch=ch)
+
+
+# One open change, so the page below it renders.
+_CHANGE_ROWS = rows_by_substring(
+    {
+        "HAVING asked > 0": [
+            {
+                "mid": _REF_MID,
+                "fp": "a" * 64,
+                "last_memory_key": "k",
+                "last_action": "text",
+                "value_sha256": "b" * 64,
+                "last_base_version": 1,
+                "last_base_sha256": "",
+                "last_agent": AGENT,
+                "last_user_id": "-",
+                "last_session_id": "-",
+                "last_asked_by": "",
+                "last_asked_agent": "",
+                "last_version": 1,
+                "asked": 1,
+                "agents": 1,
+                "last_asked": datetime(2026, 1, 1),
+            }
+        ],
+    }
+)
+
+
 async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import code_links, event_refs
 
@@ -1537,6 +1589,13 @@ def cases() -> list[Case]:
             _event_refs,
             {"scoped": (False, True)},
             rows=_REF_ROWS,
+        ),
+        Case(
+            "change_requests.reads",
+            "server.memory.store.change_requests",
+            _change_requests,
+            {"scoped": (False, True)},
+            rows=_CHANGE_ROWS,
         ),
         Case(
             "instruction_refs.reads",

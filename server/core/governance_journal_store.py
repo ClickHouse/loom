@@ -140,7 +140,7 @@ class Head:
 
 @dataclass(frozen=True)
 class StoredRecord:
-    seq: int  # 0 for a pending record of a restored outbox
+    seq: int  # 0 for a pending record of an outbox row
     record_id: str
     note: bytes  # the signed note as stored
     prev_hash: bytes  # hash of record seq-1 as stored (record 1: 32 zero bytes)
@@ -518,7 +518,13 @@ def opened_data_key(sealed: str) -> bytes:
     return base64.b64decode(text)
 
 
-async def open_body(st: JournalStore, record: StoredRecord) -> dict[str, Any]:
+class DataKeys(Protocol):
+    """What opens a sealed value: a store, or a reader that keeps the keys it read."""
+
+    async def existing_data_key(self, period: str) -> bytes | None: ...
+
+
+async def open_body(st: DataKeys, record: StoredRecord) -> dict[str, Any]:
     """The record's JSON with each sealed value opened; DataKeyDestroyed for a month
     whose key no longer exists. A pending record (seq 0) is returned as it is."""
     parsed = json.loads(record.body)
@@ -553,7 +559,7 @@ class JournalStore(Protocol):
     # chain's end; None when it shows none.
     async def overwritten(self, first: int) -> Fault | None: ...
     async def genesis(self) -> StoredRecord | None: ...
-    async def key_history(self) -> KeyHistory: ...
+    async def key_history(self, *, fresh: bool = False) -> KeyHistory: ...
     async def coverage(self) -> list[StoredRecord]: ...
     async def data_key_for_seal(self, period: str) -> bytes: ...
     async def existing_data_key(self, period: str) -> bytes | None: ...
@@ -1105,11 +1111,12 @@ class BucketStore:
             found += [r for r in obj.records if r.seq == seq] if obj else []
         return found
 
-    async def key_history(self) -> KeyHistory:
+    async def key_history(self, *, fresh: bool = False) -> KeyHistory:
         # A writer's history changes only through its own appends and repairs; a reader
-        # reads it again after HISTORY_TTL_S, so it sees another process's rotation.
+        # reads it again after HISTORY_TTL_S, so it sees another process's rotation, and
+        # whenever it asks `fresh`, as a reader that keeps its own copy does.
         stale = self.read_only and time.monotonic() - self._history_at > HISTORY_TTL_S
-        if self._history is None or stale:
+        if self._history is None or stale or fresh:
             self._history_at = time.monotonic()
             history = history_of(await self._control())
             self._kids = {audit_keys.key_hash(e.public_key): e.kid for e in history.entries}
@@ -1440,8 +1447,8 @@ class PostgresStore:
     async def _control(self) -> list[StoredRecord]:
         return [self._record(r) for r in await self._call(pg.fetch, PG_CONTROL)]
 
-    async def key_history(self) -> KeyHistory:
-        return history_of(await self._control())
+    async def key_history(self, *, fresh: bool = False) -> KeyHistory:
+        return history_of(await self._control())  # every read is fresh
 
     async def coverage(self) -> list[StoredRecord]:
         return [r for r in await self._control() if r.kind == "coverage"]
@@ -1620,7 +1627,12 @@ def verify_history(history: KeyHistory) -> Verification:
 
 
 async def verify_range(
-    st: JournalStore, *, first: int = 1, last: int | None = None
+    st: JournalStore,
+    *,
+    first: int = 1,
+    last: int | None = None,
+    on_page: Callable[[Sequence[StoredRecord]], None] | None = None,
+    history: KeyHistory | None = None,
 ) -> Verification:
     """The key history whole, then whether the store shows a record of the range written
     over or removed (`overwritten`), then records first..last in pages of VERIFY_PAGE, with
@@ -1628,7 +1640,10 @@ async def verify_range(
     its hash only, by the same read, so the range is placed from the object the store
     checked. An empty journal verifies only while the store shows no fault and holds no
     genesis: a delete marker over the bucket's first object hides every record. Stops at
-    the first fault."""
+    the first fault. `on_page` is given each page once it verified, so a reader keeps what
+    it needs of the range without holding all of it. `history` is the store's key history
+    as its caller read it, so the caller checks its own notes under the same read; the
+    store's when None."""
     head = await st.head()
     if head is None:
         if (fault := await st.overwritten(first)) is not None:
@@ -1636,7 +1651,7 @@ async def verify_range(
         if await st.holds([genesis_id()]):
             return Verification(False, first, first - 1, 1, genesis_id(), "gap")
         return Verification(True, first, first - 1)
-    history = await st.key_history()
+    history = history if history is not None else await st.key_history()
     checked = verify_history(history)
     if not checked.ok:
         return checked
@@ -1657,11 +1672,15 @@ async def verify_range(
             result = verify(page, history, prev=prev)
             if not result.ok:
                 return replace(result, first=first, last=until)
+            if on_page is not None:
+                on_page(page)
             prev, page = page[-1], []
         reached = record.seq
     result = verify(page, history, prev=prev)
     if not result.ok:
         return replace(result, first=first, last=until)
+    if on_page is not None and page:
+        on_page(page)
     if reached < until:  # the store ends before its head: a record is missing
         return Verification(False, first, until, reached + 1, "", "gap")
     return Verification(True, first, until)

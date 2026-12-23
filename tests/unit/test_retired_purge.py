@@ -14,7 +14,8 @@ of a version whose document has no row; a purge of the version a restore made li
 between the pass's two reads; a retirement row deleted while its chunks are
 readable; retirement rows a stopped pass left that no later pass removes; a delete
 that reaches a version stored under another embedding model; a delete sent while a
-mutation of the table is unfinished; more than 16 lists of versions deleted in one
+mutation of the table is unfinished; a copy delete that does not record the clusters
+its rows held, for their re-centre; more than 16 lists of versions deleted in one
 pass; a window under an hour accepted, or a chunk statement sent with the window at 0;
 a pass that starts its walk over instead of at its cursor; and a delete from a content
 table that a leg of the pass sends outside the pass's journal path.
@@ -39,7 +40,7 @@ from server.core.governance_journal import GovernanceBypass
 from server.core.past_time import record_bound_ns
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.store import document_purge
+from server.knowledge.store import document_purge, vector_recentre
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key
 from server.knowledge.workers import retired_purge as worker
@@ -299,6 +300,39 @@ def test_chunks_are_deleted_before_their_supersession_rows(tmp_path: Path) -> No
 
 
 @needs_clickhouse
+def test_the_copies_delete_records_the_clusters_its_rows_held_before_and_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy row in a cluster leaves that cluster's centroid a mean with its vector, so
+    the delete records the clusters of its rows (of its model and versions alone), for
+    their re-centre, before it is sent and again after it."""
+    ch = _replaced_twice(tmp_path)
+    clustered = ", ".join(
+        f"('{ORG}', 'ns', 'doc://d', {i}, '{model}', {version}, {cid}, {_VECTOR})"
+        for i, model, version, cid in ((0, M1, 1, 3), (1, M1, 2, 4), (0, M1, 3, 5), (0, M2, 1, 6))
+    )
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.chunk_ivf (org, namespace, source_uri, chunk_idx, "
+            f"embedding_model, doc_version, cid, embedding) VALUES {clustered}"
+        )
+    )
+    recorded: list[tuple[str, str, set[int], int]] = []
+    purged = f"embedding_model = '{M1}' AND doc_version < 3"
+
+    async def record(org: str, namespace: str, cids: Any) -> None:
+        left = await ch.query_one(f"SELECT count() AS n FROM loom.chunk_ivf WHERE {purged}")
+        recorded.append((org, namespace, set(cids), int(left["n"])))
+
+    monkeypatch.setattr(vector_recentre, "_record", record)
+    asyncio.run(store.delete_copies(ch, ORG, "ns", [(M1, "doc://d", 1), (M1, "doc://d", 2)]))
+
+    assert recorded == [(ORG, "ns", {3, 4}, 6), (ORG, "ns", {3, 4}, 0)]
+    left = asyncio.run(ch.query_all("SELECT cid FROM loom.chunk_ivf WHERE cid != 0"))
+    assert sorted(r["cid"] for r in left) == [5, 6]
+
+
+@needs_clickhouse
 def test_a_crash_between_the_two_deletes_is_healed_by_the_next_pass(tmp_path: Path) -> None:
     kept = _replaced_twice(tmp_path)
     with pytest.raises(ConnectionError):
@@ -443,6 +477,8 @@ class _Table:
             maps = self.turn_map_mutations if "discussion_turns" in named else 0
             postings = self.postings_mutations if "chunk_terms" in named else 0
             return {"n": self.mutations + maps + postings}
+        if sql.startswith("SELECT groupUniqArray(cid)"):
+            return {"cids": []}  # the clusters the copies' rows hold: these hold none
         assert sql.startswith("SELECT arrayMap(")  # the versions' ids, read from no table
         return {"ids": list(range(len(params["rows"])))}
 

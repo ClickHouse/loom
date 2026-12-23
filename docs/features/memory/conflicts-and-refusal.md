@@ -55,9 +55,22 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   and no start is dated a second before it), or the peer's source stands above the
   new row's ([standing](#standing)): either answers `conflict`.
 
+A write merges into, or is a duplicate of, only a row that
+[automatic recall](search-and-ask.md#memories-kept-for-one-session-branch-or-person)
+serves wherever it would serve the write: one with no `repo:` tag, or with every `repo:`
+tag the write has. A write tagged `repo:<b>` that says the same as a row tagged only
+`repo:<a>`, in its words or in others that meet the duplicate test above, is stored as its
+own `active` row, and the pair is no conflict, nor is the write refused when that row is
+pinned (under a token bounded to one user, another user's or a shared pin still refuses it:
+[pinned facts](#pinned-facts)). A write with no `repo:` tag is stored the same way: it
+applies in every repository. The same rule holds for the byte-identical rows
+`memory.bulk_set` folds, for the stored memories a capture leaves out as already known, and
+under `newest_wins` for the same text under one key.
+
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
-refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisions.md#decisions)).
+refinement or a pinned refusal, only a conflict, or nothing when it says the same in
+another repository ([decisions](../tasks-and-decisions.md#decisions)).
 `memory.consolidate` takes a decision as it takes any fact, unless the decision has an
 active typed record (`decision.record` wrote one) or a kind status or set-aside tag: a
 merge would retire the key that record is stored under, and its state with it.
@@ -92,9 +105,13 @@ templated pair inside one batch retires a row behind it. It owes the conflict re
 judgement. A merge, a duplicate, the blacklist and a pinned peer's refusal still apply. A
 decided write leaves every undecided peer, whoever wrote it, out of its conflict and out
 of what it asks the resolver to judge, a key only an idea holds in another session
-included. The idea stays `active` and labelled until someone decides it, unless a decided
-write retires it under `newest_wins` (a templated substitution or the same key) or the
-value-update pass retires it behind a later-dated row. A pinned row is decided.
+included. Nor is it a duplicate of one: a decision that restates an idea in nearly the same
+words is stored as `active`. One with exactly its words
+[merges into it](writing.md#undecided-or-only-for-this-session-or-branch), and automatic
+recall serves neither until the idea is decided. The idea stays `active` and labelled until
+someone decides it, unless a decided write retires it under `newest_wins` (a templated
+substitution or the same key) or the value-update pass retires it behind a later-dated row.
+A pinned row is decided.
 
 An event the observation worker distils from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
@@ -174,14 +191,16 @@ pinned. A pin is a write-time rule, not a ranking hint:
 
 - A close write against a pinned peer of its own scope is refused with 409
   `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis` or
-  `experiment` excepted, see above);
+  `experiment` excepted, see above, and a peer the write would merge into or duplicate but
+  for its `repo:` tags);
   `pinned_blocker_id` names the row. The check finds a close pinned peer however many
   nearer rows are retired, of another type or kept for another scope. An override kept
   for one session or branch beside a pinned rule that applies everywhere is stored;
   `memory.apply_everywhere` on it is then checked against the rows that apply everywhere
   and answers 409 `PINNED_CONFLICT`.
   Under a namespace-wide token, a write that names its user and restates another user's
-  or a shared pinned value contradicts nothing and is written as that user's row; under a
+  or a shared pinned value, or says the same fact as such a pin of another repository in
+  nearly the same words, contradicts nothing and is written as that user's row; under a
   token bounded to one user it is refused like any close write, so the answer does not
   tell which value another user pinned.
 - A pinned row guards its key in its scope, whatever agent or session writes: a
@@ -208,9 +227,124 @@ pinned. A pin is a write-time rule, not a ranking hint:
   merged leaves no value or pin for the next one, and repeating it gets the same verdict.
 
 The refusal tells an agent to keep following the pinned memory, to tell its user what it
-would change, and not to save its version under another key. The change is the user's
-decision: on the pinned row, `memory.update` keeps the pin, and a `memory.set` with
-`pinned: true` pins the new value.
+would change or [put the change in front of a person](#asking-for-a-change), and not to
+save its version under another key. The change is the user's decision: on the pinned row,
+`memory.update` keeps the pin, and a `memory.set` with `pinned: true` pins the new value.
+
+### Protected memories
+
+A namespace's `memory_protection` says who may change a memory a person pinned or verified:
+
+- **`off`** (the default): any writer the rules above let through.
+- **`people`**: only a person, on their own call: from the dashboard, after `loom login`, or
+  with their own token over HTTP. A service account, a background worker, a token made for
+  an agent and a person's token used over MCP are an agent's call.
+
+A memory is protected while a person's pin or a person's verification of its current text
+stands. A pin or a verification an agent makes protects nothing, and the answer to an
+agent's pin says who can: "Pinned. An agent set this pin, so other agents can still change
+it. To protect it, a person opens it in the dashboard and presses Verify."
+
+- **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
+  text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
+  and the sensitivity `high`, which takes it out of search.
+  Saying the same text again, a use, a tag and a conflict mark pass. The refusal carries
+  the call that [asks a person for the change](#asking-for-a-change).
+- **A call over many memories goes on.** It leaves each protected memory it would change in
+  one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
+  `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`
+  that lowers nothing are not refused), `memory.clear`, `blacklist.add` with `sweep`,
+  `blacklist.sweep`, `conflicts.bulk_accept`, `memory.consolidate`,
+  `memory.consolidate_apply`, `namespace.rollback` and, in its `counts`, a restore into an
+  existing namespace. `memory.bulk_set`, `memory.import`,
+  `memory.import_curated`, `memory.set_from_messages` and a `memory.touch` of
+  `memory_keys` list the keys there; a touch of one `memory_key` is refused.
+- **Workers leave it too**: the conflict resolver, the retirement of an older row of a key
+  and a request to forget said in a conversation.
+- **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
+  does the removal of a source its owner or its provider's terms took away. The sensitivity
+  sweep still labels one that holds a secret `high`.
+- **Reads say so.** `memory.get`, `memory.bulk_get`, `memory.list` and `memory.search`
+  carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
+  the rule. A read that cannot learn the rule in 200 ms answers without the mark.
+
+A person who administers the namespace turns it on and off under **Protected memories** in
+the namespace's [settings](../dashboard.md), or on their own call, with
+`loom namespace set <namespace> memory_protection=people --apply` or
+`namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
+(422, `reason: "signed_out"`), and every replica on a build that keeps it (503,
+`reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`memory_protection_ready`). `off` waits for neither. The change leaves an audit row
+`namespace.memory_protection` with the two values. `namespace.get` with
+`protected_counts: true` tells an administrator how many memories `people` covers: those a
+person pinned, and the others a person verified.
+
+On a server whose sign-in is turned off, no call can be told from a person's: the rule
+keeps nothing, and the server logs the namespaces that have it when it starts. It holds
+again once sign-in is required. After a rollback to a build that does not keep the rule,
+check it and set it again
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+
+An agent with a shell and a person's login acts as that person.
+
+### Asking for a change
+
+An agent refused on a pinned (409 `PINNED_CONFLICT`) or protected (423 `LOCKED`) memory
+gets a `next` with the refusal: a `memory.suggest_change` call that is complete as it
+stands. Sending it unchanged, over HTTP or MCP, files the request. The memory keeps its
+text, its pin and its protection until a person decides.
+
+- **What it asks.** `next` names the memory, the refused `action` (`text`, `delete`,
+  `retire`, `move`, `unpin`, `unverify`, `lower`, `reject` or `expire`), the new text for
+  `text`, and the version the agent was refused on. A text over 16,000 characters is left
+  out, and the refusal says to add it as `value`. An agent can add a `reason`, up to 1,000
+  characters.
+- **No `next`** is sent to a person or a worker, to a repository's member who writes its
+  team rules without the writer role, for a memory the caller may not read, for a text that
+  no request stores (below), for a write refused because its text is close to a pinned
+  memory under another key, for one memory of a call over many, or before every replica can
+  store a request.
+- **What is refused.** A memory that is neither pinned nor protected answers 409
+  `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
+  refuses is refused here too. So is one that was deleted or erased for the memory's user
+  (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
+  text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
+  changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
+  same moment can pass the limit together.
+- **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
+  are one change with `asked` (sessions) and `agents`. A session that asks twice counts
+  once.
+- **A rejected change stays rejected.** The next refusal of the same change carries
+  `rejected_on` and no `next`, and `memory.suggest_change` answers `recorded: false`.
+- **A change that already happened leaves the list**: the memory holds the text, lost its
+  pin, was set aside, deleted or replaced.
+
+`memory.change_requests` lists the memories with open requests, the one asked about last
+first: the text now, each change asked for with its reason, and who changed the memory
+since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
+neither listed nor counted. The text of a memory whose sensitivity is `high` is withheld
+(`current.withheld`), with the text and the reason of each request on it; read the memory
+with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
+dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
+for**, where a person accepts or rejects each
+([the Review queue](../dashboard.md#the-review-queue)).
+
+`memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
+answers 403, and MCP does not serve it. It takes the change's `fingerprint` and the
+memory's `current.version_text`:
+
+- `accept` writes the suggested text as that person's revision and keeps the pin and the
+  protection. It takes `text` alone, and not one that is withheld: any other change is made
+  on the memory, which settles the request.
+- `reject` writes nothing to the memory.
+- When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
+  the memory as it is now, and nothing is written. A pin on another memory of the key or a
+  lock refuses an accept as it refuses that person's own edit, and the request stays open.
+
+Each decision leaves an audit row `memory.change_request` that names the asking agent and
+holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
+user, the asker, either session or the namespace, and `memory.redact` deletes every
+request on the memory's key.
 
 ### A replaced value's restatements
 
@@ -799,15 +933,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                 |
-| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
-| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
-| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).  |
-| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
-| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
+| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
+| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
+| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
+| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
+| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -911,9 +1045,14 @@ still unchecked at the front of a request as a `memory.set` alone.
 | `blacklist.remove` | admin  | Remove a pattern.                                                                 |
 
 **Sweeping existing rows.** `sweep=true` tombstones matching live rows, up to 5,000 per
-call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. Each sweep
-leaves one `loom.memory_drops` row, so `loom drops` shows what it removed. The sweep runs
-in ClickHouse with RE2, the engine the write path uses.
+call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. The rows a
+person stands behind come last, so in one namespace a page of them hides no other match.
+The sweep of an `org` or `global` pattern puts them last whatever their namespace's
+`memory_protection` says. Once protected rows fill its page, it does not reach a row a
+person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
+with `sweep` to remove it. Each sweep leaves one `loom.memory_drops` row, so `loom drops`
+shows what it removed. The sweep runs in ClickHouse with RE2, the engine the write path
+uses.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/blacklist.add \

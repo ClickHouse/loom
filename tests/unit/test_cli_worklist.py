@@ -98,6 +98,11 @@ READS = {
         " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
         " takes as approved_sha256 to accept it",
     ),
+    "change_request": (
+        "call memory.change_requests limit:=100 --namespace team",
+        "it lists each memory with its current text, what is asked and the fingerprint"
+        " `memory.change_request_decide` takes",
+    ),
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace team",
         "; SEEDER: its producer, the cell after REF",

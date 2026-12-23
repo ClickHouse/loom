@@ -1931,6 +1931,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "upstream_changed": ("viewer", "memory.link", "writer", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
         LINK_SUGGESTION: ("viewer", "memory.suggestion_decide", "writer", 1),
+        # What an agent asked to change is every reader's to see and a writer's to decide.
+        "change_request": ("viewer", "memory.change_request_decide", "writer", 1),
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),

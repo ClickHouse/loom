@@ -157,7 +157,11 @@ def reader_block(
         writer = str(_get(event, "writer") or "") if event else ""
         writer_shown = writer_shown or bool(writer)
         excerpt = served_label.text(
-            str(_get(h, "content_excerpt") or ""), stage, raw_type, json_text=True
+            str(_get(h, "content_excerpt") or ""),
+            stage,
+            raw_type,
+            json_text=True,
+            memory_key=str(_get(h, "memory_key") or ""),
         )
         text = excerpt[:READER_EXCERPT_CHARS]
         if _get(h, "source_class") in UNTRUSTED_CLASSES:

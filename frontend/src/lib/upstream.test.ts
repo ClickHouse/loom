@@ -272,11 +272,29 @@ describe("upstream words", () => {
     expect(U.stillTrueDone(1, { moved: ["u2"] })).toBe(
       "Now rests on u2; marked still true; the note from its changed upstream is settled.",
     );
+    // With other marks on the row, the same press clears them.
+    expect(U.stillTrueLine(1, "This signs the memory.")).toBe(
+      "This signs the memory. It also settles the note from its changed upstream.",
+    );
+    // Each ticked re-point is named, with the other writers' rows it settles too.
+    const moved = { ...change(), successor };
+    expect(U.stillTrueLine(1, "", [moved])).toBe(
+      "This signs the text as verified by you and settles the note from its changed upstream. This memory will then rest on assumption/pg2 instead of assumption/pg.",
+    );
+    const cache = { ...moved, key: "u", successor: { ...successor, key: "u2" }, also_settles_other_writers: 2 };
+    expect(U.stillTrueLine(2, "This signs the memory.", [moved, cache])).toBe(
+      "This signs the memory. It also settles the notes from all 2 changed upstreams. This memory will then rest on assumption/pg2 instead of assumption/pg and rest on u2 instead of u (also settles 2 rows of other writers at this key).",
+    );
+    expect(U.stillTrueDone(1, { cleared: ["the code mark is cleared"] })).toBe(
+      "Marked still true; the code mark is cleared, and the note from its changed upstream is settled.",
+    );
     // A row past its recheck time is confirmed by the same attestation.
-    expect(U.stillTrueDone(1, { recheck: true })).toBe(
+    expect(U.stillTrueDone(1, { cleared: ["it is no longer due for a recheck"] })).toBe(
       "Marked still true; it is no longer due for a recheck, and the note from its changed upstream is settled.",
     );
-    expect(U.stillTrueDone(2, { outOfDate: true, recheck: true })).toBe(
+    expect(
+      U.stillTrueDone(2, { cleared: ["the out-of-date label is cleared", "it is no longer due for a recheck"] }),
+    ).toBe(
       "Marked still true; the out-of-date label is cleared, it is no longer due for a recheck, and the notes from 2 changed upstreams are settled.",
     );
     expect(U.editLine([change()])).toBe(
@@ -342,11 +360,28 @@ describe("the settle memory", () => {
 
   it("drops a row's notes from before a whole-row settle, by the server's time", () => {
     const row = { namespace: "ns", key: "decisions/x", agent: "a", user_id: "-", session_id: "-" };
-    U.rememberRow("r-2", row, Date.parse("2026-12-13T10:00:00Z"), 1_000);
+    U.rememberRow("r-2", row, "attestation", Date.parse("2026-12-13T10:00:00Z"), 1_000);
     expect(U.settledHere("r-2", change({ since: "2026-12-03 09:00:00" }), 2_000)).toBe(true);
     // A note whose reference time is after the settle came from a later change.
     expect(U.settledHere("r-2", change({ since: "2026-12-13 10:00:05" }), 2_000)).toBe(false);
     expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(true);
+    // A revoked attestation brings the notes back at once.
+    U.forgetAttestation("r-2", row);
+    expect(U.settledHere("r-2", change({ since: "2026-12-03 09:00:00" }), 2_000)).toBe(false);
+    expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(false);
+  });
+
+  it("keeps what an edit settled when the attestation after it is revoked", () => {
+    const row = { namespace: "ns", key: "decisions/y", agent: "a", user_id: "-", session_id: "-" };
+    U.rememberRow("r-3", row, "edit", Date.parse("2026-12-13T10:00:00Z"), 1_000);
+    U.rememberRow("r-3", row, "attestation", Date.parse("2026-12-13T10:00:09Z"), 2_000);
+    const between = change({ since: "2026-12-13 10:00:05" });
+    expect(U.settledHere("r-3", between, 3_000)).toBe(true);
+    U.forgetAttestation("r-3", row);
+    // A read that lags the edit still serves the notes from before it.
+    expect(U.settledHere("r-3", change({ since: "2026-12-03 09:00:00" }), 3_000)).toBe(true);
+    expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-12 00:00:00" }, 3_000)).toBe(true);
+    expect(U.settledHere("r-3", between, 3_000)).toBe(false);
   });
 });
 

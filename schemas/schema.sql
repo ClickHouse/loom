@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 312 tables + 8 views + 29 materialized views.
+-- Counts: 314 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (312)
+-- Tables (314)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3674,7 +3674,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `created_at` DateTime DEFAULT now(),
     `expires_at` DateTime,
     `row_namespace` String DEFAULT '',
-    `handler_checks` Map(String, LowCardinality(String))
+    `handler_checks` Map(String, LowCardinality(String)),
+    `served_namespaces` Array(String)
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key
@@ -4834,7 +4835,9 @@ CREATE TABLE IF NOT EXISTS loom.machine_identities
     `client_id_url` String DEFAULT '',
     `redirect_uris` Array(String) DEFAULT [],
     `reads_as` Array(String) DEFAULT [],
-    `audience_groups` Array(String) DEFAULT []
+    `audience_groups` Array(String) DEFAULT [],
+    `companion_writer` String DEFAULT '',
+    `declares_derivation` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY name
@@ -4996,6 +4999,36 @@ CREATE TABLE IF NOT EXISTS loom.memory_categories
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, memory_key, category_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_change_requests
+CREATE TABLE IF NOT EXISTS loom.memory_change_requests
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `fingerprint` FixedString(64),
+    `requester` String,
+    `memory_key` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `action` LowCardinality(String),
+    `suggested_value` String DEFAULT '' CODEC(ZSTD(3)),
+    `reason` String DEFAULT '' CODEC(ZSTD(3)),
+    `base_version` UInt64 DEFAULT 0,
+    `base_sha256` String DEFAULT '',
+    `asked_by` String DEFAULT '',
+    `asked_agent` LowCardinality(String) DEFAULT '',
+    `asked_session` String DEFAULT '',
+    `asked_at` DateTime64(3),
+    `state` LowCardinality(String) DEFAULT 'open',
+    `decided_by` String DEFAULT '',
+    `decided_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, memory_id, fingerprint, requester)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_chunk_sources
 CREATE TABLE IF NOT EXISTS loom.memory_chunk_sources
@@ -7210,6 +7243,35 @@ PARTITION BY toYYYYMMDD(last_seen)
 ORDER BY (org, repo_id, path, symbol, namespace, run_id, source, kind, actor)
 TTL toDateTime(last_seen) + toIntervalDay(30)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1;
+
+-- loom.run_reads
+CREATE TABLE IF NOT EXISTS loom.run_reads
+(
+    `org` LowCardinality(String),
+    `run_key` String,
+    `kind` LowCardinality(String),
+    `namespace` String,
+    `incarnation` UInt64 DEFAULT 0,
+    `audience` String DEFAULT '',
+    `principal_set` String DEFAULT '',
+    `family` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `session_namespace` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `subjects` Array(String) DEFAULT [],
+    `first_read_at` DateTime64(3) DEFAULT now64(3),
+    `expires_at` DateTime,
+    INDEX ns_bloom namespace TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX session_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX user_bloom subjects TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(first_read_at)
+ORDER BY (org, run_key, kind, namespace, incarnation, audience)
+TTL expires_at
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.run_state
 CREATE TABLE IF NOT EXISTS loom.run_state

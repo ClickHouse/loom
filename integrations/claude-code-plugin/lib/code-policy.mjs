@@ -274,7 +274,7 @@ const TRANSIENT_CAUSES = new Set(["no_mirror", "unreachable"]);
 
 /** How long a git call may run that ends 150 ms before `deadline`: 0 when
  *  that leaves it under 50 ms, and it is not run. */
-function gitMs(deadline) {
+export function gitMs(deadline) {
   const timeoutMs = Math.min(GIT_TIMEOUT_MS, deadline - Date.now() - 150);
   return timeoutMs < 50 ? 0 : timeoutMs;
 }
@@ -318,6 +318,27 @@ function baseRef(deadline, root, entry) {
   return ref ? { ref, sha: found.get(ref) } : null;
 }
 
+/** The answer to one code.changed_paths call, as postBoundedResult gives it; null when the
+ *  deadline left no time to ask. */
+async function askChangedPaths(entry, base, asOf, { deadline, post = postBoundedResult }) {
+  const timeoutMs = Math.min(CHANGED_PATHS_TIMEOUT_MS, deadline - Date.now() - 300);
+  if (timeoutMs <= 0) return null;
+  return post(
+    "code.changed_paths",
+    { org: entry.org || "", namespace: entry.namespace, base_commit: base, as_of: asOf, consumer: SHUNT_CONSUMER },
+    { timeoutMs },
+  );
+}
+
+/** The commit the server's index is at, in full, when it starts with `short`, the start of
+ *  it that an answer carries; "" for another commit and for no answer by `deadline`. */
+export async function servedCommit(root, short, entry, { deadline }) {
+  const head = gitBefore(deadline, ["rev-parse", "HEAD"], root); // the op needs a base; its list is not read
+  const res = head && (await askChangedPaths(entry, head, "", { deadline }));
+  const asOf = String(okBody(res)?.as_of ?? "");
+  return SHA_RE.test(asOf) && asOf.startsWith(short) ? asOf : "";
+}
+
 /** code.changed_paths for (base, asOf): {known, reason, paths}, the reason
  *  `old_server` for a server that does not serve the op, `unreachable` for no
  *  answer. Cached in $TMPDIR per server, namespace and commit pair: a complete
@@ -331,13 +352,8 @@ async function changedPaths(entry, base, asOf, { deadline, now, post, offline, t
   const cached = readJsonFile(file, null);
   if (cached && cached.expires > now() && cached.answer) return cached.answer;
   if (offline) return { known: false, reason: "not_asked", paths: [] };
-  const timeoutMs = Math.min(CHANGED_PATHS_TIMEOUT_MS, deadline - Date.now() - 300);
-  if (timeoutMs <= 0) return null;
-  const res = await post(
-    "code.changed_paths",
-    { org: entry.org || "", namespace: entry.namespace, base_commit: base, as_of: asOf, consumer: SHUNT_CONSUMER },
-    { timeoutMs },
-  );
+  const res = await askChangedPaths(entry, base, asOf, { deadline, post });
+  if (!res) return null;
   const body = res.status === 200 && res.body && typeof res.body === "object" ? res.body : null;
   let answer;
   if (body?.known === true && Array.isArray(body.paths)) answer = { known: true, reason: "", paths: body.paths };

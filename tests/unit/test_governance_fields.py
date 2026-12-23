@@ -32,6 +32,7 @@ from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.operations.base import GRANT_ROLES
 from server.settings import Settings
+from tests.unit.schema_ddl import pg_column_lines
 
 SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
 SCHEMA = (SCHEMAS / "schema.sql").read_text()
@@ -110,19 +111,6 @@ def _defaults(table: str, columns: list[tuple[str, str]]) -> dict[str, Any]:
     }
 
 
-def _pg_column_lines(table: str) -> list[tuple[str, str]]:
-    """Each column of `table` in schemas/pg_migrations, created or added later, with the
-    rest of its definition."""
-    out: list[tuple[str, str]] = []
-    for path in sorted((SCHEMAS / "pg_migrations").glob("*.sql")):
-        text = path.read_text()
-        name = re.escape(table)
-        if m := re.search(rf"CREATE TABLE IF NOT EXISTS {name} \((.*?)\n\)", text, re.S):
-            out += re.findall(r"(?m)^\s{4}(\w+) (.*)$", m[1])
-        out += re.findall(rf"ALTER TABLE {name}\s+ADD COLUMN IF NOT EXISTS (\w+) ([^;]*)", text)
-    return out
-
-
 @pytest.mark.parametrize("table", sorted(gf.TABLE_KEYS))
 def test_a_tables_defaults_are_its_schema_defaults(table: str) -> None:
     """Each governed or write-once column whose DEFAULT is not its type's empty value is in
@@ -139,7 +127,7 @@ def test_a_postgres_head_commits_the_tables_defaults(table: str) -> None:
     schemas/pg_migrations, and the grant head at its own (`pg_grants.head_values`): the
     table's `defaults`, as in ClickHouse."""
     defaults = dict(gf.TABLE_KEYS[table].defaults)
-    assert _defaults(table, _pg_column_lines(table)) == defaults
+    assert _defaults(table, pg_column_lines(table)) == defaults
     if table == "loom.namespace_grants":
         head = {c: v for c, v in pg_grants._DEFAULTS.items() if c in _compared(table) and v}
         assert head == defaults
@@ -720,8 +708,13 @@ def test_a_collection_move_compares_the_parents_reach(
         "loom.collections", {**row, "parent": ("team", old)}, {**row, "parent": ("lab", new)}
     )
     assert {e for e in ("restrictive", "widening") if getattr(found, e)} == effects
-    fragment = (found.restrictive or found.widening)["parent"]
-    assert fragment == {"old_parent": "team", "new_parent": "lab"}
+    moved = {"old_parent": "team", "new_parent": "lab"}
+    if effects == {"restrictive", "widening"}:
+        # Its detach restricts, and its attach under the new parent widens.
+        assert found.restrictive["parent"] == {**moved, "new_parent": ""}
+        assert found.widening["parent"] == moved
+    else:
+        assert (found.restrictive or found.widening)["parent"] == moved
 
 
 def test_a_presence_record_never_carries_the_value() -> None:

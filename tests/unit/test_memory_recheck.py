@@ -1008,17 +1008,21 @@ def test_an_accepted_proposal_confirms_its_recheck_time_and_a_rejected_one_keeps
     monkeypatch.setattr(datetimes, "naive_utc_now", lambda: _NOW)
     held = _columns(_NOW - timedelta(days=1), _WEEK)
     row = _row(status="proposed", requires_review=True, **held)
-    accepted = proposals._decided_version(row, "accept", "human:ana", "")
-    rejected = proposals._decided_version(row, "reject", "human:ana", "")
+    accepted = proposals._decided_version(row, "accept", "human:ana", "", mark="")
+    rejected = proposals._decided_version(row, "reject", "human:ana", "", mark="")
     assert {k: accepted[k] for k in held} == _columns(_NOW + timedelta(days=7), _WEEK)
     assert accepted["verified_by"] == "human:ana"
     assert {k: rejected[k] for k in held} == held
     # The writer keeping its own capture, or a proposer accepting its own proposal,
     # attests nothing; a reopen waits again. Each carries.
-    kept = proposals._decided_version(row, "accept", "claude-code", "", kind=proposals.SELF_REVIEW)
-    own = proposals._decided_version(row, "accept", "human:ana", "", kind=proposals.SELF_ACCEPTED)
+    kept = proposals._decided_version(
+        row, "accept", "claude-code", "", mark="", kind=proposals.SELF_REVIEW
+    )
+    own = proposals._decided_version(
+        row, "accept", "human:ana", "", mark="", kind=proposals.SELF_ACCEPTED
+    )
     rejected_row = row.model_copy(update={"status": "rejected"})
-    reopened = proposals._decided_version(rejected_row, "reopen", "human:ana", "")
+    reopened = proposals._decided_version(rejected_row, "reopen", "human:ana", "", mark="")
     assert kept["verified_by"] == "" and kept["status"] == "active"
     assert {k: kept[k] for k in held} == {k: own[k] for k in held} == held
     assert {k: reopened[k] for k in held} == held

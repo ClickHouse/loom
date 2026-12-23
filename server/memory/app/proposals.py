@@ -52,6 +52,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scop
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
 from server.memory.app import graph_write_marks, webhooks
+from server.memory.app.provenance import hold_mark
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
@@ -426,6 +427,7 @@ async def decide(
         else {}
     )
     own = decision == "accept" and await _accepts_own(org, namespace, decider, picked)
+    mark = await hold_mark() if decision == "accept" else ""
     to_write: list[dict[str, Any]] = []
     decided: list[Any] = []
     # Each decided row's memory id -> how it attests nothing (`SELF_REVIEW`, `SELF_ACCEPTED`).
@@ -447,7 +449,9 @@ async def decide(
         gone, flagged = _keep_effects(row, peers, replaces=adopt)
         effects[str(row.memory_id)] = (gone, flagged)
         to_write.append(
-            _decided_version(row, decision, actor, reason, flagged=flagged, kind=kind, adopt=adopt)
+            _decided_version(
+                row, decision, actor, reason, mark=mark, flagged=flagged, kind=kind, adopt=adopt
+            )
         )
         if kind:
             unattested[str(row.memory_id)] = kind
@@ -864,12 +868,15 @@ def _decided_version(
     actor: str,
     reason: str,
     *,
+    mark: str,
     flagged: list[str] | None = None,
     kind: str = "",
     adopt: bool = False,
 ) -> dict[str, Any]:
-    """The version that records `decision` on `row`. `flagged`: the peers an accept
-    flags as conflicting beside it (`_keep_effects`), which land it `conflicted`.
+    """The version that records `decision` on `row`. `mark`: who the acceptance's
+    attestation says made it (`provenance.hold_mark`), '' for the other decisions.
+    `flagged`: the peers an accept flags as conflicting beside it (`_keep_effects`), which
+    land it `conflicted`.
     `kind`: how an acceptance attests nothing (`_refusal`): it records no verifier.
     `adopt`: the keep is a person's adoption of a capture, so the row drops
     `decision:proposed` and its roles join the user's (`memory_stage.adopted_tags`); a
@@ -904,6 +911,7 @@ def _decided_version(
             verified_by=actor,
             verified_at=now,
             verified_sha256=row_content_sha256(row),
+            verified_via=mark,
             **recheck.next_columns(row, confirmed=True, now=now),
         )
     if kind == SELF_REVIEW or adopt:

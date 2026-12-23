@@ -193,8 +193,9 @@ async def handle_namespace_snapshot(
 
 async def _restore_payload(
     input: NamespaceRestoreInput, version_base: int
-) -> tuple[list[dict[str, Any]], int]:
-    """Validate all restored values before the namespace or its grants change."""
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Validate all restored values before the namespace or its grants change. Returns the
+    rows, and how many the restore leaves out as erased and as protected."""
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, input.payload.memories
     )
@@ -208,6 +209,7 @@ async def _restore_payload(
             actor=writer_actor(),
         )
     )
+    rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
     await blacklist_guard.enforce_rows(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
@@ -222,7 +224,7 @@ async def _restore_payload(
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
     await memory_snapshot.refuse_recheck_rollout(rows)
-    return rows, erased
+    return rows, erased, protected
 
 
 async def _write_target_row(
@@ -354,7 +356,7 @@ async def handle_namespace_restore(
             )
 
         version_base = _time.time_ns()
-        rows, erased = await _restore_payload(input, version_base)
+        rows, erased, protected = await _restore_payload(input, version_base)
         now = naive_utc_now_seconds()
 
         # Only CREATE the namespace row when absent — an RMT insert over an
@@ -367,7 +369,7 @@ async def handle_namespace_restore(
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    pending = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else False
+    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
 
     await _restore_types(ch, input, now)
 
@@ -398,6 +400,8 @@ async def handle_namespace_restore(
         "grants": payload.grant_count,
         "erased_skipped": erased,
     }
+    if protected := protected + late:
+        counts["skipped_protected"] = protected
     if reserved := len(payload.grants) - len(grants):
         counts["grants_public_reserved"] = reserved
 

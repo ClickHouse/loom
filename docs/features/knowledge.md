@@ -246,8 +246,8 @@ the operations reference.
 | `knowledge.restore`              | writer | Undo a delete: the document's last version and its chunks are live again.                                                                                                                                                                                                                           |
 | `knowledge.reads`                | viewer | How often agents opened each document over the last `days` (1–30).                                                                                                                                                                                                                                  |
 | `knowledge.inspect`              | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                                                                                                                                                                                                |
-| `knowledge.vector_search_status` | viewer | The namespace's vector search method, the state of its index and what an index costs ([document vector search method](document-vector-search.md)).                                                                                                                                                  |
-| `knowledge.vector_search_set`    | admin  | Choose `brute_force` or `hnsw` for the namespace's vector leg.                                                                                                                                                                                                                                      |
+| `knowledge.vector_search_status` | viewer | Each vector class's default method and, per scope, the method that serves, its index state and what each method costs ([document vector search method](document-vector-search.md)).                                                                                                                 |
+| `knowledge.vector_search_set`    | admin  | Choose `exact`, `codes_first`, `hnsw` or `ivf` (or `brute_force`, `default`) for a class and scope, with a dry run that builds nothing.                                                                                                                                                             |
 | `knowledge.dedup_list`           | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                                                                                                                                                                                                 |
 | `knowledge.dedup_resolve`        | admin  | Supersede one side of a duplicate pair.                                                                                                                                                                                                                                                             |
 | `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                                                                                                                                             |
@@ -2787,10 +2787,18 @@ date and prints `archived: no`, and `--preferred ""` clears the list.
 A source's link profile says which metadata fields of its items name other items, people
 or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
-(`person_edges`, off by default), and which origins make a link strong (`trust`; a
-field rule's link of a relation whose authority class is `strong` is strong too, and any
-other link is a lead). Each item's links are derived from its stored copy, and
-`knowledge.get` and a search's `expand.links` read them.
+(`person_edges`, off by default), which reference rules read each item's title and body
+for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
+own, with `container` reading an item's own container from its address), and which
+origins make a link strong (`trust`; a field rule's link of a relation whose authority
+class is `strong` is strong too, and any other link is a lead). Each item's links are
+derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
+them. An extractor's `key` output writes no link: the sync's write of an item gives the
+chunks that hold each match the exact key `<kind>:<value>`
+([key outputs](../guides/source-profiles.md#key-outputs)). `knowledge.source.list`
+answers each source's `extractors`, with what each matched, linked and dropped since its
+version first ran and the items it read in part, and `extractor_defaults`, the rules
+Loom ships.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
@@ -3111,11 +3119,11 @@ grant such an address again once the alias is verified.
   on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s)
   on every other, as when the person's account is deactivated or another account comes to
   hold the address. A registry row whose write moves no grants watermark (a first write's
-  registration, `loom namespaces-adopt`, a new collection's directory row,
-  `collections._write_new`) ends the alias's admission at the gate within
-  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address. A grant
-  made to the address while the alias was verified was written under the person's login
-  name, as one made to their verified email is, and stays theirs.
+  registration, `loom namespaces-adopt`, a new collection's directory row) ends the
+  alias's admission at the gate within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when
+  its owner is the address. A grant made to the address while the alias was verified was
+  written under the person's login name, as one made to their verified email is, and
+  stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with
@@ -3515,10 +3523,11 @@ change's own refusal when that change is also one set alone: 422 `VALIDATION_FAI
 `screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
 and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
 `reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
-`recheck_after_s` and `rate_alone` beside `rate_budget`. A pause is meant for a rollback
-or an incident: Loom starts no sync turn, probe or live read of the source, with the
-exceptions below, and what the source already stored is served as its clocks allow.
-While a source Loom syncs itself is paused:
+`recheck_after_s` and `rate_alone` beside `rate_budget`, except on a crawl source, which
+takes no `rate_budget` and answers 422 `BAD_CONFIG` `rate_budget` first. A pause is meant
+for a rollback or an incident: Loom starts no sync turn, probe or live read of the
+source, with the exceptions below, and what the source already stored is served as its
+clocks allow. While a source Loom syncs itself is paused:
 
 - No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
   turn backfill reaches it, and its change notification channels are not renewed, so
@@ -3528,7 +3537,9 @@ While a source Loom syncs itself is paused:
   request as for any source, and the request waits.
 - A live search that names the source answers it `unavailable`, and one that names no
   source leaves it out. A fresh read of one of its copies answers `fresh_unavailable`
-  `unavailable`, to a caller who may read it otherwise. A search's permission recheck
+  `unavailable` only where the source would be read were it not paused: a read refused
+  for an unpaused source, and a copy one of the source's exclusion rules removes, still
+  answer `not_permitted`, `no_binding` or `excluded`. A search's permission recheck
   serves the hit as last synced and names it in `coverage.recheck_unavailable`, and a
   copy past the source's [recheck age](#a-sources-recheck-age) is withheld as
   `recheck_unavailable`: the source is asked nothing. A live leg is an upstream call
@@ -4850,10 +4861,10 @@ under each hit, with the recording's link beside the row.
 ### How the vector leg was ranked
 
 The vector leg ranks a namespace's chunks by brute force: an exact scan of the
-namespace. A namespace whose document vector search method is `hnsw` has a vector
-index, and a search reads it when the index is verified and the request is one it can
-answer in full. An administrator of the namespace chooses the method with
-`knowledge.vector_search_set`, after reading what each costs
+namespace. A namespace whose document vector search method is `hnsw` or `ivf` has a
+vector index, and a search reads it when the index is verified and the request is one it
+can answer in full. An administrator of the namespace chooses the method with
+`knowledge.vector_search_set`, after a dry run says what it costs
 ([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
 the namespace's documents before it returns them, so a retired, deleted or moved
 document is never served from the index. The answer says what ranked the leg:
@@ -5156,9 +5167,10 @@ loom call knowledge.search query="deploy window" exclude_tags:='["draft","deprec
 `sources` on `knowledge.search` and `search.query` keeps the documents of the
 [sources](#document-sources) it names, by name, in every namespace the search reads,
 their [mirrored copies](#who-reads-a-sources-copies) included. `kinds` keeps those of the
-sources of these kinds (a source's `kind`); sent with `sources`, a source must be named and
-of a listed kind. A source a worker paused is still selected: pausing stops its syncs,
-not its documents.
+sources of these kinds (a source's `kind`), or the chunks that hold a term of the query
+under a [key kind](#searching-by-key-kind); sent with `sources`, a source must be named
+and of a listed kind. A source a worker paused is still selected: pausing stops its
+syncs, not its documents.
 
 ```bash
 loom call knowledge.search query="deploy window" sources:='["team-wiki"]'
@@ -5191,6 +5203,37 @@ A filtered search records no [knowledge gap](#knowledge-gaps), and `live_sources
 refused beside it. A server a release behind names `sources`, `kinds` and `date` in
 `ignored_args` and searches every source
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+#### Searching by key kind
+
+A kind in `kinds` that the profile of a readable source declares in an extractor's
+[key output](../guides/source-profiles.md#key-outputs), such as `error_code`, is a key
+kind: the search keeps the chunks of the sources that declare it which hold a term of
+the query as the key `<kind>:<term>`, and the exact-key leg ranks them. Each term is
+looked up lowercased, as a key stores its value, digits alone included, so a search for
+`62` under `error_code` finds the items whose text the extractor matched as error code
+62, and no item that only mentions 62 or holds error 621.
+
+```bash
+loom call search.query query=62 kinds:='["error_code"]'
+```
+
+- **A term is needed.** A key kind with a query that holds no term is refused with 422
+  `VALIDATION_FAILED`, `reason` `key_kind_needs_query` and `field` `kinds`.
+- **At most 32 keys.** Each term is looked up under each key kind sent, up to 32 keys:
+  the terms that hold a digit first, then those that hold `_`, `.`, `:`, `/` or `-`,
+  then the other words, so a long question keeps the code it holds.
+- **With other kinds and names.** A source kind sent beside a key kind keeps the
+  sources of that kind, and `sources` keeps the sources it names: a source must hold
+  each, and a kept chunk must hold one key of the key kinds sent.
+- **Who declares it.** A kind is a key kind when a profile of an active source of a
+  namespace the search reads declares it. A kind a source row carries, such as `gdrive`
+  or `mcp`, is never a key kind. A key kind declared only where the caller
+  cannot read is treated as a kind no source has: the search answers an empty page and
+  refuses nothing. A replica reads the declared key kinds at most once a minute, so a
+  new key kind reaches another replica within a minute of its apply.
+- **Sections.** On `search.query` the catalogue cards and the live sources are skipped
+  (`filtered_out`): neither holds keys to match.
 
 ### Link filters
 
@@ -6914,8 +6957,12 @@ answers one of two fields beside its copy:
   `no_binding` for a document no source sync wrote (an upload, an agent's write, a
   catalogue card), one whose source has no reader for it, or a shared source's mirrored
   copy whose reader reads no access list, `rate_limited` when the source's budget or the
-  upstream held the call, `deadline`, `unavailable`, `not_permitted` (another person's
-  connected source) or `excluded` (an exclusion rule of the source removes the copy).
+  upstream held the call, `deadline`, `unavailable`, `not_permitted` (a connected source
+  whose owner no longer has standing, such as an account removed, disabled or
+  deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
+  its owner's own sign-in session; or a mirrored copy or a connected source's copy read
+  for an audience other than the caller or the person it reads as) or `excluded` (an
+  exclusion rule of the source removes the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \

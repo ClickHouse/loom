@@ -9,15 +9,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.memory.api.models_for_file import MemoryForFileInput
+from server.memory.api.models_kinds import kind_state
+from server.memory.app import after_write
 from server.memory.app import for_file as mff
-from server.memory.domain import code_change, prompt_fence, served_label
+from server.memory.app.read_receipts import records_receipts
+from server.memory.domain import (
+    code_change,
+    fact_scope,
+    memory_stage,
+    prompt_fence,
+    served_label,
+)
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.read_receipts import MEMORY
+from tests.unit import receipt_fakes
 
 
 class _CH:
@@ -585,67 +597,26 @@ def test_an_extracted_decision_is_served_as_it_is() -> None:
     )
 
 
-def _read_back(source_class: str, tags: list[str]) -> dict[str, Any]:
-    """A decision read back from a merged PR description, undecided, at its PR citation."""
-    return _row(
-        "decision:abc",
-        json.dumps("Proposed retry with backoff because a fixed delay overloaded the store."),
-        memory_type="decision",
-        tags=tags,
-        pinned=0,
-        namespace="code-repo",
-        agent="loom-decisions",
-        actor="worker:code-pr-decisions",
-        source_class=source_class,
-        source_resource_id="pr:github.com/acme/shop#7",
-        updated_at=datetime(2026, 9, 22, 12),
-    )
-
-
-# The read-back row's text as its line serves it, and the source its decision cites.
-_RETRY = "Retry with backoff because a fixed delay overloaded the store."
-_PR_SOURCE = "— source: pr:github.com/acme/shop#7 [id: decision:abc]"
-
-
-def test_an_external_read_back_row_names_its_author_unverified() -> None:
-    """Fails when an unverified PR author's read-back row loses its label, when its text
-    is not inside the fence of copied text, or when the label, or the decision's source
-    and key, sit inside the fence: Loom writes them. A row read back as `derived` is
-    neither labelled nor fenced, and an `external` row without the PR tag is fenced
-    without the label."""
-    tagged = ["decision", "decision:proposed", "source-kind:pr_description"]
-    text, _, _ = mff.render_block(
-        "src/a.cpp", [_read_back("external", tagged)], 10_000, home="me", now=_NOW
-    )
-    nonce = prompt_fence.new_nonce(_RETRY)
-    row = next(ln for ln in text.splitlines() if ln.startswith("- Team memory"))
-    before, rest = row.split("<<data content ", 1)
-    inside, after = rest.split("<</data ", 1)
-    assert before.endswith("): (undecided, from an unverified PR author) ")
-    assert inside == f"{nonce}>> {_RETRY} "
-    assert after == f"{nonce}>> {_PR_SOURCE}"
-    assert served_label.UNVERIFIED_PR_PART in text
-    derived, _, _ = mff.render_block(
-        "src/a.cpp", [_read_back("derived", tagged)], 10_000, home="me", now=_NOW
-    )
-    assert f"): (undecided) {_RETRY} {_PR_SOURCE}" in derived and "<<data" not in derived
-    untagged, _, _ = mff.render_block(
-        "src/a.cpp", [_read_back("external", tagged[:2])], 10_000, home="me", now=_NOW
-    )
-    assert f"): (undecided) {_fenced(_RETRY)} {_PR_SOURCE}" in untagged
-    for plain in (derived, untagged):
-        assert served_label.UNVERIFIED_PR_PART not in plain
-
-
-def test_the_served_hit_keeps_the_source_class_the_label_reads() -> None:
+def test_the_served_hit_keeps_the_source_class_the_fence_reads() -> None:
     """Fails when the hit the handler lays out (`_with_ids` over `_hit`) drops the row's
-    `source_class`, so an unverified PR author's row prints as a member's, unfenced."""
-    tagged = ["decision", "decision:proposed", "source-kind:pr_description"]
-    row = _read_back("external", tagged) | {"use_guidance": None}
+    `source_class`, so a decision read back from a merged PR description prints unfenced,
+    or when its source and key, which Loom writes, sit inside the fence."""
+    said = "Retry with backoff because a fixed delay overloaded the store."
+    row = _row(
+        "decision:abc",
+        json.dumps(said),
+        memory_type="decision",
+        tags=["decision", "source-kind:pr_description"],
+        namespace="code-repo",
+        source_class="external",
+        source_resource_id="pr:github.com/acme/shop#7",
+        use_guidance=None,
+    )
     asked = MemoryForFileInput(org="o", namespace="code-repo", path="src/a.cpp")
-    hit = mff._with_ids(mff._hit(row, asked), row)
-    text, _, _ = mff.render_block("src/a.cpp", [hit], 10_000, home="me", now=_NOW)
-    assert f"): (undecided, from an unverified PR author) {_fenced(_RETRY)} {_PR_SOURCE}" in text
+    text, _, _ = mff.render_block(
+        "src/a.cpp", [mff._with_ids(mff._hit(row, asked), row)], 10_000, home="me", now=_NOW
+    )
+    assert f": {_fenced(said)} — source: pr:github.com/acme/shop#7 [id: decision:abc]" in text
 
 
 def _fenced(text: str) -> str:
@@ -1749,6 +1720,33 @@ async def test_listing_rows_carry_what_each_row_supersedes(monkeypatch: pytest.M
     assert rows[0]["supersedes_ids"] == [older["memory_id"]] and rows[1]["supersedes_ids"] == []
 
 
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_listing_rows_note_the_rows_a_code_answers_lessons_print(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """A code answer prints its lessons from the listing: the rows it lists are noted, so a
+    lesson's receipt takes the revision and hash read here."""
+    row = _row("rules/x", json.dumps("Keep 32."), version=5, content_sha256="a" * 64)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([row]))
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+
+    @records_receipts()
+    async def read(_input: Any) -> list[dict[str, Any]]:
+        return (await mff.listing_rows(request))[0]
+
+    rows = await read(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert [r["memory_key"] for r in rows] == ["rules/x"]
+    assert receipt_fakes.receipts_of(written) == [
+        receipt_fakes.receipt(MEMORY, "ns", "rules/x", 5, "a" * 64)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     monkeypatch: pytest.MonkeyPatch,
@@ -2207,48 +2205,61 @@ def _idea(key: str = "ci_cache_redis_sidecar", **over: Any) -> dict[str, Any]:
     return _row(key, json.dumps(_IDEA), **(fields | over))
 
 
-def test_an_own_undecided_row_is_labelled_under_the_legend() -> None:
-    text, _, _ = mff.render_block("src/a.cpp", [_idea()], 10_000, home="me", now=_NOW)
-    assert text.splitlines() == [
-        _HEAD,
-        served_label.legend(["(undecided, said=assistant)"]),
-        # the label says what it is, so no `[decision]` marker
-        f"- ci_cache_redis_sidecar: (undecided, said=assistant) {_IDEA}",
-    ]
+@pytest.mark.asyncio
+async def test_undecided_rows_and_another_repositorys_are_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each statement leaves them out before its LIMIT, on the request's `repo:` tags, and
+    so does the handler for a row whose Postgres head carries newer tags."""
+    here, there = "repo:0123456789", "repo:ffffffffff"
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            statements.append((sql, params))
+            return [
+                _idea("idea"),
+                _idea("pinned_idea", pinned=True),
+                _row("there", '"x"', tags=[there]),
+                _row("here", '"x"', tags=[there, here]),
+            ]
+
+    async def _no_links(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(mff, "get_client", _CH)
+    monkeypatch.setattr(mff, "_linked", _no_links)
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", tags=[here, "topic"])
+    out = await mff.handle_memory_for_file(request)
+    assert sorted(h.memory_key for h in out.hits) == ["here", "pinned_idea"]
+    ((sql, params),) = statements
+    assert f"AND NOT {memory_stage.UNDECIDED_SQL}" in sql
+    assert f"AND {fact_scope.SAME_REPOSITORY_SQL}" in sql
+    assert params["repo_tags"] == [here] and params["standing_only"] == 0
 
 
-def test_a_team_undecided_row_names_whose_session_saved_it() -> None:
-    team = _idea(namespace="code-repo", actor="human:dana", updated_at=datetime(2026, 9, 22, 12))
-    lines = _lines([team])
-    assert lines[1] == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
-    assert lines[2] == (
-        f"- Team memory (by dana, 3 days ago): (undecided, said=assistant) {_IDEA}"
-        " [id: ci_cache_redis_sidecar]"
-    )
-
-
-def test_team_head_for_labelled_rows() -> None:
+def test_a_team_row_is_headed_by_what_it_is_now() -> None:
+    """A refuted or set-aside row is no current rule or decision, so its head says neither."""
     team = {"namespace": "code-repo", "actor": "human:dana"}
+    aside = ["decision", "set-aside:constraint", "set-aside-on:2026-12-15"]
     rows = [
-        _idea("a", **team, memory_type="preference", tags=_ASSISTANT),
-        _idea("b", **team),
-        _idea("c", **team, pinned=True),
-        _idea(
-            "d", **team, memory_type="preference", tags=["source:claude-code", "source_role:user"]
-        ),
+        _row("refuted", '"x"', **team, memory_type="hypothesis", tags=["kind-status:refuted"]),
+        _row("aside", '"x"', **team, memory_type="decision", tags=aside),
+        _idea("pinned_idea", **team, pinned=True),
+        _row("rule", '"x"', **team),
     ]
-    heads = {line.split(" (")[0] for line in _lines(rows) if line.startswith("- ")}
-    by_key = {
+    for r in rows:
+        r["kind_state"] = kind_state(r["memory_type"], r["tags"])
+    heads = {
         line.rsplit("[id: ", 1)[1].rstrip("]"): line.split(" (")[0]
         for line in _lines(rows)
         if "[id: " in line
     }
-    assert heads >= {"- Team memory", "- Decision", "- Team rule"}
-    assert by_key == {
-        "a": "- Team memory",
-        "b": "- Team memory",
-        "c": "- Decision",
-        "d": "- Team rule",
+    assert heads == {
+        "refuted": "- Team memory",
+        "aside": "- Team memory",
+        "pinned_idea": "- Decision",
+        "rule": "- Team rule",
     }
 
 

@@ -512,7 +512,8 @@ _UPDATE_HELP = (
     "followed channels or change its backfill window, change its file kinds or turn its "
     "decision mining on or off, the added items probed with the stored credential; pause or "
     "resume a source's sync; set a source's card; declare its upstream rate; set the age past "
-    "which its copies are rechecked live; or preview and apply a change of its link profile "
+    "which its copies are rechecked live; preview and apply a change of its link profile; or "
+    "cancel and resume the backfill an apply starts "
     "(knowledge.source.update)."
 )
 
@@ -590,6 +591,13 @@ def _register_update(ssub: Any) -> None:
         "withholds it when the source gives no answer; 0 turns it off. Given alone.",
     )
     _profiling(p_update)
+    p_update.add_argument(
+        "--derivation",
+        choices=("cancel", "resume"),
+        default=None,
+        help="cancel stops the profile backfill; resume restarts it after a cancel (not "
+        "--resume, which resumes a paused source). A namespace admin's, given alone.",
+    )
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -1805,6 +1813,82 @@ def _link_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _extractor_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source, a line per reference extractor its profile runs: what it
+    matched, linked and dropped since its version first ran, and the items its scan read
+    in part where there are any. An answer without the field, an older server's, names
+    none."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        name = _one_line(str(source.get("name") or ""))
+        lines = []
+        for e in source.get("extractors") or ():
+            if not isinstance(e, dict):
+                continue
+            dropped = e.get("dropped")
+            n = sum(count(v) for v in dropped.values()) if isinstance(dropped, dict) else 0
+            cut = count(e.get("read_in_part"))
+            label = _one_line(f"{e.get('origin')}/{e.get('id')}@{e.get('version')}")
+            part = f", {cut} item{'' if cut == 1 else 's'} read in part" if cut else ""
+            lines.append(
+                f"{name}: extractor {label}: {count(e.get('matched'))} matched, "
+                f"{count(e.get('linked'))} linked, {n} dropped{part} since this version first ran"
+            )
+        return lines
+
+    return _source_lines(out, lines_of)
+
+
+# What a cancelled re-derivation stops, and what goes on.
+_DERIVATION_CANCELLED = "the backfill stops; items the sync reads again still re-derive"
+
+
+def _derivation_line(name: str, derivation: Mapping[str, Any]) -> str:
+    """A source's re-derivation in words, '' while it is current: its state and profile
+    version, its counts when the answer holds them, and what a cancel stops."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    state = str(derivation.get("state") or "current")
+    if state == "current":
+        return ""
+    done, total = count(derivation.get("done")), count(derivation.get("total"))
+    progress = f"{done:,} / {total:,}" if total else ""
+    if state == "cancelled":
+        at = f" at {progress}" if progress else ""
+        return _one_line(f"{name}: derivation cancelled{at}: {_DERIVATION_CANCELLED}")
+    found = derivation.get("unprocessed")
+    unprocessed = {
+        str(k): n
+        for k, v in (found if isinstance(found, dict) else {}).items()
+        if (n := count(v)) > 0
+    }
+    parts = [f"{state} v{count(derivation.get('profile_version'))}"]
+    if progress:
+        parts.append(progress)
+    if unprocessed:
+        parts.append(f"unprocessed: {_counted(unprocessed)}")
+    return _one_line(f"{name}: derivation {', '.join(parts)}")
+
+
+def _derivation_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose re-derivation is not current: its line
+    (`_derivation_line`). An answer without the field, an older server's, names none."""
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = source.get("derivation")
+        if not isinstance(found, dict):
+            return []
+        line = _derivation_line(str(source.get("name") or ""), found)
+        return [line] if line else []
+
+    return _source_lines(out, lines_of)
+
+
 def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose worker reported its reader's options: each option
     that is set, a nested one as its first value with the rest in parentheses. An
@@ -2000,6 +2084,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _governance_lines(args, out)
             + _access_lines(out.get("sources") or [])
             + _link_lines(out)
+            + _extractor_lines(out)
+            + _derivation_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
@@ -3145,6 +3231,8 @@ def _recheck_update(args: argparse.Namespace) -> int:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
+    if args.derivation is not None:
+        return _derivation_update(args)
     if args.profile_file is not None or args.dry_run or args.apply or args.json:
         return _profile_update(args)
     if _card_asked(args):
@@ -3327,6 +3415,16 @@ def _profile_object(path: str) -> dict[str, Any] | None:
     return dict(found) if found is not None else None
 
 
+def _other_changes(args: argparse.Namespace) -> list[str]:
+    """The update flags given that change a source's settings, card or pause: none goes
+    with a profile change or a cancel or resume of its backfill."""
+    other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
+    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
+    if args.paused is not None:
+        other.append("pause" if args.paused else "resume")
+    return other
+
+
 def _profile_update(args: argparse.Namespace) -> int:
     """`update --profile-file`: a body of the name, the profile and, unless `--apply`,
     `dry_run`, so a writer previews what a namespace admin applies. Refused before any
@@ -3336,11 +3434,7 @@ def _profile_update(args: argparse.Namespace) -> int:
         flag = "--dry-run" if args.dry_run else "--apply" if args.apply else "--json"
         print(f"{flag} goes with --profile-file", file=sys.stderr)
         return 2
-    other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
-    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
-    if args.paused is not None:
-        other.append("pause" if args.paused else "resume")
-    if other:
+    if other := _other_changes(args):
         print(
             "--profile-file is changed on its own: run it without "
             + ", ".join("--" + d.replace("_", "-") for d in other),
@@ -3358,6 +3452,39 @@ def _profile_update(args: argparse.Namespace) -> int:
         args, "knowledge.source.update", body, show=shown, refused=_profile_unserved, whole=True
     )
     return 1 if code == 0 and shown.missed else code
+
+
+def _derivation_update(args: argparse.Namespace) -> int:
+    """`update --derivation cancel|resume`: a body of the name and the action alone, and
+    one line for the answer. Refused before any call (exit 2) beside any flag that
+    changes something else; a server that does not read `derivation` names it in
+    `ignored_args`, which prints the not-applied line (exit 1)."""
+    other = _other_changes(args)
+    if args.profile_file is not None:
+        other.append("profile_file")
+    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    if other:
+        print(
+            "--derivation is given alone: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    body = {"name": args.name, "derivation": args.derivation}
+    missed: list[str] = []
+
+    def show(out: dict[str, Any]) -> None:
+        missed.extend(unapplied(out, ["derivation"]))
+        if missed:
+            print(not_applied_line(missed, THEN_RETRY), file=sys.stderr)
+            return
+        found = out.get("derivation")
+        name = _one_line(str(out.get("name") or args.name))
+        line = _derivation_line(name, found) if isinstance(found, dict) else ""
+        print(line or f"{name}: derivation current", flush=True)
+
+    code = _call(args, "knowledge.source.update", body, show=show, whole=True)
+    return 1 if code == 0 and missed else code
 
 
 def _profile_unserved(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
@@ -3384,10 +3511,35 @@ def _counted(counts: Mapping[str, Any]) -> str:
     return ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items()))
 
 
+def _span(entry: Mapping[str, Any]) -> str:
+    """A preview entry's characters in the stored text as `start-end`; `?-?` without."""
+    span = entry.get("span")
+    start, end = span if isinstance(span, list) and len(span) == 2 else ("?", "?")
+    return f"{start}-{end}"
+
+
+def _match_line(match: Mapping[str, Any]) -> str:
+    """A reference extractor's match in a preview: the extractor, the span, the matched
+    text on one line, the address it resolved to and its outcome."""
+    text = json.dumps(str(match.get("text") or ""), ensure_ascii=False)
+    return _one_line(
+        f"    * {match.get('extractor')} {_span(match)} {text} -> "
+        f"{match.get('address') or '-'} {match.get('outcome')}"
+    )
+
+
+def _key_line(key: Mapping[str, Any]) -> str:
+    """One exact key a write under the previewed profile gives an item's chunks, and the
+    characters of the stored text it was matched at."""
+    return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
+
+
 def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
-    then each listed item with its added (+), rewritten (~) and removed (-) links and
-    what it dropped."""
+    then each listed item with its added (+), rewritten (~) and removed (-) links, what
+    it dropped, its reference extractors' matches (*) and the exact keys its chunks
+    would get (key), then the stored items the apply's backfill would re-derive, where
+    the answer counts any."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3405,8 +3557,21 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         for word in ("refused", "invalid", "dropped"):
             if counts := item.get(word):
                 lines.append(f"    {word}: {_counted(counts)}")
+        matches = item.get("matches") or ()
+        lines += [_match_line(m) for m in matches]
+        if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
+            lines.append(f"    {more} more match{'' if more == 1 else 'es'}")
+        keys = item.get("keys") or ()
+        lines += [_key_line(k) for k in keys]
+        if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
+            lines.append(f"    {more} more key{'' if more == 1 else 's'}")
     if preview.get("truncated"):
-        lines.append("  more items or links than listed")
+        lines.append("  more items, links or keys than listed")
+    backfill = preview.get("backfill")
+    n = backfill.get("items") if isinstance(backfill, dict) else None
+    # 0 when no class changes, and where the source's sync counts are not shown
+    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        lines.append(f"backfill: {n:,} item{'' if n == 1 else 's'}")
     return lines
 
 
@@ -3438,6 +3603,9 @@ class _ProfileShown:
                     f"{applied.get('digest')}, changed {changed}",
                     flush=True,
                 )
+                if isinstance(derivation := out.get("derivation"), dict):
+                    version = derivation.get("profile_version")
+                    print(f"backfill: started for profile version {version}", flush=True)
         if self.body.get("dry_run"):
             print(PROFILE_APPLY_HINT, file=sys.stderr)
 

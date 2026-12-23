@@ -23,6 +23,7 @@ export const REVIEW_KINDS = [
   "review",
   "discussion_decision",
   "proposal",
+  "change_request",
   "duplicate",
   "learning",
   "curator_draft",

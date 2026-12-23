@@ -3,9 +3,9 @@
 import { ApiError } from "./errors";
 import { isRecord } from "./guards";
 
-/** One rule of a profile's list key. The server checks every field: the editor reads only
- *  the id, and the summary its kind words. */
-export type ProfileRule = { id: string } & Record<string, unknown>;
+/** One rule of a profile's list key, or its container rule. The server checks every field:
+ *  the editor reads only the name its kind gives the row, and the summary its kind words. */
+export type ProfileRule = { id?: string } & Record<string, unknown>;
 
 /** The stored profile with this server's defaults. A key a later server adds is kept as
  *  sent and never edited here. */
@@ -14,6 +14,10 @@ export interface SourceProfile {
   person_edges?: boolean;
   links?: ProfileRule[];
   trust?: ProfileRule[];
+  /** Inline reference rules and `{default: id}` entries, run in this order. */
+  extractors?: ProfileRule[];
+  /** How an item's own container is read from its address; null for none. */
+  container?: ProfileRule | null;
   [key: string]: unknown;
 }
 
@@ -35,6 +39,32 @@ export interface PreviewLink {
   asserter: string;
 }
 
+/** One match a reference extractor makes in a previewed item. */
+export interface PreviewMatch {
+  /** `<origin>/<id>@<version>`. */
+  extractor: string;
+  field: string;
+  /** Its characters in the field: start, end. */
+  span: [number, number];
+  text: string;
+  /** Up to 60 characters of the field before the match, and after it. */
+  before: string;
+  after: string;
+  /** The first end the match asserted; "" when it asserted none. */
+  address: string;
+  /** accepted, or why nothing was asserted. */
+  outcome: string;
+}
+
+/** One exact key a write under the previewed profile gives an item's chunks; the stored
+ *  key is `<kind>:<value>`. */
+export interface PreviewKey {
+  kind: string;
+  value: string;
+  /** The match's characters in the stored text: start, end. */
+  span: [number, number];
+}
+
 export interface PreviewItem {
   source_uri: string;
   title?: string;
@@ -46,6 +76,15 @@ export interface PreviewItem {
   refused?: Record<string, number>;
   invalid?: Record<string, number>;
   dropped?: Record<string, number>;
+  /** The extractors' matches, at most 10, and every candidate they found; null or absent
+   *  when the profile runs no extractor. */
+  matches?: PreviewMatch[] | null;
+  matches_total?: number | null;
+  /** The exact keys a write would give its chunks, one for each key output of a match, at
+   *  most 20, and the count of those matches; null or absent when no extractor has a key
+   *  output. */
+  keys?: PreviewKey[] | null;
+  keys_total?: number | null;
 }
 
 /** The rule ids one key of a change adds, removes and changes. */
@@ -64,12 +103,16 @@ export interface ProfilePreview {
   items: PreviewItem[];
   totals: Record<string, number>;
   rules: Record<string, RuleChanges>;
-  /** An item or a link list was cut at its bound. */
+  /** An item, a link list or an item's keys were cut at their bound. */
   truncated: boolean;
+  /** What the backfill an apply starts would re-derive: the source's stored items, 0 when
+   *  no profile class changes or where the source's sync counts are not shown (a mirrored
+   *  source), and the classes that do. Absent from an older server. */
+  backfill?: { items: number; classes: string[] } | null;
 }
 
 /** The keys this editor changes, in the order it shows them. */
-export const PROFILE_KEYS = ["link_edges", "person_edges", "links", "trust"] as const;
+export const PROFILE_KEYS = ["link_edges", "person_edges", "links", "trust", "extractors", "container"] as const;
 export type ProfileKey = (typeof PROFILE_KEYS)[number];
 
 /** The same value as JSON with each object's keys sorted: two bodies that differ only in

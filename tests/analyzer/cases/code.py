@@ -368,6 +368,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.orphan_contract_paths(ORG, NS, 1800)
     # Registration facts: the key-diff's read, the fill step's files and its orphan paths
     await repo.live_registrations_for_path(ORG, NS, "src/a.c")
+    await repo.registrations_of(ORG, NS, ["get_command"], ("table", "on"), ["src/a.c"])
+    await repo.registrations_at(ORG, NS, ["command#1"])
     await repo.files_without_registrations(ORG, NS, ["cpp"], 1, "", 100, 86400)
     await repo.orphan_registration_paths(ORG, NS, 3600, 2000)
     # The closest-test candidate read (union + whole facet sets)
@@ -380,6 +382,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.live_symbols_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.live_call_misses_for_path(ORG, NS, "src/a.py")
     await repo.call_misses_for_names(ORG, NS, ["f"])
+    # The part of that count in a pull request's files, and the ids still defined outside them
+    await repo.call_misses_in_paths(ORG, NS, ["f"], {"src/a.py"})
+    await repo.ids_defined_outside(ORG, NS, [("pkg.a::f", "s1")], {"src/a.py"})
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors

@@ -840,6 +840,24 @@ unavailable, with "This namespace requires independent review: a person saves th
 guide." From a terminal, `loom proposals review-policy` reads and sets the rule
 ([without the dashboard](../guides/without-the-dashboard.md)).
 
+**Protected memories** says who may change a memory that a person pinned or verified
+([protected memories](memory/conflicts-and-refusal.md#protected-memories)). A pick of
+**People only** counts the memories it protects and saves from **Save**; **Off** saves at
+once. While a server of the deployment still runs an earlier release, the control reads
+**Turning on**. The page asks every 30 seconds whether every server runs the release, and
+then sends the change again. The wait goes on when the dialog is closed and when a try gets
+no answer. A reload or a pick of **Off** ends it. So does a refusal for any reason but the
+unfinished upgrade; its message shows under the control, or as a notice when the dialog is
+closed. For anyone but a signed-in person who administers the namespace the control is
+read-only and says why. On a server whose sign-in is off, a stored **People only** reads
+"Not in force while this server does not require sign-in."
+
+A signed-in person who creates a namespace gets the same rule as a checkbox, ticked: "Only
+people can change pinned and verified memories". While the rule cannot be stored yet, the
+namespace is created without it, and a notice says to turn it on later. In Memories and in
+the drawer, a memory the rule covers has a **Protected** badge; a pinned memory without it
+is one an agent may change.
+
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added
 for this namespace** and both as extraction follows them (**In force**), each with a
@@ -848,27 +866,30 @@ line that says so when there are none
 org's admin sets them on the **Guardrails** page. A caller the server does not show the
 rules to sees no block.
 
-On a namespace that holds documents, the **Vector search** tab's **Document vector search** block sets
-the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
-default, or **HNSW index**. Under the choice it says what each method found of every
-1,000 true top-ten results in the benchmark, the p95 time of a search under each, and
-what an index of this namespace takes in storage, ClickHouse memory and minutes to build.
-Every figure is the server's; where the benchmark has no row at the deployment's vector
-width, the block says so. Picking a method sends nothing: **Build index** builds the
-index and **Remove index** removes it, and neither goes through the dialog's other saves.
-While the method may not be set, **HNSW index** is disabled and the reason is under the
-control. Below it the block says the state of the index: how many chunks a build has
-copied (read again every ten seconds), that a ready index is in use with the recall
-checked on the namespace's own chunks and its size on disk and in memory, or why
-searches are ranked by brute force. For a namespace whose method is `ivf` it shows its
-clusters instead, in the line `loom knowledge vector-search status` prints: the serving
-generation or the copy read as one cluster, the probes, the codes multiplier, the recall
-of the serving generation or of a build under way or failed, the fresh tier's rows, the
-build's phase and the server's sentence. Under a ready index one line adds what the
-server answers of it: the embedding model and its dimensions, when the index was built
-and last verified, its parts and the share of its rows that are dead. A failed build
-offers **Build index** again. A viewer sees the method and the state; an admin of the
-namespace changes them.
+On a namespace that holds documents, the **Vector search** tab's
+**Document vector search** block sets the [vector search
+method](document-vector-search.md) of the namespace's documents: **Exact scan**,
+**Compressed scan**, **Graph index (HNSW)** or **Clusters (IVF)**, each with one line on
+what it does. Picking a method sends a dry run and shows what the change would cost, one
+figure a line (the parts, loaded memory and storage, build, rebuild and cold-load times,
+the dead-row rebuild cadence, the org's share of loaded memory) and each warning with
+its setting; **Confirm** applies it and **Cancel** changes nothing. Confirm is disabled
+when the server did not take a field of the call. A namespace that follows the class
+default picks the default's own method like any other: no build begins until it is set.
+A method the server refuses now is disabled, and its sentence is under the control.
+Below it the block says the scope's phase with its progress (read again every ten
+seconds while a method the namespace set is being built or its coded copy back-fills)
+and the server's sentence, and for a ready graph the recall checked on the namespace's
+own chunks and its size on disk and in memory. Under a ready graph one line adds the
+embedding model and its dimensions, when the index was built and last verified, its
+parts and the share of its rows that are dead; under a scope read through clusters, one
+line in the words `loom knowledge vector-search status` prints: the serving generation
+and its clusters or the copy read as one cluster, the probes, the codes multiplier, the
+recall, the fresh tier's rows and whether upkeep is due. Then each warning of the scope,
+the coded copy's progress and every class's default, read-only; a platform admin is
+pointed at **Deployment settings**, where the defaults are changed. A failed build
+offers **Retry build**, which sends the dry run again. A viewer sees the method and the
+state; an admin of the namespace changes them.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
@@ -1033,8 +1054,9 @@ A memory a coding session stored from an idea nobody decided reads `stage=undeci
 ([stage and speaker](memory/extraction.md#stage-and-speaker)). In Memories its card shows
 an **Undecided** badge and leads its tags with an **undecided** chip, and its drawer shows
 the badge beside the key with **About undecided**. The chip and that button say:
-"Undecided: put forward in a session, never decided. Left out of session start and the
-profile; search still finds it, labelled. To decide it, pin it or edit it."
+"Undecided: put forward in a session, never decided. Left out of session start, prompts,
+file edits and the profile; search still finds it, labelled. To decide it, pin it or edit
+it."
 
 The chip filters the list by **Status → Undecided**, and a second press goes back to
 **Live**. The server applies that status over the whole namespace
@@ -1204,8 +1226,36 @@ over text written since is refused, the editor then shows that text above the dr
 keeps the draft, and a second save replaces what it shows. A save whose read fails says
 so and sends nothing. **Verify** and **Still true** made while the drawer's own save is
 out attest the text that save wrote. A memory an event also makes out of date shows the
-recheck line in its **Out of date** row, whose one **Still true** settles both. The
-worklist's **Due for a recheck** group opens these memories.
+recheck line in its **Out of date** row, whose one **Still true** settles both. One whose
+[linked code changed](#memories-whose-code-changed) has that one **Still true** beside the
+code's line, and **Edit** under the recheck line. The worklist's **Due for a recheck** group
+opens these memories.
+
+### Memories whose code changed
+
+A memory [linked to code](../concepts/memory.md#memories-linked-to-code) carries one badge on
+its card in Memories, for the worst state of that code: **Code changed**, **Possibly renamed**
+(the code was not found again) or **Code removed**. A card has no badge when the code is
+current or only moved, when the links could not be read, on a list of another time, and from
+a server a release behind.
+
+The drawer says it above **Linked code**, with the code in the worst state, its file and the
+commit: "Code changed: `refresh_token` in `src/auth.py`, commit 9b5c03f, and 2 more under
+Linked code." When the linked code stands and code it calls or reads changed, the line names
+that code instead: "Code it relies on changed: `apply_pricing_rules` in `billing/rules.py`,
+commit 9b5c03f. Read it before you rely on this note." No card shows a badge for that.
+
+- **Still true** beside the line does what it does for
+  [an out-of-date memory](#out-of-date-memories), also on a memory already verified. Its
+  question says that it signs the memory "against the code as it is now", and the drawer then
+  reads "Marked still true; the code mark is cleared." The line and the card's badge go, and
+  **Linked code** keeps the code's state with "Still true, confirmed" beside it. **Verify**
+  clears the mark too. A later change of the code
+  [marks the memory again](memory/history-and-provenance.md#still-true).
+- With an out-of-date event on the same memory, the one **Still true** beside the event
+  clears both marks.
+- A decision that offers **Confirm** reads "Confirm also clears this." under the line and has
+  no **Still true**. While its reviews could not be read, the line stands alone.
 
 ### Upstream changes
 
@@ -1288,11 +1338,12 @@ same settles. After **Set this aside too** it announces the memory's new label, 
 upstream: Still true's confirm says which notes go, and a line above **Save** says what an
 edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
 the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
-instead of {upstream}** re-points the edge first, so its next change is watched. When a
-re-point leaves the edge on the old key because other rows replaced it too, the tab and
-the section offer **Rest on {key} too** for each of them. A row whose upstream notes could
-not be read says "Could not check what this rests on." A superseded memory's status names
-the row that superseded it.
+instead of {upstream}** re-points the edge first, so its next change is watched, and Still
+true's confirm names each re-point. **Verify** in the menu settles the notes and re-points
+nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
+the tab and the section offer **Rest on {key} too** for each of them. A row whose upstream
+notes could not be read says "Could not check what this rests on." A superseded memory's
+status names the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the
@@ -3286,12 +3337,12 @@ namespace switch opens the first queue of the new namespace where something wait
 counts come from `namespace.worklist` calls with `count_only`, each naming at most 20
 kinds (what one call takes), the counts the rail's badge sums, read again after each
 decision taken in the Review queue, a draft review or a skill's page with `fresh`, so the
-count holds that decision. Those calls leave the suggestions out: the page counts them in a `namespace.worklist` read of the
-`link_suggestion` kind alone, with `count_only`, again each time a worklist answer
-arrives, the rail's included, so it moves with the other counts, with `fresh` after a
-decision; the rail's badge leaves them out. Conflicts
-are counted as a person decides them: two memories that are flagged against each other
-are one conflict, not two. A queue whose count could not be read, was cut short before it
+count holds that decision. Those calls leave out the kinds and links Loom suggested: the
+page counts them in a `namespace.worklist` read of the `link_suggestion` kind alone, with
+`count_only`, again each time a worklist answer arrives, the rail's included, so it moves
+with the other counts, with `fresh` after a decision; the rail's badge leaves them out.
+Conflicts are counted as a person decides them: two memories that are flagged against each
+other are one conflict, not two. A queue whose count could not be read, was cut short before it
 found any, or whose kind a server a release behind does not know, shows with no count,
 unless the caller's role is known not to read it, and the page opens on it only when no
 queue has a count above 0. A queue of kinds the caller's role is not shown has no tab,
@@ -3325,9 +3376,26 @@ The To decide tabs, in order:
   are zero. **Show resolver suggestions** lists the pairs the
   resolver judged an update, or says it has no suggestion for these conflicts.
 - **Proposals**: facts on trial, each accepted or rejected.
-- **Suggestions**: the kinds and links Loom suggested from coding sessions
-  ([link suggestions](memory/link-suggestions.md)), grouped by workstream, those of no
-  workstream last, then by the memory each was suggested for. An item reads as the
+- **Suggestions**, in two halves, each read on its own, so one that fails leaves the other.
+  The first, **Changes agents ask for**, is what agents
+  [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change) on pinned
+  and protected memories, one card a memory, the one asked about last first; it is left out
+  while none waits. A card shows the memory's text now beside each suggested text with the
+  changed words marked, how often it was asked ("asked 4 times by 2 agents"), the last
+  agent, when and why, and who changed the memory since. No words are marked when either
+  text is over 20,000 characters or the two differ too much. A person with the writer role
+  decides: **Accept** writes the suggested text as their own change and keeps the pin and
+  the protection, and **Reject**, which asks first, closes the request, so the agent that
+  asks again is told. A change with no new text reads as a sentence ("An agent asks to
+  delete this memory: …") with **Open memory** in place of **Accept**: the person makes the
+  change there, which closes the card. A new text for a memory labelled highly sensitive
+  after the ask is shown the same way, as a sentence with **Open memory**, and its card
+  withholds both texts and the reason. A decision is bound to the version shown: when the
+  memory changed since, nothing is written and the card shows the newer text. An accept that
+  a pin on another memory of the key or a lock refuses says so on the card.
+  The second, **Kinds and links Loom suggested**, is what Loom suggested from coding
+  sessions ([link suggestions](memory/link-suggestions.md)), grouped by workstream, those of
+  no workstream last, then by the memory each was suggested for. An item reads as the
   suggested kind and status, or as the relation's words around the other memory's text
   with that memory's state (refuted, or set aside and why), then the reason and who said
   what a link rests on. A high-sensitivity memory's text is withheld and named by its key.
@@ -3339,8 +3407,8 @@ The To decide tabs, in order:
   it; reload"). **From my sessions** lists the suggestions from the caller's own sessions.
   Lines say when suggestions are paused and why, and how many suggestions name a memory
   the caller cannot read or one that changed since the suggestion was made. While a
-  replica still runs a build without suggestions, their count reads 0 and the tab, opened
-  by its address, says so.
+  replica still runs a build without these suggestions, their count reads 0 and this half
+  says so.
 - **Skills**: the skill drafts that wait for review.
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).
@@ -3436,9 +3504,10 @@ entry.
 
 The entry counts the decisions waiting that the caller's role makes: the To decide counts
 of the kinds whose settling role (`settle_role`) the role holds, from the page's
-`namespace.worklist` read. Suggestions are not among them: that read leaves them out,
-and the rail does not read them. A writer counts what a writer settles, such as disputed
-definitions and document drafts, and an admin every kind; a viewer settles no kind, so
+`namespace.worklist` read. The changes agents ask for are among them. The kinds and links
+Loom suggested are not: that read leaves them out, and the rail does not read them. A
+writer counts what a writer settles, such as disputed definitions and document drafts, and
+an admin every kind; a viewer settles no kind, so
 its entry shows no count and the rail reads nothing for it. The icon warns while
 conflicts the role decides wait. The count is read when a page loads, every fifth minute,
 and at once after a decision in the Review queue, on a skill's page or in a draft review.

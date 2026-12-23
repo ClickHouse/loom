@@ -87,6 +87,15 @@ SPEAKER_ERASURE_MIGRATION = 261
 # ties it to the file. Not a setting.
 PERSON_SOURCES_MIGRATION = 327
 
+# The migration whose build reads an included mirror by every stored version of its
+# documents, not their heads alone, and purges the versions below a head that no longer
+# holds the person. A confirmation that includes a mirror waits until every live replica
+# runs it, and the stored scope then holds `mirror_versions`, which an older build's
+# parser refuses: such a build would run the saga with those versions left and its census
+# blind to them. tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a
+# setting.
+MIRROR_VERSIONS_MIGRATION = 371
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
@@ -112,12 +121,27 @@ SESSION_TABLES: dict[str, str] = {
     "loom.memory_suggestion_jobs": "session_id",
     "loom.memory_suggestions": "session_id",
     "loom.memory_suggestion_rejections": "session_id",
+    "loom.memory_change_requests": "session_id",
     "loom.run_state": "session_id",
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
     "loom.code_run_links": "session_id",
+    "loom.run_reads": "session_id",
 }
+# The column that names a session's namespace where `namespace` names another: a run's
+# reads hold the namespace read there, and the namespace the request named as its own.
+SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
+# The second session a row of a table above names, by the same rule: a request's asker,
+# where `session_id` is the memory's.
+_SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
+
+
+def session_columns(table: str) -> tuple[str, ...]:
+    """The columns that name a session in `table`, any of which puts a row in its erasure;
+    () for a table no session saga empties."""
+    named = (SESSION_TABLES.get(table), _SECOND_SESSION.get(table))
+    return tuple(column for column in named if column is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +434,10 @@ _REQUEST_KEYS = frozenset(
 # A request key that is accepted, never read, and named in `ignored_args`: the preview
 # record holds the turns.
 IGNORED_REQUEST_KEYS = frozenset({"preview_turns"})
+# Stored only in a scope that includes a mirror, always `true`: the saga reads the mirror
+# by every stored version (MIRROR_VERSIONS_MIGRATION), and a build before it refuses the
+# scope whole, as its parser refuses any key it does not know.
+_MIRROR_VERSIONS = "mirror_versions"
 _STORED_KEYS = _REQUEST_KEYS | {
     "v",
     "title_tokens",
@@ -417,6 +445,7 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "decisions_reach",
     "preview_sha256",
     "report",
+    _MIRROR_VERSIONS,
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 # The person's upstream ids, `<kind>:<id>` as the source writes the id (a code-host
@@ -720,6 +749,8 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     preview = parsed.get("preview_sha256", "")
     if preview and not (isinstance(preview, str) and _HASH.match(preview)):
         raise ValueError("speaker scope_value: preview_sha256 is a 64-hex hash")
+    if parsed.get(_MIRROR_VERSIONS, True) is not True:
+        raise ValueError(f"speaker scope_value: {_MIRROR_VERSIONS} is true when stored")
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -764,7 +795,8 @@ def hash_speaker_scope(
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
     Sorted keys, compact: the text the ledger and every fence reader hold. The upstream
-    ids and the mirror choices are stored only when there are any."""
+    ids and the mirror choices are stored only when there are any, and `mirror_versions`
+    only when a mirror is included."""
     identifiers = hashed_identifiers(org, scope)
     if not identifiers[_UPSTREAM_IDS]:
         del identifiers[_UPSTREAM_IDS]
@@ -792,6 +824,8 @@ def hash_speaker_scope(
     }
     if scope.mirrors:
         stored["mirrors"] = dict(scope.mirrors)
+    if scope.included_mirrors:
+        stored[_MIRROR_VERSIONS] = True
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 

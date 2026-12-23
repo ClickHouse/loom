@@ -133,7 +133,8 @@ about itself, promoted to the namespace's knowledge.
 
 **Line of work** — the session line, repository branch and person a request works for,
 named by its `X-Loom-Lineage`, `X-Loom-Branch` and `X-Loom-Repo` headers and its session
-owner. The automatic surfaces serve a scoped memory only on its line. See
+owner. The automatic surfaces serve a scoped memory only on its line. `X-Loom-Repo-Ids`
+names the repositories whose memories they serve, apart from the line. See
 [scoped memories](architecture/memory-architecture.md#scoped-memories). Work a person names
 across branches and sessions is a **workstream**.
 

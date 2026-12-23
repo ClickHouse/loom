@@ -8,9 +8,8 @@ from server.core.errors import NotFoundError
 from server.observability import degradations
 
 NEAR_NAMES = 5
-# not a setting: follows `NEAR_NAMES`; overloads share a name, so more rows are read than
-# names are answered
-_NEAR_ROWS = 25
+# Overloads share a name, so more rows are read than names are answered.
+_NEAR_ROWS = 5 * NEAR_NAMES
 
 
 class SymbolNotFoundError(NotFoundError):

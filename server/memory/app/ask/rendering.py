@@ -15,7 +15,6 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
-from server.memory.domain.excerpt import readable_excerpt
 from server.memory.domain.recheck import WINDOW_LABEL
 from server.memory.domain.search_types import is_computed_row
 
@@ -120,9 +119,11 @@ def _memory_text(m: Any) -> str:
     """The row's served text (`served_label.text`), capped."""
     excerpt = getattr(m, "content_excerpt", "") or ""
     stage = getattr(m, "stage", "") or ""
-    served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
     key = getattr(m, "memory_key", "") or ""
-    return readable_excerpt(served, memory_key=key)[:_EXCERPT_CHAR_LIMIT]
+    served = served_label.text(
+        excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True, memory_key=key
+    )
+    return served[:_EXCERPT_CHAR_LIMIT]
 
 
 def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:

@@ -63,6 +63,7 @@ import {
   RECORD_NOUN,
   retireAllTargets,
   takesTrunkReaders,
+  TRUNK_CHANGE_REACHES,
   trunkOf,
   verbForState,
   waiting,
@@ -1145,8 +1146,9 @@ export const RepositoryCard = memo(function RepositoryCard({
 
 // ---------------------------------------------------------------------------
 // The maintainer's access (classification, join policy), in Settings. The trunk's controls
-// reach every branch that takes its readers; a branch that keeps its own has its own
-// controls. Every write goes through one op, audited.
+// reach every branch that takes its readers, and a restriction also a branch set to take
+// them that only a stricter join rule keeps apart (`TRUNK_CHANGE_REACHES`); a branch that
+// keeps its own readers has its own controls. Every write goes through one op, audited.
 // ---------------------------------------------------------------------------
 
 type RepoClass = "standard" | "restricted";
@@ -1310,7 +1312,7 @@ function RepoAccessPanel({
           name={card.repo}
           branch={trunk}
           busy={busy}
-          note={reaches ? "Applies to the trunk and every branch that takes its readers." : undefined}
+          note={reaches ? TRUNK_CHANGE_REACHES : undefined}
           onSave={(cls, policy, opening) => onSetAccess(facet, trunk, cls, policy, opening)}
         />
       )}

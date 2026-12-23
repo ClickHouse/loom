@@ -872,6 +872,11 @@ class CodeCatchUpOutput(AudienceEcho):
     namespace: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # Off the wire: each run decision the listed pull requests list, by the (run id,
+    # namespace, key) its `via: run` ref names, as (the namespace that holds the row, the
+    # version of the head its record was read with), kept as it is listed, for the refs'
+    # read receipts: a pull request's runs are listed without their decisions.
+    _run_decisions: dict[tuple[str, str, str], tuple[str, int]] = PrivateAttr(default_factory=dict)
 
 
 class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):

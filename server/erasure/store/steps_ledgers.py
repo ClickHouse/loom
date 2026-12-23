@@ -24,7 +24,7 @@ from server.core.lease_writes import fenced
 from server.core.principals import UNMAPPED, USER
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.person_hash import hash_prefix
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import removal_markers
 from server.erasure.store.census import _count_deadline
@@ -57,6 +57,7 @@ from server.erasure.store.predicates import (
     REPORT_REASON_BY,
     REPORT_TAKEN,
     REPORT_WRITER,
+    RUN_READ_READER,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
@@ -553,6 +554,50 @@ async def delete_read_receipts_by_user(
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await _delete_receipts(org, where, params, ch)
+
+
+# A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`). A
+# namespace's, a user's or a session's rows sit in every monthly part, so each step is a
+# lightweight delete (`LIGHTWEIGHT_PURGE_TABLES`), as the receipt steps are.
+RUN_READS_TABLE = "loom.run_reads"
+
+
+async def delete_run_reads_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads of the namespace (`ns_bloom` prunes the scan)."""
+    return await delete_scoped(
+        RUN_READS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_run_reads_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads that name any of `spellings` in `subjects`: the reads the user
+    made, and those made for the user. The sort key does not order a user's rows
+    (`user_bloom` prunes them), so the step takes the DDL class's deadline."""
+    params = {"spellings": sorted({s.lower() for s in spellings})}
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            RUN_READS_TABLE, org=org, scope_where=RUN_READ_READER, params=params, ch=ch
+        )
+
+
+async def delete_run_reads_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads of one session of `namespace`, the namespace its requests named as
+    their own, of every namespace each read (`session_bloom` prunes the scan)."""
+    return await delete_scoped(
+        RUN_READS_TABLE,
+        org=org,
+        scope_where=session_pred(
+            "session_id", namespace_column=SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]
+        ),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
 
 
 async def count_late_read_receipts(

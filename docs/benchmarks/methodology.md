@@ -146,6 +146,31 @@ A `reader` regression under unchanged retrieval is the reader's.
 Request failures are excluded from ratios, never counted as misses (`code_intel_qa.py`
 prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 
+### Noise tiers
+
+`memory_degradation.py` asks the same prompts for the same facts at every tier and adds
+only noise. For `G` facts and a noise share `r` of the namespace's rows, a tier holds
+`round(G * r / (1 - r))` distractors:
+
+| Noise share `r`     | 0   | 0.25 | 0.5 | 0.8 |
+| ------------------- | --- | ---- | --- | --- |
+| Full set, `G` = 60  | 0   | 20   | 60  | 240 |
+| `--small`, `G` = 12 | 0   | 4    | 12  | 48  |
+
+The four classes of noise take turns, so every tier above 0 holds all of them, and each
+tier contains the one before. The `control` arm adds as many unrelated facts instead: a
+loss there comes from the size of the namespace, not from what the noise says.
+
+Each tier is judged against tier 0 of the same run, never against a stored number: the
+fact is among the first three for at least 90 percent of the prompts it was with no noise,
+and at most 2 percent of the prompts show another repository's rule in the plugin's hook.
+One prompt of the small set is 8 percent, so there one prompt may be lost and no such rule
+shown. A run is not valid and prints no score when its rows do not read back with the labels
+they were written with, when the hook's pack lacks its memories because its deadline cut
+them or their search failed, or when a read finds less than 80 percent of the facts at
+tier 0. Answers for which the server fell back on something are scored, and the table
+counts them as `degraded`.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the

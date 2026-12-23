@@ -187,16 +187,64 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     const section = await open();
     expect(within(section).getByRole("checkbox", { name: BOX })).toBeChecked();
     await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
-    expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(U.stillTrueLine(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(
+      "This signs the text as verified by you and settles the note from its changed upstream. This memory will then rest on assumption/x2 instead of assumption/x.",
+    );
     await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledWith(row, "decisions/db", expect.anything()));
     expect(linkEdge).toHaveBeenCalledWith("dev", REPOINT_CALL);
     expect(vi.mocked(linkEdge).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(api.verifyMemory).mock.invocationCallOrder[0],
     );
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { outOfDate: false, moved: ["assumption/x2"] }), "ok"),
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { moved: ["assumption/x2"] }), "ok"));
+    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, "attestation", Date.parse("2026-12-14T08:00:00Z"));
+  });
+
+  it("names the re-point in the question of Still true beside the code mark", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await open({
+      ...FLAGGED,
+      code: [{ code_namespace: "code-a", path: "src/db.py", symbol: "connect", state: "changed", changed_since: "" }],
+    });
+    const mark = screen.getByRole("region", { name: "Code mark" });
+    await userEvent.click(within(mark).getByRole("button", { name: "Still true" }));
+    expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(
+      "This signs the memory as checked by you against the code as it is now. It also settles the note from its changed upstream. This memory will then rest on assumption/x2 instead of assumption/x.",
     );
-    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, Date.parse("2026-12-14T08:00:00Z"));
+    expect(linkEdge).not.toHaveBeenCalled();
+  });
+
+  it("drops the notes a Verify settled, and shows the ones a revoke brings back", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await open();
+    const { verified_by, verified_at, verification } = ATTESTED;
+    const settled = { ...FLAGGED, verified_by, verified_at, verification, upstream_changes: undefined };
+    vi.mocked(api.getMemory).mockResolvedValue(settled);
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: U.SECTION })).toBeNull());
+
+    vi.mocked(api.getMemory).mockResolvedValue(FLAGGED);
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Remove verification" }));
+    expect(await screen.findByRole("region", { name: U.SECTION })).toBeInTheDocument();
+  });
+
+  it("hides a note that a lagging read serves after Verify, until a revoke at once after it", async () => {
+    const { rememberRow } = await vi.importActual<typeof U>("../lib/upstream");
+    vi.mocked(U.rememberRow).mockImplementationOnce(rememberRow);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const { verified_by, verified_at, verification } = ATTESTED;
+    vi.mocked(api.getMemory).mockResolvedValue({ ...FLAGGED, verified_by, verified_at, verification });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("region", { name: U.SECTION })).toBeNull());
+
+    vi.mocked(api.getMemory).mockResolvedValue(FLAGGED);
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Remove verification" }));
+    expect(await screen.findByRole("region", { name: U.SECTION })).toBeInTheDocument();
   });
 
   it("on a row past its recheck time, signs it as checked now and says the recheck is confirmed", async () => {
@@ -205,10 +253,14 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     const section = await open({ ...FLAGGED, recheck_due: true, recheck_at: "2026-12-01 00:00:00" });
     await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
     const message = vi.mocked(confirmAction).mock.calls[0][0].message;
-    expect(message).toMatch(/^This signs the memory as checked by you now\./);
-    expect(message).toMatch(/ It also settles the note from its changed upstream\.$/);
+    expect(message).toBe(
+      "This signs the memory as checked by you now. It also settles the note from its changed upstream. This memory will then rest on assumption/x2 instead of assumption/x.",
+    );
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { recheck: true, moved: ["assumption/x2"] }), "ok"),
+      expect(toast).toHaveBeenCalledWith(
+        U.stillTrueDone(1, { cleared: ["it is no longer due for a recheck"], moved: ["assumption/x2"] }),
+        "ok",
+      ),
     );
   });
 
@@ -307,7 +359,7 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     await open();
     await save("we moved to MySQL");
     await waitFor(() => expect(toast).toHaveBeenCalledWith(U.savedLine(["assumption/x2"]), "ok"));
-    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, 1_765_540_000);
+    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, "edit", 1_765_540_000);
   });
 
   it("settles nothing on a change in whitespace only", async () => {

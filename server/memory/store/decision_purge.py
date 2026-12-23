@@ -90,9 +90,8 @@ DECISION_PURGE_TABLES: Final = {
     "pg:loom.memory_redactions": "redaction rows of the ids, in delete_pg_memory_keys",
     # pinned to pg_followers.DELETE_CONTENT_KEYS_SQL in tests/unit/test_pg_authority.py
     "pg:loom.content_keys": (
-        "the ids' content keys, in delete_pg_memory_keys; the key partition's rewrite, before"
-        " any edge is written deleted, drops them from its file (key_rewrite, in"
-        " purge_decisions)"
+        "the ids' content keys, in delete_pg_memory_keys; unreadable once the org's next"
+        " retirement deletes the wrap they sit under, which no edge waits for"
     ),
     "pg:loom.records": "the extractor's decision heads of the keys, under each key's record lock",
     "pg:loom.record_fields": "the heads' field rows (ON DELETE CASCADE)",
@@ -136,6 +135,7 @@ DECISION_PURGE_TABLES: Final = {
     "loom.derived_facts": "key links, as entity_edge_memories",
     "loom.memory_code_links": "code links, by memory_id",
     "loom.memory_event_refs": "event references, by memory_id",
+    "loom.memory_change_requests": "what agents asked to change on the ids, by memory_id",
     "loom.memory_instruction_refs": "instruction references, by memory_id",
     "loom.memory_belief_sources": "belief sources, by memory_id",
     "loom.code_answers": "cached answers whose memory_keys name a purged key",
@@ -320,6 +320,7 @@ _AFTER_GRAPH: Final = (
     ("loom.entity_vectors", _BY_USER),
     ("loom.memory_code_links", _IDS),
     ("loom.memory_event_refs", _IDS),
+    ("loom.memory_change_requests", _IDS),
     ("loom.memory_instruction_refs", _IDS),
     ("loom.memory_belief_sources", _IDS),
     ("loom.code_answers", _NS + " AND hasAny(memory_keys, {keys:Array(String)})"),

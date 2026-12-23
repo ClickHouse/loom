@@ -464,7 +464,8 @@ A searchable `memory.set` runs these checks in order:
 4. **Restatement.** A value byte-identical to the live row writes a new version that
    carries the live row's `reinforcement_count + 1`. The bulk path (`memory.bulk_set`,
    used by `set_from_messages`) treats any live row with the same hash in
-   `(org, namespace, agent, user_id)` as the fact (`LOOM_MEMORY_BULK_DEDUP_SCOPE=identity`).
+   `(org, namespace, agent, user_id)` as the fact (`LOOM_MEMORY_BULK_DEDUP_SCOPE=identity`),
+   unless it is tagged with other repositories than the entry's.
 5. **Peer search and verdict.** Active rows of the same `memory_type` whose embedding is
    close to the new value are **peers**, compared closest first; a write that names its
    `user_id` takes them from that user's rows only
@@ -637,6 +638,12 @@ When the read of what the caller took up fails or passes its bound, `degraded` n
 the other rows are served either way. The coding plugins send the flag with every
 lookup; from a shell it is
 `loom call memory.for_file path=src/payments/charge.py include_taken_up:=true`.
+
+With or without the flag, up to two of the caller's own
+[private notes](../architecture/security.md#private-notes) about the namespace that name the
+file follow the other rows, on lines of the same form that say `(private)`. When their read
+fails or passes its bound, `degraded` names `private_notes_unread` and the other rows are
+served.
 
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the
@@ -1055,6 +1062,21 @@ The links are read where the code is:
   and leaves `memory_ask_code_staleness` on, `memory.ask` gives its synthesis a note of
   the memories whose code moved, changed or went, with the same clause for a link now at
   another path or symbol.
+- `memory.get` and the lessons of a code answer also name what the linked code calls or
+  reads that changed since the memory was written: up to five functions, methods and
+  constants in `dependencies_changed` (`path`, `symbol`, and in `changed_since` the
+  indexed commit that changed it), the number of the others in `dependencies_changed_more`,
+  and the whole as a sentence in `dependencies_note`: "Code it relies on changed:
+  `apply_pricing_rules` in `billing/rules.py`, commit 9b5c03f. Read it before you rely on
+  this note." It is apart from `code_state`, which keeps its value, and no memory is ranked
+  down or left out for it: where a token cap bounds the lessons, the three fields take the
+  room that the lessons leave. While linked code is `changed`, `unresolved` or `missing`,
+  that mark comes first and the three fields are left out. `memory.get` goes by all of the
+  memory's links, and a lesson by those its own `code_state` is about. The changes are
+  those of the trunk, so a lesson on another branch's answer carries none. The index does
+  not hold every call and read
+  ([what counts](../architecture/memory-architecture.md#called-code-that-changed)), so a
+  read without the fields does not say that nothing changed.
 - Each of those reads says of a memory that names code which state it is in, the commit
   its link was anchored at (`code_rev` on a search hit, `rev` on a line or a lesson) and
   a day, under a label that says which day it is (a `memory.for_file` line and a
@@ -1096,6 +1118,13 @@ The links are read where the code is:
   with no free slot, past that wait, or when the read fails, the rows are served without a
   state and `degraded` names `code_links_dropped`. A read at another time, a `count_only`
   list, an `unchanged` answer and `procedure.list` read no link.
+- The first page of a `memory.list` also carries the caller's own
+  [private notes](../architecture/security.md#private-notes) about the namespace, in
+  `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
+  only that the namespace's own memories did not change, and a saved note does not move
+  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  `private_total` and `private_namespace` on every answer. When the notes could not be read
+  in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
@@ -1108,7 +1137,8 @@ The links are read where the code is:
   text up to a rename its link followed.
 - `memory.verify` says that a memory is still true and clears its `changed`, `unresolved`
   and `missing` marks: every read, the ranking and `namespace.validate` then take those
-  links as `fresh`, until the code changes again
+  links as `fresh`, until the code changes again. The changed code in
+  `dependencies_changed` goes with them
   ([still true](../features/memory/history-and-provenance.md#still-true)).
 - A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or

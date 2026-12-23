@@ -349,7 +349,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`namespace_scope: taken_up` leaves `results` as they are for the "
         "addressed namespace and answers up to three hits of the "
         "namespaces the caller took up in `taken_up_results`, each with "
-        "its `author`.\n\n"
+        "its `author`. `private_results` are the user's own private notes "
+        "about the namespace: never repeat them where others read.\n\n"
         "Results are point-in-time. RE-CALL on repeat questions — the "
         "user may have updated memories in the dashboard or another agent "
         "between turns. Don't reuse a previous answer.\n\n"
@@ -1002,6 +1003,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "canonical_key = new, follow: true serves the new row, search and list "
         "hide the old one. Use instead of set + delete when another writer "
         "may still read the old key. keep_redirect: false tombstones it."
+    ),
+    "memory.move_to_team": (
+        "Give a team a private note the caller saved about it: the team's memory gets the "
+        "note's text, author and date, and the note is retired. A note kept for one session or "
+        "branch applies everywhere there. Use only when the user asks for it. Another memory "
+        "under that key in the team refuses with KEY_TAKEN: show both, or send `new_key`."
     ),
     "memory.redact": (
         "Strip sensitive content from a memory's value while keeping the "
@@ -2136,10 +2143,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "SCIP edges are compiler-resolved. Tree-sitter edges carry confidence. "
         "`include_ambiguous: true` adds candidate sites and virtual dispatch via overrides. "
         "For implementations or subclasses, set `edge_kinds: ['inherits']`. "
-        "Use code.impact for tests and co-change history. "
-        "`by_hop_counts` gives totals when results are truncated. "
+        "Use code.impact for tests and co-changes. "
+        "`by_hop_counts` gives totals when truncated. "
         "`resolved_by` discloses alternate naming, including factory registrations. "
-        "`pr_number` overlays an open change's source and call sites. "
+        "`pr_number` overlays an open change; `resolved: false`: it removes the callee. "
         "`repo_group` adds `cross_repo`: callers in the group's other repositories "
         "through HTTP routes, IDL and packages, a lower bound."
     ),
@@ -2274,8 +2281,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         " `pr_number` (an OPEN PR whose head the mirror holds): with no files "
         "/ diff the PR's own range is the diff, and its post-image is merged "
         "over the index — the functions the PR ADDS are `touched_symbols` "
-        "seeds (`via: 'added'`, tier 'overlay') and the call sites inside the "
-        "PR count as callers; `overlay: true` / `overlay_head_sha` / "
+        "seeds (`via: 'added'`, tier 'overlay'), its call sites count as "
+        "callers, deleted ones do not; `overlay: true` / `overlay_head_sha` / "
         "`overlay_added` disclose it, `overlay_note` why not or what it skipped."
         " `repo_group` adds `cross_repo`: sites in the group's other repositories that "
         "consume the touched symbols through an HTTP route, IDL type or published package "

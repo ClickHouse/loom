@@ -20,6 +20,7 @@ import uuid
 from typing import Any
 
 from server.auth import bot_flags
+from server.auth.context import set_current_auth
 from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
 from server.code.app.call_identity import code_call_identity
@@ -223,7 +224,10 @@ async def _render_primer_and_emit(
     line for it. Shared by the `loom` prompt and the loom_activate tool so
     picker- and tool-driven activations record identically in cost/audit."""
     request_id = str(uuid.uuid4())
-    begin_call()  # a batch's earlier entry leaves nothing on this row
+    # A batch's earlier entry leaves nothing on this row, which names the caller's token,
+    # sent alone or in a batch; the render's reads draw its quota.
+    begin_call()
+    set_current_auth(auth)
     bind_request(op_name, request_id)
     started = request_work.request_began()
     defaults = await _caller_defaults(auth, client_name)
@@ -706,8 +710,8 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
         log.warning("initialize ledger row failed (non-fatal): %s", e)
 
 
-# What reading the caller's repositories may add to the handshake.
-_CONNECTION_WAIT_S = 1.0  # not a setting
+# not a setting: what reading the caller's repositories may add to the handshake
+_CONNECTION_WAIT_S = 1.0
 
 
 async def _code_connection(
@@ -726,8 +730,8 @@ async def _code_connection(
         or not any(op.name.startswith("code.") for op in listed_ops(toolset))
     ):
         return "", ""
-    # A message sent alone has no work bag, and without one what the caller reads is
-    # looked up twice.
+    # A `server/discover` sent alone has no work bag (an `initialize` begins its call
+    # first), and without one what the caller reads is looked up twice.
     work = request_work.current() or request_work.RequestWork()
     try:
         with request_work.bind(work), stops_when_cut():

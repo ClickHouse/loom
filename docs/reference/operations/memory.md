@@ -118,6 +118,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
 | `skipped_pinned` | `list[str]` | Keys a pinned row holds in the entry's scope, this writer's own or another agent's or session's: skipped (result version=0) rather than overwritten or contradicted, where memory.set would answer 409 PINNED_CONFLICT. |
+| `skipped_protected` | `list[str]` | Where only people change protected memories, for a batch that is not a person's own call: the keys of the entries that would change one (another text, an earlier end, another scope), or pin beside one. |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
@@ -165,7 +166,8 @@ One scope grammar for every write that can touch more than one row.
 | `matched` | `int` | Rows the target resolved to; a key with no live row is not counted. |
 | `applied` | `int` | rows written (0 under dry_run) |
 | `would_apply` | `int` | rows that would be written (dry_run) |
-| `refused` | `int` | locks, policy, preconditions |
+| `refused` | `int` | locks, policy, preconditions, protected memories |
+| `skipped_protected` | `int` | The refused rows a person pinned or verified, which only a person changes while the namespace's `memory_protection` is on (`detail` `memory_protected`). |
 | `noop` | `int` | Rows already in the asked state: nothing was written for them. |
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
@@ -519,6 +521,7 @@ Insert many memory entries in one batched CH insert.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
 | `skipped_pinned` | `list[str]` | Keys a pinned row holds in the entry's scope, this writer's own or another agent's or session's: skipped (result version=0) rather than overwritten or contradicted, where memory.set would answer 409 PINNED_CONFLICT. |
+| `skipped_protected` | `list[str]` | Where only people change protected memories, for a batch that is not a person's own call: the keys of the entries that would change one (another text, an earlier end, another scope), or pin beside one. |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
@@ -562,6 +565,46 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
 | `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
 
+## `memory.change_request_decide`
+
+Accept or reject what an agent asked for.
+
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_id` | `str` | required |  |
+| `fingerprint` | `str` | required | The suggestion's `fingerprint`. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept`, for a new text that is not `withheld`, or `reject`. |
+| `if_version` | `int \| str` | required | The memory's version on the card you read (`current.version_text`), as an integer or decimal text. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `decided` | `bool` | False when no such request waits: it was decided, or the memory settled it. |
+| `state` | `str` | The request's state now: `accepted`, `rejected` or `closed`; "" for one never asked. |
+
+## `memory.change_requests`
+
+What agents ask a person to change on the namespace's pinned and protected memories: one card a memory, the one asked about last first.
+
+`POST /v1/memory.change_requests` · MCP `loom_memory_change_requests` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
+| `limit` | `int` | `20` | At most this many cards returned; default 20. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before; "" (the default) reads the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `cards` | `list[ChangeRequestCard]` |  |
+| `total` | `int` | The cards waiting whose memory the caller may read. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
+
 ## `memory.changes`
 
 List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
@@ -596,6 +639,30 @@ List the keys of a namespace that changed between two record times, how each cha
 | `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
 | `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |
 
+## `memory.clean_up`
+
+The memories of a namespace to consider removing, and why; it changes nothing.
+
+`POST /v1/memory.clean_up` · MCP `loom_memory_clean_up` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
+| `limit` | `int` | `50` | Rows per page, 1 to 200 (default 50). |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of the same group; unset, its first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `groups` | `list[CleanUpGroup]` | The groups asked for: the named one, or all three. |
+| `rows` | `list[CleanUpRow]` | One page of the named group, the strongest case first. |
+| `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
+| `may_expire` | `bool` | Whether a memory expired here can be restored: false in a namespace that removes memories by age, where lowering the confidence (`demote`) is what is left. |
+| `why_not` | `str` | Why `may_expire` is false; "" when it is true. |
+| `receipts_since` | `str \| None` | The UTC day since when Loom keeps the org's reads, when that is less than 90 days ago; "" when it keeps none, null when it keeps 90 days. |
+| `degraded` | `list[str]` | `memory.clean_up: <group>_unread` for each group that could not be read, which is then empty; ask again after a minute. |
+
 ## `memory.clear`
 
 Bulk-tombstone memories in one scope.
@@ -616,6 +683,7 @@ Bulk-tombstone memories in one scope.
 | `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned} |
 | `total` | `int` | sum across all tables |
 | `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone. |
+| `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 ## `memory.consolidate`
 
@@ -642,7 +710,8 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `consolidated` | `list[MemoryConsolidateResult]` | One entry per cluster merged (or that would be, under `dry_run`). |
-| `examined` | `int` | Eligible rows read: live, unpinned, unlocked, embedded, older than `min_age_seconds`, and neither labelled `high` nor reading as `high` (never sent to the merge model). |
+| `examined` | `int` | Eligible rows read: live, unpinned, unlocked, embedded, older than `min_age_seconds`, neither labelled `high` nor reading as `high` (never sent to the merge model), and none of `skipped_protected`. |
+| `skipped_protected` | `int` | Rows left out of the read: a person verified them, and the namespace's `memory_protection` lets only a person's own call merge one away. 0 when they could not be counted, which `degraded` names as `protected_uncounted`. |
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
 | `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier or name one source carried, or holds fewer of a negation than one source (every negation word counts as one "not", a form of… |
@@ -670,6 +739,7 @@ Write the clusters a `memory.consolidate` dry run previewed, with no model call.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `clusters` | `list[ConsolidateApplyResult]` | One entry for each cluster sent, in the order sent. |
+| `skipped_protected` | `int` | Members left as they are: a person verified them, and the namespace's `memory_protection` lets only a person's own call merge one away. |
 
 ## `memory.copy_rule.delete`
 
@@ -1268,7 +1338,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `path` | `str` | The path matched, normalised to repo-relative form. |
-| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows). |
+| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows and the private notes). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
 | `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows (a refuted or set-aside decision or constraint among them) cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the… |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
@@ -1325,10 +1395,15 @@ WHAT: Fetch one memory by exact `memory_key`.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `private` | `bool` | True on a person's private note: that person, the agents that use their token and their organisation's admins can read it, and the team it is about cannot. |
+| `private_to` | `str` | The team's namespace the private note is about. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `dependencies_changed` | `list[DependencyChange]` | The functions, methods and constants that the memory's linked code calls or reads and that changed since the memory was written: at most 5, the last recorded first. |
+| `dependencies_changed_more` | `int` | How many more there are than `dependencies_changed` lists. |
+| `dependencies_note` | `str` | The same as one sentence, with what to do about it. |
 | `code_state` | `Literal['fresh', 'moved', 'changed', 'unresolved', 'missing'] \| Literal['']` | The state of the code this memory is linked to, as last indexed: the worst of its links in repositories the caller may read. |
 | `changed_since` | `str` | The first indexed commit at which that code was changed, not found again or gone. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
@@ -1343,6 +1418,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
+| `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
@@ -1378,6 +1454,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge, changed row and change. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
+| `names_replaced` | `list[NamesReplaced]` | What this memory names that a decision was about, when that decision was replaced or set aside after the memory was written or last confirmed: at most 3, newest first. |
+| `names_replaced_more` | `int` | How many more there are than `names_replaced` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
@@ -1404,8 +1482,9 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `verified_by` | `str` | Attestation (memory.verify). |
 | `verified_at` | `datetime \| None` | When the attestation in `verified_by` was made; None = never attested, or revoked. |
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
+| `protected` | `bool` | True where the namespace's `memory_protection` is `people` and a person pinned the row or verified its current text: only a person may change it. |
 | `said_by` | `Literal['', 'user', 'assistant', 'mixed']` | Who said it, from the row's `source_role:user` and `source_role:assistant` tags (memory_stage.said_by_of); "" for a row with neither. |
-| `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which session start leaves out; "" for a row outside coding captures and decisions. |
+| `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which automatic recall (session start, prompts, file edits, the stack) leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
 | `fact_branch` | `str` | The branch a branch row is kept for; left out on any other row. |
@@ -1497,6 +1576,8 @@ Fetch a memory by its UUID (not memory_key).
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream changes, as on memory.get. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
+| `names_replaced` | `list[NamesReplaced]` | What this memory names that a replaced or set-aside decision was about, as on memory.get. |
+| `names_replaced_more` | `int` | How many more there are than `names_replaced` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
@@ -1607,6 +1688,7 @@ Import items another memory system distilled, through every check a write makes.
 | `results` | `list[_MemoryImportResult]` | One result per entry, in request order. |
 | `dry_run` | `bool` | True for a dry run: each outcome is what the import would do; no memory, link or audit row was written. |
 | `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
+| `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
 
 ## `memory.import_curated`
 
@@ -1631,8 +1713,9 @@ Save each section of a curated markdown document as a memory, with a verdict per
 | `rows` | `list[MemoryImportCuratedRow]` | One entry per heading section: its key, verdict and bytes written. |
 | `written` | `int` | Sections written as memories. |
 | `merged` | `int` | Sections the write marked as duplicates of an existing memory. |
-| `rejected` | `int` | Sections refused: their key holds a pinned memory, or a required regression suite holds their text. |
+| `rejected` | `int` | Sections refused: their key holds a pinned memory or one only a person changes, or a required regression suite holds their text. |
 | `skipped` | `int` | Sections not written: an empty body or another write error. |
+| `skipped_protected` | `list[str]` | The keys of the sections refused as `rejected_protected`. |
 
 ## `memory.import_evidence`
 
@@ -1779,7 +1862,7 @@ Record which memories a repository's instruction files carry at one default-bran
 
 ## `memory.keys`
 
-Every live row's identity and key in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
+The identity and key of every row memory.list serves with `include_superseded` and `include_duplicates`, in one read: a set an exporter can check its paged listing against.
 
 `POST /v1/memory.keys` · not served over MCP · role `viewer` · read · experimental
 
@@ -1796,8 +1879,8 @@ Every live row's identity and key in one read: a set an exporter can check its p
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `keys` | `list[MemoryKeyRef]` | Every live row's identity and key, read by one statement, so the set is the namespace at one moment (memory.list's pages are read one at a time). |
-| `truncated` | `bool` | True when the namespace holds more than `limit` live rows. |
+| `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
+| `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
 
 ## `memory.lineage`
 
@@ -1919,6 +2002,7 @@ List memory keys under this identity, optionally filtered.
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of a list at another time. |
 | `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `private_to` | `str` | `''` | Only the private notes about this team's namespace. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
 | `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:&lt;12>.&lt;8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
@@ -1926,7 +2010,7 @@ List memory keys under this identity, optionally filtered.
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `instruction_refs`, the scope fields and the code state. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields and the code state. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1939,12 +2023,15 @@ List memory keys under this identity, optionally filtered.
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
 | `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
-| `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults. |
+| `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
 | `coverage` | `Coverage \| None` | What a list at another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `next_cursor` | `str \| None` | On a list at another time, the position after this page: send it as `cursor` with the same time fields and filters. |
-| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`. |
+| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`, `memory.list: private_notes_unread` when some private notes are missing. |
+| `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
+| `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
+| `private_namespace` | `str` | The caller's own namespace, which holds them. |
 
 ## `memory.lock`
 
@@ -2024,6 +2111,26 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
 | `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
+
+## `memory.move_to_team`
+
+Move the caller's own private note about `namespace` into that namespace, where everyone who can read it sees the note with its author and its date.
+
+`POST /v1/memory.move_to_team` · MCP `loom_memory_move_to_team` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The team's namespace, which the note was saved about. |
+| `memory_key` | `str` | required | The note's key in the person's own namespace. |
+| `new_key` | `str` | `''` | The key the team's memory takes; empty = the note's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `moved` | `bool` | True when the team's namespace holds the text and the private note is retired. |
+| `already_there` | `bool` | True when the team held that text before this call, which then wrote nothing there: an earlier send of the same move, or a memory of the team's own. |
+| `version` | `int` | The version of the team's memory. |
+| `memory_key` | `str` | The key of the team's memory: another than the one asked for when the team held the text under it. |
 
 ## `memory.outcome`
 
@@ -2154,6 +2261,7 @@ WHAT: Save a standing fact and protect it.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
+| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -2197,11 +2305,15 @@ WHAT: Save a standing fact and protect it.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, ""… |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, who… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.promote`
 
@@ -2520,7 +2632,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
+Re-embed a namespace's memories with no vector of the current model (all of them with `force`), then the memories and shared copies whose search text holds JSON escapes, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2530,14 +2642,14 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
-| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the last memory it embedded or left out; omit to start at the newest memory. |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on past the last row it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
 | `left_out` | `int` | Rows read but left as they were: the embedding model does not take their text (too long by Loom's count, or refused by the provider with a 400, 403, 413 or 422). |
-| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
-| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on, also after a short or empty page; null once the walk read the namespace's oldest memory and its last search document holding an escape. |
+| `skipped_already_current` | `int` | Rows read for an excerpt that looks escaped but is the one this build cuts (a backslash the writer put in a procedure's text), left as they were. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 
@@ -2744,6 +2856,7 @@ Search the namespace's memories.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
+| `private_results` | `list[_MemorySearchHit]` | Up to three of the caller's own private notes about the namespace, highest similarity first, each with `private: true`, its `namespace` (the caller's own) and `author`. |
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |
@@ -2947,6 +3060,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
+| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -2990,11 +3104,15 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, ""… |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, who… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.set_aside`
 
@@ -3078,6 +3196,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `foresight` | `int` | Facts written as time-bounded `foresight` rows. |
 | `forgotten` | `int` | Memories retired because the user asked to forget them, and their keys. |
 | `forgotten_keys` | `list[str]` | The keys of the memories those forget requests retired. |
+| `skipped_protected` | `list[str]` | The keys of the memories left as they are because a person pinned or verified them and the namespace's `memory_protection` lets only a person change one: those a fact in `refused` would have changed, and those a forget request named. |
 | `forget_requests` | `int` | Requests to forget read from the user's own sentences and resolved by content (a window's latest 50); with `forgotten` it says how many found a row to retire. |
 | `about_other` | `int` | Rows written as another person's (`about:other`), whether the extractor said so or the sentence's subject did. |
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
@@ -3086,7 +3205,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while memory_extract_agent_learnings is off or with a `source_class`, and `proposed` and `expire_offered_before` outside the caller's own namespace. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
-| `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms the stored facts used that the namespace's vocabulary does not hold as written, each once. |
+| `ontology_warnings` | `list[str]` | The text of each of `ontology_notes` but an alias's: a verb or entity type the namespace's vocabulary does not accept as written. |
 | `evidence_ids` | `list[str]` | Evidence-first provenance: set when raw source evidence was persisted before extraction and linked to the written memories. |
 | `belief_source_links` | `int` | Links written from the new memories to the stored source evidence rows. |
 | `pipeline_errors` | `list[str]` | Fail-open pipeline steps that logged-and-skipped (operator hook unreachable, fetch_existing failed, unknown step id, ...). |
@@ -3096,7 +3216,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `deferred` | `bool` | defer=true: nothing extracted yet; `written` is empty and `queue_id` is the handle memory.extraction_status_mine (and memory.extraction_status) report on. |
 | `queue_id` | `str` | The queued batch's id for `memory.extraction_status_mine` and `memory.extraction_status`; '' when inline. |
 | `deferred_by` | `str` | "" (inline) \| "flag" (the caller passed defer=true) \| "allowlist" (the deployment's extraction_defer_agents chose for the caller) |
-| `stage_ms` | `dict[str, float]` | Wall time per stage of the ingest: handler stages (evidence_write, pipeline, projections, ontology, total), pipeline steps (`step.<id>`) and bulk-write phases (`bulk.<phase>`). |
+| `stage_ms` | `dict[str, float]` | Wall time per stage of the ingest: handler stages (evidence_write, pipeline, projections, total), pipeline steps (`step.<id>`) and bulk-write phases (`bulk.<phase>`). |
 | `observation_date_source` | `str` | Where the observation date the facts were anchored to came from: "caller" \| "request_time" \| "" (none — undated rows). |
 | `under_operator_policy` | `bool` | True when the extraction ran under an operator's extraction policy; false on a deferred request. |
 | `extract_prompt_keys` | `list[str]` | The sha256 keys of the rendered extractor prompts (one per segment; the exact-prompt cache's own key, no text) and the cache's hit / miss counts over this extraction's calls (0 / 0 = cache off). |
@@ -3157,6 +3277,33 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggest_change`
+
+Ask a person to change a memory that is pinned or protected, after a write to it was refused.
+
+`POST /v1/memory.suggest_change` · MCP `loom_memory_suggest_change` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_id` | `str` | `''` | The memory's id, as the refusal names it; "" (the default) to name it by key. |
+| `memory_key` | `str` | `''` | The memory's key; "" (the default) to name it by id. |
+| `action` | `Literal['text', 'delete', 'retire', 'move', 'unpin', 'unverify', 'lower', 'reject', 'expire']` | `'text'` | What to change: `text` replaces the text with `value`; the others are `delete`, `retire`, `move`, `unpin`, `unverify` (remove a person's verification), `lower` (its confidence), `reject` and `expire` (sooner than it does). |
+| `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | `None` | The new text, whole, with action `text` alone. |
+| `reason` | `str` | `''` | Why, for the person who decides; "" (the default) for none. |
+| `if_version` | `int \| str \| None` | `None` | The version you read, from the refusal or a read, as an integer or decimal text; None (the default) for the current one. |
+| `agent` | `str` | `''` | The agent that asks. |
+| `session_id` | `str` | `'-'` | The session that asks: one that asks again adds no ask. |
+| `run_id` | `str` | `''` | The run that asks, where no session is named. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `bool` | True when the request waits for a person. |
+| `asked` | `int` | How many sessions asked for this change, this one included; 0 when not recorded. |
+| `agents` | `int` | How many agents did. |
+| `rejected_on` | `date \| None` | The day (UTC) a person rejected this change; None when nobody did. |
 
 ## `memory.suggestion_decide`
 
@@ -3300,6 +3447,7 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `expires_at` | `datetime \| None` | The new expiry of the touched rows; None when cleared or none touched. |
 | `results` | `list[MemoryTouchResult]` | With `memory_keys`, one row per asked key. |
 | `touched_count` | `int` | With `memory_keys`, how many keys were touched; 0 for one key. |
+| `skipped_protected` | `list[str]` | With `memory_keys`, the keys left as they are: the new expiry would end a memory a person pinned or verified sooner, which the namespace's `memory_protection` lets only a person's own call do. |
 
 ## `memory.unlock`
 
@@ -3392,6 +3540,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | memory_id of the row the new value restates, when the check found one. |
 | `idempotent_replay` | `str` | See MemoryUpdateByIdOutput. |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 
 ## `memory.update_by_id`
 
@@ -3425,6 +3574,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
 | `idempotent_replay` | `str` | "committed" when a call resent with its idempotency key answers the revision an earlier send wrote, whose answer was lost: nothing is written again, and the conflict fields are not recomputed. "" otherwise. |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 
 ## `memory.user_corrections.accept`
 
@@ -3565,7 +3715,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `verification` | `str` | State against the live content hash: human \| process \| stale \| none. |
 | `version` | `int` | Version of the row after the call (the new row's when `changed`). |
 | `content_sha256` | `str` | Canonical hash the attestation is bound to (== the row's live hash). |
-| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, and every read now shows it as fresh until that code changes again. |
+| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, or code it relies on as changed, and no read shows that now until the code changes again. |
 | `attestation_kept` | `bool` | This was not a person's own call and a person's attestation binds this content: the attestation stays as it was, its time included, and the marks are cleared. |
 
 <!-- prettier-ignore-end -->

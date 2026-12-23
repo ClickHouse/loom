@@ -118,6 +118,23 @@ def test_a_locked_refusal_names_what_holds_it() -> None:
     assert type(bare) is Locked and bare.code == "LOCKED" and bare.reason == ""
 
 
+@pytest.mark.parametrize(
+    ("status", "code", "cls"),
+    [(409, "PINNED_CONFLICT", PreconditionFailed), (423, "LOCKED", Locked)],
+)
+def test_a_refused_memory_change_names_the_request_to_send(
+    status: int, code: str, cls: type[PreconditionFailed] | type[Locked]
+) -> None:
+    """Fails when the call that asks a person for the change, or the day they rejected it,
+    is an attribute of one refusal and not of the other."""
+    call = {"op": "memory.suggest_change", "arguments": {"memory_id": "m1"}}
+    offered = from_response({"detail": {"code": code, "next": call}}, status)
+    assert isinstance(offered, cls) and (offered.next, offered.rejected_on) == (call, "")
+    rejected = from_response({"detail": {"code": code, "rejected_on": "2026-12-03"}}, status)
+    assert isinstance(rejected, cls)
+    assert (rejected.next, rejected.rejected_on) == (None, "2026-12-03")
+
+
 def test_detail_carries_what_the_server_said() -> None:
     pending = {"code": "SCHEMA_PENDING", "message": "m", "table": "loom.x", "migration": "0999"}
     e = from_response({"detail": pending}, 503)
@@ -180,6 +197,14 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
+    # A private note that was not saved or not moved: the SDK maps each by code.
+    "PRIVATE_UNAVAILABLE": AuthInsufficient,
+    "KEY_IN_USE": PreconditionFailed,
+    "KEY_TAKEN": PreconditionFailed,
+    # A change an agent asks a person for: mapped by code.
+    "NOT_PROTECTED": PreconditionFailed,
+    "CHANGE_REQUEST_LIMIT": RateLimited,
+    "MEMORY_MOVED": PreconditionFailed,
     "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,

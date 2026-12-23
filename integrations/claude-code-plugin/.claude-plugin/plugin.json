@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.667",
+  "version": "1.2.683",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -133,6 +133,12 @@
       "title": "Decisions block offers",
       "description": "On by default. After a `gh pr create` or `gh pr edit` of a PR in the session's repository, the agent is offered the PR's Loom decisions block: the current decisions of the runs behind the PR, added at the end of its description by a command the agent runs on a private repository and shows you first on a public repository or one whose visibility gh does not report. Off: no offers. LOOM_PR_DECISIONS=off, or \"pr_decisions\": \"off\" in ~/.loom/config.json, does the same and comes first.",
       "default": true
+    },
+    "working_tree": {
+      "type": "string",
+      "title": "Code answers checked against your edited files",
+      "description": "Sends the text of the source files you changed to the Loom server this plugin is configured with, each time the agent asks a code question they affect. Up to 20 files and 1 MB. Files with a detected secret are skipped; that check is best effort. The server keeps the text in memory for up to an hour and writes none of it to its database. Answers that name your changed functions become part of the session, like any other answer. Only the word `send` turns it on: with `note` (default) or any other word nothing is sent, and a line names the files an answer is older than. Only your own setting counts: while a file tracked in the repository names it, nothing is sent (LOOM_WORKING_TREE does the same).",
+      "default": "note"
     },
     "code_repo": {
       "type": "string",

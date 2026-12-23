@@ -42,6 +42,7 @@ from server.settings import settings
 from server.tracker.domain import sources
 from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
+from server.tracker.store.source import qa_intel
 
 logger = logging.getLogger("loom.tracker.registry_sources")
 
@@ -186,32 +187,75 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
 
 
 async def read_registry() -> bool:
-    """A forced read of the registry that says whether it landed, for a change that
-    decides from the rows as stored: False when the read failed and the snapshot is the
-    last one read, which can miss a write another process made. Its caller has required
-    self-service (`tracker_self_service_enabled`), which is not read here."""
+    """A forced read of the registry, for a change that decides from the rows as stored.
+    True when the snapshot holds its rows or those of a later forced read; False when the
+    read failed, or when a plain read's rows replaced a later forced read's: the snapshot
+    can then miss a write another process made. Its caller has required self-service
+    (`tracker_self_service_enabled`), which is not read here."""
     return await _read(force=True, ch=None)
 
 
+# The statements begun, whether the snapshot holds a forced read's rows, and the number,
+# among the statements, of the newest forced read that landed.
+_BEGUN = 0
+_HELD_FORCED = False
+_FORCED_NEWEST = 0
+
+
+class Overtaken(Exception):
+    """A forced read that answers after a later one, whose rows a plain read has
+    replaced, cannot say the snapshot holds the write it followed."""
+
+
+def _newer_rows_landed(number: int, forced_newest: int, *, force: bool) -> bool:
+    """Whether a forced read landed whose rows are newer than those statement `number`
+    read, which began when `forced_newest` was the newest forced read landed. Statements
+    run side by side, so one can answer after a later one has. A forced read follows a
+    write and reads with sequential consistency:
+
+    - a plain read's rows are treated as the older ones once a forced read landed after
+      it began, whichever statement began first: a plain statement can be answered by a
+      replica that has not seen that write. A change another process stored between the
+      two statements then waits for the next refresh;
+    - a forced read's rows are older than those of a forced read that began after it."""
+    if force:
+        return _FORCED_NEWEST > number
+    return _FORCED_NEWEST != forced_newest
+
+
 async def _read(*, force: bool, ch: Any | None) -> bool:
-    """Read the active rows into the snapshot. False when the read failed, noted: the
-    last snapshot is kept."""
-    global _LOADED_AT
+    """Read the active rows into the snapshot, unless a forced read with newer ones
+    landed by the time they are read (`_newer_rows_landed`): the snapshot is then left as
+    it is. False when the read failed, or when a forced read finds a plain read's rows
+    over the newer ones, which may lack the write it followed: noted, with the last
+    snapshot kept."""
+    global _LOADED_AT, _BEGUN, _HELD_FORCED, _FORCED_NEWEST
     now = time.monotonic()
     try:
         from server.core.ch import get_client, sequential_reads, shared_work
 
         client = ch or get_client()
+        _BEGUN += 1
+        number, forced_newest = _BEGUN, _FORCED_NEWEST
         # A forced refresh follows a write (add, rotate, retire)
         # or a miss right after one on another process; on Cloud a plain read
         # can land on a replica that has not seen that write yet. Every request reads
         # the snapshot, so the read runs outside a best-effort lane.
         with shared_work(), sequential_reads() if force else contextlib.nullcontext():
             rows = await _read_rows(client)
+        if _newer_rows_landed(number, forced_newest, force=force):
+            if force and not _HELD_FORCED:
+                # A plain read replaced the newer rows, and its statement can lag.
+                raise Overtaken("a later forced read landed first, then a plain read")
+            return True
         read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
         _warn_of_unopened(read)
         sources.set_registered(read)
-        _LOADED_AT = now
+        _LOADED_AT, _HELD_FORCED = now, force
+        if force:
+            _FORCED_NEWEST = number
+        # A source that left the map: its slot and client go with it.
+        qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
         logger.warning(
@@ -238,8 +282,9 @@ def find(org: str, name: str) -> DbSource | None:
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
-    global _LOADED_AT, _UNOPENED
+    global _LOADED_AT, _UNOPENED, _BEGUN, _HELD_FORCED, _FORCED_NEWEST
     _UNOPENED = frozenset()
+    _BEGUN, _HELD_FORCED, _FORCED_NEWEST = 0, False, 0
     sources.set_registered(list(rows or []))
     _LOADED_AT = time.monotonic() if rows else 0.0
 

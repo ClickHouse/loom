@@ -116,7 +116,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    a live server and no live process of a build without the recheck columns beating into
    the Postgres: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way; run it again once the
-   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 723).
+   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 739).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the
@@ -393,29 +393,28 @@ and a map naming more than 10,000 orgs, counting those prefixes.
     gives back an owner grant the source revoked. With no password, its row stays an
     account only under a name of the form single sign-on gives a person, so a new handle
     for one keeps that form, and the plan proposes one that does.
-  - **Revoked accounts.** An account the source revoked, by an operator or by SCIM,
-    lands with no password, email or links, and its grants stay behind; nobody signs in
-    to it, so the plan checks none of its emails. The grants to an address the source's
-    single sign-on refuses for a revocation or a SCIM deactivation stay behind too, in
-    any org of the bundle, and the plan refuses a map entry that keeps or maps one: an
-    address SCIM deactivated, whatever account it reaches; one whose active account (the
-    row naming it as its contact) is revoked by its name or owner; and, where no active
-    row names it, one a revoked row names, deleted rows too, in any org of the source,
-    as the export cannot tell which org single sign-on makes accounts in there. An org's own
-    SCIM token revokes and deactivates in that org alone, and so does the bundle: an account
-    it revoked, an address it deactivated and an address whose account in the org it revoked
-    are refused in that org of the bundle and nowhere else. An enforced cell with SCIM on
-    also refuses an address SCIM never provisioned; the bundle does not carry that rule, so
-    the target's own provisioning decides.
+  - **Revoked accounts.** An account the source revoked, by an operator or by SCIM, lands
+    with no password, email or links, and its grants stay behind; nobody signs in to it, so
+    the plan checks none of its emails. The grants to an address the source's single sign-on
+    refuses for a revocation or a SCIM deactivation stay behind too, in any org of the
+    bundle, and the plan refuses a map entry that keeps or maps one: an address SCIM
+    deactivated, whatever account it reaches; one whose active account (the row naming it as
+    its contact) is revoked by its name or owner; and, where no active row names it, one a
+    revoked row names, deleted rows too, in any org of the source, as the export cannot tell
+    which org single sign-on makes accounts in there. A revocation in one org, an operator's
+    (`loom revoke-token --subject <handle> --org <org>`) or one by the org's own SCIM token,
+    holds in that org alone, and so does the bundle: an account revoked there, an address
+    that org's SCIM token deactivated and an address whose account in that org is revoked
+    there are refused in that org of the bundle and nowhere else. An enforced cell with SCIM
+    on also refuses an address SCIM never provisioned; the bundle does not carry that rule,
+    so the target's own provisioning decides.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
-    with it, until the target revokes that account
-    (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
-    has had there since. The plan reads earlier landings only in the target org each
-    source org lands in now. The revocation reaches the handle in every org of the
-    target deployment; where another org has an account under it, deleting the landed
-    account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
-    token it already holds keeps its grants until it expires. For a landing an earlier
+    with it, until the target revokes that account in the org it landed in
+    (`loom revoke-token --subject <handle> --org <org>`), which also ends the tokens and
+    sessions it has had there since. The plan reads earlier landings only in the target
+    org each source org lands in now. The revocation holds in that org alone, so another
+    org's account under the handle keeps working. For a landing an earlier
     run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users, and whoever verified or locked a memory, wrote a policy

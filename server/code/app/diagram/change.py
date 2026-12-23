@@ -26,6 +26,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.coverage import (
     _declined_safe,
     _graph_paths,
+    _replaced,
     _scip_coverage,
     _unindexed_paths,
 )
@@ -164,7 +165,7 @@ async def build_change(
     if overlay is not None:
         known = [*known, *(s.row() for s in overlay.symbols)]
     at, (causes, unindexed) = await asyncio.gather(
-        located(repo, org, ns, known, edges), _envelope(repo, org, ns, kept, touch)
+        located(repo, org, ns, known, edges), _envelope(repo, org, ns, kept, touch, overlay)
     )
     # a file whose new side was not read (a raw diff's, a PR's past the 50 read or not
     # parsed) has a run it adds placed where the old side holds it; `gate_rows[1]` are the
@@ -297,7 +298,7 @@ async def _open_overlay(repo: CodeRepo, org: str, ns: str, source: ChangeSource)
 
 
 async def _envelope(
-    repo: CodeRepo, org: str, ns: str, kept: list[dict[str, Any]], touch: DiffTouch
+    repo: CodeRepo, org: str, ns: str, kept: list[dict[str, Any]], touch: DiffTouch, overlay: Any
 ) -> tuple[list[str], int]:
     """(the coverage causes of the touched symbols, as code.impact discloses them, how many
     changed files the index does not hold). Each read fails open to a lower bound."""
@@ -305,7 +306,7 @@ async def _envelope(
     touched_paths, _ = _graph_paths(paths, kept)
     _, bare = _graph_paths(touch.seed_paths, touch.symbol_rows)
     (unresolved, ambiguous), covered, unindexed = await asyncio.gather(
-        _declined_safe(repo, org, ns, kept),
+        _declined_safe(repo, org, ns, kept, overlay),
         _scip_coverage(repo, org, ns, touched_paths, touch.symbol_rows),
         _unindexed_paths(repo, org, ns, bare),
     )
@@ -313,7 +314,7 @@ async def _envelope(
         unresolved=unresolved,
         ambiguous=ambiguous,
         seed_paths=[*touched_paths, *sorted(unindexed)],
-        scip_paths=covered,
+        scip_paths=covered - _replaced(overlay),
         unindexed_paths=unindexed,
     )
     return env.causes, len(unindexed)

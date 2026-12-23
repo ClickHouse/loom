@@ -326,8 +326,9 @@ class HeldBack(BaseModel):
 class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
-    # memory, knowledge, profile, conversations, tracker, catalog, live, live:<name>, or
-    # links_expand (the linked items a search added to its hits).
+    # memory, knowledge, profile, conversations, tracker, catalog, skills, code, live,
+    # live:<name>, links_expand (the linked items a search added to its hits), or a
+    # context.pack section's name.
     leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.

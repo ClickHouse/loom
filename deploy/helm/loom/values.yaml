@@ -296,6 +296,11 @@ alerts:
     # The age past which a retention sweep's backlog, held for 15 minutes, fires
     # LoomSweepBehind: a caught-up sweep reads about one pass and its interval.
     sweepBehindSeconds: 900
+    # The time past due, held for 30 minutes, past which content key retirement work fires
+    # LoomContentKeyRetireBehind: a day, beyond the largest org's heap walk and key pass at
+    # the default paces. LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S moves when work is due, not
+    # this threshold.
+    contentKeyRetireBehindSeconds: 86400
     # The code-index fleet rules fire only above these floors: at least
     # codeTierMinEntries entries, and failing entries in at least
     # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.
@@ -317,6 +322,12 @@ alerts:
     # cannot misses at least once a read. Set it from what your replicas show with every
     # graph held.
     documentIndexCacheMissesPerRead: 0.5
+    # ClickHouse CPU seconds one search may spend in a leg at p95 over 10 minutes, with at
+    # least 20 searches, for 15 (LoomSearchLegCpuHigh): the document legs (knowledge_*)
+    # and the scoped memory legs (memory_*). Starting targets: set them from the legs'
+    # p95 at your corpus sizes.
+    searchLegCpuDocumentsSeconds: 1.0
+    searchLegCpuScopedSeconds: 0.5
     # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
     # onboarding reaches. Set it from your own launches.
     signupOrgsPerHour: 500
