@@ -1020,7 +1020,7 @@ async def held_unpublished_heads(
     user wrote whose text was written before it, and another writer's head that names
     the user with a name set before it; with none also a head first committed in its
     namespace before it whose text was written before it. A commit that stores no new
-    text, a save of the text the document holds among them,
+    text, a save of the text the document holds with no new original among them,
     carries the writer and the times of the text and of each name it does not set from
     the row it replaces, and no commit changes the time of the first commit. A revision
     published from a draft takes the time of its publish, so a head the user wrote, or a

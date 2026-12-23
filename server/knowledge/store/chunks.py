@@ -204,7 +204,7 @@ def build_chunk_rows(
     reads leave out, which each chunk's metadata records when there are any.
     `author_kinds`: who wrote each chunk's text, aligned with `chunks` (None: '' for
     every chunk, unknown). `written_at`: when the document's text was written, each row's
-    `ingested_at`, for a write that stores a text its document holds (None: `now`);
+    `ingested_at`, for a write that keeps the time of its document's text (None: `now`);
     `created_at` is `now`, when the rows are stored."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     kinds = author_kinds if author_kinds is not None else [""] * len(chunks)

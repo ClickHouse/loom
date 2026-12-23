@@ -277,7 +277,7 @@ def test_a_write_that_changes_the_text_or_the_file_takes_its_own_time(
     assert kh._plan(filed, body, _stamp(), "sha-1").written_at == WRITTEN
     assert kh._plan(filed, body, _stamp()).written_at == WRITTEN
     assert kh._plan(filed, body, _stamp(), "sha-2").written_at is None
-    # An internal rewrite to other text keeps the head's kind and takes its own time.
+    # An internal rewrite (keep_kind) to other text takes its own time.
     other = body.model_copy(update={"content": "other"})
     rewritten = kh._plan(head, other, _stamp(), keep_kind=True)
     row, chunks = _built(head, rewritten, now)

@@ -727,9 +727,9 @@ The dashboard guards every write of one document on the Documents page through o
   [the guard](#the-guard) asks.
 - **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
   no revision and can be older than the revision read. `changedSinceListed` compares the
-  row's `ingested_at`, title and tags with the read's: a write of new text renews
-  `ingested_at`, and an edit of details or a write of the same text keeps it but can
-  change the title or tags, so a
+  row's `ingested_at`, title and tags with the read's: a write of new text or of a new
+  original and a draft's publish renew `ingested_at`, and an edit of details or any other
+  write of the same text keeps it but can change the title or tags, so a
   difference means the document changed since the list was read, and the dialog or the
   delete sends nothing. The check does not compare the description, so it does not see
   an edit of the description alone, and the guard sees no edit of details, which keeps

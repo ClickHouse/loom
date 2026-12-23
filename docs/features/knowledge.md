@@ -5154,7 +5154,8 @@ dashboard's Documents page offers it as the sort **Newest at the source**.
   `recent` order it keeps its place while its source date is the same; a document with no
   source date is dated by its write time, so it moves to the front there too. A document
   stored again with the text it holds and no new original keeps its place, in both
-  orders. A document
+  orders; one stored by a draft's publish moves as one whose text is written anew,
+  whatever its text. A document
   whose source date is moved earlier after a page served it is served again by a later
   page, and one moved later before its page is read is not served by that walk.
 - **Cost.** Both orders are one statement over the namespaces' range of the table's sort
@@ -7121,7 +7122,8 @@ default 20) bounds the listed documents and every finding's samples.
   document row was written or deleted after the newest ended: a text write and a delete
   write no job row, so that job no longer says what search serves. A metadata edit,
   with or without `reindex`, and a write of the text the document holds with no new
-  original keep the row's `ingested_at` and replace nothing.
+  original keep the row's `ingested_at` and replace nothing. A draft's publish stores
+  the time of the publish, whatever its text, and counts as a text write.
 - **`ingest_findings`**: one per check, in the same shape, each sample a `source_uri`
   with its job's id in `ingestion_ids`, and `without_document` counting the sources with
   no live document. A source is judged by its current job, and a `replaced` one by none
@@ -8010,7 +8012,9 @@ with 409 `PRECONDITION_FAILED` and a `reason`: `cancel_requested` for a cancelle
 text was written, or the document deleted, after the job was submitted, which the older
 file would overwrite or bring back; ingest the file again then. A write that keeps the
 document's text (a metadata edit, with or without `reindex`, `loom rechunk`, a save of
-the same text with no new original) keeps `ingested_at` and does not refuse the retry. An id that names no
+the same text with no new original) keeps `ingested_at` and does not refuse the retry.
+A draft's publish stores the time of the publish, whatever its text, and refuses it. An
+id that names no
 job of the namespace answers `found: false`. The dashboard's failed upload, in Add
 document and in a batch upload's rows, shows the job's `ingestion_id` with **Copy**; for
 a namespace admin it adds the `loom call` line to retry it later, and Add document a

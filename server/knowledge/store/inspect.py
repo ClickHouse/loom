@@ -548,7 +548,8 @@ def _per_source(where: str, cancels: Sequence[str] | None) -> str:
     is open, and the source's document row was written or deleted after the newest ended).
     A text write and a delete write no job row, so only the document row tells a failure a
     later write made moot. A metadata edit, with or without reindex, and a write of the
-    text the document holds with no new original keep `ingested_at` and replace nothing.
+    text the document holds with no new original keep `ingested_at` and replace nothing;
+    a draft's publish stores its own time, whatever its text.
     `ingested_at` and `superseded_at` count seconds: a write in the second the job ended
     does not replace it."""
     latest = ", ".join(f"argMax({e}, {_JOB_KEY}) AS latest_{n}" for n, e in _JOB_FIELDS.items())

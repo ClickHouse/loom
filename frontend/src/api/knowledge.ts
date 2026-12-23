@@ -602,8 +602,8 @@ export function guardOf(guard: RevisionGuard): RevisionGuard {
 }
 
 /** A live document's revision, when its text was written, and its title and tags: a write
- *  of new text renews `ingested_at`, an edit of its details or a write of the same text
- *  keeps it. */
+ *  of new text or of a new original and a draft's publish renew `ingested_at`, an edit of
+ *  its details or any other write of the same text keeps it. */
 export interface LiveRevision {
   revision: number;
   ingested_at: string;

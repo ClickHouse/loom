@@ -81,7 +81,7 @@ last committed before the bound; for a user's scope also a head the user wrote w
 text was written before it, and another writer's head that names the user since
 before it; for a namespace's also a head first committed in its namespace before it
 whose text was written before it. A commit that stores no new text, a save of the text
-the document holds among them, carries the writer, the
+the document holds with no new original among them, carries the writer, the
 text's time and the time of each name it does not set from the row it replaces, so a
 kept document the user wrote, or any of a namespace's, is recorded however often such
 a commit followed. A head whose text was written from the bound on gets no row, at an

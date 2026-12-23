@@ -176,7 +176,7 @@ def test_a_job_a_later_write_that_kept_its_documents_text_overtook_runs_again(
     submitted, at a later revision, runs again: an unguarded job stores its file, a
     guarded one fails on the revision. That is the row a write that keeps the document's
     text and takes a revision stores (a reindex, `loom rechunk`, a save of the same
-    text)."""
+    text with no new original)."""
     assert _run(world, _ingest(world, _upload(world))) == "ready"
     world.documents[-1]["ingested_at"] = _now() - timedelta(minutes=10)
     job_id = _failed(world, monkeypatch, **guard)
