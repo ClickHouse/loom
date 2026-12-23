@@ -589,8 +589,8 @@ def handle_refusal(subject: str) -> str:
 async def refuse_unadmitted_org(org: str) -> None:
     """Refuse a sign-in to `org` as a call in it is refused (`tenancy.check_registry`):
     403 ORG_SUSPENDED for an org that is suspended or being deleted, 404 ORG_NOT_FOUND for
-    one the required registry has no row for, 503 when the registry cannot be read. Every
-    sign-in checks it before its mint, so nobody gets a token that every call refuses."""
+    one the required registry has no row for, 503 when the registry cannot be read. A sign-in
+    that mints a person's token checks it first, so nobody gets one that every call refuses."""
     write_deadline.start()  # before the check that admits the org
     await tenancy.check_registry(org)
 

@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import html
+import logging
 import re
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import jwt as pyjwt
@@ -33,7 +35,12 @@ from server.auth import (
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
 from server.core import org_names, org_registry
-from server.core.errors import OrgSuspendedError
+from server.core.errors import (
+    BackendUnavailableError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    register_exception_handler,
+)
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
@@ -1294,8 +1301,6 @@ def acme_state(request, monkeypatch) -> Iterator[dict[str, str]]:
 def _login_client() -> TestClient:
     from fastapi import FastAPI
 
-    from server.core.errors import register_exception_handler
-
     app = FastAPI()
     register_exception_handler(app)
     app.include_router(login.router)
@@ -1347,6 +1352,158 @@ def test_an_sso_or_device_sign_in_to_an_org_that_is_not_active_is_denied(
     assert page.status_code == 403 and said in page.text and 'name="ticket"' not in page.text
     assert _error(_poll(c, grant["device_code"])) == "access_denied"
     assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
+
+
+def _authorize_by_password(c: TestClient) -> httpx.Response:
+    """An MCP client's password form, posted for alice."""
+    return c.post(
+        "/oauth/authorize",
+        data={
+            "client_id": _register(c),
+            "redirect_uri": "http://127.0.0.1:9/cb",
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "S256",
+            "identifier": "alice@example.com",
+            "password": "pw",
+        },
+        follow_redirects=False,
+    )
+
+
+@pytest.mark.parametrize("state", ["suspended", org_names.DELETING])
+def test_an_mcp_password_sign_in_to_an_org_that_is_not_active_gets_no_code(
+    _world, acme_state, state
+) -> None:
+    """Fails when the MCP client's password form sends the browser back with a code that
+    the token endpoint then refuses, rather than refusing with the message a call gets."""
+    acme_state["acme"] = state
+    c = _client()
+    r = _authorize_by_password(c)
+    assert (r.status_code, _error(r)) == (403, "access_denied")
+    assert r.json()["error_description"] == OrgSuspendedError("acme", state).message
+    assert _world["store"].records("code") == {}
+    acme_state["acme"] = "active"
+    org_registry.note_local_change()
+    assert "code=" in _authorize_by_password(c).headers["location"]
+
+
+_JIT_PROVISION = jit.jit_provision_for_email  # the sso fixture stubs it
+
+
+@pytest.mark.parametrize("account", ["new", "unfinished"])
+def test_jit_writes_nothing_in_an_org_that_is_not_active_and_says_why(
+    sso, _world, acme_state, monkeypatch, caplog, account
+) -> None:
+    """Fails when an IdP sign-in that would make a JIT account in a suspended org, or write
+    the owner grant of one whose provisioning stopped short, writes it, or answers 'start
+    again in a minute' and logs an error, rather than the denied page with the org's
+    message."""
+    from server.auth import org_connections, self_signup
+    from tests.unit.claims_fake import memory_claims
+
+    memory_claims(monkeypatch)
+    monkeypatch.setattr(oauth.settings, "oidc_jit_provision", True)
+    monkeypatch.setattr(oauth.settings, "oidc_jit_org", "acme")
+    monkeypatch.setattr(oauth.settings, "oidc_jit_email_domains", "")
+    monkeypatch.setattr(jit, "jit_provision_for_email", _JIT_PROVISION)
+    monkeypatch.setattr(org_connections, "closed_orgs", AsyncMock(return_value=frozenset()))
+    unfinished = {
+        "namespace": "u-alice",
+        "owner": "u-alice",
+        "active": True,
+        "sso": True,
+        "tags": [jit.JIT_TAG],
+    }
+    accounts = [unfinished] if account == "unfinished" else []
+    monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=accounts))
+    monkeypatch.setattr(jit, "_ever_granted", AsyncMock(return_value=False))
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
+    monkeypatch.setattr(jit, "free_name", AsyncMock(return_value=(jit.Name.FREE, "u-alice")))
+    written = AsyncMock()
+    monkeypatch.setattr(self_signup, "insert_owner_grant", written)
+    monkeypatch.setattr(self_signup, "provision_account", written)
+    if account == "new":
+        monkeypatch.setattr(login, "resolve_identity_for_email", AsyncMock(return_value=None))
+    revoked: list[str] = []
+
+    async def idp_revoke(token: str, **kw: Any) -> bool:
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(oidc, "revoke", idp_revoke)
+    acme_state["acme"] = "suspended"
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    assert page.status_code == 403, page.text
+    assert html.escape(OrgSuspendedError("acme", "suspended").message) in page.text
+    written.assert_not_awaited()
+    assert revoked == ["idp-r1"]
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def _org_state_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """acme's state cannot be read: the directory's copy was never read and its read fails,
+    or the cell has no map loaded and its registry read fails."""
+
+    async def away() -> dict[str, str]:
+        raise ConnectionError("ClickHouse is away")
+
+    async def row_away(org: str) -> org_registry.RegistryAnswer:
+        raise BackendUnavailableError("Postgres is away", operation="org_registry")
+
+    if oauth.settings.cell:
+        monkeypatch.setattr(org_registry, "_loaded", False)
+        monkeypatch.setattr(org_registry, "_read_row", row_away)
+    else:
+        org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=0)
+        monkeypatch.setattr(org_registry._local, "_read", away)
+
+
+def test_a_sign_in_while_the_org_state_is_unread_is_retried_with_the_grant_kept(
+    sso, _world, acme_state, monkeypatch
+) -> None:
+    """Fails when a sign-in mints while acme's state cannot be read, or when an IdP sign-in
+    lets the 503 escape with the IdP's token still live, rather than a 503: the restart
+    page, with that token revoked and the device grant still pending."""
+    revoked: list[str] = []
+
+    async def idp_revoke(token: str, **kw: Any) -> bool:
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(oidc, "revoke", idp_revoke)
+    _org_state_unread(monkeypatch)
+    # The password sign-ins first: SSO closes them.
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+    body = {"identifier": "alice@example.com", "password": "pw"}
+    r = _login_client().post("/v1/auth/login", json=body)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
+    app = oauth_app()
+    register_exception_handler(app)
+    r = _authorize_by_password(TestClient(app))
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
+    assert _world["store"].records("code") == {}
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "oidc")
+    c = _client()
+    grant = _start(c)
+    page = _sso_round_trip(c, grant["user_code"])
+    assert page.status_code == 503, page.text
+    assert "/oauth/device?user_code=" in page.text
+    assert revoked == ["idp-r1"]
+    assert _error(_poll(c, grant["device_code"])) == "authorization_pending"
+    assert _world["events"] == []
+
+
+def test_a_sign_in_to_an_org_with_no_registry_row_is_audited_as_such(monkeypatch) -> None:
+    """Fails when the audit row of a sign-in refused for a missing registry row says the
+    org is not active."""
+    missing = org_registry.RegistryAnswer(None, required=True)
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=missing))
+    refusal = asyncio.run(oauth._sign_in_refusal("alice@example.com", "acme", ""))
+    assert refusal == ("org not registered", OrgNotFoundError("acme").message)
 
 
 def test_password_login_is_closed_under_sso(monkeypatch) -> None:

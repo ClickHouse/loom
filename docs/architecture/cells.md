@@ -2154,28 +2154,30 @@ would then refuse its reactivation too.
   view is older than the stale bound. A platform-admin read that names no org is a call
   in no one org: it keeps the rows of a suspended org that admits its caller, and the same
   read naming the org answers 403 `ORG_SUSPENDED`.
-- **Sign-ins.** A sign-in in the org mints nothing either (`login.refuse_unadmitted_org`): a
+- **Sign-ins.** A sign-in in the org mints nothing either, and just-in-time provisioning
+  writes no account in it: each reads the org's state as a call does
+  (`login.refuse_unadmitted_org`), with no router from the deployment's own directory. A
   password sign-in (`/v1/auth/login`) answers 403 `ORG_SUSPENDED` with the message a call
-  gets, and a sign-in through the identity provider (the dashboard's, a device's, an MCP
-  client's) or a device sign-in with a password shows a denied page with that message and
-  ends its device grant. Either answers 503 while the registry cannot be read.
+  gets, and an MCP client's password form answers `access_denied` with it. A sign-in through
+  the identity provider (the dashboard's, a device's, an MCP client's) or a device sign-in
+  with a password shows a denied page with that message and, for a device, ends its grant.
+  Each answers 503 when the state cannot be read, as a call does.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback
   ([rolling upgrades](rolling-upgrades.md#the-rules), rule 3).
 - **With no router**, the deployment's own directory holds the state (ClickHouse migration
-  `197_org_directory_state.sql`), and with auth on every process reads the orgs it holds not
-  active every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, the process that wrote a change at
-  its next call (`org_registry.gates_locally`). A call or a password sign-in in such an org
-  answers 403 `ORG_SUSPENDED`, another sign-in shows a denied page, the grants answer
-  `access_denied`, and each worker pass leaves out the orgs it read before its picks
-  (`org_registry.work_refused`), so a suspension made during a pass stops the org's items at
-  the next pass. A copy older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` refuses every
-  call and sign-in in an org with 503 and every pass takes nothing, as an unread revocation
-  list refuses every token. A build before that migration neither refuses the org nor keeps
-  the state when it rewrites the row, so a suspension answers 503 while a live replica runs
-  one (`instances.every_live_replica_at`). With auth off no org op runs, and nothing is
-  read.
+  `197_org_directory_state.sql`), and with auth on every process reads the orgs it holds
+  not active every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, the process that wrote a change
+  at its next call (`org_registry.gates_locally`). A call in such an org answers 403
+  `ORG_SUSPENDED`, the grants answer `access_denied`, and each worker pass leaves out the
+  orgs it read before its picks (`org_registry.work_refused`), so a suspension made
+  during a pass stops the org's items at the next pass. A copy older than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` refuses every call in an org with 503 and every
+  pass takes nothing, as an unread revocation list refuses every token. A build before
+  that migration neither refuses the org nor keeps the state when it rewrites the row, so a
+  suspension answers 503 while a live replica runs one (`instances.every_live_replica_at`).
+  With auth off no org op runs, and nothing is read.
 
 ### Deleting an org
 

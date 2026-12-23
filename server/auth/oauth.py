@@ -59,7 +59,7 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import admission, pg, shielded, write_deadline
+from server.core import admission, pg, shielded
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -540,6 +540,7 @@ async def authorize_submit(request: Request) -> Response:
     from server.auth.login import (
         LoginThrottled,
         password_org,
+        refuse_unadmitted_org,
         resolve_user_credentials,
         sso_only_refusal,
     )
@@ -562,6 +563,10 @@ async def authorize_submit(request: Request) -> Response:
     if resolved is None:
         # Bounce back to the form with an error (don't leak which field).
         raise OAuthError("access_denied", 401)
+    try:
+        await refuse_unadmitted_org(resolved[1])
+    except (OrgSuspendedError, OrgNotFoundError) as e:
+        raise OAuthError("access_denied", 403, description=e.message) from None
     return await _redirect_with_code(
         {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
         resolved,
@@ -1257,7 +1262,8 @@ async def _account_for(
     (link a password account, or try again later), why it signs in to none,
     or None: no account. Through an org's own `connection`, only that org's accounts; on an
     org host, or under `oidc_jit_org_mode=personal`, only those of the org the sign-in names
-    (`_platform_org`)."""
+    (`_platform_org`). JIT writes nothing in an org a call is refused in, and the person is
+    told why."""
     from server.auth.jit import finish_unfinished_account, jit_provision_for_email
     from server.auth.login import SignInUnavailable, resolve_identity_for_email
 
@@ -1286,6 +1292,8 @@ async def _account_for(
         return await jit_provision_for_email(
             email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
         )
+    except (OrgSuspendedError, OrgNotFoundError) as e:
+        return _Denied(e.message)
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await revoke_at(pending, upstream)
@@ -1390,8 +1398,10 @@ async def _sign_in_refusal(subject: str, org: str, verified_email: str) -> tuple
     if org:
         try:
             await refuse_unadmitted_org(org)
-        except (OrgSuspendedError, OrgNotFoundError) as e:
+        except OrgSuspendedError as e:
             return "org not active", e.message
+        except OrgNotFoundError as e:
+            return "org not registered", e.message
     if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
         return _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
     return "", ""
@@ -1840,14 +1850,13 @@ class OrgSuspendedGrantError(OAuthError):
         super().__init__("access_denied", 403, description=f"org {quoted_name(org)} is suspended")
 
 
-async def _refuse_unadmitted_org(org: str) -> None:
-    """Refuse a grant in an org the registry does not admit: `OrgSuspendedGrantError`, or
-    invalid_grant for one missing where it is required."""
-    from server.auth import tenancy
+async def _refuse_unadmitted_grant(org: str) -> None:
+    """Refuse a grant in an org the registry does not admit (`login.refuse_unadmitted_org`):
+    `OrgSuspendedGrantError`, or invalid_grant for one missing where it is required."""
+    from server.auth.login import refuse_unadmitted_org
 
-    write_deadline.start()  # before the check that admits the org
     try:
-        await tenancy.check_registry(org)
+        await refuse_unadmitted_org(org)
     except OrgSuspendedError:
         raise OrgSuspendedGrantError(org) from None
     except OrgNotFoundError:
@@ -1864,7 +1873,7 @@ async def issue_tokens(
     issued) gets nothing; that is read from ClickHouse, not this process's
     snapshot, and a failed read raises so the caller puts the credential back.
     `generation` is the refresh token's place in its session's rotations. An org the
-    registry does not admit gets nothing (`_refuse_unadmitted_org`): these grants mint with
+    registry does not admit gets nothing (`_refuse_unadmitted_grant`): these grants mint with
     no call the gate checks. A subject no token carries (`login.handle_refusal`) gets
     nothing either, from a grant an older build saved for it too."""
     from server.auth.device import DEVICE_CLIENT_ID
@@ -1873,7 +1882,7 @@ async def issue_tokens(
 
     if refused := handle_refusal(grant["subject"]):
         raise _invalid_grant(refused)
-    await _refuse_unadmitted_org(grant["org"])
+    await _refuse_unadmitted_grant(grant["org"])
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
@@ -2324,11 +2333,10 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
     while no value can be sealed: the IdP rotates that token, and neither the next grant nor
     a put-back could keep its successor."""
-    from server.auth import tenancy
+    from server.auth.login import refuse_unadmitted_org
 
-    write_deadline.start()  # before the check that admits the org
     try:
-        await tenancy.check_registry(g["org"])
+        await refuse_unadmitted_org(g["org"])
         if g["upstream_refresh"]:
             require_sealable()
     except OrgSuspendedError as e:
@@ -2406,7 +2414,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
     # Again before the IdP call: an org suspended since the spend rotates no IdP token, and
     # an org the registry lacks, which `admit` let through, is refused here.
-    await _refuse_unadmitted_org(grant["org"])
+    await _refuse_unadmitted_grant(grant["org"])
     from server.auth import oidc
 
     id_token = access_token = ""
