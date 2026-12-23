@@ -898,6 +898,35 @@ def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
     return backup_groups.age_series(reading, naive_utc_now())
 
 
+def _probe_restore_drill() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Whether the newest restore drill failed, no point while none is recorded: its status
+    alone, read apart from the backup ages, so a drill row that does not read never
+    silences them."""
+    from server.core import backup_points
+
+    rows = _probe_client().query(backup_points.LATEST_DRILL_STATUS_SQL).result_rows
+    return {"restore_drill_failed": [(float(status != "completed"), {}) for (status,) in rows]}
+
+
+def _probe_replicas() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The ClickHouse replicas of the read receipts' table that are not active
+    (`replica_shape`): 0 on one server and on shared storage, no point when the shape
+    cannot be told."""
+    from server.core import replica_shape
+    from server.core.ch_names import database
+
+    result = _probe_client().query(replica_shape.SHAPE_SQL, parameters={"db": database()})
+    shape = replica_shape.classify(
+        [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    )
+    if shape.kind == "unknown":
+        return {"replicas_inactive": []}
+    inactive = (
+        0 if shape.kind in ("single_server", "shared_storage") else shape.replicas - shape.active
+    )
+    return {"replicas_inactive": [(float(max(0, inactive)), {})]}
+
+
 # The ClickHouse CPU of each search's statements of a leg over the last ten minutes, and
 # its median and 95th percentile per leg. A leg's statements end their `log_comment` with
 # `leg:<leg>:<search>` (`leg_work.comment_word`), so a statement without one, a build's
@@ -959,6 +988,8 @@ def _state_gauge_probes() -> dict[str, Any]:
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
         "backup_probe": _census_only(_probe_backups),
+        "restore_drill_probe": _census_only(_probe_restore_drill),
+        "replicas_probe": _census_only(_probe_replicas),
         "search_leg_probe": _census_only(_probe_search_legs),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
