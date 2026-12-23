@@ -1035,6 +1035,30 @@ async def test_a_row_only_an_alias_ties_answers_as_the_gate_reads_it(
 
 
 @_needs_ch
+@pytest.mark.claim_cap  # the gate's grant map reads the row
+async def test_an_ascii_address_only_a_verified_alias_ties_resolves_to_its_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `_PERSON_OF` names no person for an ASCII spelling that no account holds
+    and a verified alias alone ties: the gate admits the alias's holder by the row under
+    their handle, so the address, in any case, is answered with that row."""
+    ch = _LocalCH(
+        [_Grant("lee", "writer", 1)],
+        [_Account("lee", "lee@example.com")],
+        [_Alias("lee", "lee@old.example.com")],
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    asked = ["lee@old.example.com", "LEE@Old.Example.COM"]
+
+    out = await handle_grants_resolve(_resolve(*asked))
+
+    assert [(r.asked, r.subject, r.role, r.status) for r in out.rows] == [
+        (a, "lee", "writer", "active") for a in asked
+    ]
+    assert (await grant_cache._read(ORG, "lee")).rank(NS) == grant_rank("writer")
+
+
+@_needs_ch
 async def test_an_email_two_accounts_verify_names_neither(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
