@@ -47,7 +47,7 @@ WHAT: Atomic append to an existing profile section.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `label` | `str` | required | The section to append to; a missing section is created with the default size cap. |
-| `addition` | `str` | required | Text added at the end of the section; the ledger row keeps only its length. |
+| `addition` | `str` | required | Text added at the end of the section. |
 | `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when the section is new. |
 
 | Output field | Type | Meaning |

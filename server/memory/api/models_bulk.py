@@ -71,8 +71,9 @@ class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     entry refuses the entire batch; this operation never splits the request.
     """
 
-    # The ledger row keeps only their length: a refused batch can name a key that holds a
-    # row and restate its value, whose tier the call cannot tell.
+    # The occurrences to append, each a fresh key with its value. The ledger row keeps only
+    # their length: a refused batch can name a key that holds a row and restate its value,
+    # whose tier the call cannot tell.
     entries: Annotated[list[_AppendBatchEntry], LEDGER_WITHHELD] = Field(
         ..., min_length=1, max_length=MAX_BULK_ENTRIES
     )

@@ -17215,7 +17215,7 @@ in ClickHouse as before.
      the earlier build skips, and a lap under way resumes at its cursor once N serves
      again ([links](links.md#re-deriving-after-a-profile-change)).
 
-741. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
+739. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
      screen or the `high` tier withholds** (no migration, no statement; the stored forms
      are the `args` map of a `loom.agent_events` row, its `_sha256`, and the `subject` of
      the `loom.audit_log` rows named below): N builds the map and its digest without each
@@ -17223,31 +17223,31 @@ in ClickHouse as before.
      length under `_withheld` as `<field>=<chars>` (`event_args.read_args`). A mark
      withholds every text where the call cannot tell what the store keeps from a reader: a
      document's text, title, description and bytes (`knowledge.add`, `knowledge.upsert`,
-     `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`), the texts of a
+     `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`); the texts of a
      call whose handler writes a memory row or a decision record (reaches
      `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, a
      redaction of a stored version, or the Postgres commit of a revision: `memory.set`,
      `memory.pin`, `memory.move`, `memory.import_curated`, `memory.lock`, `memory.touch`,
      `memory.apply`, `memory.link`, `observe.record`, the record, profile, procedure and
      promotion ops, `learnings.review`, `question.answer`, `run.complete`, `run.grade` and
-     the correction ops among them) but a correction's reason and an amend's reason, which
-     the audit row keeps as sent and no row holds, and a revision's, a batch's, a merge's
-     or a restore's value and `relations` (`memory.update`, `memory.update_by_id`,
-     `memory.amend`, `memory.bulk_set`, `memory.append_batch`, `memory.import`,
-     `memory.consolidate_apply`, `namespace.restore`), whose tier can carry over from a
-     stored row or reads a statement the server composes; a run's requirements
-     (`run.begin`), what its progress reports it doing, its last action, checks and commits
-     (`run.progress`) and a declared intent's summary (`run.intent`), which the run stores
-     masked and the namespace's blacklist can empty; a question's texts, which the store
-     keeps masked (`question.ask`); and the text and reason of a change an agent asks a
-     person for (`memory.suggest_change`), which a request refuses for a `high` memory. It
-     withholds a text that reads as high elsewhere: a conversation's text, a capture's
-     messages, a correction's reason and sources and a set-aside note; and, unread, any
-     such text over 4 KiB. N also leaves an argument named for a SHA-256 out of every call,
-     at any depth, keeps an answer's `content_sha256` on a `skill.get` row alone, digests a
-     caller's `outcome` text where the op declares no fixed words, and keeps no
-     `out_extract_prompt_keys` where it withholds a capture's text or a restricted
-     namespace's redaction left out a text the mark would withhold.
+     the correction ops among them), but an amend's reason, which its audit row keeps as
+     sent and no row holds, and a redaction's reason and redactor, which `memory.history`
+     serves as written; a revision's, a batch's, a merge's or a restore's value and
+     `relations` (`memory.update`, `memory.update_by_id`, `memory.amend`,
+     `memory.bulk_set`, `memory.append_batch`, `memory.import`, `memory.consolidate_apply`,
+     `namespace.restore`), whose tier can carry over from a stored row or reads a statement
+     the server composes; a run's requirements (`run.begin`), what its progress reports it
+     doing, its last action, checks and commits (`run.progress`) and a declared intent's
+     summary (`run.intent`), which the run stores masked and the namespace's blacklist can
+     empty; a question's texts, which the store keeps masked (`question.ask`); and the text
+     and reason of a change an agent asks a person for (`memory.suggest_change`), which a
+     request refuses for a `high` memory. It withholds a text that reads as high elsewhere:
+     a conversation's text, a capture's messages, a correction's reason and sources and a
+     set-aside note; and, unread, any such text over 4 KiB. N also leaves an argument named
+     for a SHA-256 out of every call, at any depth, keeps an answer's `content_sha256` on a
+     `skill.get` row alone, digests a caller's `outcome` text where the op declares no
+     fixed words, and keeps no `out_extract_prompt_keys` where it withholds a capture's
+     text or a restricted namespace's redaction left out a text the mark would withhold.
      N's audit subject built from an op's input keeps a marked field, and an argument named
      for a SHA-256 at any depth, as lengths alone; its `memory.set`, `memory.update`,
      `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and `memory.revision`

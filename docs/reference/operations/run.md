@@ -160,7 +160,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
 | `duration_ms` | `int` | `0` | Wall-clock override; 0 = computed from started_at. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `begun_over_mcp`, `closed_by`, `closes`, `memories_misled`, `memories_likely_used`, `retain` and `store_writes`. |
-| `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection), so the ledger row keeps only its length. |
+| `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`), or on a close after the client's own the mode its last close applied, which is not applied again. |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |

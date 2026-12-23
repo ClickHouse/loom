@@ -412,8 +412,8 @@ class ProcedureForkInput(PerItemInput, AudienceInput):
     memory_key: str = Field(min_length=1)
     # Rename on the way in (the memory key derives from the name).
     new_name: str = Field(default="", max_length=128)
-    # Why the procedure was adopted; kept in `forked_from` in the procedure's memory value,
-    # so the ledger row keeps only its length.
+    # Why the procedure was adopted; kept in `forked_from`. It is written into the
+    # procedure's memory value, so the ledger row keeps only its length.
     reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1024)
 
 

@@ -105,7 +105,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 | `from_org` | `str` | `''` | defaults to `org` |
 | `memory_key` | `str` | required | Key of the procedure to copy in `from_namespace`. |
 | `new_name` | `str` | `''` | Rename on the way in (the memory key derives from the name). |
-| `reason` | `str` | `''` | Why the procedure was adopted; kept in `forked_from` in the procedure's memory value, so the ledger row keeps only its length. |
+| `reason` | `str` | `''` | Why the procedure was adopted; kept in `forked_from`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

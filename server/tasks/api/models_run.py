@@ -549,8 +549,8 @@ class RunCompleteInput(BaseModel):
     # it keeps `store_writes` in its shape with the caller as owner (`run_privacy`).
     metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
-    # RunReflection), so the ledger row keeps only its length. Omit when nothing reusable
-    # was learned.
+    # RunReflection). Omit when nothing reusable was learned. The ledger row keeps only
+    # its length.
     reflection: Annotated[RunReflection | None, LEDGER_WITHHELD] = None
     # What happens to the rows this run wrote. '' = the
     # server default (settings.memory_run_complete_retain, `keep`), or on a close after

@@ -57,7 +57,7 @@ class ProfileSetInput(_Identity):
 class ProfileAppendInput(_Identity):
     # The section to append to; a missing section is created with the default size cap.
     label: str
-    # Text added at the end of the section; the ledger row keeps only its length.
+    # Text added at the end of the section. The ledger row keeps only its length.
     addition: Annotated[str, LEDGER_WITHHELD]
     # Put between the existing text and `addition`; unused when the section is new. It is
     # written into the section too, so the ledger row keeps only its length.
