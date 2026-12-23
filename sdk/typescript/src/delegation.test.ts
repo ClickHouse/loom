@@ -299,6 +299,8 @@ describe("Delegation audiences", () => {
     const d = new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch });
     await expect(d.tokenFor({ person: PERSON, audience: "group:eng" })).rejects.toBeInstanceOf(DelegationRequired);
     expect(s.links[0]?.audiences).toEqual(["group:eng"]);
+    // A group consent binds no audience: no person assertion is exchanged for one asked.
+    expect(s.forms).toEqual([]);
   });
 
   it("drops the person's token for every audience when the consent no longer holds", async () => {

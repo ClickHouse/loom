@@ -226,7 +226,7 @@ export class Delegation {
     const what = `token for ${person}`;
     const grant = await this.#store.get(`grant:${person}`);
     if (grant) {
-      const bind = audience ? { aud_principal: audience } : {};
+      const bind: Record<string, string> = audience ? { aud_principal: audience } : {};
       const res = await this.#exchange(login, grant, REFRESH_TOKEN_TYPE, { ...consentFields, ...bind });
       const body = await bodyObject(res);
       if (!required(res, body)) return this.#issued(person, audience, res, body, what);

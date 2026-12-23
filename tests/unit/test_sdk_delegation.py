@@ -293,10 +293,11 @@ def test_a_consent_link_names_the_audiences_and_token_for_asks_for_the_one_it_bi
     url = asyncio.run(client.consent_link(PERSON, audiences=["group:eng", "everyone"]))
     assert url == f"{SERVER}/oauth/delegate?state=s1"
     assert links[0]["audiences"] == ["group:eng", "everyone"]
+    # An audience asked for takes no group consent's step, which binds none.
     with pytest.raises(DelegationRequired):
         asyncio.run(client.token_for(PERSON, audience="group:eng"))
     with pytest.raises(DelegationRequired):
-        asyncio.run(client.token_for(PERSON))
+        asyncio.run(client.token_for(HANDLE))
     assert links[1]["audiences"] == ["group:eng"] and "audiences" not in links[2]
     assert endpoint.sent == []
 
@@ -334,7 +335,7 @@ def test_a_consent_that_no_longer_holds_drops_the_token_of_every_audience(agent,
     endpoint.answers(200, _issued("at-eng-2", aud_principal="group:eng"))
     first = asyncio.run(client.token_for(PERSON, audience="group:eng"))
     with pytest.raises(DelegationRequired):
-        asyncio.run(client.token_for(PERSON))
+        asyncio.run(client.token_for(PERSON, audience="everyone"))
     store.put(f"grant:{PERSON}", "grant-1")  # the person approved again
     again = asyncio.run(client.token_for(PERSON, audience="group:eng"))
     assert first.access_token == "at-eng" and again.access_token == "at-eng-2"
