@@ -27362,7 +27362,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false, appliedFields: {"audiences": "audiences"} },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },

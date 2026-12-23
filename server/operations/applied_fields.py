@@ -58,6 +58,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes the decision without its depends_on edges, and
     # supersedes none of the decisions `supersedes` names.
     "decision.record": {"depends_on": "", "supersedes": ""},
+    # A server a release behind signs a link for the person alone, which binds no token to
+    # an audience, and answers no `audiences`.
+    "delegation.consent_link": {"audiences": "audiences"},
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},

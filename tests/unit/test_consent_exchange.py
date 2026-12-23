@@ -731,7 +731,7 @@ def test_until_every_replica_binds_them_a_bound_token_answers_503_and_spends_not
     for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
         assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
         assert r.headers["Retry-After"] == "30"
-    assert bed.audit == []
+    assert bed.audit == [] and bed.outcomes == []  # a rollout is no refusal
     bed.consent = replace(bed.consent, audiences=())  # a consent with no audience never waits
     assert _exchange(bed, _grant(bed)).status_code == 200
     bed.consent = replace(bed.consent, audiences=("group:eng",))

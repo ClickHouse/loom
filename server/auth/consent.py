@@ -205,9 +205,9 @@ class LinkSpent(ValueError):
 
 
 class LinkTooLong(ValueError):
-    """The bot's return URL, its state and the person's hint, which share one link, make
-    the link's state longer than `STATE_MAX`, which a sign-in at an identity provider
-    cannot carry."""
+    """The bot's return URL, its state, the person's hint and the audiences, which share one
+    link, make the link's state longer than `STATE_MAX`, which a sign-in at an identity
+    provider cannot carry."""
 
 
 class WrongAccount(ValueError):
@@ -519,9 +519,9 @@ _AUDIENCE_WORDS: Final = {"everyone": "everyone in the org", "public": "anyone o
 
 async def audience_words(org: str, audiences: Iterable[str]) -> dict[str, str]:
     """Each of `audiences` in the words the consent page and the person's list say: a group
-    by its display name, never its id, one gone since as `a group no longer in the org`,
-    and `everyone` and `public` in words. One read of the groups' names, none without a
-    group; ConsentUnavailable when it fails."""
+    by its display name, never its id, one with none as `a group with no name`, one gone
+    since as `a group no longer in the org`, and `everyone` and `public` in words. One read
+    of the groups' names, none without a group; ConsentUnavailable when it fails."""
     wanted = set(audiences)
     groups = sorted(a.removeprefix("group:") for a in wanted if a.startswith("group:"))
     with unavailable("read the groups"):
@@ -531,7 +531,9 @@ async def audience_words(org: str, audiences: Iterable[str]) -> dict[str, str]:
         if words := _AUDIENCE_WORDS.get(audience):
             return words
         name = names.get(audience.removeprefix("group:"))
-        return f"group {name}" if name else "a group no longer in the org"
+        if name is None:
+            return "a group no longer in the org"
+        return f"group {name}" if name else "a group with no name"
 
     return {a: said(a) for a in wanted}
 
@@ -1632,7 +1634,8 @@ def _bound_audience(consent: Consent, asked: str | None) -> str:
 async def _binding(consent: Consent, asked: str | None) -> str:
     """`_bound_audience`, and for an audience, `temporarily_unavailable` with a retry until
     every live process enforces a token's binding: a process before it would read the token
-    as the person, wider than they consented."""
+    as the person, wider than they consented. Not counted, as the token endpoint's own wait
+    for the fleet is not: a rollout is no refusal."""
     bound = _bound_audience(consent, asked)
     if bound and not await machines.fleet_at_cached(CONSENT_AUDIENCES_MIGRATION):
         raise machines.Refused(
@@ -1767,5 +1770,5 @@ async def delegation_state(
     or a token; an unreadable row raises BackendUnavailableError (503)."""
     if auth is None or r is None or not r.bot or r.delegation_id or r.audience.kind != "user":
         return None
-    flags = await bot_flags.for_subject(auth.org, r.bot.removeprefix("sa:"))
+    flags = await bot_flags.for_subject(auth.org, r.bot)
     return "absent" if flags.delegation == "consented" else None

@@ -2487,12 +2487,17 @@ approves a link or mints a token. Once the older build serves alone, list the li
 consents that name an audience:
 
 ```sql
-SELECT org, bot_id, person_id, audiences FROM loom.delegation_consents FINAL
+SELECT org, consent_id, bot_id, person_id, audiences FROM loom.delegation_consents FINAL
 WHERE NOT revoked AND notEmpty(audiences) AND expires_at > now64(3)
 ```
 
-Have each person revoke the consents it returns (`delegation.revoke`), then turn the
-setting on again, or keep it off while that build serves
+Revoke each consent it returns as an org admin of its org, or have its person revoke it:
+
+```bash
+loom call delegation.revoke org=<org> consent_id=<consent_id>
+```
+
+Then turn the setting on again, or keep it off while that build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 672).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken

@@ -11,7 +11,7 @@ import {
   MemoryGrantStore,
   type TokenForOptions,
 } from "./delegation.js";
-import { AuthError, BackendUnavailable, DelegationRequired } from "./errors.js";
+import { AuthError, BackendUnavailable, DelegationRequired, NotAppliedError } from "./errors.js";
 import { MachineLogin } from "./machine.js";
 import type { FetchLike } from "./transport.js";
 
@@ -21,8 +21,11 @@ const PERSON = "ada@example.com";
 
 type Answer = { status: number; body: Record<string, unknown> };
 
-/** The token endpoint and `delegation.consent_link`: every request is recorded. */
-function server(token: Answer[] = []) {
+/**
+ * The token endpoint and `delegation.consent_link`, which echoes the audiences it signed unless
+ * `older`, a server a release behind: every request is recorded.
+ */
+function server(token: Answer[] = [], older = false) {
   const forms: Record<string, string>[] = [];
   const links: Record<string, unknown>[] = [];
   const fetch = vi.fn(async (url: string, init: RequestInit) => {
@@ -32,8 +35,10 @@ function server(token: Answer[] = []) {
       return new Response(JSON.stringify(a.body), { status: a.status });
     }
     expect(url).toBe(`${BASE}/v1/delegation.consent_link`);
-    links.push(JSON.parse(String(init.body)));
-    return Response.json({ url: `${BASE}/oauth/delegate?state=s${links.length}`, expires_at: "-" });
+    const sent = JSON.parse(String(init.body));
+    links.push(sent);
+    const echo = older ? {} : { audiences: sent.audiences ?? [] };
+    return Response.json({ url: `${BASE}/oauth/delegate?state=s${links.length}`, expires_at: "-", ...echo });
   });
   return { forms, links, fetch };
 }
@@ -284,6 +289,33 @@ describe("Delegation audiences", () => {
     await expect(d.tokenFor({ person: PERSON })).rejects.toBeInstanceOf(DelegationRequired);
     store.put(`grant:${PERSON}`, "grant-2");
     expect((await d.tokenFor({ person: PERSON, audience: "group:eng" })).accessToken).toBe("at-eng-2");
+    expect(s.forms).toHaveLength(3);
+  });
+
+  it("refuses a link and a token a server a release behind does not bind", async () => {
+    const s = server(
+      [
+        issued("at-any", { refresh_token: "grant-2" }),
+        issued("at-all", { aud_principal: "everyone" }),
+        issued("at-eng", { aud_principal: "group:eng" }),
+      ],
+      true,
+    );
+    const store = withGrant();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const link = d.consentLink({ person: PERSON, audiences: ["group:eng"] });
+    await expect(link).rejects.toMatchObject({ name: "NotAppliedError", fields: ["audiences"] });
+    await expect(d.consentLink({ person: PERSON })).resolves.toMatch(/state=s2$/);
+
+    for (const bound of ["no audience", "everyone"]) {
+      const token = d.tokenFor({ person: PERSON, audience: "group:eng" });
+      await expect(token).rejects.toBeInstanceOf(NotAppliedError);
+      await expect(token).rejects.toThrow(`bound to ${bound}, not group:eng`);
+    }
+    // The re-signed grant is kept; neither unbound token is: the next call exchanges again.
+    expect(store.get(`grant:${PERSON}`)).toBe("grant-2");
+    const eng = await d.tokenFor({ person: PERSON, audience: " Group:ENG " });
+    expect([eng.accessToken, eng.audPrincipal]).toEqual(["at-eng", "group:eng"]);
     expect(s.forms).toHaveLength(3);
   });
 

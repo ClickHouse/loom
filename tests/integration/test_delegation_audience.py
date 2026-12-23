@@ -351,11 +351,15 @@ async def test_a_bot_reads_for_a_person_under_their_audience_until_they_consent(
     world: World,
 ) -> None:
     """The bot holds A, K and N; the person holds A, K and D, and has a row of their own in
-    A. Its own read for them names their audience or is refused `audience_required`, and
-    serves A and K: nothing of N, which it counts withheld without naming it, nothing of D,
-    which it does not hold, and not the person's own row; the coverage says no consent is
-    behind it. Once they approve, its delegation token reads as them, their own row
-    included, and the coverage says nothing of a consent."""
+    A and a mirrored copy in A's mirror listed for them alone. Its own read for them names
+    their audience or is refused `audience_required`, and serves A and K: nothing of N,
+    which it counts withheld without naming it, nothing of D, which it does not hold, and
+    neither the person's own row nor their mirrored copy; the coverage says no consent is
+    behind it. Once they approve, its delegation token reads as them, their own row and
+    their mirrored copy included, and the coverage says nothing of a consent."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+
     w = world
     person = await _person(w)  # a writer on the ordinary namespace, A
     a = w.ordinary
@@ -367,8 +371,18 @@ async def test_a_bot_reads_for_a_person_under_their_audience_until_they_consent(
         await _remember(w, ns, word)
     own = _word()
     await _remember(w, a, own, user_id="cara-user")  # a row of one user
+    mirrored = _word()
+    copy = await _mirrored_copy.install(
+        w.org, a, f"{mirrored} minutes of the harbour board", AccessList(owner=person)
+    )
     bot, key, token = await _reading_bot(w, [a, k, n])
     audience = {"X-Loom-Audience": f"user:{person}"}
+
+    async def mirror_read(bearer: str) -> dict[str, Any]:
+        get = {"org": w.org, "namespace": a, "source_uri": copy.public_uri}
+        r = await call_op(w, bearer, "knowledge.get", get, **audience)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
 
     bare = await call_op(w, token, "memory.search", _search(a, w))
     assert bare.status_code == 400, bare.text[:300]
@@ -383,6 +397,9 @@ async def test_a_bot_reads_for_a_person_under_their_audience_until_they_consent(
     # D, which the person holds and the bot does not, answers as a namespace that does
     # not exist: an audience only narrows.
     await _as_missing(w, token, d, words[d], audience)
+    # A read for the person serves nothing of their mirror.
+    unseen = await mirror_read(token)
+    assert unseen["found"] is False and mirrored not in json.dumps(unseen), unseen
 
     link = await call_op(w, token, "delegation.consent_link", link_body(person))
     assert link.status_code == 200, link.text[:400]
@@ -408,6 +425,8 @@ async def test_a_bot_reads_for_a_person_under_their_audience_until_they_consent(
         assert (own in after.text) == (ns == a), after.text[:600]
     assert served == {a: {a}, k: {k}}
     await _as_missing(w, delegated, n, words[n], audience)
+    seen = await mirror_read(delegated)
+    assert seen["found"] is True and mirrored in json.dumps(seen), seen
 
 
 async def test_a_bots_own_read_for_a_person_answers_what_only_the_bot_reads_as_missing(

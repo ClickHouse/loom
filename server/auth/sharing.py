@@ -207,8 +207,8 @@ async def groups_with_members(org: str) -> frozenset[str]:
 
 
 async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
-    """The display name of each live group of `group_ids` in `org`, its id for one with
-    none; a deleted or unknown group is left out. A read that fails raises."""
+    """The display name of each live group of `group_ids` in `org`, '' for one with none;
+    a deleted or unknown group is left out. A read that fails raises."""
     if pg.enabled():
         rows = await pg_groups.display_names(org, group_ids)
     else:
@@ -224,7 +224,7 @@ async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
                 """,
                 params={"org": org, "ids": list(group_ids), "n": len(group_ids)},
             )
-    return {str(r["group_id"]): str(r["display_name"] or r["group_id"]) for r in rows}
+    return {str(r["group_id"]): str(r["display_name"] or "") for r in rows}
 
 
 async def _member_groups(org: str, principal: str) -> list[str]:

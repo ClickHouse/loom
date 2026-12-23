@@ -660,6 +660,10 @@ token that reads as one person from `agent.delegation`, a `DelegationClient`:
 - `await agent.delegation.redeem(code, person=person, audience=None)` turns the `code` the
   approval sent the return URL into the person's grant.
 
+A server a release behind signs no audience and binds no token: `consent_link` with
+`audiences`, and `token_for` or `redeem` whose token is not bound to the `audience` asked,
+raise `NotAppliedError` and cache no token.
+
 The return URL is `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect URIs;
 `token_for` raises `ValueError` without one, and `AuthInvalid` for an agent with no bot key.
 Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key), by

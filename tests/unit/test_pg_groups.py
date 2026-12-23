@@ -182,7 +182,7 @@ async def test_group_names_read_each_display_name_in_one_statement_without_membe
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
-    assert await sharing.group_names(ORG, ["g1", "g2", "g3"]) == {"g1": "Engineering", "g2": "g2"}
+    assert await sharing.group_names(ORG, ["g1", "g2", "g3"]) == {"g1": "Engineering", "g2": ""}
     [(sql, args)] = sent
     assert args == (ORG, ["g1", "g2", "g3"]) and "NOT deleted" in sql
     assert pg_groups.MEMBERS_TABLE not in sql

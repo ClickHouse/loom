@@ -210,12 +210,12 @@ async def test_each_audience_is_listed_in_the_consent_pages_words_read_once_a_pa
 
     async def group_names(org: str, ids: list[str]) -> dict[str, str]:
         asked.append(list(ids))
-        return {"eng": "Engineering"}
+        return {"eng": "Engineering", "g7": ""}
 
     monkeypatch.setattr(sharing, "group_names", group_names)
     world.consents = [
         _consent(audiences=("everyone", "group:eng", "group:gone")),
-        _consent(consent_id="b" * 32, audiences=("group:eng", "public")),
+        _consent(consent_id="b" * 32, audiences=("group:eng", "group:g7", "public")),
     ]
     first, second = (await _list(_person())).delegations
     assert first.audiences == ["everyone", "group:eng", "group:gone"]
@@ -224,8 +224,13 @@ async def test_each_audience_is_listed_in_the_consent_pages_words_read_once_a_pa
         "group Engineering",
         "a group no longer in the org",
     ]
-    assert second.audience_names == ["group Engineering", "anyone outside the org"]
-    assert asked == [["eng", "gone"]]
+    # A group with no display name is named in words too, never by its id.
+    assert second.audience_names == [
+        "group Engineering",
+        "a group with no name",
+        "anyone outside the org",
+    ]
+    assert asked == [["eng", "g7", "gone"]]
     world.consents = [_consent(audiences=("everyone",))]
     assert (await _list(_person())).delegations[0].audience_names == ["everyone in the org"]
     assert len(asked) == 1  # no group, no read

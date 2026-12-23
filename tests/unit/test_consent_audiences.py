@@ -172,6 +172,26 @@ async def test_consent_link_takes_only_a_group_of_the_org_everyone_or_public(
     assert link_op["fleet"] == [consent.DELEGATION_CONSENTS_MIGRATION]
 
 
+async def test_a_link_too_long_names_the_audiences_when_it_fits_without_them(
+    link_op: dict[str, Any],
+) -> None:
+    from server.identity.app import delegation
+
+    groups = [f"group:{c * 128}" for c in "abcdefgh"]
+    link_op["groups"] = set(groups)
+    fields = {"platform_user_hint": "ada@example.com", "return_url": RETURN}
+    asked = DelegationConsentLinkInput(
+        **fields, code_challenge=CHALLENGE, client_state="s" * 512, audiences=groups
+    )
+    with acting_as(principal(subject="sa:helpdesk", org=ORG)):
+        with pytest.raises(ValidationError) as refused:
+            await delegation.handle_consent_link(asked)
+        assert refused.value.extra == {"field": "audiences", "reason": "link_too_long"}
+        assert (
+            await delegation.handle_consent_link(asked.model_copy(update={"audiences": []}))
+        ).url
+
+
 def test_a_link_asks_for_at_most_eight_audiences() -> None:
     fields = {"platform_user_hint": "ada", "return_url": RETURN, "code_challenge": CHALLENGE}
     DelegationConsentLinkInput(**fields, audiences=[f"group:g{i}" for i in range(8)])
@@ -201,7 +221,7 @@ _ENG = reach.Audience("group", name="eng", sent="group:eng")
 
 
 def _reach(**over: Any) -> reach.Reach:
-    return reach.Reach(**{"org": ORG, "bot": "sa:helpdesk", "audience": _ADA, **over})
+    return reach.Reach(**{"org": ORG, "bot": "helpdesk", "audience": _ADA, **over})
 
 
 @pytest.fixture
@@ -220,7 +240,7 @@ async def test_a_consented_bots_own_read_for_a_person_says_the_consent_is_absent
     caller = principal("viewer", subject="sa:helpdesk", org=ORG)
     assert await consent.delegation_state(caller, _reach()) == "absent"
     bots.assert_awaited_once_with(ORG, "helpdesk")
-    assert await consent.delegation_state(caller, _reach(bot="sa:other")) is None
+    assert await consent.delegation_state(caller, _reach(bot="other")) is None
 
 
 @pytest.mark.parametrize(

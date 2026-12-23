@@ -2974,6 +2974,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("delegation.consent_link", &[("audiences", "audiences")]),
     (
         "erasure.list",
         &[("person_email", ""), ("reply_offset", "")],

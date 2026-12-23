@@ -8386,6 +8386,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
     "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
+    "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": "", "audience": "audience"},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},

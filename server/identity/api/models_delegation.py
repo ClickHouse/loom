@@ -11,7 +11,7 @@ admin every person's.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -20,7 +20,7 @@ from server.operations.reply_shape import ReplyResume
 
 # not a setting: the most audiences one consent binds, which a link's state carries
 # within what a sign-in carries (`consent.STATE_MAX`)
-CONSENT_AUDIENCES_MAX = 8
+CONSENT_AUDIENCES_MAX: Final = 8
 
 
 class DelegationConsentLinkInput(BaseModel):

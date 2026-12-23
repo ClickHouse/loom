@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
-from loom.errors import DELEGATION_REQUIRED, AuthInvalid, DelegationRequired
+from loom.errors import DELEGATION_REQUIRED, AuthInvalid, DelegationRequired, NotAppliedError
 from loom.machine import ASSERTION_TYPE, TOKEN_EXCHANGE, MachineLogin, _body, _sent
 
 if TYPE_CHECKING:
@@ -135,7 +135,9 @@ class DelegationClient:
         left, unless it is `refused`: the access token a call just answered 401 for.
         Raises `DelegationRequired` with a consent link when the person must approve
         (again), one asking for `audience` when they have not approved yet;
-        `client_state` rides through the approval to the return URL."""
+        `client_state` rides through the approval to the return URL. Raises
+        `NotAppliedError` when the server answers a token not bound to `audience`, as one
+        a release behind does."""
         key = (person, audience or "")
         cached = self._tokens.get(key)
         if cached is not None and cached.access_token == refused:
@@ -189,9 +191,10 @@ class DelegationClient:
         """The page that asks `person` to approve this bot, to show them alone.
 
         `audiences`: who the bot's answers for them may reach besides them (`group:<id>`,
-        `everyone` or `public`); every token is then bound to one of them. Default none:
-        tokens read as the person, and each request may name an audience.
-        `client_state` rides through the approval to the return URL."""
+        `everyone` or `public`); every token is then bound to one of them, and a server
+        that does not sign them raises `NotAppliedError`. Default none: tokens read as the
+        person, and each request may name an audience. `client_state` rides through the
+        approval to the return URL."""
         if not self._return_url:
             raise ValueError(
                 "consent_link needs a return URL: pass DelegationClient(return_url=...) or set "
@@ -214,7 +217,8 @@ class DelegationClient:
     async def redeem(self, code: str, *, person: str, audience: str | None = None) -> None:
         """Turn the `code` an approval sent the return URL into `person`'s grant, with the
         verifier of the link that person approved. `audience`: the one to bind the first
-        token to, needed when the consent names several."""
+        token to, needed when the consent names several; `NotAppliedError` when the server
+        does not bind it."""
         verifier = self._store.get(f"verifier:{person}")
         if not verifier:
             raise AuthInvalid(
@@ -264,8 +268,11 @@ class DelegationClient:
 
     def _issued(self, key: tuple[str, str], body: dict[str, Any]) -> DelegatedToken:
         """Store a (re-signed) grant the answer carries and cache its access token under
-        `key`, the person and the audience asked."""
-        person = key[0]
+        `key`, the person and the audience asked. NotAppliedError, caching nothing, when an
+        audience was asked and the token is not bound to it: a server a release behind
+        ignores `aud_principal` and mints a token that reads as the person for any
+        audience."""
+        person, audience = key
         token, expires_in = body.get("access_token"), body.get("expires_in")
         if not isinstance(token, str) or not token:
             raise AuthInvalid("the token endpoint answered no access_token")
@@ -274,12 +281,20 @@ class DelegationClient:
         grant = body.get("refresh_token")
         if isinstance(grant, str) and grant:
             self._store.put(f"grant:{person}", grant)
+        bound = str(body.get("aud_principal") or "")
+        # The server binds the audience in the spelling it parses: stripped, lower-cased.
+        if audience and bound != audience.strip().lower():
+            raise NotAppliedError(
+                f"oauth/token: this server does not support aud_principal; it answered a "
+                f"token bound to {bound or 'no audience'}, not {audience}",
+                ("aud_principal",),
+            )
         issued = DelegatedToken(
             access_token=token,
             expires_at=time.time() + expires_in,
             consent_expires_at=str(body.get("consent_expires_at") or ""),
             renewal_link=str(body.get("renewal_link") or ""),
-            aud_principal=str(body.get("aud_principal") or ""),
+            aud_principal=bound,
         )
         self._tokens[key] = issued
         return issued

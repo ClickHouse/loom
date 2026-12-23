@@ -1091,7 +1091,8 @@ def _init_auth_instruments(meter: Any) -> None:
             " (the bot asked for an audience the consent does not bind), audience_ambiguous"
             " (it asked for none of the several the consent binds), inactive"
             " (delegation off, or the bot or the person not active) or unavailable (what"
-            " decides it could not be read)"
+            " decides it could not be read). A redemption or exchange that waits for every"
+            " replica to run the build that serves it is not counted"
         ),
         unit="1",
     )

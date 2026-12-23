@@ -163,7 +163,8 @@ groups of the org that have a member, `everyone` or `public`, never another pers
 group with no member is refused at the link, since every read under it is refused. The
 bot asks for them in `delegation.consent_link` (`audiences`, at most 8); the link signs
 them, the page says in words who may see what the bot reads (a group by its display
-name), and the approval stores them in the consent's `audiences` column and its audit row.
+name, or as a group with no name when it has none, never by its id), and the approval
+stores them in the consent's `audiences` column and its audit row.
 A renewal keeps them, as it keeps the namespaces. The person's list in the dashboard names
 them in the page's words (`delegation.list` `audience_names`).
 

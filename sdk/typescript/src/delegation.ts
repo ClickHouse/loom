@@ -21,7 +21,15 @@
 
 import type { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
-import { AuthError, busy, classed, DelegationRequired, LoomError, NETWORK_ERROR_CODE } from "./errors.js";
+import {
+  AuthError,
+  busy,
+  classed,
+  DelegationRequired,
+  LoomError,
+  NETWORK_ERROR_CODE,
+  NotAppliedError,
+} from "./errors.js";
 import { ASSERTION_TYPE, MachineLogin, TOKEN_EXCHANGE } from "./machine.js";
 import { envVar } from "./runtime.js";
 
@@ -166,20 +174,25 @@ export class Delegation {
    * A token that reads as `person`, bound to `audience` when given: the cached one for the
    * person and audience while it has 30 s left and is not `refused`, else one exchanged for the
    * person's grant. Throws `DelegationRequired` with a consent link when the person must approve
-   * (again), one asking for `audience` when they have not approved yet.
+   * (again), one asking for `audience` when they have not approved yet, and `NotAppliedError`
+   * when the server answers a token not bound to `audience`, as one a release behind does.
    */
   tokenFor(opts: TokenForOptions): Promise<DelegatedToken> {
     return this.#serial(opts.person, () => this.#tokenFor(opts));
   }
 
-  /** The page that asks `person` to approve this bot, for the `audiences` given; show it to them alone. */
+  /**
+   * The page that asks `person` to approve this bot, for the `audiences` given; show it to them
+   * alone. A server that does not sign the audiences throws `NotAppliedError`.
+   */
   consentLink(opts: ConsentLinkOptions): Promise<string> {
     return this.#serial(opts.person, () => this.#consentLink(opts));
   }
 
   /**
    * Turns the `code` an approval sent the return URL into `person`'s grant; `audience` binds its
-   * first token, needed when the consent names several.
+   * first token, needed when the consent names several (`NotAppliedError` when the server does
+   * not bind it).
    */
   redeem(opts: { code: string; person: string; audience?: string }): Promise<void> {
     return this.#serial(opts.person, () => this.#redeem(opts.code, opts.person, opts.audience));
@@ -308,7 +321,12 @@ export class Delegation {
     return res;
   }
 
-  /** Stores a (re-signed) grant the answer carries and caches its access token for `audience`. */
+  /**
+   * Stores a (re-signed) grant the answer carries and caches its access token for `audience`.
+   * Throws `NotAppliedError`, caching nothing, when `audience` was asked and the token is not
+   * bound to it: a server a release behind ignores `aud_principal` and mints a token that reads
+   * as the person for any audience.
+   */
   async #issued(
     person: string,
     audience: string | undefined,
@@ -329,12 +347,20 @@ export class Delegation {
     }
     if (typeof body.refresh_token === "string" && body.refresh_token)
       await this.#store.put(`grant:${person}`, body.refresh_token);
+    const bound = typeof body.aud_principal === "string" ? body.aud_principal : "";
+    // The server binds the audience in the spelling it parses: trimmed, lower-cased.
+    if (audience && bound !== audience.trim().toLowerCase())
+      throw new NotAppliedError(
+        `oauth/token: this server does not support aud_principal; it answered a token bound to ${bound || "no audience"}, not ${audience}`,
+        ["aud_principal"],
+        false,
+      );
     const issued = new DelegatedToken(
       token,
       this.#now() + expiresIn * 1000,
       typeof body.consent_expires_at === "string" ? body.consent_expires_at : "",
       typeof body.renewal_link === "string" ? body.renewal_link : "",
-      typeof body.aud_principal === "string" ? body.aud_principal : "",
+      bound,
     );
     const held = this.#tokens.get(person) ?? new Map<string, DelegatedToken>();
     this.#tokens.set(person, held.set(audience ?? "", issued));

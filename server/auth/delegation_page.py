@@ -46,16 +46,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
-from server.auth import (
-    claims,
-    consent,
-    machines,
-    oauth,
-    org_connections,
-    org_view,
-    scim,
-    tenancy,
-)
+from server.auth import claims, consent, machines, oauth, org_connections, org_view, scim, tenancy
 from server.auth.attempts import client_address
 from server.auth.authz import Role
 from server.auth.context import set_current_auth

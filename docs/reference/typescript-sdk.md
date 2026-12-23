@@ -439,6 +439,10 @@ client sends a `MachineLogin`) gets a token that reads as one person from a `Del
 - `redeem({ code, person, audience })` turns the `code` the approval sent the return URL
   into the person's grant.
 
+A server a release behind signs no audience and binds no token: `consentLink` with
+`audiences`, and `tokenFor` or `redeem` whose token is not bound to the `audience` asked,
+reject with `NotAppliedError` and cache no token.
+
 `returnUrl` defaults to `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect
 URIs. Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key, each
 sync or async), by default a `MemoryGrantStore` in the process, which logs a warning on its

@@ -18,7 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
 
 from loom import Agent, DelegationClient, DelegationRequired, MemoryGrantStore, delegation
-from loom.errors import AuthInvalid, BackendUnavailable
+from loom.errors import AuthInvalid, BackendUnavailable, NotAppliedError
 from loom.machine import MachineLogin
 
 SERVER = "https://loom.example"
@@ -314,6 +314,64 @@ def test_redeem_asks_for_the_audience_its_first_token_binds(agent, endpoint) -> 
     assert endpoint.sent[0]["aud_principal"] == "everyone"
     assert asyncio.run(client.token_for(PERSON, audience="everyone")).access_token == "at1"
     assert len(endpoint.sent) == 1
+
+
+async def test_a_server_that_does_not_sign_the_audiences_refuses_the_link() -> None:
+    """A server a release behind answers the link without the audiences it would sign:
+    the link binds nothing, so it is never handed out."""
+
+    def older(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/delegation.consent_link"
+        return httpx.Response(
+            200, json={"url": f"{SERVER}/oauth/delegate?state=s1", "expires_at": "-"}
+        )
+
+    async with Agent(
+        org="acme", namespace="support", agent="triage", base_url=SERVER, api_key="k"
+    ) as a:
+        a.transport._client = httpx.AsyncClient(
+            base_url=SERVER, transport=httpx.MockTransport(older)
+        )
+        client = _client(a)
+        with pytest.raises(NotAppliedError) as refused:
+            await client.consent_link(PERSON, audiences=["group:eng"])
+        assert refused.value.fields == ("audiences",)
+        assert await client.consent_link(PERSON) == f"{SERVER}/oauth/delegate?state=s1"
+
+
+def test_a_token_not_bound_to_the_audience_asked_is_refused_and_never_cached(
+    agent, endpoint
+) -> None:
+    """A server a release behind ignores `aud_principal` and mints a token that reads as the
+    person for any audience; one bound to another audience is no better. The re-signed
+    grant is kept, neither token is, and a token bound to the audience in its parsed
+    spelling is handed out."""
+    store = MemoryGrantStore()
+    store.put(f"grant:{PERSON}", "grant-1")
+    client = _client(agent, store)
+    endpoint.answers(200, _issued("at-any", refresh_token="grant-2"))
+    endpoint.answers(200, _issued("at-all", aud_principal="everyone"))
+    endpoint.answers(200, _issued("at-eng", aud_principal="group:eng"))
+    for bound in ("no audience", "everyone"):
+        with pytest.raises(NotAppliedError, match=f"bound to {bound}, not group:eng") as refused:
+            asyncio.run(client.token_for(PERSON, audience="group:eng"))
+        assert refused.value.fields == ("aud_principal",)
+    assert store.get(f"grant:{PERSON}") == "grant-2"
+    eng = asyncio.run(client.token_for(PERSON, audience=" Group:ENG "))
+    assert (eng.access_token, eng.aud_principal) == ("at-eng", "group:eng")
+    assert len(endpoint.sent) == 3
+
+
+def test_a_redeemed_code_whose_token_is_not_bound_is_refused(agent, endpoint) -> None:
+    store = MemoryGrantStore()
+    store.put(f"verifier:{PERSON}", "v" * 64)
+    client = _client(agent, store)
+    endpoint.answers(200, _issued("at1", refresh_token="grant-1"))
+    with pytest.raises(NotAppliedError):
+        asyncio.run(client.redeem("code-1", person=PERSON, audience="everyone"))
+    assert store.get(f"grant:{PERSON}") == "grant-1"
+    endpoint.answers(200, _issued("at2", aud_principal="everyone"))
+    assert asyncio.run(client.token_for(PERSON, audience="everyone")).access_token == "at2"
 
 
 def test_redeem_with_no_pending_link_sends_nothing(agent, endpoint) -> None:

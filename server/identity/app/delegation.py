@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import json
 import logging
 import math
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -143,23 +145,29 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
     audiences = await _consent_audiences(auth.org, input.audiences)
     if audiences:
         await machines.require_fleet(ch.get_client(), consent.CONSENT_AUDIENCES_MIGRATION)
+    sign = functools.partial(
+        consent.link,
+        auth.org,
+        bot,
+        hint=input.platform_user_hint,
+        return_url=input.return_url,
+        client_state=input.client_state,
+        code_challenge=input.code_challenge,
+        now=datetime.now(UTC),
+    )
     try:
-        state, expires_at = consent.link(
-            auth.org,
-            bot,
-            hint=input.platform_user_hint,
-            return_url=input.return_url,
-            client_state=input.client_state,
-            code_challenge=input.code_challenge,
-            now=datetime.now(UTC),
-            audiences=audiences,
-        )
+        state, expires_at = sign(audiences=audiences)
     except consent.LinkTooLong as e:
+        field = "return_url"
+        if audiences:
+            with suppress(consent.LinkTooLong):
+                sign(audiences=())
+                field = "audiences"  # the link fits without them
         raise ValidationError(
             "return_url, client_state, platform_user_hint, audiences: they share one link, "
             "and these make it longer than a sign-in carries; send a shorter client_state "
             "or platform_user_hint or fewer audiences, or register a shorter redirect URI",
-            field="return_url",
+            field=field,
             reason="link_too_long",
         ) from e
     metrics.record_delegation(outcome="link_issued")
