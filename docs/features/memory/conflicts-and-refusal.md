@@ -263,7 +263,8 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 - **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
   does the removal of a source its owner or its provider's terms took away. So does
   `loom restore-carry apply`, which makes again in a restored copy each delete the store
-  made after the backup. The sensitivity sweep still labels one that holds a secret `high`.
+  made after the backup; a protected summary built from it is flagged as an agent's delete
+  flags it. The sensitivity sweep still labels one that holds a secret `high`.
 - **Reads say so.** `memory.get`, `memory.bulk_get`, `memory.list` and `memory.search`
   carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
   the rule. A read that cannot learn the rule in 200 ms answers without the mark.

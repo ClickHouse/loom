@@ -492,10 +492,10 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         EXEMPT,
-        "writes the memories of an exported instance as they were, and makes again in a "
-        "restored copy each removal the store made after the backup, which the rule judged "
+        "writes the memories of an exported instance as they were, and the tombstone of each "
+        "delete `loom restore-carry` makes again in a restored copy, which the rule judged "
         "when the store made it",
-        modules=("server.cli.instance_import", "server.cli.restore_carry"),
+        modules=("server.cli.instance_import", "server.memory.app.handlers"),
         cause="restore",
     ),
     Route(

@@ -1230,9 +1230,15 @@ async def carry_tombstone(
     without `own_type`, when a clear was the first of them to remove `existing`, those but
     its own type's records, and without `summaries`, when only clears removed it or a
     later row, those but the summaries built from the key), and no announcement:
-    receivers heard of the delete when it was made. The refusal is the apply's to write."""
+    receivers heard of the delete when it was made. The refusal is the apply's to write.
+    The namespace's protection judged the delete when the store made it, so the apply, no
+    person's own call, writes the tombstone past it; it judges the summaries built from the
+    key as an agent's delete, which flags a protected one and leaves it."""
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
+    with protection.exempt("restore"):
+        await _write_tombstone_row(
+            existing, version=version, trace=trace, expire_reason=expire_reason
+        )
     await _carried_retire(
         existing,
         version=version,
