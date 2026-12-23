@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "transport": "mcp",
+  "expect": {
+    "ids": [
+      "doc-0001",
+      "doc-0002",
+      "doc-0003"
+    ],
+    "edited": "doc-0002",
+    "facets": {
+      "doc-0001": {
+        "status": [
+          "open"
+        ],
+        "team": [
+          "platform"
+        ]
+      },
+      "doc-0002": {
+        "status": [
+          "draft"
+        ]
+      }
+    }
+  }
+}

@@ -408,6 +408,22 @@ Loom op. It exits 0 when every claimed word is proven and a declared link patter
 1 when one failed, and 2 for a usage error, a profile that cannot be read, one
 [`spec-check`](#draft-and-check-a-spec) refuses, or one with no `conformance` block.
 
+Before a mapping reads an MCP server, `--mcp-conformance` runs the read-only scenarios
+of the MCP conformance suite against it. From a checkout of the repository, install the
+pinned suite once with node 22, then name the server's URL and the file that holds its
+bearer token:
+
+```bash
+npm ci --prefix source_worker/conformance-suite --ignore-scripts
+loom-source-sync qualify --mcp-conformance source_worker/conformance-suite \
+  --url https://mcp.example.com/mcp --credential-file /run/loom-source-sync/credentials/mcp-token
+```
+
+The suite talks to a relay on a loopback address, which adds the token and sends on
+only the handshake, `ping` and `tools/list`, so no scenario calls a tool. The command
+prints `mcp_conformance passed`, or `failed` or `not_run` with a code, and exits 0, 1 or
+2 ([the MCP conformance suite](../architecture/source-contract.md#qualification)).
+
 The worker runs the same check on the source: once the source is assigned the
 profile's digest, Loom asks its turns to qualify until a report for that digest is
 stored, at most once a day, and the turn's last commit carries the report. The check

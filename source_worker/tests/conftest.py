@@ -1,5 +1,7 @@
 """Tests read a recording through the recorder, which owns the recorded layout. The
-watch tests script an upstream whose notification stream stays open."""
+watch tests script an upstream whose notification stream stays open. A test marked
+`mcp_suite` runs the MCP conformance suite installed in `source_worker/conformance-suite/`
+and is skipped where it is not installed; the CI job that runs them installs it first."""
 
 from __future__ import annotations
 
@@ -14,6 +16,23 @@ import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qualification"))
+
+SUITE_DIR = Path(__file__).resolve().parents[1] / "conformance-suite"
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "mcp_suite: runs the installed MCP conformance suite")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    from loom_source_worker.conformance.mcp_suite import SUITE_COMMAND
+
+    if (SUITE_DIR / SUITE_COMMAND).is_file():
+        return
+    skip = pytest.mark.skip(reason="the MCP conformance suite is not installed")
+    for item in items:
+        if item.get_closest_marker("mcp_suite") is not None:
+            item.add_marker(skip)
 
 
 class _Events(httpx.AsyncByteStream):

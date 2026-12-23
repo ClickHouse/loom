@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final, Literal, get_args
 
 import httpx
@@ -75,11 +76,13 @@ class FixtureMiss(Exception):
 
 
 class _Injector:
-    """Which of one reader's calls fail: each class's calls are counted from 0."""
+    """Which of one reader's calls fail: each class's calls are counted from 0. `fired`
+    names the class of each call that failed, in order."""
 
     def __init__(self, faults: Faults) -> None:
         self._faults = faults.items
         self._calls: dict[CallClass, int] = {}
+        self.fired: list[CallClass] = []
 
     def fault(self, names: Callable[[str], bool]) -> FaultKind | None:
         step = _STEP.get()
@@ -91,6 +94,7 @@ class _Injector:
             if fault.on == step and (
                 names(fault.target) if fault.target else fault.nth in (-1, nth)
             ):
+                self.fired.append(step)
                 return fault.kind
         return None
 
@@ -106,6 +110,7 @@ class FaultyTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, inner: httpx.AsyncBaseTransport, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
+        self.fired = self._injector.fired
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         url, body = request.url, await request.aread()
@@ -139,6 +144,7 @@ class FaultyCaller:
 
     def __init__(self, inner: ToolCaller, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
+        self.fired = self._injector.fired
 
     async def list_tools(self) -> list[ToolDefinition]:
         return await self._inner.list_tools()
@@ -176,10 +182,10 @@ ToolKey = tuple[str, bytes]
 class Recorded:
     """One epoch's exchanges, matched on the whole request: method, path, sorted query and
     body for HTTP; tool name and canonical arguments for the protocol's tools. `scope` is the
-    container item the recording listed, '' for none; `misses` counts the requests no
-    exchange answered. `files` names the file each exchange was recorded in, and
-    `last_match` the one that answered the last request, '' before one or for an exchange
-    with no file."""
+    container item the recording listed, '' for none; `clock` when the recording was made,
+    None when it names no time; `misses` counts the requests no exchange answered. `files`
+    names the file each exchange was recorded in, and `last_match` the one that answered
+    the last request, '' before one or for an exchange with no file."""
 
     def __init__(
         self,
@@ -189,14 +195,22 @@ class Recorded:
         tools: tuple[ToolDefinition, ...] = (),
         calls: Mapping[ToolKey, ToolResult] | None = None,
         files: Mapping[HttpKey | ToolKey, str] | None = None,
+        clock: datetime | None = None,
     ) -> None:
         self.scope = scope
+        self.clock = clock
         self._http = dict(http or {})
         self._tools = tools
         self._calls = dict(calls or {})
         self._files = dict(files or {})
         self.misses = 0
         self.last_match = ""
+
+    def now(self) -> datetime:
+        """The clock a replayed reader reads: the recording's time, so a request that
+        names a time derived from it replays as recorded; the wall clock for a recording
+        that names none."""
+        return self.clock if self.clock is not None else datetime.now(UTC)
 
     def _miss(self) -> FixtureMiss:
         self.misses += 1

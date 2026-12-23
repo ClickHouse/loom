@@ -1,0 +1,206 @@
+"""A loopback relay in front of a source's MCP endpoint, which the MCP conformance suite
+runs its read-only scenarios through: the suite never holds the credential, and no
+request that could write reaches the upstream.
+
+The relay listens on a loopback address alone, at `/mcp`, for the run's life. Each POST
+body is read as one JSON-RPC message. A request whose method is outside RELAYED is
+answered `-32601` and never sent, and a notification or a response outside it is
+dropped: the suite's tool scenarios call tools by test names, and a real upstream may
+hold a tool of such a name that writes. The rest, and the session's GET and DELETE, go
+to the upstream by the rules of the worker's outbound MCP client: the endpoint's name is
+resolved to a public address at each request and the request is sent to that address,
+no redirect is followed, no proxy setting is read, and the credential is added as a
+bearer token. Only the protocol's own headers pass either way. An answer, an event
+stream included, is passed back as it arrives; a redirect, or an upstream that cannot be
+reached, is answered 502.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ipaddress
+import json
+import socket
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Any, Final
+
+import httpx
+import uvicorn
+from starlette.applications import Starlette
+from starlette.background import BackgroundTask
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+from .._mcp_transport import AddressResolutionError, resolve_public_address
+
+# The methods sent on to the upstream: the handshake, a liveness probe and the tool list.
+RELAYED: Final = frozenset({"initialize", "notifications/initialized", "ping", "tools/list"})
+NOT_RELAYED: Final = -32601  # JSON-RPC's "method not found"
+MAX_BODY_BYTES: Final = 32_768  # not a setting: the worker's MCP client's bound on a request
+REQUEST_TIMEOUT_S: Final = 30.0  # not a setting: a connection, a write, a pool wait
+_SENT_HEADERS: Final = frozenset(
+    {"accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"}
+)
+_ANSWERED_HEADERS: Final = frozenset({"content-type", "mcp-session-id", "mcp-protocol-version"})
+_STARTUP_S: Final = 10.0
+
+Resolver = Callable[[str], Awaitable[ipaddress.IPv4Address | ipaddress.IPv6Address | None]]
+
+
+class _Unreachable(Exception):
+    """The upstream cannot be asked: its name resolves to no public address."""
+
+
+class _Upstream:
+    """The relay's outbound leg to one endpoint."""
+
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        transport: httpx.AsyncBaseTransport | None,
+        resolve: Resolver,
+    ) -> None:
+        self._url = httpx.URL(url)
+        self._token = token
+        self._resolve = resolve
+        self._client = httpx.AsyncClient(
+            transport=transport or httpx.AsyncHTTPTransport(retries=0, trust_env=False),
+            trust_env=False,
+            follow_redirects=False,
+            # An event stream may stay idle as long as the run lasts.
+            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, read=None),
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def send(self, method: str, headers: dict[str, str], body: bytes) -> httpx.Response:
+        """The upstream's answer, streaming, from the address its name resolves to now."""
+        host = self._url.raw_host.decode("ascii")
+        address = await self._resolve(host)
+        if address is None:
+            raise _Unreachable
+        sent = {name: value for name, value in headers.items() if name in _SENT_HEADERS}
+        sent.update({"host": self._url.netloc.decode("ascii"), "accept-encoding": "identity"})
+        if self._token:
+            sent["authorization"] = f"Bearer {self._token}"
+        request = self._client.build_request(
+            method,
+            self._url.copy_with(host=str(address)),
+            headers=sent,
+            content=body,
+            extensions={"sni_hostname": host},
+        )
+        return await self._client.send(request, stream=True)
+
+
+def _refused(message: Any) -> Response | None:
+    """The relay's own answer to a message it does not send on; None for one it does."""
+    if not isinstance(message, dict):
+        return Response(status_code=400)
+    method = message.get("method")
+    if isinstance(method, str) and method in RELAYED:
+        return None
+    if isinstance(method, str) and "id" in message:
+        error = {"code": NOT_RELAYED, "message": "not relayed"}
+        return JSONResponse({"jsonrpc": "2.0", "id": message["id"], "error": error})
+    return Response(status_code=202)
+
+
+def _app(upstream: _Upstream) -> Starlette:
+    async def mcp(request: Request) -> Response:
+        body = b""
+        if request.method == "POST":
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_BODY_BYTES:
+                    return Response(status_code=413)
+            try:
+                message = json.loads(body)
+            except (ValueError, RecursionError):
+                return Response(status_code=400)
+            if (refused := _refused(message)) is not None:
+                return refused
+        try:
+            answer = await upstream.send(request.method, dict(request.headers), body)
+        except (_Unreachable, AddressResolutionError, httpx.HTTPError, OSError):
+            return Response(status_code=502)
+        if answer.is_redirect or 300 <= answer.status_code < 400:
+            await answer.aclose()
+            return Response(status_code=502)
+        headers = {
+            name: value for name, value in answer.headers.items() if name in _ANSWERED_HEADERS
+        }
+        return StreamingResponse(
+            answer.aiter_bytes(),
+            status_code=answer.status_code,
+            headers=headers,
+            background=BackgroundTask(answer.aclose),
+        )
+
+    return Starlette(routes=[Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])])
+
+
+class _Server(uvicorn.Server):
+    """A server that leaves the process's signal handlers alone: the run it serves is
+    one step of a command, which keeps its own."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+@contextlib.asynccontextmanager
+async def relay(
+    url: str,
+    token: str = "",
+    *,
+    host: str = "127.0.0.1",
+    transport: httpx.AsyncBaseTransport | None = None,
+    resolve: Resolver = resolve_public_address,
+) -> AsyncIterator[str]:
+    """Serve the relay to the MCP endpoint at `url` at `http://<host>:<ephemeral
+    port>/mcp` while the context is open, and yield that URL. `token` is the bearer
+    token the relay adds, '' for none. `host` is a loopback address, or ValueError;
+    `transport` and `resolve` are what the upstream's requests are sent with and its
+    name resolved with, the worker's own unless a test passes others."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError("the relay binds a loopback address") from None
+    if not address.is_loopback:
+        raise ValueError("the relay binds a loopback address")
+    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+    upstream = _Upstream(url, token, transport, resolve)
+    config = uvicorn.Config(
+        _app(upstream),
+        lifespan="off",
+        log_config=None,
+        access_log=False,
+        proxy_headers=False,
+        server_header=False,
+        http="h11",
+        timeout_graceful_shutdown=1,
+    )
+    server = _Server(config)
+    with socket.socket(family, socket.SOCK_STREAM) as listener:
+        listener.bind((host, 0))
+        port = listener.getsockname()[1]
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(_STARTUP_S):
+                while not server.started:
+                    if serving.done():
+                        serving.result()
+                        raise OSError("the relay stopped before it listened")
+                    await asyncio.sleep(0.01)
+            netloc = f"[{host}]" if address.version == 6 else host
+            yield f"http://{netloc}:{port}/mcp"
+        finally:
+            server.should_exit = True
+            with contextlib.suppress(asyncio.CancelledError):
+                await serving
+            await upstream.aclose()
