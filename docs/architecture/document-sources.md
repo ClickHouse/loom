@@ -546,13 +546,14 @@ coverage projection. No statement is added per turn.
   pass that read its candidates before the pause landed may still ask the source once.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
-  (`fresh._reread`, after every refusal of the read, so another person, a read for an
-  audience and a copy whose reader reads no access list still read `not_permitted` or
-  `no_binding`, as for an unpaused source). So a permission recheck serves the hit as
-  last synced and names it in `recheck_unavailable`, and a copy past the source's
-  recheck age is withheld as `recheck_unavailable`, as for a source that gives no
-  answer. A live leg is an upstream call like a turn's, and a pause is used when the
-  upstream must not be called.
+  (`fresh._reread`, after every refusal of the read and after the source's exclusion
+  rules, which read only what Loom stored, so another person, a read for an audience, a
+  copy whose reader reads no access list and a copy a rule removes still read
+  `not_permitted`, `no_binding` or `excluded`, as for an unpaused source). So a
+  permission recheck serves the hit as last synced and names it in
+  `recheck_unavailable`, and a copy past the source's recheck age is withheld as
+  `recheck_unavailable`, as for a source that gives no answer. A live leg is an upstream
+  call like a turn's, and a pause is used when the upstream must not be called.
 - **Copies.** A pause stops no clock, and a paused source takes no listing. A mirrored
   source's copies are served only while its last listing started within
   `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer

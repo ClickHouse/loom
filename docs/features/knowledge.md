@@ -3520,10 +3520,11 @@ change's own refusal when that change is also one set alone: 422 `VALIDATION_FAI
 `screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
 and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
 `reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
-`recheck_after_s` and `rate_alone` beside `rate_budget`. A pause is meant for a rollback
-or an incident: Loom starts no sync turn, probe or live read of the source, with the
-exceptions below, and what the source already stored is served as its clocks allow.
-While a source Loom syncs itself is paused:
+`recheck_after_s` and `rate_alone` beside `rate_budget`, except on a crawl source, which
+takes no `rate_budget` and answers 422 `BAD_CONFIG` `rate_budget` first. A pause is meant
+for a rollback or an incident: Loom starts no sync turn, probe or live read of the
+source, with the exceptions below, and what the source already stored is served as its
+clocks allow. While a source Loom syncs itself is paused:
 
 - No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
   turn backfill reaches it, and its change notification channels are not renewed, so
@@ -3533,7 +3534,9 @@ While a source Loom syncs itself is paused:
   request as for any source, and the request waits.
 - A live search that names the source answers it `unavailable`, and one that names no
   source leaves it out. A fresh read of one of its copies answers `fresh_unavailable`
-  `unavailable`, to a caller who may read it otherwise. A search's permission recheck
+  `unavailable` only where the source would be read were it not paused: a read refused
+  for an unpaused source, and a copy one of the source's exclusion rules removes, still
+  answer `not_permitted`, `no_binding` or `excluded`. A search's permission recheck
   serves the hit as last synced and names it in `coverage.recheck_unavailable`, and a
   copy past the source's [recheck age](#a-sources-recheck-age) is withheld as
   `recheck_unavailable`: the source is asked nothing. A live leg is an upstream call
@@ -6920,7 +6923,9 @@ answers one of two fields beside its copy:
   catalogue card), one whose source has no reader for it, or a shared source's mirrored
   copy whose reader reads no access list, `rate_limited` when the source's budget or the
   upstream held the call, `deadline`, `unavailable`, `not_permitted` (another person's
-  connected source) or `excluded` (an exclusion rule of the source removes the copy).
+  connected source, or a mirrored copy or a connected source's copy read for an
+  audience, such as a delegated or acting-for read) or `excluded` (an exclusion rule of
+  the source removes the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \

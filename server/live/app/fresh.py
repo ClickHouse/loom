@@ -13,13 +13,14 @@ can re-read. `verify` reads it:
   source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
 - a mirrored copy and a copy of a connected source read as one person, so a read for an
   audience (`LiveReach.narrowed`) answers them `not_permitted`;
-- a source its admin paused reads `unavailable`, and its upstream is not read. The pause
-  is judged after every refusal above, so a caller refused for an unpaused source is
-  refused alike for a paused one and learns nothing of the pause;
 - a copy one of the source's active exclusion rules removes, judged on the copy as
   stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
   read applies a rule from its save, a rule whose change is still pending included.
   Rules that cannot be read answer `unavailable`;
+- a source its admin paused reads `unavailable`, and its upstream is not read. The pause
+  is judged after every answer above, none of which reads the upstream, so a caller
+  refused for an unpaused source is refused alike for a paused one and learns nothing
+  of the pause, and an excluded copy reads `excluded` paused or not;
 - a copy in a mirror is shown only when the item's current access list, as read now,
   admits the caller. A list that leaves the caller out reads `no_access` and nothing
   else. A list the reader did not read, access evidence that cannot be read, and a
@@ -239,15 +240,12 @@ async def _reread(
     audit_namespace: str,
 ) -> Fresh | FreshUnavailable:
     """`item` re-read upstream in one `verify` leg, on the budget `src`'s sync turns draw
-    on. With nothing read: `unavailable` when `src`'s admin paused it, `excluded` when one
-    of `src`'s exclusion rules removes the copy. `verify` calls it only once every one of
-    its refusals has passed, so the pause is told only to a caller an unpaused source
-    would be read for."""
+    on. With nothing read: `excluded` when one of `src`'s exclusion rules removes the
+    copy, else `unavailable` when `src`'s admin paused it. `verify` calls it only once
+    every one of its refusals has passed, so the pause is told only to a caller an
+    unpaused source would be read for, of a copy no rule removes."""
     from server.knowledge.app import read_item, source_draw
 
-    if src.paused:
-        # A paused source starts no live read.
-        return _done(item, FreshUnavailable(reason="unavailable"))
     try:
         excluded = await read_item.excluded(src, item.source_uri)
     except Exception as e:  # noqa: BLE001 — rules that cannot be read refuse the read, as they block a sync turn
@@ -255,6 +253,10 @@ async def _reread(
         return _done(item, FreshUnavailable(reason="unavailable"))
     if excluded:
         return _done(item, FreshUnavailable(reason="excluded"))
+    if src.paused:
+        # A paused source starts no live read. Judged after the rules, which read only
+        # what Loom stored, so an excluded copy reads `excluded` as for an unpaused one.
+        return _done(item, FreshUnavailable(reason="unavailable"))
     box: list[ItemRead] = []
 
     async def runner(leg: Leg, ctx: LegContext) -> EngineAnswer:
