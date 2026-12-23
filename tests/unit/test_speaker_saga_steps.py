@@ -790,6 +790,27 @@ async def test_suppress_fails_closed_without_the_record_and_a_resume_reads_its_c
     assert PLANNING in world.recorded(speaker_items.PREVIEW_DOC, NS)
 
 
+# Fails when a reconcile runs again, or leaves to the recovery worker, a speaker erasure
+# whose saga would stop at its first step for want of the preview record it erases by.
+async def test_a_preview_is_lost_only_when_neither_the_record_nor_the_sagas_copy_holds_it(
+    world: World,
+) -> None:
+    world.add(_planning())
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    assert await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    world.preview(_planning(), age=speaker_items.PREVIEW_COPYABLE)  # too old to copy
+    assert await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    world.preview(_planning())
+    assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    # The saga's copy holds it once the record is gone.
+    await speaker_saga.step_suppress(sw.run_of(scope))
+    for key in [k for k in world.item_store if k[0] == sw.PREVIEW_ID]:
+        del world.item_store[key]
+    assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    # A scope an earlier build stored names no record: its selection is all it erases.
+    assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, sw.stored(sw.request()))
+
+
 # Fails when a saga copies a record merges may have begun to remove at its TTL: the
 # documents gone from it would be neither erased nor counted.
 async def test_suppress_copies_no_record_within_an_hour_of_its_ttl(world: World) -> None:

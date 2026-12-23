@@ -435,7 +435,7 @@ async def _scan(
 def _parse(row: dict[str, Any], result: StructuredProfileResult) -> ActiveSchema | None:
     """The stored schema, parsed; None (counted and noted) for one that no longer parses."""
     try:
-        props = profile_schema.parse(json.loads(row["schema_json"]))
+        props = profile_schema.parse_stored(row["schema_json"])
     except (ValueError, ValidationError) as e:
         result.errors += 1
         _note_namespace_failure(row["org"], row["namespace"], row["schema_sha256"])

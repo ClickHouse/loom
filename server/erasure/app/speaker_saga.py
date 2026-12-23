@@ -755,13 +755,11 @@ async def _copy_preview(run: SpeakerRun) -> None:
         return
     batch = speaker_items.ItemBatch(run.record)
     for ns in run.scope.namespaces:
-        marker = await speaker_items.preview_marker(
-            run.org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
-        )
-        if marker is None:
-            if await run.values(speaker_items.PREVIEW_NAMESPACE, ns, [""]):
-                continue
+        held, marker = await _preview_held(run.org, preview_id, run.erasure_id, ns)
+        if not held:
             raise PreconditionFailedError(_record_lost(ns), reason="preview_stale", namespace=ns)
+        if marker is None:  # the saga's copy holds it
+            continue
         for kind in speaker_items.PREVIEW_ROWS:
             limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
             after: str | None = None
@@ -775,6 +773,37 @@ async def _copy_preview(run: SpeakerRun) -> None:
         await batch.add([marker])
     await batch.close()
     run.chosen = None
+
+
+async def _preview_held(
+    org: str, preview_id: str, erasure_id: str, ns: str
+) -> tuple[bool, Item | None]:
+    """Whether the saga can erase the namespace by its preview record, with the record's
+    marker when it is young enough to copy (PREVIEW_COPYABLE). Otherwise the saga's copy
+    holds it when it holds the copy's marker, copied last: held, with no marker."""
+    marker = await speaker_items.preview_marker(
+        org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
+    )
+    if marker is not None:
+        return True, marker
+    copied = await speaker_items.values(org, erasure_id, speaker_items.PREVIEW_NAMESPACE, ns, [""])
+    return bool(copied), None
+
+
+async def preview_lost(org: str, erasure_id: str, scope_value: str) -> bool:
+    """Whether the saga of a stored speaker scope would fail closed at `speaker.suppress`
+    (`_copy_preview`): a namespace's preview record is neither young enough to copy nor
+    copied under the erasure id (`_preview_held`). Without the Postgres authority a
+    restore to a point before the preview takes back both, and the saga erases by that
+    record."""
+    scope = parse_speaker_scope(scope_value)
+    if not scope.preview_id:
+        return False
+    for ns in scope.namespaces:
+        held, _marker = await _preview_held(org, scope.preview_id, erasure_id, ns)
+        if not held:
+            return True
+    return False
 
 
 async def step_suppress(run: SpeakerRun) -> int:
@@ -2231,16 +2260,20 @@ async def replay_steps(
     scope_value: str,
     row: RequestRow,
     steps: Sequence[tuple[str, Any]],
+    *,
+    discover: bool = False,
 ) -> None:
     """`steps` of a completed speaker saga again after a restore, under its claim: the
     entries written again, exactly the recorded decisions purged, every recorded head
     rewritten if it holds the person again, the person's code rows stripped again,
-    versions below each recorded head purged."""
+    versions below each recorded head purged. With `discover`, the steps run as a first
+    run does, the decisions found again: the restore took back the items the saga
+    recorded (`replay.replay`)."""
     from server.erasure.app.saga_steps import ErasureStepError
     from server.erasure.store import mutations as erasure_mutations
 
     async with saga_claim(org, erasure_id):
-        run = await start_run(org, erasure_id, scope_value, row, replay=True)
+        run = await start_run(org, erasure_id, scope_value, row, replay=not discover)
 
         async def save() -> None:
             row["detail"] = json.dumps(run.detail, sort_keys=True, separators=(",", ":"))

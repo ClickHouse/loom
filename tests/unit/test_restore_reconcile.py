@@ -203,6 +203,21 @@ def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _audit_key(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """An audit key `ak-1` that signs the restore record's note by appending its key id,
+    with no audit key table or journal to read. Returns the real `audit_signing.sign`."""
+    from server.insights.app import audit_signing
+
+    real = audit_signing.sign
+
+    async def sign(text: str, *, kid: str | None = None) -> tuple[str, str]:
+        return f"{text}\n- ak-1\n", "ak-1"
+
+    monkeypatch.setattr(audit_signing, "sign", sign)
+    return real
+
+
+@pytest.fixture(autouse=True)
 def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """`reconcile` reads the code registry first; these cases read it."""
     from server.code.app.index import repo_registry
@@ -726,8 +741,8 @@ def test_a_clickhouse_only_reconcile_ends_the_restored_connection_authority_firs
 def test_an_applied_clickhouse_only_reconcile_leaves_its_restore_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no other store to list from, the record lists nothing, and counts the
-    journal's records that did not complete."""
+    """With no other store to list from, the record lists the journal's erasures and
+    redactions, and counts the journal's records that did not complete."""
     from server.cli import journal_replay
     from server.core import pg
     from tests.fixtures.governance import MemoryJournalStore
@@ -746,7 +761,8 @@ def test_an_applied_clickhouse_only_reconcile_leaves_its_restore_record(
     )
     assert asyncio.run(run) == 1
     (body,) = _marks(rows)
-    assert (body["listed"], body["failed"], body["completed"]) == (None, 2, False)
+    listed = {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert (body["listed"], body["failed"], body["completed"]) == (listed, 2, False)
 
 
 @pytest.mark.parametrize(
@@ -2055,15 +2071,18 @@ LISTED = {"erasures": 1, "open_erasures": 1, "redactions": 1}
 
 def test_an_applied_reconcile_leaves_one_restore_record(monkeypatch: pytest.MonkeyPatch) -> None:
     """The journal then shows the restore before the checkpoints the audit verifier seals
-    again after the point. A dry run leaves none."""
+    again after the point, under the audit key's note over the run, its point and its end.
+    A dry run leaves none."""
     from server.core import governance_journal
     from server.core.datetimes import iso_utc_ms
+    from server.insights.domain import audit_chain as chain
 
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     rows = _outbox(monkeypatch)
     point = _now()
     rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=False, ch=_CH(), steps=[]))
     assert rc == 0 and rows == []
+    began = datetime.now(UTC).replace(microsecond=0)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     (mark,) = [r for r in rows if r["kind"] == "restore.reconciled"]
@@ -2075,16 +2094,127 @@ def test_an_applied_reconcile_leaves_one_restore_record(monkeypatch: pytest.Monk
         replay.REPLAY_ACTOR,
     )
     body = json.loads(mark["body"])
+    ended = datetime.fromisoformat(body["reconciled_at"])
+    text = chain.mark_text(body["run_id"], chain.epoch(point), chain.epoch(ended))
     assert body == {
         "run_id": body["run_id"],
         "points": [["clickhouse", iso_utc_ms(point)]],
         "listed": LISTED,
         "failed": 0,
         "completed": True,
+        "journal_head": None,  # no journal was read
+        "reconciled_at": body["reconciled_at"],
+        "note": f"{text}\n- ak-1\n",
+        "key_id": "ak-1",
     }
+    assert began <= ended <= datetime.now(UTC)
     assert mark["record_id"] == governance_journal.stable_record_id(
         "restore.reconciled", body["run_id"]
     )
+
+
+RUN_AGAIN = "Run `loom reconcile --apply` again before starting the deployment"
+ROTATION_FIRST = "signs only once the drainer, a worker of the deployment, records a rotation"
+
+
+# Fails when the line names the cause by its class alone, which is the same for a journal
+# store that did not answer and a key history that does not list the key, or offers both
+# remedies: the operator could not tell a store outage from a key that needs a rotation.
+@pytest.mark.parametrize(
+    ("down", "cause", "remedy", "not_offered"),
+    [
+        (True, "could not be read: its store did not answer", RUN_AGAIN, ROTATION_FIRST),
+        (False, "does not list the audit key ak-2 yet", ROTATION_FIRST, RUN_AGAIN),
+    ],
+)
+def test_a_restore_record_the_audit_key_does_not_sign_is_written_unsigned(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    _audit_key: Any,
+    down: bool,
+    cause: str,
+    remedy: str,
+    not_offered: str,
+) -> None:
+    """The run still records the restore, and its line says that verify-chain takes no
+    window sealed again after it as restored, and why. A journal store that did not answer
+    asks for a run again before the deployment starts: a later run's signed record excuses
+    only what is sealed after it. A key the journal's history does not list signs only
+    after the drainer records a rotation, so the windows sealed again before then read
+    `journal_rewrite`."""
+    from server.core import governance_journal_store as journal_store
+    from server.insights.app import audit_signing
+    from tests.fixtures.governance import MemoryJournalStore, genesis_pending, journal_env
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    rows = _outbox(monkeypatch)
+    ring = journal_env(monkeypatch)
+    store = MemoryJournalStore()
+    asyncio.run(store.append([genesis_pending(ring)]))
+    ring.add("ak-2")  # active now, and made after the genesis, which names ak-1 alone
+    store.down = down
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **kw: store)
+    monkeypatch.setattr(audit_signing, "sign", _audit_key)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
+    assert rc == 0
+    (mark,) = _marks(rows)
+    assert (mark["note"], mark["key_id"]) == ("", "")
+    err = capsys.readouterr().err
+    said = "did not sign the restore's record (the governance journal's key history "
+    assert said + cause in err
+    assert remedy in err and not_offered not in err
+
+
+@pytest.mark.parametrize(
+    ("apply", "cleanup_fails", "read_only"),
+    [(True, False, False), (True, True, False), (False, False, False), (True, False, True)],
+)
+def test_a_clickhouse_only_reconcile_leaves_its_restore_record_with_the_journal_head(
+    monkeypatch: pytest.MonkeyPatch, apply: bool, cleanup_fails: bool, read_only: bool
+) -> None:
+    """With no Postgres authority the journal alone is replayed, and an applied run ends
+    with the same record as one under the authority: the journal's erasures and
+    redactions counted, and the journal head the run verified. A dry run leaves none, and
+    neither does a drill that reads the journal read-only, whose record a drainer would
+    append to the deployment's journal."""
+    from server.cli import journal_replay
+    from server.core import pg
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    rows = _outbox(monkeypatch)
+
+    async def cleanup(ch: Any, *, apply: bool, restored: Any) -> None:
+        if cleanup_fails:
+            raise RuntimeError("provider unreachable")
+
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=apply, store="bucket")
+    journal = journal_replay.JournalRun(points, report, MemoryJournalStore(), read_only=read_only)
+    report.journal.last_record_seq = 41
+
+    async def replayed(run: Any, *a: Any, **k: Any) -> int:
+        run.tallied.update({"erasures": 2, "open_erasures": 1})
+        return 0
+
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", cleanup)
+    monkeypatch.setattr(cli_restore, "_journal_replay", replayed)
+    monkeypatch.setattr(cli_restore, "_refusal", AsyncMock(return_value=""))
+    monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
+    run = cli_restore.reconcile(
+        "clickhouse", _now(), apply=apply, ch=_CH(), steps=[], journal=journal
+    )
+    assert asyncio.run(run) == (1 if cleanup_fails else 0)
+    if not apply or read_only:
+        assert _marks(rows) == []
+        return
+    (mark,) = _marks(rows)
+    assert mark["points"][0][0] == "clickhouse" and mark["journal_head"] == 41
+    if cleanup_fails:
+        assert (mark["listed"], mark["failed"], mark["completed"]) == (None, 0, False)
+    else:
+        listed = {"erasures": 2, "open_erasures": 1, "redactions": 0}
+        assert (mark["listed"], mark["failed"], mark["completed"]) == (listed, 0, True)
 
 
 @pytest.mark.parametrize(
@@ -3199,7 +3329,9 @@ def _postgres_replay_of(
     async def session_step(org: str, namespace: str, session_id: str) -> int:
         return 0
 
-    async def speaker_steps(org: str, erasure_id: str, scope: str, row: Any, steps: Any) -> None:
+    async def speaker_steps(
+        org: str, erasure_id: str, scope: str, row: Any, steps: Any, *, discover: bool
+    ) -> None:
         order.extend(name for name, _ in steps)
 
     async def record(row: Any) -> None:
@@ -3854,7 +3986,13 @@ def test_replay_and_requeue_write_an_erasures_record_before_their_first_write(
     assert first_write == "retain_mark"
     assert (change.kind, change.effect, change.org) == ("erasure.request", "restrictive", "org-a")
     assert change.record_id == governance_journal.stable_record_id("erasure", "e1")
-    assert change.body == {"erasure_id": "e1", "scope_type": "user_id", "scope_value": "ci"}
+    assert change.body == {
+        "erasure_id": "e1",
+        "scope_type": "user_id",
+        "requester": "loom-reconcile",
+        "urgency": "normal",
+        "scope_value": "ci",
+    }
     assert change.actor == "loom-reconcile"
 
 
@@ -5064,7 +5202,10 @@ def test_a_requeue_marks_the_ledger_row_of_an_erasure_the_restored_row_ended(
     monkeypatch: pytest.MonkeyPatch, ended: str
 ) -> None:
     """The Postgres ledger missed how the erasure ended (`saga._complete_ledger_row`,
-    `recovery._abandon`): the restored ClickHouse row says so, and it is not run again."""
+    `recovery._abandon`): the restored ClickHouse row says so, and it is not run again.
+    With no Postgres authority (an entry from the governance journal) there is no ledger
+    row to mark."""
+    from server.core import pg
     from server.erasure.store import ledger, pg_ledger
 
     marked: list[Any] = []
@@ -5085,6 +5226,10 @@ def test_a_requeue_marks_the_ledger_row_of_an_erasure_the_restored_row_ended(
     monkeypatch.setattr(pg_ledger, "complete", mark("completed"))
     monkeypatch.setattr(pg_ledger, "abandon", mark("abandoned"))
     monkeypatch.setattr(replay, "checkpoint", no_checkpoint)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    asyncio.run(replay.requeue(_open([]), "clickhouse", _now()))  # type: ignore[arg-type]
+    assert marked == []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     asyncio.run(replay.requeue(_open([]), "clickhouse", _now()))  # type: ignore[arg-type]
     assert marked == [(ended, datetime(2026, 1, 2))]
 
