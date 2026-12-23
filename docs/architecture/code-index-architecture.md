@@ -668,8 +668,14 @@ its parse, its calls, their binding or their merge failed, it was not reached in
 over the size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
 `PrOverlay.unused` holds the reason. `overlay_note` counts the files past those two limits and
 the ones without text, and the deleted files and removed definitions whose callers were not
-checked. A review brief leaves these counts out of its own `overlay_note` (`brief_note`): only
-callers and callees lack something then, and the brief's verdict rests on the changed lines.
+checked. A deleted file past the first 200, or one whose merge failed, stays hidden, and a
+working tree's `overlay_note` counts it too: the calls it removes are not listed as removed, so
+its answer leaves out `overlay_changes_known`. A pull request's answer lists no changes and
+serves the same rows either way, so its note leaves this count out. A review brief leaves these
+counts out of its own `overlay_note` (`brief_note`), as its verdict rests on the changed lines.
+A working tree's brief still serves the `overlay_changes` of its `code.impact` read: when they
+lack the removed calls of such a deleted file, the brief leaves out `overlay_changes_known`, and
+no part of its note says why.
 
 The rows of a renamed file are looked for in the text at its new path. A row found has the new
 path, and the callers and callees that moved with the file have the names of its new module.
@@ -3015,7 +3021,7 @@ the same way per server, namespace and commit pair (`code-changed`). `git status
 every call, so an edit is seen at once and no cached answer lags it.
 
 `loom-code-note` reads the same state after a Loom code answer, to name the files whose
-lines are not the checkout's (`lib/code-note.mjs`). It makes no request: with `offline`,
+lines are not the checkout's (`lib/code-note.mjs`). By default it makes no request: with `offline`,
 a base that only the server can compare counts when an earlier call left its list in the
 cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
 read still asks. The state's `mine` lists the files that changed on the checkout's side
@@ -3028,7 +3034,26 @@ the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
 minutes after the index moved on a line can name a file that no longer differs, or miss
 one that does.
 
-The hook lays no local content over the index: a file the checkout changed runs where
+With the person's consent (`working_tree` set to `send`) the hook asks the server the same
+question again with the source files in `mine` as `working_files`, and reports the answer's
+`overlay_changes`. Where git alone cannot tell what changed since the answer's commit, it
+compares again without `offline`, and asks `code.changed_paths` with `as_of: ""` for the
+full commit of an answer whose short one the checkout does not hold. The changes the server
+lists are of calls and of the lines definitions start at. An edit inside a body is none of
+them, nor is a subclass, an override or a call that may be of the function when it moves,
+comes or goes. So the hook compares the two answers itself (`staleFiles`): it keeps the
+plain line for a file with a definition's text, or a row, that only one answer has and no
+listed change accounts for, and for a file named in a block that the server takes from the
+index both times (`uses`, `examples`, `hierarchy`, `touched_symbols`). It keeps that line
+for every file when the first answer has a `neighbours` block, which comes from the index
+and names callers without their files, and when the second lists changes without
+`overlay_changes_known`, counts more calls it could not bind without saying where they
+are, or lists no change and gives another count of the symbols of a hop or of the callers
+beside a definition. Consent is read from the process environment alone, and is refused
+while a tracked settings file names the option: the host merges a repository's settings
+into that environment, where the two cannot be told apart.
+
+The read shunt lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
 call ran nowhere, and ends with how to run it anyway; the identical call within ten
 minutes runs (`repeat_allowed`).

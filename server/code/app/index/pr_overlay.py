@@ -108,8 +108,8 @@ NO_MERGE_BASE = "no_merge_base"
 NOT_REACHED = "not reached"
 # There too: the changed files' index rows did not read, so their calls are the parsed ones
 INDEX_ROWS_UNREAD = "index rows of the changed files unread; a call may be missing"
-# What starts a part of the note that says what only the edges lack
-_EDGES_ONLY = ("calls of ", "callers of ")
+# What starts a part of the note a brief's verdict does not rest on
+_NOT_IN_BRIEF = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
 NOT_PARSED = "not_parsed"  # no text, or its parse, its calls or their binding failed
@@ -149,9 +149,10 @@ def note_may_change(note: str) -> bool:
 
 
 def brief_note(note: str) -> str:
-    """An `overlay_note` without what only the edges of a live overlay lack: a brief judges the
-    lines the PR changes, and names the changed files it did not read by its own caps."""
-    return "; ".join(p for p in note.split("; ") if not p.startswith(_EDGES_ONLY))
+    """An `overlay_note` without what only the edges of a live overlay, or a working tree's
+    `overlay_changes`, lack: a brief judges the lines the PR changes, and names the changed
+    files it did not read by its own caps."""
+    return "; ".join(p for p in note.split("; ") if not p.startswith(_NOT_IN_BRIEF))
 
 
 @dataclass(frozen=True)
@@ -208,7 +209,7 @@ class PrOverlay:
     # The ids of the definitions the PR removes, which calls from other files still name
     gone: frozenset[str] = frozenset()
     changes: tuple[OverlayChange, ...] = ()  # of the calls in `replaced`, by path and line
-    changes_known: bool = False  # the replaced files were compared with their index rows
+    changes_known: bool = False  # each file in `replaced` was compared with its index rows
     # replaced path -> its calls that the extractor or the index declined
     misses: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
@@ -1539,9 +1540,14 @@ async def _merge_index(
     ov.changes = tuple(
         sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
     )
-    ov.changes_known = True
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
-    return []
+    # a deleted file past DELETED_MAX, or whose merge raised, stays hidden and its removed
+    # calls are not in `changes`, which only a working tree's answer lists
+    unlisted = len(ov.replaced - changed.keys() - set(moved.values()) - merged.keys())
+    ov.changes_known = not unlisted
+    if not unlisted or ov.kind != "working":
+        return []
+    return [f"calls of {unlisted} deleted file(s) not listed as removed"]
 
 
 async def _declined_calls(
@@ -1572,8 +1578,9 @@ def _merged_files(
     moved: Mapping[str, str],
     ov: PrOverlay,
 ) -> dict[str, FileMerge]:
-    """`merge_file` of each replaced file but those it raised for. One not in `changed` is
-    deleted, so it has no text; one in `moved` has its rows under the old path given there."""
+    """`merge_file` of each replaced file whose index rows were read, but those it raised for.
+    One not in `changed` is deleted, so it has no text; one in `moved` has its rows under the
+    old path given there."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}
@@ -1667,7 +1674,7 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     over the size cap, a parse past its limits or one that raised, and calls the extractor
     could not list, fail the same way for the same content: an overlay with only those is
     cached with this note, and `degraded` does not list them. A file not reached keeps the
-    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_EDGES_ONLY`
+    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_NOT_IN_BRIEF`
     is not in a brief's note (`brief_note`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 

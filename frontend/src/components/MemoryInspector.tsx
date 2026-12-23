@@ -119,6 +119,7 @@ import {
   isDecisionKey,
   listTimeTitle,
   PROPOSED_TAG,
+  PROTECTED_TIP,
   SENTINEL_AGENTS,
   tagLabel,
   USER_TAG,
@@ -1022,10 +1023,9 @@ export function MemoryInspector({
         return;
       }
     }
-    // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
-    // its kept tags: read it again to show both.
-    if (detail.kept_tags?.length) await reread();
-    else onChanged();
+    // A pin or an unpin can also change the row's stage, its tags and whether it is
+    // protected, which the server decides: read it again to show them.
+    await reread();
   };
 
   // Attest (or revoke). The server picks the actor from the token and binds
@@ -1057,12 +1057,9 @@ export function MemoryInspector({
         else if (detail.upstream_changes?.length)
           rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
       }
-      // A person's attestation decides a row that reads undecided and clears its code, event
-      // and upstream marks: such a row is read again to show it. So is every row after a
-      // revoke, which can bring back a mark the drawer no longer holds.
-      if (live || detail.stage || detail.code?.length || detail.events?.length || detail.upstream_changes?.length)
-        await reread();
-      else onChanged();
+      // A person's attestation can also decide the row, protect it and clear its code, event
+      // and upstream marks, and a revoke can undo each: read it again to show them.
+      await reread();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
     }
@@ -1895,6 +1892,7 @@ export function MemoryInspector({
                 pinned={!!detail?.pinned}
                 decision={detail?.memory_type === "decision" ? detail : undefined}
               />
+              {detail?.protected && <AboutBadge state="neutral" text="Protected" about={PROTECTED_TIP} />}
               {detail?.stage === "undecided" && <UndecidedBadge />}
               {kindState && (
                 <>
@@ -3934,10 +3932,15 @@ function LifecycleBadge({
   if (!key) return null;
   const info = key === "rejected" && decision ? rejectedDecision(decision) : LIFECYCLE[key];
   if (!info) return <Badge size="sm" state="neutral" text={key} />;
+  return <AboutBadge {...info} />;
+}
+
+/** A badge of the Inspector header with what it means on an info button beside it. */
+function AboutBadge({ state, text, about }: { state: BadgeState; text: string; about: string }) {
   return (
     <span className="inline-flex items-center gap-0.5">
-      <Badge size="sm" state={info.state} text={info.text} />
-      <IconButton icon="info-in-circle" size="sm" label={`About ${info.text.toLowerCase()}`} tooltip={info.about} />
+      <Badge size="sm" state={state} text={text} />
+      <IconButton icon="info-in-circle" size="sm" label={`About ${text.toLowerCase()}`} tooltip={about} />
     </span>
   );
 }

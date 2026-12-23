@@ -1812,7 +1812,7 @@ Record which memories a repository's instruction files carry at one default-bran
 
 ## `memory.keys`
 
-Every live row's identity and key in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
+The identity and key of every row memory.list serves with `include_superseded` and `include_duplicates`, in one read: a set an exporter can check its paged listing against.
 
 `POST /v1/memory.keys` · not served over MCP · role `viewer` · read · experimental
 
@@ -1829,8 +1829,8 @@ Every live row's identity and key in one read: a set an exporter can check its p
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `keys` | `list[MemoryKeyRef]` | Every live row's identity and key, read by one statement, so the set is the namespace at one moment (memory.list's pages are read one at a time). |
-| `truncated` | `bool` | True when the namespace holds more than `limit` live rows. |
+| `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
+| `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
 
 ## `memory.lineage`
 
@@ -1959,7 +1959,7 @@ List memory keys under this identity, optionally filtered.
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `instruction_refs`, the scope fields and the code state. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields and the code state. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -2057,6 +2057,26 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
 | `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
+
+## `memory.move_to_team`
+
+Move the caller's own private note about `namespace` into that namespace, where everyone who can read it sees the note with its author and its date.
+
+`POST /v1/memory.move_to_team` · MCP `loom_memory_move_to_team` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The team's namespace, which the note was saved about. |
+| `memory_key` | `str` | required | The note's key in the person's own namespace. |
+| `new_key` | `str` | `''` | The key the team's memory takes; empty = the note's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `moved` | `bool` | True when the team's namespace holds the text and the private note is retired. |
+| `already_there` | `bool` | True when the team held that text before this call, which then wrote nothing there: an earlier send of the same move, or a memory of the team's own. |
+| `version` | `int` | The version of the team's memory. |
+| `memory_key` | `str` | The key of the team's memory: another than the one asked for when the team held the text under it. |
 
 ## `memory.outcome`
 
@@ -2187,6 +2207,7 @@ WHAT: Save a standing fact and protect it.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
+| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -2232,6 +2253,10 @@ WHAT: Save a standing fact and protect it.
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.promote`
 
@@ -2550,7 +2575,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
+Re-embed a namespace's memories with no vector of the current model (all of them with `force`), then the memories and shared copies whose search text holds JSON escapes, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2560,14 +2585,14 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
-| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the last memory it embedded or left out; omit to start at the newest memory. |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on past the last row it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
 | `left_out` | `int` | Rows read but left as they were: the embedding model does not take their text (too long by Loom's count, or refused by the provider with a 400, 403, 413 or 422). |
-| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
-| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on, also after a short or empty page; null once the walk read the namespace's oldest memory and its last search document holding an escape. |
+| `skipped_already_current` | `int` | Rows read for an excerpt that looks escaped but is the one this build cuts (a backslash the writer put in a procedure's text), left as they were. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 
@@ -2977,6 +3002,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. |
+| `private` | `bool` | `False` | Save it as the person's private note about `namespace`, the team's: the memory is stored in the person's own namespace, which the answer names, and never in the team's. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -3022,6 +3048,10 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.set_aside`
 
@@ -3114,7 +3144,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while memory_extract_agent_learnings is off or with a `source_class`, and `proposed` and `expire_offered_before` outside the caller's own namespace. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
-| `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms the stored facts used that the namespace's vocabulary does not hold as written, each once. |
+| `ontology_warnings` | `list[str]` | The text of each of `ontology_notes` but an alias's: a verb or entity type the namespace's vocabulary does not accept as written. |
 | `evidence_ids` | `list[str]` | Evidence-first provenance: set when raw source evidence was persisted before extraction and linked to the written memories. |
 | `belief_source_links` | `int` | Links written from the new memories to the stored source evidence rows. |
 | `pipeline_errors` | `list[str]` | Fail-open pipeline steps that logged-and-skipped (operator hook unreachable, fetch_existing failed, unknown step id, ...). |
@@ -3124,7 +3155,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `deferred` | `bool` | defer=true: nothing extracted yet; `written` is empty and `queue_id` is the handle memory.extraction_status_mine (and memory.extraction_status) report on. |
 | `queue_id` | `str` | The queued batch's id for `memory.extraction_status_mine` and `memory.extraction_status`; '' when inline. |
 | `deferred_by` | `str` | "" (inline) \| "flag" (the caller passed defer=true) \| "allowlist" (the deployment's extraction_defer_agents chose for the caller) |
-| `stage_ms` | `dict[str, float]` | Wall time per stage of the ingest: handler stages (evidence_write, pipeline, projections, ontology, total), pipeline steps (`step.<id>`) and bulk-write phases (`bulk.<phase>`). |
+| `stage_ms` | `dict[str, float]` | Wall time per stage of the ingest: handler stages (evidence_write, pipeline, projections, total), pipeline steps (`step.<id>`) and bulk-write phases (`bulk.<phase>`). |
 | `observation_date_source` | `str` | Where the observation date the facts were anchored to came from: "caller" \| "request_time" \| "" (none — undated rows). |
 | `under_operator_policy` | `bool` | True when the extraction ran under an operator's extraction policy; false on a deferred request. |
 | `extract_prompt_keys` | `list[str]` | The sha256 keys of the rendered extractor prompts (one per segment; the exact-prompt cache's own key, no text) and the cache's hit / miss counts over this extraction's calls (0 / 0 = cache off). |
@@ -3418,6 +3449,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | memory_id of the row the new value restates, when the check found one. |
 | `idempotent_replay` | `str` | See MemoryUpdateByIdOutput. |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 
 ## `memory.update_by_id`
 
@@ -3448,6 +3480,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
 | `idempotent_replay` | `str` | "committed" when a call resent with its idempotency key answers the revision an earlier send wrote, whose answer was lost: nothing is written again, and the conflict fields are not recomputed. "" otherwise. |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 
 ## `memory.user_corrections.accept`
 

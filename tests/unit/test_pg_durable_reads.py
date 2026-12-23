@@ -119,6 +119,9 @@ _CALLERS = {
     "the served revision and version, never content, and may name a revision a failover "
     "loses; a document review's row names the head's version and hash, never content, "
     "and may name a revision a failover loses",
+    "server/knowledge/store/legal_holds.py": "the source names of the heads committed at an "
+    "address widen which documents a legal hold keeps from a purge or an erasure; sends "
+    "nothing",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
@@ -180,6 +183,8 @@ _CALLERS = {
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "
     "are read durably before it writes or deletes ClickHouse links",
+    "server/memory/store/conflict_candidates.py": "the pinned heads a write is judged on: "
+    "a refusal before its commit, or the write, which commits",
     "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "
     "texts an allowed pair records before `conflicts.resolve` writes the pair again",
     "server/memory/store/dedup.py": "the canonicals, successors and ids a read names; sends "
@@ -193,6 +198,9 @@ _CALLERS = {
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "the policy generations a commit holds, which it "
     "rechecks; a writer's wait reads its own deliveries and sends nothing",
+    "server/memory/store/private_notes.py": "the heads a private save and a move are judged on: "
+    "a refusal before the commit, or the write, which commits; a move sent again is answered "
+    "from them and sends nothing",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
     "served version and hash, never content, and may name a revision a failover loses; "
     "the heads read for use guidance filter what a search, a file lookup and a stack "

@@ -1446,6 +1446,7 @@ def _memory_excerpt(h: dict[str, Any]) -> str:
         h.get("stage") or "",
         h.get("memory_type") or "",
         json_text=True,
+        memory_key=str(h.get("memory_key") or ""),
     )
     excerpt = served.replace("\n", " ").strip()[:200]
     return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt

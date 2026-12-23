@@ -2359,6 +2359,97 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
             await ch.query_all(walked, params={**at, **hop})
 
 
+async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A `facts.list` over a registered relation with aliases or an inverse: its forms as
+    stated and its inverse forms with the ends swapped, merged per served row, under each
+    anchor, with and without the support test and its window, now and at a past time;
+    each with and without the inverse half and the merged `min_co_occur` test, and from a
+    bound end the halves of a verb that is its own inverse."""
+    from server.memory.store import fact_relations
+
+    past = bool(c["past"])
+    ends = {"pair": ["subj", "obj"], "side": ["subj"], "entity": ["ent"], "none": []}[c["anchor"]]
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        fact_relations.interval_sql(past=past),
+    ]
+    params: dict[str, Any] = {
+        "org": ORG,
+        "ns": NS,
+        "lim": 51,
+        "min_co": 2,
+        "subj": ["alice"],
+        "obj": ["acme"],
+        "ent": ["alice"],
+        "fwd": ["own", "hold"],
+        "bwd": ["own_by"],
+        "shown": "owns",
+    }
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    # (backward, symmetric): a verb that is its own inverse reads its forms the other way
+    # only from a bound end (`Forms.read_by`).
+    halves = [(False, False), (True, False)]
+    if c["anchor"] in ("pair", "side"):
+        halves.append((True, True))
+    for backward, symmetric in halves:
+        for min_co in (False, True):
+            shape = {
+                "ends": ends,
+                "backward": backward,
+                "symmetric": symmetric,
+                "min_co": min_co,
+                "sort_by": c["sort_by"],
+            }
+            if c["read"] == "plain":
+                sql = fact_relations.oriented_list_sql(where, **shape)
+                await ch.query_all(sql, params=params)
+                continue
+            first, second = fact_relations.oriented_statements(where, past=past, **shape)
+            await ch.query_all(first if c["read"] == "window" else second, params=params)
+
+
+async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace that registers a verb with an inverse beside the oriented
+    list: the neighbours of an entity, each relation stored under an inverse counted on the
+    other side, and a closure hop that walks the inverse's facts from the other end, with
+    and without the support test, now and at a past time."""
+    from server.core.ch_params import one_of
+    from server.memory.app.facts import RELATIONS_SQL
+    from server.memory.app.facts_closure import INVERSE_SQL
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    past = bool(c["past"])
+    inverse, bound = one_of("relation", ["own_by"], "inv")
+    params: dict[str, Any] = {"org": ORG, "ns": NS, "lim": 21, "ent": ["alice"], **bound}
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    await ch.query_all(fact_relations.related_sql(past=past, inverse=inverse), params=params)
+    for sql in fact_relations.related_statements(past=past, inverse=inverse):
+        await ch.query_all(sql, params=params)
+    hop = _traverse_hop_sql(
+        typed=True,
+        relation_predicate=RELATIONS_SQL,
+        validity_predicate=f"AND {fact_relations.interval_sql(past=past)}",
+        supported=bool(c["supported"]),
+        past=past,
+        closure=c["closure"],
+        inverse_predicate=INVERSE_SQL,
+    )
+    walked = {
+        "min_co": 1,
+        "rels": ["depend_on"],
+        "irels": ["need_by"],
+        "frontier": ["checkout"],
+        "visited": ["checkout"],
+        "top_k_per_hop": 5,
+        "cap": 401,
+    }
+    await ch.query_all(hop, params={**params, **walked})
+
+
 async def _facts_relation_hop(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A hop of `facts.traverse` that follows the relations it names, with and without
     the support test, now and at a past time: a walk's, top-K per parent, and a
@@ -3297,6 +3388,16 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 )
 
 
+async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The namespaces a person owns, one of which a private save is addressed to, and the
+    heads a namespace holds under a note's keys."""
+    from server.auth.personal_namespace import OWN_PREFIXES
+    from server.memory.store import private_notes
+
+    await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
+    await private_notes.heads(ORG, NS, ["k1", "k2"])
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
@@ -3764,6 +3865,9 @@ def cases() -> list[Case]:
         )
     )
     out.append(
+        Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
+    )
+    out.append(
         Case(
             "definition_draft_reads",
             "server.knowledge.store.query_history",
@@ -4020,6 +4124,27 @@ def cases() -> list[Case]:
             "server.memory.store.fact_graph",
             _facts_relation_hop,
             {"closure": (None, "out", "in"), "supported": (False, True), "past": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "facts_oriented_list",
+            "server.memory.store.fact_relations",
+            _facts_oriented_list,
+            {
+                "anchor": ("pair", "side", "entity", "none"),
+                "read": ("plain", "exact", "window"),
+                "sort_by": ("co_occur", "recency"),
+                "past": (False, True),
+            },
+        )
+    )
+    out.append(
+        Case(
+            "facts_inverse_reads",
+            "server.memory.store.fact_relations",
+            _facts_inverse_reads,
+            {"closure": ("out", "in"), "supported": (False, True), "past": (False, True)},
         )
     )
     out.append(

@@ -445,6 +445,7 @@ describe("MemoryInspector lifecycle actions", () => {
     };
     vi.mocked(api.verifyMemory).mockResolvedValue(attested);
     await open("writer", { ...LIVE, content_sha256: "abc" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...attested });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
       expect(api.verifyMemory).toHaveBeenCalledWith(row, "coffee_pref", {

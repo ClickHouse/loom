@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -53,7 +53,7 @@ from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.registrations import reach
-from tests.unit.connected_account_fake import connect
+from tests.unit.connected_account_fake import Account, connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -1108,6 +1108,69 @@ async def test_a_headless_caller_reads_not_permitted(
 ) -> None:
     assert await _verify(_mirrored_item()) == FreshUnavailable(reason="not_permitted")
     assert upstream.calls == 0
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [connected_accounts.OwnerUnavailable, connected_accounts.unavailable],
+    ids=["lost_standing", "expired_token"],
+)
+async def test_an_owner_whose_standing_or_token_no_longer_holds_reads_not_permitted(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+    refusal: Callable[[], Exception],
+) -> None:
+    """Fails when `_refusal` lets a `ValidationError` of `own_subject` through: an owner
+    who lost standing, or whose token expired, would read `unavailable`, a failure to
+    retry, where no retry changes the answer."""
+
+    async def own_subject(auth: Any) -> tuple[str, str]:
+        raise refusal()
+
+    monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+
+
+class _RefusedAfterTheCall(Account):
+    """An account whose recheck after the upstream call refuses: the owner lost standing
+    while the call ran."""
+
+    async def run(self, call: Any) -> Any:
+        await super().run(call)
+        raise connected_accounts.OwnerUnavailable()
+
+
+@pytest.mark.parametrize("after_call", [False, True], ids=["before_the_call", "after_the_call"])
+async def test_an_owner_refused_at_the_recheck_around_the_call_reads_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+    rows: list[dict[str, Any]],
+    after_call: bool,
+) -> None:
+    """The owner passed `_refusal`, then lost standing before the last recheck: the leg
+    ran, `read_once` answers the refusal `credential`, and the fresh read answers
+    `unavailable`. Fails when the refusal leaves the leg as an upstream failure, which
+    answers `unavailable` too but counts a lost standing against the source's breaker."""
+
+    async def resolve(org: str, namespace: str, name: str, **kw: Any) -> Account:
+        if not after_call:
+            raise connected_accounts.OwnerUnavailable()
+        return _RefusedAfterTheCall(connected)
+
+    monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    reads = settings.live_breaker_failures + 1
+    for _ in range(reads):
+        got = await _read_connected("alice@example.com")
+        assert got == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == reads * int(after_call)
+    assert len(rows) == reads
+    assert all(row["event"] == "live.leg" and row["subject"]["private"] for row in rows)
+    # A refused account is the source's alone, never its upstream's health.
+    breaker = broker._BREAKERS.get(("acme", SOURCE_ID))
+    assert breaker is not None and breaker.state == "CLOSED"
 
 
 async def test_a_private_read_outside_a_request_reads_unavailable(

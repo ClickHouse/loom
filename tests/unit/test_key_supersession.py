@@ -16,6 +16,7 @@ from server.memory.app.key_supersession import (
     strip_variant_suffix,
 )
 from server.memory.domain.extracted_facts import keep_latest_per_key
+from server.memory.domain.graph_quality import as_stated
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from tests.unit import clickhouse_local
 
@@ -1205,9 +1206,9 @@ async def test_a_fallback_marker_closed_in_the_same_second_gets_a_marker_of_its_
     monkeypatch.setattr(graph_undo, "reopen_held_facts", reopen)
     monkeypatch.setattr(graph_holders, "live_holders", all_held_by_one_row)
     inp = SimpleNamespace(org="o", namespace="ns", agent="a")
-    await triple_projections._keep_one_current(inp, list(stored), ch=None)
+    await triple_projections._keep_one_current(inp, list(stored), ch=None, same_verb=as_stated)
     stored.append(paris(closed.replace(microsecond=5)))  # the marker, closed again
-    await triple_projections._keep_one_current(inp, list(stored), ch=None)
+    await triple_projections._keep_one_current(inp, list(stored), ch=None, same_verb=as_stated)
     assert len({restore_id for restore_id, _ in restated}) == 2
     assert {adapter for _, adapter in restated} == {"row-fallback"}
 
@@ -1249,7 +1250,7 @@ async def test_a_fallback_asks_each_value_its_own_newest_holders(monkeypatch) ->
     monkeypatch.setattr(graph_undo, "reopen_held_facts", reopen)
     monkeypatch.setattr(graph_holders, "live_holders", holders)
     inp = SimpleNamespace(org="o", namespace="ns", agent="a")
-    await triple_projections._keep_one_current(inp, stored, ch=None)
+    await triple_projections._keep_one_current(inp, stored, ch=None, same_verb=as_stated)
     (ids,) = asked
     assert "a0" in ids and len([i for i in ids if i.startswith("p")]) == 8
 

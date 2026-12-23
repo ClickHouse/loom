@@ -5,13 +5,13 @@ for the new one; a row whose key Postgres cannot index is refused before it."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.errors import ValidationError
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
@@ -55,6 +55,21 @@ async def test_a_run_begun_again_drops_its_expired_rows_before_the_insert(tx: _T
     assert insert.startswith("INSERT INTO loom.run_reads") and "ON CONFLICT DO NOTHING" in insert
     kinds = columns[run_reads_pg.COLUMNS.index("kind")]
     assert kinds == ["begin", "parent"]
+
+
+async def test_the_drop_of_expired_rows_runs_on_the_retention_sweeps_path(
+    tx: _Tx, pooled_guard: Callable[[Any], Any]
+) -> None:
+    """The rows a write drops are past their expiry, as the retention sweep's are: the drop
+    runs inside that path, so the governance guard counts no bypass."""
+    assert BOT is not None
+    pooled_guard(tx)
+    await run_reads.begin("acme", "a", BOT, parent="p")
+    assert governance_journal.bypasses() == []
+    assert [sql.split(" ", 3)[:3] for sql, _ in tx.sent] == [
+        ["DELETE", "FROM", "loom.run_reads"],
+        ["INSERT", "INTO", "loom.run_reads"],
+    ]
 
 
 async def test_a_failed_transaction_is_a_record_not_stored(tx: _Tx) -> None:

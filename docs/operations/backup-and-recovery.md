@@ -285,6 +285,129 @@ and a backup of every group
 (`loom backup run --group governance --group memory --group content`): `LoomBackupOld` reads
 the restored rows until each group has a backup taken after the restore.
 
+### The restore drill
+
+Each release, time a restore of the deployment's own native backups at the size it runs
+at, on a drill deployment, against the recovery time of its capacity class: 4 hours for
+`10m` (up to 10 million vectors) and 24 hours for `100m` (up to 100 million). The recovery
+time runs from an empty ClickHouse to the last vector index the reconcile reset built
+again.
+
+The drill deployment holds a copy of production's data, erased people's rows included
+until the reconcile erases them again. It writes to every store it is given but the backup
+destination, so none of these may be production's:
+
+- a ClickHouse of its own, empty, whose Keeper or `keeper_map_path_prefix` is its own, with
+  `LOOM_CH_DATABASE` equal to production's: `RESTORE` finds each table under the name it
+  was backed up with, and that name also gives it production's KeeperMap paths, which on a
+  shared Keeper its migrate and rebuild would read and write;
+- under the Postgres authority, a Postgres of its own, a copy of production's taken after
+  the backups: the drill restores ClickHouse alone and reconciles it against that copy as
+  against a live Postgres. Before the restore, whose migrations write there, the drill
+  refuses a Postgres whose leases a running process keeps, or whose leases it cannot read,
+  and the restore refuses live process heartbeats. Those a copy carries end once their
+  terms pass;
+- a document bucket of its own, or none: an erasure the reconcile runs again deletes the
+  scope's objects from the bucket it is given, which in production's bucket would take
+  what the person stored after the erasure.
+
+The governance journal is read from a copy too, taken after the last of the backups so it
+holds every record from their points on, since each journal store is one of those stores:
+
+- a bucket journal sits in the document bucket, under `<prefix>/governance-journal/`
+  (`LOOM_DOCUMENT_S3_PREFIX`). Copy every object under that prefix of production's bucket
+  to the same key in the drill's bucket, and nothing else of production's: the drill reads
+  its journal from its own document bucket;
+- a Postgres journal is in the drill's Postgres copy already.
+
+The drill opens the journal read only and appends nothing to it. It reads production's
+`backup_destination` with read-only credentials, and takes production's sealing root, which
+opens the journal's records, and embedder. Run it with every worker off
+(`LOOM_BACKGROUND_WORKERS=off`) and no client on its address.
+
+Then, on the drill deployment, with the paths `loom backup run` printed for each group:
+
+```bash
+loom restore-drill run --capacity-class 10m \
+  --from governance=<path> --from memory=<path> --from content=<path> \
+  --report drill.json
+```
+
+It runs and times each step:
+
+1. the restore of every group ([restoring native backups](#restoring-native-backups)),
+   which refuses a database that holds a table and KeeperMap paths a running deployment
+   heartbeats on, so a drill never touches a deployment that serves;
+2. `loom reconcile --restored clickhouse` from each group's point with the governance
+   journal read only, its report written to `drill.json.reconcile.json`. It ends the
+   copy's connected accounts and crawl sources on the drill deployment alone, and asks no
+   provider to revoke a grant: production still serves on those grants;
+3. the build of every `hnsw` vector index, and every document `ivf` index, whose build has
+   not ended for its newest reset (one the reconcile reset, or one restored mid-build), by
+   the build passes run in the command itself, until each is ready or failed or the
+   recovery time is spent. An `ivf` index is clustered again in the documents' pass, after
+   its `hnsw` turns, and counts in the documents' rebuild. Each vector class builds at the
+   same time as the other and waits its worker's interval after each pass, as the two
+   workers of a recovering deployment do, so the rebuild takes as long as theirs would. An
+   index whose build had failed or was held for that reset is left as it was, since the
+   reconcile did not reset it. So is one no worker would build: with every
+   index turned off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0`), or of an org that takes no
+   work (suspended or being deleted). A pass that fails, or that notes a failure such as
+   an unread memory budget, ends its vector class's rebuild, and the report names the step
+   and the error type. Each statement of the build passes runs under its class timeout, as
+   on a replica, not under the reconcile's longer one;
+4. the load of the graphs of each `hnsw` index ready for its newest reset, as a replica's
+   first search does, and a check that each still reads within the rescoring bound its
+   build was called ready under: a part whose graph files did not restore is scanned whole.
+   An index not reached within the recovery time is counted as not loaded. Then a check
+   that each `ivf` index ready for its newest reset holds the centroids of the generation
+   it serves in `loom.vector_centroids`: one whose centroids did not restore is read as
+   one cluster, a scan of its whole copy;
+5. on a deployment with no Postgres authority, the erasure residue census of each erasure
+   the reconcile ran again. Under the Postgres authority the reconcile runs no census, so
+   the drill reads none: the restored ClickHouse sits beside a Postgres that holds what
+   people wrote after an erasure, and a census would count it. No check of the removed
+   keys stands in for it: under that authority the reconcile applies only erasures (a
+   redaction or a clear is skipped, the memory it names being in Postgres), and an
+   erasure's record names a scope, not keys, so the check would be that same census of
+   the scope, counting the same Postgres rows. With no Postgres authority the census is
+   the whole check too: the redactions and clears the reconcile also applies there name
+   no key that must be gone. A redaction scrubs one version's text and leaves its key
+   live, and one of a version that is the live head again is listed `re-issue`, for which
+   the reconcile exits 3. A clear names a user or an agent of a namespace and a time, and
+   tombstones their rows written before it. The reconcile's report holds what each one
+   did, and one that fails fails the reconcile.
+
+The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
+census finds no row, every index it built is ready again, every ready index kept its graphs
+or its centroids and no step failed. Backups that do not restore fail it, with both reports
+written. Run it with production's `vector_index_memory_budget_bytes` and
+`vector_index_builds_in_flight`, so that it times the rebuild production would wait for:
+with the budget at 0 it builds no index, and fails when the restored builds show that
+production builds them. The report (`drill.json`, owner-only) holds each step's seconds,
+the rebuild per vector class with the count of indexes the reconcile reset and of those no
+worker would build, each index that is not ready with why (`scopes_not_ready`: `failed`,
+`not rebuilt`, `failed before the drill`, `held before the drill`, `switched off` or
+`org takes no work`), ids and the verdict with a reason for each failed condition; it never
+holds a value. The command exits 0 when the drill passed, 1 when it failed, and 2 when it
+refused to start, with no report: a path or a report path it refuses, no journal store or
+bucket client, a Postgres that a running deployment may hold, a drill ClickHouse the
+restore cannot reach, or a refusal of the restore (a database that holds a table, KeeperMap
+paths that a running deployment heartbeats on). Tear the drill deployment down afterwards.
+
+On production, record the report:
+
+```bash
+loom restore-drill record --report drill.json
+```
+
+`loom doctor`'s `restore_drill` line then reads
+`passed 2h ago (10m, 2h41m of 4h, 41 index scopes rebuilt in 1h05m)`, and
+[`LoomRestoreDrillFailed`](./alerts.md#loomrestoredrillfailed) fires while the newest drill
+recorded failed. The row holds the report without its per-index warm-up times and
+`scopes_not_ready`, which stay in your file. On Loom Lite, whose data directory is its
+backup, the line passes with no drill.
+
 ## The portable dump
 
 `dev/backup_loom.py` writes one `JSONEachRow` file per table, then a `manifest.json`
@@ -1144,16 +1267,19 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   holds copies of it. Search serves none under a key Postgres no longer holds; under a
   key it still holds, a hit and `memory.history` can show the lost rewrite
   ([storage authority](../architecture/storage-authority.md#erasure));
-- after a restore of either store, once the erasures ran: resets every document vector index
-  with the reason `restore`, in one Postgres statement; the listing, in the dry run too,
-  prints how many. The index's state is in Postgres and its partitions in ClickHouse, so a
-  restore of one leaves the other out of step; searches scan until each index is built
-  again ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
+- after a restore of either store, once the erasures ran: resets every document vector index,
+  `hnsw` and `ivf`, with the reason `restore`, in one Postgres statement; the listing, in
+  the dry run too, prints how many. The index's state is in Postgres and its partitions and
+  an `ivf` index's centroids in ClickHouse, so a restore of one leaves the other out of
+  step; searches scan until each index is built again
+  ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
   The reset is written over a user erasure's `drop: pending` reset too, which a Postgres
-  restore brings back when its point falls between the erasure's two resets: the build
-  drops every partition of the namespace before it copies the chunks again, as that drop
-  would. An open erasure's resumed drop still finds the user's namespaces by the user's
-  rows in `loom.chunk_vectors`;
+  restore brings back when its point falls between the erasure's two resets: an `hnsw`
+  build drops every partition of the namespace before it copies the chunks again, as that
+  drop would, and an `ivf` build, which waits while that reset stands, trains again on the
+  copy rows the erasure left. An open erasure's resumed step still finds the user's
+  namespaces by the user's rows in `loom.chunk_vectors`, and those of the vector copy by
+  the user's documents;
 - under the Postgres authority, after a restore of either store, once every erasure,
   redaction and the index reset ran again, before the thread projection's rebuild (step
   `shared_heads`, once the first boot has copied the shared copies into Postgres): makes
@@ -1927,9 +2053,11 @@ removed since. The restore ends both before any client reaches it:
    the copy has), each by its `kind` ([revoke and
    rotate](../guides/tokens-and-grants.md#revoke-and-rotate)):
 
-   - `revocation`: `loom revoke-token` with its jti or subject, its `issued_before` when
-     it has one, and its `expires_at` unless that reads 2105-12-31, the date of a
-     revocation for good, which takes no `--expires-at`.
+   - `revocation`: `loom revoke-token` with its jti, or its subject and `--org` its `org`
+     (a subject's row that names no org, which holds in every org, with `--jti` and its
+     subject, which writes the same row), its `issued_before` when it has one, and its
+     `expires_at` unless that reads 2105-12-31, the date of a revocation for good, which
+     takes no `--expires-at`.
    - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up to
      an instant, as its `reason` says. Never issue it with `loom revoke-token`, which writes
      the subject's own row and would replace it. The copy holds each bot as it was at the
@@ -1969,12 +2097,13 @@ removed since. The restore ends both before any client reaches it:
    admits](sso.md#deprovisioning-without-scim), a handle in `LOOM_PLATFORM_ADMINS` or a
    token from `loom mint-token --platform-admin` ([platform
    admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
-   `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
-   `issued_before` six seconds before the recorded one: the route adds six seconds for clock
-   skew, so this writes the recorded cutoff beside the subject's own row. For each `scim`
-   row it sends the same route with its subject, `org` an org the user signs in to, and
-   `issued_before` set to now, which ends every token the user holds on a cutoff that a
-   later SCIM reactivation does not lift. For each `org_admin` row it reads the org's
+   `POST /v1/admin/revoke_subject`, its subject, `org` the row's `org` (for a row that
+   names none, each org the subject signs in to), and `issued_before` six seconds before
+   the recorded one: the route adds six seconds for clock skew, so this writes the recorded
+   cutoff beside the subject's own row. For each `scim` row it sends the same route with
+   its subject, `org` each org the user signs in to, and `issued_before` set to now, which
+   ends every token the user holds on a cutoff that a later SCIM reactivation does not
+   lift. For each `org_admin` row it reads the org's
    `version` with `org.get`, then calls `org.update` with that `version` and the same
    `remove_org_admin`.
 

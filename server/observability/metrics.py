@@ -102,6 +102,8 @@ _document_purge: Any = None
 _rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
+_ontology_notes: Any = None
+_ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -122,6 +124,7 @@ _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _names_replaced_cut: Any = None
+_oriented_reads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -265,6 +268,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
         _init_ontology_instruments(meter)
+        _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -409,7 +413,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _names_replaced_cut
+    global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
     global _extractor_matches, _memory_protected
@@ -565,6 +569,17 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Lists of a namespace's replaced decisions that left the oldest out at a cap, "
             "one a refresh"
+        ),
+        unit="1",
+    )
+
+    # A facts.list asked for a registered relation with aliases or an inverse reads every
+    # stored spelling in one statement, in the orientation asked.
+    _oriented_reads = meter.create_counter(
+        name="loom.ontology.oriented_reads",
+        description=(
+            "facts.list reads of a registered relation over its aliases' and inverse's "
+            "facts, in the orientation asked"
         ),
         unit="1",
     )
@@ -801,6 +816,23 @@ def _init_ontology_instruments(meter: Any) -> None:
         "outcome: held (it went on) or busy (it answered 503 after the wait)",
         unit="s",
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
+    )
+
+
+def _init_ontology_write_instruments(meter: Any) -> None:
+    """The instruments of what memory writes met in the namespace's vocabulary."""
+    global _ontology_notes, _ontology_fold
+    _ontology_notes = meter.create_counter(
+        name="loom.ontology.notes",
+        description="Ontology notes memory writes answered, by reason: alias, unregistered, "
+        "pending, retired, type_unregistered, type_pending, type_ambiguous, endpoint_type",
+        unit="1",
+    )
+    _ontology_fold = meter.create_counter(
+        name="loom.ontology.fold",
+        description="Stated triples a memory write stored under their relation's name in "
+        "place of the alias they were stated with",
+        unit="1",
     )
 
 
@@ -3144,6 +3176,28 @@ def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
         pass
 
 
+def record_ontology_notes(reason: str, n: int = 1) -> None:
+    """Count `n` ontology notes a write answered with `reason`, one of
+    `ontology_notes.NoteReason`. Never raises."""
+    if _ontology_notes is None or n <= 0:
+        return
+    try:
+        _ontology_notes.add(n, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_fold(n: int) -> None:
+    """Count `n` stated triples stored under their relation's name in place of an alias.
+    Never raises."""
+    if _ontology_fold is None or n <= 0:
+        return
+    try:
+        _ontology_fold.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_decision_cascade(action: str, n: int) -> None:
     """Count `n` decisions the cascade acted on with `action`. Never raises."""
     if _decision_cascade is None or n <= 0:
@@ -3228,6 +3282,18 @@ def record_attribute_tagged(*, attribute: str) -> None:
         return
     try:
         _attribute_tagged.add(1, attributes={"attribute": str(attribute)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_oriented_read() -> None:
+    """Count one `facts.list` read over a registered relation's aliases and inverse
+    (`server.memory.app.facts._oriented_list_sql`)."""
+    if _oriented_reads is None:
+        return
+    try:
+        _oriented_reads.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

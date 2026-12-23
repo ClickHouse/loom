@@ -277,9 +277,7 @@ P_KEPT: tuple[Kept, ...] = (
         _VECTORS,
         sent_by="some_request",
     ),
-    *_kept(
-        _UPDATE, _seq("memory.app.update._update_conflict_check", "memory_embeddings"), _VECTORS
-    ),
+    *_kept(_UPDATE, _seq("memory.app.update.row_verdict", "memory_embeddings"), _VECTORS),
     # A request whose admission claims a delivery no lane has sent: the audit rows and
     # search documents an earlier attempt may have stored.
     *_kept(

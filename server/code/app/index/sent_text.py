@@ -55,8 +55,8 @@ class SentFile:
         return "\n".join(self.lines[start - 1 : end])
 
     def skeleton(self, row: dict[str, Any]) -> str:
-        """The lines of the container `row` with the bodies of its functions elided, as the
-        ingest chunks one."""
+        """The doc comment of the container `row`, then its lines with the bodies of its
+        functions elided, as the ingest chunks one."""
         at = (row["start_line"], row["qualified_name"])
         whole = next(s for s in self.symbols if (s.start_line, s.qualified_name) == at)
         inner = [
@@ -68,7 +68,8 @@ class SentFile:
             and s.end_line <= whole.end_line
         ]
         source = [f"{text}\n" for text in self.lines]
-        return "".join(_elide_bodies_rows(source, whole, inner, self.lang)[0])
+        doc = f"{whole.doc_comment}\n" if whole.doc_comment else ""
+        return doc + "".join(_elide_bodies_rows(source, whole, inner, self.lang)[0])
 
     def name_line(self, row: dict[str, Any]) -> int:
         """The first line of the definition `row` whose code holds its name, which the compiler
