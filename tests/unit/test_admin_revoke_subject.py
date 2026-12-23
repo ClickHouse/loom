@@ -1136,6 +1136,26 @@ def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(
     assert [(r["kind"], r["org"], r["jti"]) for r in listed] == [("revocation", legacy, "ida")]
 
 
+def test_an_org_spelt_with_other_capitals_keeps_its_revocation_to_itself(
+    store: _Store,
+) -> None:
+    """Org names are case-sensitive: an org named with capitals before the DNS-label rule
+    and a label org of the same letters are two orgs. Fails when a revocation in one refuses
+    the other's account of that name, in the token check or in the case-folded check a
+    trusted caller and a steward go through, or when it stops covering the subject's other
+    spellings in its own org."""
+    store.orgs.add("Acme")
+    answer = _client().post("/v1/admin/revoke_subject", json={"org": "Acme", "subject": "Ida"})
+    assert answer.status_code == 200, answer.text
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("Ida", "Acme", ["ns"], ["writer"]))
+    assert verify_token(mint_token("Ida", "acme", ["ns"], ["writer"])).org == "acme"
+    assert revocation.revoked_outright_any_case("ida", "Acme")
+    assert revocation.revoked_outright_any_case("ida", "*")
+    assert not revocation.revoked_outright_any_case("ida", "acme")
+    assert not revocation.revoked_outright_any_case("IDA", "ACME")
+
+
 def test_a_row_from_before_the_upgrade_is_narrowed_by_its_jti(
     store: _Store, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -483,6 +483,17 @@ async def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself
     assert kind == "in_org" and key.startswith(f"{encoded}/ed-")
 
 
+async def test_an_org_spelt_with_other_capitals_keeps_its_revocation_to_itself(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone: the snapshot and the export's read by the `folded` column,
+    which lowers the org too, each name the org as stored."""
+    await _boot(ch, "table_copied:service_accounts")
+    await in_one_org.an_org_spelt_with_other_capitals(in_one_org.forget(monkeypatch), ch)
+    [(kind, key)] = await _stored(admin)
+    assert kind == "in_org" and key.startswith("IT-ACME-")
+
+
 async def test_a_row_from_before_the_upgrade_holds_in_every_org(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

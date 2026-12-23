@@ -53,10 +53,11 @@ REVOKED = (
     f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
-# The revocations in one org among {keys} (`revocation.in_org_key` of an org and a subject,
-# lower-cased), revoked outright under any case, for `org_revoked`.
+# The revocations in one org whose key lower-cased is among {keys} (`revocation.in_org_key`
+# of an org and a subject, lower-cased), revoked outright, each with its key as stored, for
+# `org_revoked`.
 _REVOKED_IN_ORG = (
-    "SELECT lowerUTF8(jti) AS key, reason FROM loom.revoked_tokens FINAL "
+    "SELECT jti AS key, reason FROM loom.revoked_tokens FINAL "
     "WHERE lowerUTF8(jti) IN {keys:Array(String)} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
@@ -312,14 +313,15 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
 
 async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
     """Those of the (org, key) pairs (keys lower-cased) revoked outright in the org alone, by
-    a revocation there in any case or by the org's own SCIM token (`revocation.scim_org`,
-    under the Postgres authority alone), each with its reason, the least of two: from
-    Postgres under the Postgres authority, `PG_PAGE` pairs a statement; else
-    `_REVOKED_IN_ORG`, in parts one form field carries."""
-    from server.auth.revocation import in_org_key
+    a revocation there of the key in any case or by the org's own SCIM token
+    (`revocation.scim_org`, under the Postgres authority alone), each with its reason, the
+    least of two: from Postgres under the Postgres authority, `PG_PAGE` pairs a statement;
+    else `_REVOKED_IN_ORG`, in parts one form field carries."""
+    from server.auth.revocation import in_org_key, in_org_of
     from server.core.ch_params import chunks
 
-    pairs = sorted(set(named))
+    wanted = set(named)
+    pairs = sorted(wanted)
     if pg.enabled():
         rows = [
             r
@@ -327,17 +329,23 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
             for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
         ]
     else:
-        # Lower-cased whole, as the statement lowers the stored key: orgs may hold capitals.
-        keys = {in_org_key(org, k).lower(): (org, k) for org, k in pairs}
+        # The statement lowers the stored key whole, so a row may be of another org spelt
+        # with other capitals: each row names its own org, as stored.
+        keys = sorted({in_org_key(org, k).lower() for org, k in pairs})
         rows = [
-            {"org": keys[r["key"]][0], "subject": keys[r["key"]][1], "reason": r["reason"]}
-            for part in chunks(sorted(keys))
+            {
+                "org": in_org_of(r["key"]),
+                "subject": str(r["key"]).partition("/")[2].lower(),
+                "reason": r["reason"],
+            }
+            for part in chunks(keys)
             for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part})
         ]
     found: dict[tuple[str, str], str] = {}
     for r in rows:
         pair, why = (str(r["org"]), str(r["subject"])), str(r["reason"])
-        found[pair] = min(found.get(pair, why), why)
+        if pair in wanted:
+            found[pair] = min(found.get(pair, why), why)
     return found
 
 

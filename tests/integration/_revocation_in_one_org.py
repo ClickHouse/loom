@@ -103,6 +103,29 @@ async def an_org_named_before_the_label_rule(fresh: Fresh) -> str:
     return legacy
 
 
+async def an_org_spelt_with_other_capitals(fresh: Fresh, ch: Any) -> None:
+    """Org names are case-sensitive: an org named with capitals before the DNS-label rule
+    and a label org of the same letters each keep their own revocations, in the token check,
+    the case-folded check of a subject and the export's read (`ch` its client)."""
+    from server.cli import instance_export
+
+    acme = unique_org("acme")
+    legacy = acme.upper()
+    ed = f"ed-{uuid.uuid4().hex[:8]}"
+    await subject_revocation.revoke_subject(ed, by="admin:test", org=legacy, reason="left")
+    await fresh()
+    await revocation.refresh()
+    now = int(time.time())
+    assert _refused(_token(ed, legacy, issued_at=now))
+    assert not _refused(_token(ed, acme, issued_at=now))
+    assert not await _signs_in(ed, legacy)
+    assert await _signs_in(ed, acme)
+    assert revocation.revoked_outright_any_case(ed.upper(), legacy)
+    assert not revocation.revoked_outright_any_case(ed, acme)
+    named = [(legacy, ed), (acme, ed)]
+    assert await instance_export.org_revoked(ch, named) == {(legacy, ed): "left"}
+
+
 async def a_row_from_before_the_upgrade(fresh: Fresh) -> None:
     """A subject's row written before revocations named their org (its bare key, as the
     previous build writes it) still refuses the subject's tokens in every org."""

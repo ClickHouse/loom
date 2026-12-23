@@ -3876,6 +3876,29 @@ async def test_an_address_revoked_in_its_org_alone_is_refused_there_under_clickh
     ]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_revocation_in_one_org_holds_in_no_org_spelt_with_other_capitals() -> None:
+    """Org names are case-sensitive, so an org named with capitals before the DNS-label rule
+    and a label org of the same letters each keep their own revocations. Fails when the
+    export refuses the other org's account of that name, or names the revoked org under the
+    other spelling, so the revoked account lands with its access."""
+    from server.cli import instance_export as exp
+
+    setup = [
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, reason, expires_at) "
+        "VALUES ('\\0in_org:Acme/Ida', 'left', now() + 3600)",
+    ]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    for named in ([("Acme", "ida"), ("acme", "ida")], [("acme", "ida"), ("Acme", "ida")]):
+        assert await exp.org_revoked(Local(), named) == {("Acme", "ida"): "left"}
+    assert await exp.org_revoked(Local(), [("acme", "ida")]) == {}
+
+
 async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

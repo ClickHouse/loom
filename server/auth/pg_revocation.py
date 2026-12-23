@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import unquote
 
 from server.auth.pg_oauth_store import NOW_S
 from server.auth.revocation import (
@@ -310,22 +311,27 @@ async def outright_among(lowered: Sequence[str]) -> list[dict[str, Any]]:
 
 
 async def org_outright_among(pairs: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
-    """Those of the (org, subject) pairs (subjects lower-cased by Python) revoked outright in
-    the org alone, by a revocation there or by the org's own SCIM token, each with its
-    `org`, `subject` and `reason` (`loom instance export`). Both keys are the org as
-    `revocation.in_org_key` writes it, a `/` and the subject: an org SCIM token's org is a
-    DNS label, which that encoding leaves as it is."""
-    wanted = {in_org_key(org, s).removeprefix(IN_ORG_PREFIX).lower(): (org, s) for org, s in pairs}
+    """Those of the (org, subject) pairs (subjects lower-cased by Python) revoked outright
+    in the org alone, by a revocation there of the subject in any case or by the org's own
+    SCIM token, each with its `org`, `subject` and `reason` (`loom instance export`). Both
+    keys are the org as `revocation.in_org_key` writes it, a `/` and the subject: an org
+    SCIM token's org is a DNS label, which that encoding leaves as it is. `folded` lowers
+    the org too, so a row may be of another org spelt with other capitals: the org is read
+    back from the key as stored."""
+    folded = {in_org_key(org, s).removeprefix(IN_ORG_PREFIX).lower() for org, s in pairs}
     rows = await pg.fetch(
-        "SELECT folded, reason FROM loom.revoked_tokens "
+        "SELECT key, reason FROM loom.revoked_tokens "
         "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "
         f"AND kind IN ('org_scim', 'in_org') AND {_UNEXPIRED}",
-        [pg.escape_text(k) for k in wanted],
+        [pg.escape_text(k) for k in sorted(folded)],
     )
+    wanted = set(pairs)
     found = []
     for r in rows:
-        org, subject = wanted[pg.unescape_text(r["folded"])]
-        found.append({"org": org, "subject": subject, "reason": pg.unescape_text(r["reason"])})
+        org, _, subject = pg.unescape_text(r["key"]).partition("/")
+        org, subject = unquote(org), subject.lower()
+        if (org, subject) in wanted:
+            found.append({"org": org, "subject": subject, "reason": pg.unescape_text(r["reason"])})
     return found
 
 

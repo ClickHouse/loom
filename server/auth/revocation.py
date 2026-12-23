@@ -103,7 +103,8 @@ def revocation_expiry(expires_at: datetime | None) -> datetime:
 # `refresh` rebinds it to a new frozenset, which is atomic on CPython; under Postgres these
 # five name the containers of `_pg`, which each refresh changes in place on the event loop.
 _revoked_jtis: Set[str] = frozenset()
-# _revoked_jtis lower-cased, rebound with it (revoked_outright_any_case).
+# _revoked_jtis with each subject lower-cased (`_fold`), rebound with it
+# (revoked_outright_any_case).
 _revoked_folded: Set[str] = frozenset()
 # Keys revoked only for tokens issued before the cutoff (unix seconds);
 # replaced together with `_revoked_jtis` on every refresh.
@@ -186,7 +187,7 @@ class Revocation(NamedTuple):
 
 class _Snapshot:
     """The Postgres mode's revocations, changed one row at a time: each key's version, the
-    outright keys with a count of the keys each lower-cased spelling stands for, the
+    outright keys with a count of the keys each folded spelling (`_fold`) stands for, the
     cutoffs, each lapsing key's expiry with a heap of them, so a key leaves at its expiry
     with no read, and the keys of the revocations in one org by subject (`_in_orgs`). `seq`
     is the last revocation seq read into it and `kept` the last row its reads returned of
@@ -218,7 +219,7 @@ class _Snapshot:
             self.cut_off[row.key.removeprefix(CUTOFF_PREFIX)] = row.cutoff or 0
         elif row.cutoff is None:
             self.outright.add(row.key)
-            spelling = row.key.lower()
+            spelling = _fold(row.key)
             self.folded[spelling] = self.folded.get(spelling, 0) + 1
         else:
             self.before[row.key] = row.cutoff
@@ -235,7 +236,7 @@ class _Snapshot:
             self.cut_off.pop(key.removeprefix(CUTOFF_PREFIX), None)
         elif key in self.outright:
             self.outright.discard(key)
-            spelling = key.lower()
+            spelling = _fold(key)
             self.folded[spelling] -= 1
             if not self.folded[spelling]:  # no other outright key folds to it
                 del self.folded[spelling]
@@ -342,6 +343,15 @@ def in_org_key(org: str, subject: str) -> str:
     return f"{IN_ORG_PREFIX}{org.replace('%', '%25').replace('/', '%2F')}/{subject}"
 
 
+def _fold(key: str) -> str:
+    """`key` with its subject lower-cased, as `revoked_outright_any_case` matches it: a
+    revocation in one org keeps its org as spelt, since org names are case-sensitive."""
+    if key.startswith(IN_ORG_PREFIX):
+        org, _, subject = key.partition("/")
+        return f"{org}/{subject.lower()}"
+    return key.lower()
+
+
 def subject_key(org: str, subject: str) -> str:
     """The key a revocation of `subject` in `org` is stored under. An `sa:` name is unique
     in the deployment and an end user's key names its org, so both keep their own key, as
@@ -391,11 +401,11 @@ def _anywhere(subject: str, org: str) -> list[str]:
 def revoked_outright_any_case(subject: str, org: str) -> bool:
     """True if `subject` is revoked outright, on its own key or SCIM's (in `org` its
     revocation there and `org`'s own SCIM's too, `_own_keys`; with `*` its revocation in any
-    org), under any case: a subject's grants are read case-folded, so a revocation written
-    as `Bob` covers `bob`. Sync, hot-path safe."""
+    org), under any case of the subject: a subject's grants are read case-folded, so a
+    revocation written as `Bob` covers `bob`. Sync, hot-path safe."""
     folded = subject.lower()
     anywhere = _in_orgs.get(folded, ()) if org == "*" else ()
-    return any(k.lower() in _revoked_folded for k in (*_own_keys(folded, org), *anywhere))
+    return any(_fold(k) in _revoked_folded for k in (*_own_keys(folded, org), *anywhere))
 
 
 def is_revoked(jti: str, *, issued_at: int | None = None, org: str = "") -> bool:
@@ -493,7 +503,7 @@ async def refresh() -> None:
                 full.discard(key)
                 before[key] = cutoff
         _revoked_jtis = frozenset(full)
-        _revoked_folded = frozenset(key.lower() for key in full)
+        _revoked_folded = frozenset(_fold(key) for key in full)
         _revoked_before, _cut_off = before, operator
         _in_orgs = _with_in_orgs({}, [*full, *before, *operator])
         _loaded = True
@@ -932,12 +942,12 @@ def _apply_locally(key: str, cutoff: int | None, version: int | None = None) -> 
     before = {k: v for k, v in _revoked_before.items() if k != key}
     if cutoff is None:
         _revoked_jtis = _revoked_jtis | {key}
-        _revoked_folded = _revoked_folded | {key.lower()}
+        _revoked_folded = _revoked_folded | {_fold(key)}
     else:
         if key in _revoked_jtis:
             _revoked_jtis = _revoked_jtis - {key}
             # another key may fold to the same spelling
-            _revoked_folded = frozenset(k.lower() for k in _revoked_jtis)
+            _revoked_folded = frozenset(_fold(k) for k in _revoked_jtis)
         before[key] = cutoff
     _revoked_before = before
     _remember("revoke", key, cutoff, version or time.time_ns())
