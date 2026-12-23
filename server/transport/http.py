@@ -1242,7 +1242,8 @@ def _success_headers(
     if request_work.replayed():
         response.headers["X-Loom-Idempotent-Replay"] = "committed"
         response.headers["X-Idempotent-Replay"] = "true"
-    _mentor_headers(op, raw_body, result, response)
+    # The hint's code is in the ledger row.
+    _mentor_headers(op, raw_body, private_notes.team_part(result), response)
     ignored = arg_header_value(op, raw_body, result)
     if ignored:
         response.headers["X-Loom-Ignored-Args"] = ignored
@@ -1324,7 +1325,7 @@ def _emit_event(
         memory_key=memory_key,
         impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
-        result=result,
+        result=private_notes.team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
         keep_result_names=ledger_keeps_result_names(op.name),

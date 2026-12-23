@@ -1176,7 +1176,9 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
-([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
+([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
+that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
+([below](#change-requests-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
@@ -1241,9 +1243,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `link_suggestion`, `learning`, `question` and `correction` kinds
-are the exception: their answers depend on the caller, so each one's read is shared only
-by the calls of one caller under one principal.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question` and
+`correction` kinds are the exception: their answers depend on the caller, so each one's
+read is shared only by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1642,6 +1644,22 @@ share of the namespace's daily cost cap, the cap's last share spent by other wor
 with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
 worklist` prints it as a sentence under the kind.
 
+#### Change requests in the worklist
+
+The `change_request` kind is the pinned or protected memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change), one entry a
+memory, however many changes are asked of it. It is listed to every viewer; a person with
+the writer role decides on their own call (`settle_op: memory.change_request_decide`,
+`settle_role: writer`). `total` is the `total` of `memory.change_requests`: a memory the
+caller may not read is not counted.
+
+The memory asked about last comes first. `target_kind` is `memory`, `target_key` its key,
+`ref` its id, `agent` its agent, `state` `open` and `revision` null. `label` names the
+newest change asked for (`An agent asks to change the text`), and `waiting_since` when it
+was asked. No entry carries the text now, the text asked for or the reason: `loom call
+memory.change_requests limit:=100` lists them, with the `fingerprint` and `version_text` a
+decision takes.
+
 #### Learnings in the worklist
 
 The `learning` kind lists the
@@ -1908,6 +1926,7 @@ loom worklist --namespace <ns> --kind suite_draft          # the suites whose dr
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
+loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 ```

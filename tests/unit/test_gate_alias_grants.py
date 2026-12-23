@@ -199,8 +199,9 @@ async def test_the_grant_map_holds_the_aliases_admitted_and_their_rows(
         ("hal", 3, ["hal1@old.example", "hal2@old.example", "hal3@old.example"]),
         ("hal", 2, ["hal1@old.example", "hal2@old.example"]),
         # The cap cuts the verified aliases before the check that no other account holds
-        # them: cy's first, which an inactive account's handle holds, takes the one place,
-        # so cy holds none rather than the next one, which admits cy.
+        # them: cy's first in address order, `cy2@old.example`, which an inactive
+        # account's handle holds, takes the one place, so cy holds none rather than the
+        # next one, `cy3@old.example`, which admits cy.
         ("cy", 1, []),
         ("cy", 2, ["cy3@old.example"]),
     ],

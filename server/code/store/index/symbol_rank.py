@@ -224,8 +224,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     the parser says `DB::f` — so also collapse a parser row onto a compiler
     row when both sit in the same file, carry the same bare name and the
     compiler row's definition line falls inside the parser row's span. The
-    parser span (end_line) is carried onto the surviving compiler row, whose
-    own span is a single line. Without this, one real definition read as
+    parser span (end_line) and name (`parser_name`, which the file's registrations
+    use) are carried onto the surviving compiler row, whose own span is a single
+    line. Without this, one real definition read as
     `ambiguous: true` to a bot that cannot supply further qualification."""
     best: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     order: list[tuple[str, str, str, str]] = []
@@ -270,6 +271,7 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ids = s.setdefault("tier_ids", [str(s.get("symbol_id") or "")])
                 if str(t.get("symbol_id") or "") not in ids:
                     ids.append(str(t.get("symbol_id") or ""))
+                s.setdefault("parser_name", str(t["qualified_name"]))
                 drop.add(id(t))
                 break
     return [r for r in out if id(r) not in drop]

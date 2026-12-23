@@ -104,6 +104,9 @@ class SearchQuery:
     # capture that looks for what is stored. Rows tagged only with other repositories are
     # not eligible. Empty = every repository's rows.
     repo_tags: tuple[str, ...] = ()
+    # Internal, never on the wire: which private notes are eligible
+    # (`record_kinds.private_where`). None = every row.
+    private_tag: str | None = None
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing

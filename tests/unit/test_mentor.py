@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextvars
 import inspect
 import json
 import logging
@@ -1180,8 +1181,6 @@ def test_the_startup_recall_gets_no_call_hint_and_uses_none_up() -> None:
     """The recall keeps only its rendered pack: a hint on it would be marked shown and
     never reach the agent, so it gets none and leaves the session's and the agent's
     shown hints as they were."""
-    import contextvars
-
     from server.observability.consumer import mark_startup_recall
 
     seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
@@ -1433,8 +1432,9 @@ def test_emit_agent_event_carries_the_current_hint_code(monkeypatch: pytest.Monk
             rows.append(ev)
 
     monkeypatch.setattr(ledger, "get_emitter", lambda: _Emitter())
-    ledger.set_hint_context("get_miss")
-    try:
+
+    def served() -> None:
+        ledger.set_hint_context("get_miss")
         ledger.emit_agent_event(
             op_name="memory.get",
             identity={
@@ -1450,8 +1450,9 @@ def test_emit_agent_event_carries_the_current_hint_code(monkeypatch: pytest.Monk
             error_code="",
             raw_args={"memory_key": "k"},
         )
-    finally:
-        ledger.set_hint_context("")
+
+    # In a copy of the context, as a transport runs a request: the code ends with it.
+    contextvars.copy_context().run(served)
     assert rows and rows[0].args.get("out_hint_code") == "get_miss"
 
 
@@ -1490,35 +1491,67 @@ def test_http_helper_rides_the_hint_as_headers() -> None:
 
     op = OPERATIONS_BY_NAME["memory.get"]
     resp = Response()
-    http._mentor_headers(
-        op,
-        {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k", "session_id": "h1"},
-        {"found": False},
-        resp,
-    )
+
+    def served() -> str:
+        http._mentor_headers(
+            op,
+            {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k", "session_id": "h1"},
+            {"found": False},
+            resp,
+        )
+        return ledger.current_hint_code()
+
+    published = contextvars.copy_context().run(served)
     assert resp.headers["X-Loom-Hint-Code"] == "get_miss"
     assert "search.query" in resp.headers["X-Loom-Hint"]
-    assert ledger.current_hint_code() == "get_miss"
-    ledger.set_hint_context("")
+    assert published == "get_miss"
+
+
+def test_the_http_hint_is_judged_on_the_teams_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its code is in the team's ledger row, which says nothing of the caller's notes."""
+    from fastapi import Response
+
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http
+
+    judged: list[Any] = []
+    monkeypatch.setattr(m, "call_hint", lambda op, body, result, **_: judged.append(result))
+    out = MemorySearchOutput(results=[], embedding_model="m")
+    out._team_part = out.model_copy()
+    body = {"org": "o", "namespace": "ns", "agent": "a", "query": "q"}
+    http._success_headers(Response(), 1, 1, OPERATIONS_BY_NAME["memory.search"], body, out)
+    assert len(judged) == 1 and judged[0] is out._team_part
 
 
 def _mcp_code(body: dict[str, Any], mcp_session_id: str) -> str | None:
-    """The hint code an MCP `memory.get` miss with this body is told, or None."""
-    hint = mcp_outcome._mentor_hint(
-        "memory.get", body, {"found": False}, mcp_session_id, mcp_tools.mentor_namer(None)
+    """The hint code an MCP `memory.get` miss with this body is told, or None. The call
+    runs in a copy of the context, as a request does, so the code it publishes ends with
+    it."""
+    hint = contextvars.copy_context().run(
+        mcp_outcome._mentor_hint,
+        "memory.get",
+        body,
+        {"found": False},
+        mcp_session_id,
+        mcp_tools.mentor_namer(None),
     )
     return hint[0] if hint else None
 
 
 def _http_code(body: dict[str, Any]) -> str | None:
-    """The hint code an HTTP `memory.get` miss with this body is told, or None."""
+    """The hint code an HTTP `memory.get` miss with this body is told, or None. The call
+    runs in a copy of the context, as a request does, so the code it publishes ends with
+    it."""
     from fastapi import Response
 
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import http
 
     resp = Response()
-    http._mentor_headers(OPERATIONS_BY_NAME["memory.get"], body, {"found": False}, resp)
+    contextvars.copy_context().run(
+        http._mentor_headers, OPERATIONS_BY_NAME["memory.get"], body, {"found": False}, resp
+    )
     return resp.headers.get("X-Loom-Hint-Code")
 
 
@@ -1527,45 +1560,33 @@ _THERE = {"org": "o2", "namespace": "ns2", "agent": "a", "memory_key": "k"}
 
 
 def test_mcp_helper_holds_a_sessions_hints_in_the_org_and_namespace_of_the_call() -> None:
-    try:
-        assert _mcp_code(_HERE, "mcp-session-1") == "get_miss"
-        assert _mcp_code(_THERE, "mcp-session-1") == "get_miss"
-        assert _mcp_code(_HERE, "mcp-session-1") is None
-        assert _mcp_code(_THERE, "mcp-session-1") is None
-    finally:
-        ledger.set_hint_context("")
+    assert _mcp_code(_HERE, "mcp-session-1") == "get_miss"
+    assert _mcp_code(_THERE, "mcp-session-1") == "get_miss"
+    assert _mcp_code(_HERE, "mcp-session-1") is None
+    assert _mcp_code(_THERE, "mcp-session-1") is None
 
 
 def test_http_helper_holds_a_sessions_hints_in_the_org_and_namespace_of_the_call() -> None:
-    try:
-        assert _http_code({**_HERE, "session_id": "h1"}) == "get_miss"
-        assert _http_code({**_THERE, "session_id": "h1"}) == "get_miss"
-        assert _http_code({**_HERE, "session_id": "h1"}) is None
-        assert _http_code({**_THERE, "session_id": "h1"}) is None
-    finally:
-        ledger.set_hint_context("")
+    assert _http_code({**_HERE, "session_id": "h1"}) == "get_miss"
+    assert _http_code({**_THERE, "session_id": "h1"}) == "get_miss"
+    assert _http_code({**_HERE, "session_id": "h1"}) is None
+    assert _http_code({**_THERE, "session_id": "h1"}) is None
 
 
 def test_http_callers_with_no_session_hold_one_state_per_agent() -> None:
-    try:
-        assert _http_code(_HERE) == "get_miss"
-        assert _http_code(_HERE) is None
-        assert _http_code({**_HERE, "agent": "b"}) == "get_miss"
-    finally:
-        ledger.set_hint_context("")
+    assert _http_code(_HERE) == "get_miss"
+    assert _http_code(_HERE) is None
+    assert _http_code({**_HERE, "agent": "b"}) == "get_miss"
 
 
 def test_http_org_namespace_and_session_are_held_apart_when_a_name_holds_a_slash() -> None:
-    try:
-        for org, namespace, session in (("a/b", "c", "d"), ("a", "b", "c/d")):
-            body = {**_HERE, "org": org, "namespace": namespace, "session_id": session}
-            assert _http_code(body) == "get_miss"
-        # With no session the agent's name stands in for it, held apart the same way.
-        for org, namespace, agent in (("a/b", "c", "d"), ("a", "b", "c/d")):
-            body = {**_HERE, "org": org, "namespace": namespace, "agent": agent}
-            assert _http_code(body) == "get_miss"
-    finally:
-        ledger.set_hint_context("")
+    for org, namespace, session in (("a/b", "c", "d"), ("a", "b", "c/d")):
+        body = {**_HERE, "org": org, "namespace": namespace, "session_id": session}
+        assert _http_code(body) == "get_miss"
+    # With no session the agent's name stands in for it, held apart the same way.
+    for org, namespace, agent in (("a/b", "c", "d"), ("a", "b", "c/d")):
+        body = {**_HERE, "org": org, "namespace": namespace, "agent": agent}
+        assert _http_code(body) == "get_miss"
 
 
 _transports = pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -1599,8 +1620,6 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
     notes one the mentor is handed none for it: whatever namespace the call names, it is
     told nothing, holds no session state, marks no profile hint said and starts no
     profile read."""
-    import contextvars
-
     from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -1639,13 +1658,16 @@ def test_a_call_whose_namespace_the_gate_checked_is_told_its_hints(transport: st
     assert not OPERATIONS_BY_NAME["memory.list"].skip_namespace_authz
     seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     here = {"org": "o", "namespace": "ns", "agent": "a"}
-    try:
-        of_the_profile = _told(transport, "memory.list", here, {"items": []})
-        assert of_the_profile is not None and of_the_profile[0] == "code_index_unused"
-        miss = _told(transport, "memory.get", {**here, "memory_key": "k"}, {"found": False})
-        assert miss is not None and miss[0] == "get_miss"
-    finally:
-        ledger.set_hint_context("")
+
+    def told() -> list[tuple[str, str] | None]:
+        return [
+            _told(transport, "memory.list", here, {"items": []}),
+            _told(transport, "memory.get", {**here, "memory_key": "k"}, {"found": False}),
+        ]
+
+    of_the_profile, miss = contextvars.copy_context().run(told)
+    assert of_the_profile is not None and of_the_profile[0] == "code_index_unused"
+    assert miss is not None and miss[0] == "get_miss"
     assert len(m._sessions) == 1
 
 
@@ -1686,14 +1708,11 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
             hint = _told(transport, op_name, {**body, **names}, result)
         return hint[0] if hint else None
 
-    try:
-        assert [code("u1", "memory.set", hot, stored) for _ in range(4)] == [None] * 4
-        assert code("u2", "memory.set", hot, stored) is None
-        assert code("u1", "memory.set", hot, stored) == "set_churn"
-        misses = [code(user, "memory.get", _HERE, miss) for user in ("u1", "u2", "u1", "u2")]
-        assert misses == ["get_miss", "get_miss", None, None]
-    finally:
-        ledger.set_hint_context("")
+    assert [code("u1", "memory.set", hot, stored) for _ in range(4)] == [None] * 4
+    assert code("u2", "memory.set", hot, stored) is None
+    assert code("u1", "memory.set", hot, stored) == "set_churn"
+    misses = [code(user, "memory.get", _HERE, miss) for user in ("u1", "u2", "u1", "u2")]
+    assert misses == ["get_miss", "get_miss", None, None]
     digest = mentor_rules._set_key_digest("hot")
     # The caller of a state's address: the pinned token's actor, none for a body's user.
     callers = {u: f"process:sa:{u}" if way == "token" else "" for u in ("u1", "u2")}
@@ -1707,14 +1726,11 @@ def test_one_users_session_is_told_a_code_once_and_set_churn_at_the_fifth_set(
 ) -> None:
     user = {**_HERE, "user_id": "u1"}
     hot = {**user, "memory_key": "hot", "value": "v"}
-    try:
-        sets = [_told(transport, "memory.set", hot, {"memory_id": "1"}) for _ in range(5)]
-        assert sets[:4] == [None] * 4
-        assert sets[4] is not None and sets[4][0] == "set_churn" and "5 times" in sets[4][1]
-        misses = [_told(transport, "memory.get", user, {"found": False}) for _ in range(2)]
-        assert misses[0] is not None and misses[0][0] == "get_miss" and misses[1] is None
-    finally:
-        ledger.set_hint_context("")
+    sets = [_told(transport, "memory.set", hot, {"memory_id": "1"}) for _ in range(5)]
+    assert sets[:4] == [None] * 4
+    assert sets[4] is not None and sets[4][0] == "set_churn" and "5 times" in sets[4][1]
+    misses = [_told(transport, "memory.get", user, {"found": False}) for _ in range(2)]
+    assert misses[0] is not None and misses[0][0] == "get_miss" and misses[1] is None
 
 
 # --- context.pack -------------------------------------------------------------------
@@ -2680,11 +2696,16 @@ def test_an_echoed_key_comes_through_rendering_as_written(key: str) -> None:
 
 def test_a_call_hint_on_mcp_names_ops_for_its_listing() -> None:
     args = {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k"}
-    core = mcp_outcome._mentor_hint(
-        "memory.get", args, {"found": False}, "s-core", mcp_tools.mentor_namer("core")
-    )
-    coding = mcp_outcome._mentor_hint(
-        "memory.get", args, {"found": False}, "s-coding", mcp_tools.mentor_namer("coding")
+    core, coding = (
+        contextvars.copy_context().run(
+            mcp_outcome._mentor_hint,
+            "memory.get",
+            args,
+            {"found": False},
+            session,
+            mcp_tools.mentor_namer(toolset),
+        )
+        for session, toolset in (("s-core", "core"), ("s-coding", "coding"))
     )
     assert core is not None and coding is not None
     assert "loom_search recalls by meaning" in core[1] and "memory.list (via loom_op)" in core[1]

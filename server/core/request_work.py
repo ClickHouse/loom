@@ -158,7 +158,9 @@ class RequestWork:
     reply_cut: str = ""
     # The op whose reply carries less of its answer, and each list it carries less of, as
     # (first, end, held): the answer's items the reply carries any of and all it held
-    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it.
+    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it. The
+    # ledger row counts them, and the read receipts follow the transport's cut as noted,
+    # before the fit narrows it.
     reply_carried_op: str = ""
     reply_carried: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     # Milliseconds the gates waited on what the op's budget does not price (the comment
@@ -627,8 +629,12 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 
 def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
     """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
-    (first, end, held), for its ledger row: those the transport shortened before the fit
-    (MCP's `code.search` places)."""
+    (first, end, held): those the transport shortened before the fit (MCP's `code.search`
+    places, an assistant connection's `namespace.worklist` rows). The ledger row reads
+    both, once the fit has narrowed them (`reply_carried`). The read receipts take the
+    note as it stands before the fit and follow what the fit keeps
+    (`mcp_outcome._answer_kept`); the MCP transport takes it before it notes the worklist
+    cut, so the receipts follow only the `code.search` places."""
     bag = _current.get()
     if bag is not None:
         bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)

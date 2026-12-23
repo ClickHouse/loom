@@ -76,6 +76,7 @@ from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
@@ -735,7 +736,7 @@ async def fetch_timeline(
     # so count + page is one round-trip.
     sql = f"""
     SELECT
-        memory_key, memory_type, content_excerpt,
+        memory_key, memory_type, content_excerpt, version,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
@@ -790,6 +791,9 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         scope=scope,
     )
 
+    # An event's receipt takes the version of the search document read here. The statement
+    # selects no hash: a redacted row's stored hash is the removed text's.
+    note_selected(input.namespace, rows)
     events = [
         _MemoryTimelineEntry(
             memory_key=str(r["memory_key"]),
@@ -874,10 +878,10 @@ async def redact_version(
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
-    rows, the link and kind suggestions bound to its text, and the caches and precedents
-    quoting them. With `gated` False (`loom reconcile` running a recorded redaction again)
-    no lock refuses it: the redaction was allowed when it was made. The live head is
-    refused either way."""
+    rows, the link and kind suggestions bound to its text, what agents asked to change on
+    the memory, and the caches and precedents quoting them. With `gated` False (`loom
+    reconcile` running a recorded redaction again) no lock refuses it: the redaction was
+    allowed when it was made. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -1014,6 +1018,13 @@ async def _scrub_version(
         await link_suggestions.scrub_redacted(
             org, target.namespace, target.memory_key, target.memory_id, target.content_sha256
         )
+    from server.memory.store import change_requests
+
+    asked_about = [
+        (target.agent, target.user_id, target.session_id, target.memory_key),
+        *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
+    ]
+    await change_requests.purge_keys(org, target.namespace, asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not
@@ -1353,7 +1364,8 @@ async def handle_memory_import_curated(
 
         try:
             _refuse_new_text(guarded.get(memory_key), body)
-            result = await handle_memory_set(set_input)
+            with protection.unanswered():
+                result = await handle_memory_set(set_input)
         except (ChecksRequiredError, protection.MemoryProtectedError) as e:
             # The other sections are still written; this one waits for the suite's results, or
             # for a person.

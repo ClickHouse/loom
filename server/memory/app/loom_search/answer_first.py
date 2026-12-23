@@ -14,7 +14,9 @@ add cost, not information. `answer_first` withholds: memory hits from other
 namespaces whose similarity is not within `margin` of the lead (and home rows
 not within `HOME_MARGIN`), knowledge hits from other namespaces, and the
 past-session turns after the first `TURNS_BESIDE_A_LEAD`, which quote why
-the fact holds. The counts, per section and reason, ride under `HELD_BACK` until
+the fact holds. It never withholds the caller's own private note about the home
+namespace: a note is shown beside that namespace's rows. The counts, per section
+and reason, ride under `HELD_BACK` until
 `search_sections` moves them into the coverage legs (`held_back_of`), and the text
 summary names them (`held_back_note`); `explain=true` keeps everything.
 Pure; no I/O.
@@ -355,8 +357,11 @@ def _answer_first(
         for h in hits
         if h is not lead
         and not recall_echo_hit(h)
-        and float(h.get("similarity") or 0.0)
-        >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
+        and (
+            h.get("private_to") == home_ns
+            or float(h.get("similarity") or 0.0)
+            >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
+        )
     ]
     _hold(payload, "memory", "home_fact_leads", len(hits) - len(kept))
     mem["results"] = kept

@@ -17,6 +17,7 @@ from server.core.vectors.index.classes import Method
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.protection import HeldBy
+from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store.rows import Identity
@@ -184,7 +185,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
 # label scope leaves out still guards its key.
 _PINNED_KEY_SQL = f"""
         SELECT toString(memory_id) AS memory_id, memory_key, namespace, user_id, session_id,
-               content_sha256, reach_removed, version,
+               content_sha256, reach_removed, version, sensitivity,
                pinned, pinned_by, verified_by, verified_sha256, verified_via,
                {fact_scope.scope_id_sql()} AS scope_id,
                agent = {{agent:String}} AND user_id = {{uid:String}} AND session_id = {{sid:String}}
@@ -209,8 +210,8 @@ _PINNED_KEY_SQL = f"""
 class PinnedHolder(NamedTuple):
     """The pinned row that holds a key in one scope (`fact_scope.scope_id`): its id, whose it
     is, its text's hash, whether it is the writer's own row, whether the caller's label
-    scope leaves it out (`hidden`), what protects it (`protection.held_by`) and its
-    version."""
+    scope leaves it out (`hidden`), what protects it (`protection.held_by`), its version and
+    whether it is labelled `high`."""
 
     scope_id: str
     memory_id: str
@@ -221,6 +222,7 @@ class PinnedHolder(NamedTuple):
     hidden: bool = False
     held_by: HeldBy = ""
     version: int = 0
+    high: bool = False
 
 
 async def pinned_key_holders(
@@ -267,6 +269,7 @@ async def pinned_key_holders(
             hidden=not label_scope.admits(r, label),
             held_by=protection.held_by(r),
             version=int(r["version"]),
+            high=r["sensitivity"] == HIGH,
         )
         for r in rows
     }

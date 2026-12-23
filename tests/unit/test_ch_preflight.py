@@ -528,6 +528,23 @@ def test_a_password_is_quoted_as_a_literal() -> None:
     assert ch_setup._quote("it's\\x") == "'it\\'s\\\\x'"
 
 
+@pytest.mark.parametrize(("user", "reader"), [("loom\n", "loom_reader"), ("loom", "loom\n")])
+def test_a_user_name_with_a_final_newline_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], user: str, reader: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_user", user)
+    monkeypatch.setattr(settings, "ch_reader_user", reader)
+    assert (
+        ch_setup._cmd_ch_setup(
+            argparse.Namespace(print_sql=True, print_analyst_sql=False, apply_analyst_sql=False)
+        )
+        == 2
+    )
+    assert "cannot use user name" in capsys.readouterr().err
+
+
 def test_the_reader_must_not_be_the_loom_user(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
@@ -1224,8 +1241,8 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
         ),
         # No IDENTIFIED: a string after BY is no password.
         ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
-        # The scrub starts after the first IDENTIFIED: a string before it stays, and
-        # one after a later IDENTIFIED (here in the expected tokens) does not end it.
+        # The scrub starts after the first IDENTIFIED: a string before it stays, and a
+        # later IDENTIFIED (here in the expected tokens) does not move the start.
         (
             "PROFILEX GROUP BY 'x' IDENTIFIED BY 'S3cret-pw'. Expected one of: IDENTIFIED, HOST",
             "PROFILEX GROUP BY 'x' IDENTIFIED BY '…'. Expected one of: IDENTIFIED, HOST",

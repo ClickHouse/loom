@@ -16,7 +16,11 @@ from types import SimpleNamespace
 import pytest
 
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.search.telemetry import _build_trace_row
+from server.memory.app.search.telemetry import (
+    _build_query_node_row,
+    _build_trace_row,
+    _schedule_exposure,
+)
 from server.observability import genai
 
 
@@ -65,6 +69,33 @@ def test_build_trace_row_captures_query_keys_scores_and_signals(_consented):
     # Outside a transport request the op falls back to the
     # handler's own name; a stamped request labels the row with its op.
     assert row["operation"] == "memory.search"
+
+
+def test_no_row_filed_in_the_team_names_a_private_note(monkeypatch, _consented):
+    """An `all_mine` search ranks the caller's own notes among the team's rows."""
+    from server.memory.app import exposure_ledger
+
+    exposed: list[list[str]] = []
+    monkeypatch.setattr(exposure_ledger, "record_exposure", lambda **kw: exposed.append(kw["keys"]))
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="how to X", top_k=3)
+    rule = SimpleNamespace(memory_key="rule", rank_score=0.9)
+    note = SimpleNamespace(memory_key="note", rank_score=0.8, private=True, namespace="personal-a")
+    out = SimpleNamespace(results=[rule, note], abstain=False, retrieval_risk="low")
+    emb = SimpleNamespace(model_name="m")
+
+    row = _build_trace_row(inp, out, emb, 1)
+    assert (row["returned_keys"], row["returned_scores"], row["result_count"]) == (
+        ["rule"],
+        [0.9],
+        1,
+    )
+    node = _build_query_node_row(inp, out, emb, [0.1])
+    assert node is not None and "note" not in str(node)
+    _schedule_exposure(inp, out.results)
+    assert exposed == [["rule"]]
+    # A search of the caller's own namespace names it: the row is filed there.
+    at_home = inp.model_copy(update={"namespace": "personal-a"})
+    assert _build_trace_row(at_home, out, emb, 1)["returned_keys"] == ["rule", "note"]
 
 
 def test_build_trace_row_defaults_on_empty():

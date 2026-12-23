@@ -62,6 +62,7 @@ from server.memory.app import (
     names_replaced,
     past_time,
     pg_admission,
+    private_notes,
     webhooks,
 )
 from server.memory.app.code_state import (
@@ -759,6 +760,50 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
+
+
+async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
+    """The memory.get op: `handle_memory_get`, and for a key the namespace holds no row of,
+    the caller's own private note under it. Only the op answers a note: a handler that
+    reads a team's row in process never gets one."""
+    out = await handle_memory_get(input)
+    another_time = any(v is not None for v in (input.as_of, input.known_as_of, input.version))
+    if out.found or another_time or input.agent == "*":
+        return out
+    unread = MemoryGetOutput(found=False)
+    note = await private_notes.beside("memory.get", functools.partial(_own_note, input), unread)
+    if note is None:
+        return out
+    # For a person who has none too: the team's ledger shows the budget of each call. Last:
+    # the read of a note notes the shape of its own kind.
+    note_budget_shape("private")
+    if note is unread:
+        # The team's ledger does not say that this caller has notes to read.
+        request_work.file_in(input.org, SENTINEL)
+    return note if note.found else out
+
+
+async def _own_note(input: MemoryGetInput) -> MemoryGetOutput | None:
+    """The caller's private note about `input.namespace` under the key, read in their own
+    namespace, where this call's rows are then filed; not `found` for a person who has none
+    under it, None for a caller the notes are not for."""
+    to = await private_notes.reach(input.org, input.namespace, if_room=True)
+    if to is None:
+        return None
+    none = MemoryGetOutput(found=False)
+    if not await private_notes.holds(to):
+        return none
+    heads = await private_notes.heads(input.org, to.home, [input.memory_key], team=to.team)
+    if not heads:
+        return none
+    identity = {"agent": heads[0]["agent"], "user_id": SENTINEL, "session_id": SENTINEL}
+    note = await handle_memory_get(input.model_copy(update={"namespace": to.home, **identity}))
+    if not note.found:
+        return none
+    request_work.file_in(input.org, to.home)
+    # An unchanged poll carries no tags to tell a private note by.
+    note.private, note.private_to, note.namespace = True, to.team, to.home
+    return note
 
 
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:

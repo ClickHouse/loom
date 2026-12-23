@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app.common import repo_relative
@@ -30,6 +31,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.api.models_kinds import kind_state
+from server.memory.app import private_notes
 from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
@@ -104,7 +106,7 @@ _TAKEN_UP_ROWS = 2
 # not a setting: the bound of an additive read, under the op's own budget
 _DOCUMENTS_SECONDS = 0.12
 # How long the read of what the caller took up may take here, and then the one read of
-# those namespaces here and on ClickHouse.
+# those namespaces, or of the caller's private notes, here and on ClickHouse.
 # not a setting: the bound of an additive read, under the plugins' own
 _TAKEN_UP_SECONDS = 0.5
 _LINE_CHARS = 220
@@ -203,11 +205,12 @@ def _own_sql(names: str, kept: str) -> str:
 
 
 def _taken_up_sql(names: str) -> str:
-    """The namespaces the caller took up in one statement, under `names`, their namespace
-    condition, each with the row bound of its own: every writer's rows, as a team's are
-    read. A row tagged for a repository is that repository's alone, so it is read only for
-    a request that carries its tag, never for one that names none; a row with no `repo:`
-    tag is read by its path."""
+    """The namespaces the caller took up, or the home of their private notes, in one
+    statement, under `names`, the condition on which of their rows are read, each with the
+    row bound of its own: every writer's rows, as a team's are read. A row tagged for a
+    repository is that repository's alone, so it is read only for a request that carries
+    its tag, never for one that names none; a row with no `repo:` tag is read by its
+    path."""
     repo = (
         f"{names} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
         "OR hasAny(tags, {repo_tags:Array(String)}))"
@@ -288,8 +291,8 @@ def _elsewhere(hit: dict[str, Any], home: str) -> bool:
 def _is_team(hit: dict[str, Any], home: str) -> bool:
     """Whether the row is a team's: of a namespace the request named beside `home` or of
     one the caller took up, not of another of the caller's own (`own`, set by
-    `_own_rows`)."""
-    return _elsewhere(hit, home) and not hit.get("own")
+    `_own_rows`), nor a private note."""
+    return _elsewhere(hit, home) and not hit.get("own") and not hit.get("private")
 
 
 def _is_decision(hit: dict[str, Any]) -> bool:
@@ -512,6 +515,7 @@ def _team_line(
     the caller took up (`taken_up`) names that namespace first, `(namespace "team-pay", by
     alice, …)`, and its value is cut at the line length, a decision or constraint included:
     the request did not name the namespace, and the line's id and namespace read the row.
+    A private note of the caller's prints so too, headed `Your note (…)`.
     `fence` fences a copied row's text (`_body`)."""
     named = bool(hit.get("taken_up"))
     ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
@@ -529,7 +533,9 @@ def _team_line(
         sup = f"superseded by {_key_named(newer)}"
         sup += f", by {_author(newer)}" if _author(newer) else ""
         who = f"{who}; {sup}" if who else sup
-    if st.not_current:
+    if hit.get("private"):
+        kind = "Your note"
+    elif st.not_current:
         kind = "Team memory"
     else:
         kind = "Decision" if decision else "Team rule"
@@ -828,12 +834,12 @@ def render_block(
     markers mean follows the rows, before the closing lines, paid for as the lines after
     the header are: from the budget or the ceiling of the row that first brings a fence,
     and outside both for a taken-up row.
-    The rows of the namespaces the caller took up (`taken_up`) are laid out apart: the
-    other rows keep every line, and every closing line, they have without them. Each
-    prints on one capped line after the others' and before the closing lines, outside
-    `token_budget` and never left out, so it is counted on the header and on no closing
-    line; the removal footer is chosen over the team rows of both kinds. A row that a
-    row of the other kind supersedes names it (`_tied`)."""
+    The rows of the namespaces the caller took up and their private notes (`taken_up`)
+    are laid out apart: the other rows keep every line, and every closing line, they have
+    without them. Each prints on one capped line after the others' and before the closing
+    lines, outside `token_budget` and never left out, so it is counted on the header and on
+    no closing line; the removal footer is chosen over the team rows of both kinds. A row
+    that a row of the other kind supersedes names it (`_tied`)."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
@@ -1343,7 +1349,8 @@ async def _read_own(
     """One statement over the caller's other namespaces for the rows on `line` that name
     the file, beside the read of their links to code in it, then one for the rows those
     links reach, whatever the number of namespaces: the rows past the head filter, and how
-    many it dropped. None with no such namespace, or with a token that names no
+    many it dropped. No private note is one of them: `_private_rows` reads those about the
+    request's namespace. None with no such namespace, or with a token that names no
     principal."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
@@ -1375,6 +1382,7 @@ async def _read_own(
         **fact_scope.in_line_params(line),
     }
     names = await label_scope.where(params, org=input.org, targets=mine)
+    names = " AND ".join([names, *record_kinds.private_where("", params)])
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
     # The namespaces and the principal are resolved above, outside the scope: their loads
@@ -1464,7 +1472,7 @@ async def _taken_up_rows(
         return [], 0, skipped
     try:
         rows, dropped = await asyncio.wait_for(
-            _read_taken_up(input, path, namespaces, line), _TAKEN_UP_SECONDS
+            _read_taken_up(input, path, namespaces, line, private_tag=""), _TAKEN_UP_SECONDS
         )
         return rows, dropped, skipped
     except TimeoutError as e:
@@ -1476,11 +1484,30 @@ async def _taken_up_rows(
     return [], 0, skipped
 
 
+async def _private_rows(
+    input: MemoryForFileInput, path: str, line: ServeLine
+) -> list[dict[str, Any]]:
+    """The caller's private notes about the request's namespace that name the file, two at
+    most, marked `taken_up`: they print as those rows do."""
+    to = await private_notes.held(input.org, input.namespace)
+    if to is None:
+        return []
+    tag = private_notes.tag(to.team)
+    rows, _dropped = await _read_taken_up(input, path, [to.home], line, private_tag=tag)
+    return rows
+
+
 async def _read_taken_up(
-    input: MemoryForFileInput, path: str, namespaces: list[str], line: ServeLine
+    input: MemoryForFileInput,
+    path: str,
+    namespaces: list[str],
+    line: ServeLine,
+    *,
+    private_tag: str,
 ) -> tuple[list[dict[str, Any]], int]:
     """One statement over `namespaces` for the accepted rows on `line` whose `files` name
-    the file, `top_k` of each at most: the first `_TAKEN_UP_ROWS` of each namespace after
+    the file, the private notes of `private_tag` or with "" none (`private_where`), `top_k`
+    of each at most: the first `_TAKEN_UP_ROWS` of each namespace after
     `_supersede_order`, past the head filter, and how many it dropped. A row is read by
     its `files` alone: its links to code are not, so it carries no code state. The
     request's `repo:` tags say which repository's rows are read; its other tags filter
@@ -1500,6 +1527,7 @@ async def _read_taken_up(
         **fact_scope.in_line_params(line),
     }
     names = await label_scope.where(params, org=input.org, targets=namespaces)
+    names = " AND ".join([names, *record_kinds.private_where(private_tag, params)])
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
         found = await get_client().query_all(_taken_up_sql(names), params)
@@ -1517,11 +1545,11 @@ async def _read_taken_up(
 
 
 def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The taken-up rows `team` without those `rows` holds: a row the caller wrote in a
-    taken-up namespace is answered once, as their own row. A newer row and the older row
-    it supersedes can then be one of `rows` and one of these, and neither read saw both:
-    the pairs are made again over the rows the answer carries, so a hit names only a row
-    that is in it."""
+    """The taken-up rows or private notes `team` without those `rows` holds: a row the
+    caller wrote in a taken-up namespace is answered once, as their own row. A newer row
+    and the older row it supersedes can then be one of `rows` and one of these, and neither
+    read saw both: the pairs are made again over the rows the answer carries, so a hit
+    names only a row that is in it."""
     answered = {_row_id(r) for r in rows}
     left = [r for r in team if _row_id(r) not in answered]
     _supersede_order([*rows, *left])  # marks the pairs split between the two; the order stays
@@ -1680,6 +1708,9 @@ async def listing_rows(
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows)
+    # A code answer prints its lessons from these rows: a lesson's receipt takes the
+    # revision noted here. Each row carries its namespace.
+    note_selected(input.namespace, rows)
     return [
         _with_ids(_hit(r, input), r)
         | {"code_symbols": _located_names(r.get("links", []))}
@@ -1754,12 +1785,19 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     with derived_once():
         # The rows the caller wrote in their other namespaces are read beside the request's
         # own and take the places `top_k` leaves after them: a wider read never costs a row
-        # the narrower one served. The rows of the taken-up namespaces are read beside both
-        # and follow them, on top of `top_k`. The documents part is read beside them all.
-        merged, others, (team, team_dropped, unread), docs = await asyncio.gather(
+        # the narrower one served. The rows of the taken-up namespaces and the caller's
+        # private notes are read beside both and follow them, on top of `top_k`. The
+        # documents part is read beside them all.
+        merged, others, (team, team_dropped, unread), notes, docs = await asyncio.gather(
             _merged_rows(input, path, line=line),
             _own_rows(input, path, line),
             _taken_up_rows(input, path, line),
+            private_notes.beside(
+                "memory.for_file",
+                partial(_private_rows, input, path, line),
+                list[dict[str, Any]](),
+                seconds=_TAKEN_UP_SECONDS,
+            ),
             _documents(input, path),
         )
     rows, _skipped, stale_dropped = merged
@@ -1770,23 +1808,27 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
     rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
+    notes = _not_answered(notes, rows)
     # The belt: the statements above left these rows out, and a Postgres head may carry
     # newer tags or pin.
-    drop_out_of_line(rows, line, op="memory.for_file", surface="for_file")
-    drop_unsettled(rows, _repo_tags(input), surface="for_file")
+    for found in (rows, notes):
+        drop_out_of_line(found, line, op="memory.for_file", surface="for_file")
+        drop_unsettled(found, _repo_tags(input), surface="for_file")
     # Nor a row the request's repository already carries in an instruction file its
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")
     rows, stated = drop_stated_rows(rows, refs)
-    trust = await guided_file_rows(input.org, rows, want=declared_trust_fields(_MemoryForFileHit))
+    notes, _stated = drop_stated_rows(notes, refs)
+    served = rows + notes
+    trust = await guided_file_rows(input.org, served, want=declared_trust_fields(_MemoryForFileHit))
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
-    note_selected(input.namespace, rows)
-    await user_contradicted.mark_rows(input, rows, contradicted)
+    note_selected(input.namespace, served)
+    await user_contradicted.mark_rows(input, served, contradicted)
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
-    for r in rows:
+    for r in served:
         hit = _hit(r, input)
         hits.append(hit)
         # Before the row is laid out: an unconfirmed meeting decision's label reads them.
@@ -1795,32 +1837,40 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
 
-    shown: list[dict[str, Any]] = []
-    rendered, tokens, truncated = render_block(
-        path, to_render, input.token_budget, home=input.namespace, shown=shown
-    )
     docs = docs or covering.HookDocuments()
-    if docs.rendered:
-        rendered = _joined(rendered, docs.rendered, one_note=current_budget().fences_copied_text)
-        tokens = (len(rendered) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
     for section in docs.sections:
         note_document_section(*section)
-    return MemoryForFileOutput(
+
+    def laid_out(hits: list[_MemoryForFileHit], to_render: list[dict[str, Any]]) -> dict[str, Any]:
+        """The fields of the answer that these rows make."""
+        shown: list[dict[str, Any]] = []
+        rendered, tokens, truncated = render_block(
+            path, to_render, input.token_budget, home=input.namespace, shown=shown
+        )
+        if docs.rendered:
+            one_note = current_budget().fences_copied_text
+            rendered = _joined(rendered, docs.rendered, one_note=one_note)
+            tokens = (len(rendered) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
+        return {
+            "total": len(hits),
+            "hits": hits,
+            "rendered": rendered,
+            "tokens_estimate": tokens,
+            "truncated": truncated,
+            "printed": [
+                _MemoryForFilePrintedRow(
+                    namespace=str(h["namespace"]),
+                    memory_key=str(h["memory_key"]),
+                    line=h["line"],
+                    binding=_is_whole(h) or (_is_team(h, input.namespace) and _standing(h)),
+                )
+                for h in shown
+            ],
+        }
+
+    out = MemoryForFileOutput(
         path=path,
-        total=len(hits),
-        hits=hits,
-        rendered=rendered,
-        tokens_estimate=tokens,
-        truncated=truncated,
-        printed=[
-            _MemoryForFilePrintedRow(
-                namespace=str(h["namespace"]),
-                memory_key=str(h["memory_key"]),
-                line=h["line"],
-                binding=_is_whole(h) or (_is_team(h, input.namespace) and _standing(h)),
-            )
-            for h in shown
-        ],
+        **laid_out(hits, to_render),
         stale_dropped=stale_dropped,
         in_instruction_file_dropped=stated,
         namespaces_skipped=unread,
@@ -1836,3 +1886,9 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         anchored_more=docs.anchored_more,
         repository_documents=docs.repository_documents,
     )
+    # A note is also among `rows` when the request names the caller's own namespace.
+    team_hits = private_notes.team_rows(hits, input.namespace)
+    if len(team_hits) < len(hits):
+        team_render = private_notes.team_rows(to_render, input.namespace)
+        out._team_part = out.model_copy(update=laid_out(team_hits, team_render))
+    return out

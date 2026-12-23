@@ -33,8 +33,9 @@ CHECK_INTERVAL_S = 60.0
 # Ops that never take the session run: the ledger's own verbs (an explicit
 # `run.begin` must mint its own id; a `run.complete` without an id must not
 # close the session's run by accident), the code plane (its identity is
-# the deployment's, resolved in the handler) and questions (a question is asked
-# on the run the call names or claims, never on the session's own).
+# the deployment's, resolved in the handler; its receipted reads are labelled by
+# name, `_LABELLED_READS`) and questions (a question is asked on the run the call
+# names or claims, never on the session's own).
 _NEVER_STAMPED_PREFIXES = ("run.", "code.", "question.")
 # Ops that take the run the X-Loom-Run-Id header claims when they name none
 # (`mcp_call._stamp_claimed_run`), so an agent whose plugin or application began the run
@@ -56,20 +57,33 @@ _RUN_SCOPED_OPS = frozenset({"conversation.update", "session.brief_save"})
 # namespace, so such an op takes it only in a call addressed there (`addressed_home`),
 # and only once the run's row is written (`row_written`). They stay labelled on the ledger.
 _RUN_READ_OPS = frozenset({"knowledge.reports.submit"})
-# Reads the session run labels although their input carries no `run_id`: every op of
-# that kind that writes a read receipt. A receipt is filed under the label of its request
-# and cannot take one later, so one written without it joins no run. An assistant call of
-# `knowledge.search` is filed under its answer instead.
+# Reads the session run labels although their input carries no `run_id` of the caller's:
+# every op of that kind that writes a read receipt. A receipt is filed under the label of
+# its request and cannot take one later, so one written without it joins no run. The
+# `run_id` of `run.get` names the run it reads, and its receipts take the label. An
+# assistant call of `knowledge.search` is filed under its answer instead.
 _LABELLED_READS = frozenset(
     {
+        "run.get",
         "search.query",
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",
         "skill.get",
+        "live.query",
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+        "memory.inspect",
     }
 )
 

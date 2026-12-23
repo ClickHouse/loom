@@ -32,6 +32,7 @@ from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_sources import (
+    PreviewBackfill,
     PreviewItem,
     PreviewKey,
     PreviewLink,
@@ -39,7 +40,7 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, source_publication
 from server.knowledge.domain import extraction, reference_rules
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
@@ -75,6 +76,7 @@ from server.knowledge.domain.source_profile import (
 )
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import item_derive as item_derive_store
 from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
@@ -224,6 +226,32 @@ async def read(src: KnowledgeSource) -> StoredProfile:
     return (await for_sources(src.org, [key], ids={key: src.source_id}))[key]
 
 
+async def read_org(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, StoredProfile]:
+    """The profile `read` answers for each of `sources`, sources of one org across its
+    namespaces, by source id: from the rows of its own id, in one statement for them all
+    (`source_rules.org_profile_rows`), never one a source. A source whose rows this build
+    cannot decode is left out, and counted in one log line; a failed read raises as the
+    store raised it."""
+    pairs = sorted({(s.namespace, s.name) for s in sources})
+    if not pairs:
+        return {}
+    with query_step_tag("knowledge.source.profile"):
+        rows = await source_rules.org_profile_rows(org, pairs, profiles.RUN_KINDS)
+    held: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        held.setdefault((str(r["namespace"]), str(r["source_name"])), []).append(r)
+    out: dict[str, StoredProfile] = {}
+    unreadable = 0
+    for s in sources:
+        try:
+            out[s.source_id] = stored_of(held.get((s.namespace, s.name), []), s.source_id)
+        except profiles.ProfileUnreadable:
+            unreadable += 1
+    if unreadable:
+        log.warning("source profiles in %s unreadable: %d sources", org, unreadable)
+    return out
+
+
 async def for_item(
     org: str, namespace: str, source_uri: str, tags: Sequence[str]
 ) -> tuple[ItemRef, StoredProfile] | None:
@@ -254,12 +282,19 @@ async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredPro
     try:
         return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
-        raise PreconditionFailedError(
-            f"this server cannot read the stored profile row {e.row}; change the profile "
-            "from a server of the release that wrote it",
-            reason="profile_unreadable",
-            row=e.row,
-        ) from e
+        raise unreadable_refusal(e) from e
+
+
+def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError:
+    """The 409 `profile_unreadable`, naming the row, of a change to a source whose stored
+    profile row this build cannot decode: a later release wrote it, and only a server of
+    that release reads it."""
+    return PreconditionFailedError(
+        f"this server cannot read the stored profile row {e.row}; change the source "
+        "from a server of the release that wrote it",
+        reason="profile_unreadable",
+        row=e.row,
+    )
 
 
 # ---- checking ----
@@ -851,16 +886,18 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         keying = any(e.emits_keys for e in extractors)
         sample = _Sample(extracting=linking, keying=keying)
         namespace = await item_links_write.home_of(src)
-        uris = await _readable(src, namespace) if namespace else []
+        checked = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items the caller may read, never
         # the store's, which counts the items hidden from them.
         known = (
-            extraction.highest_numbers(loaded.container, map(item_links_write.owner_address, uris))
+            extraction.highest_numbers(
+                loaded.container, map(item_links_write.owner_address, checked)
+            )
             if extractors
             else {}
         )
         ext = item_links_write.Extracting(extractors, known, loaded.unloaded_ids, loaded.container)
-        async with contextlib.aclosing(_texts(src, namespace, uris)) as chunks:
+        async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
             async for rows in chunks:
                 p, keys = await item_links_write.preview_plan(
                     src.namespace,
@@ -879,18 +916,48 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                             revision=row.revision,
                             doc_version=row.version,
                         )
-    return sample.answer(rules)
+        answer = sample.answer(rules)
+        if namespace and domain.governed(src):
+            answer.backfill = await _backfill(src, namespace, before.profile, candidate)
+    return answer
 
 
-async def _readable(src: KnowledgeSource, namespace: str) -> list[str]:
+async def _backfill(
+    src: KnowledgeSource,
+    namespace: str,
+    before: profiles.SourceProfile,
+    after: profiles.SourceProfile,
+) -> PreviewBackfill:
+    """What the backfill an apply starts would re-derive: every live copy of the source
+    when a class this build applies digests otherwise under `after`, else none. The
+    copies are counted only for a source shown to every reader of its namespace
+    (`served`), as its other sync counts are: a mirrored source's read 0, since its copies
+    are each shown only to the readers its access list admits."""
+    from server.knowledge.app import item_links_write  # it imports this module
+
+    applied = item_links_write.applied_classes()
+    was, now = profiles.class_digests(before, applied), profiles.class_digests(after, applied)
+    classes = sorted({c for c in applied if was.get(c, "") != now.get(c, "")})
+    if not classes or not domain.served(src):
+        return PreviewBackfill(classes=classes)
+    items = await item_derive_store.live_count(src.org, namespace, domain.copy_tag(src))
+    return PreviewBackfill(items=items, classes=classes)
+
+
+async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     """The sampled stored items of the source the caller may read, in the sample's
-    order: those a read of the namespace serves (`copy_freshness.served`), by the one
-    visibility check of a links read (`item_links_read.visible`), an ordinary item by the
-    caller's reach and labels, a mirrored copy by its access list. The heads and
-    visibility of the whole sample take one read each."""
-    # Imported here: the links read reaches the source access module, whose write path
-    # imports this one.
+    order, each with the version of the row that was checked: those a read of the
+    namespace serves (`copy_freshness.served`), by the one visibility check of a links
+    read (`item_links_read.visible`) over the heads it selects
+    (`item_links_read.head_rows`), an ordinary item by the caller's reach and labels, a
+    mirrored copy by its access list. The answer may rest on every item returned, listed
+    or not (with an extractor a range check reads them all), so it retains the proof of
+    each mirrored copy among them: access that ends before the answer is sent refuses
+    it."""
+    # Imported here: the links read and the proofs reach the source access module, whose
+    # write path imports this one.
     from server.knowledge.app import item_links_read
+    from server.knowledge.app.source_corpus import Proofs
 
     uris = await copy_freshness.served(
         src.org,
@@ -900,26 +967,38 @@ async def _readable(src: KnowledgeSource, namespace: str) -> list[str]:
         ),
     )
     if not uris:
-        return []
+        return {}
     scope = await item_links_read.scope_for(src.org, src.namespace)
-    heads = await documents_store.head_columns(src.org, namespace, uris, (), deleted=False)
+    heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
-    return [u for u in uris if (namespace, u) in seen]
+    readable = [u for u in uris if (namespace, u) in seen]
+    admitted = tuple(a for u in readable if (a := seen[namespace, u]) is not None)
+    source_publication.retain(Proofs(scope.plan, admitted))
+    checked = {}
+    for u in readable:
+        admission = seen[namespace, u]
+        # A copy's list was checked on the row the plan read, an ordinary item's labels
+        # on its head row.
+        row = admission.document if admission is not None else heads[namespace, u]
+        checked[u] = int(row["version"])
+    return checked
 
 
 async def _texts(
-    src: KnowledgeSource, namespace: str, uris: Sequence[str]
+    src: KnowledgeSource, namespace: str, checked: Mapping[str, int]
 ) -> AsyncGenerator[list[DocumentRow]]:
-    """The first PREVIEW_ITEMS of `uris` still stored, a chunk at a time, so a preview
-    plans each chunk before it reads the next text."""
+    """The first PREVIEW_ITEMS of `checked` still stored at the version its visibility
+    check read, a chunk at a time, so a preview plans each chunk before it reads the next
+    text. An item written again since is left out: its new row was not checked. A mirrored
+    copy written again also fails its proof, which refuses the whole answer."""
     kept = 0
-    for chunk in batched(uris, _PREVIEW_CHUNK):
+    for chunk in batched(checked, _PREVIEW_CHUNK):
         wanted = list(chunk[: PREVIEW_ITEMS - kept])
         got = {
             r.source_uri: r
             for r in await documents_store.get_many_by_uris(src.org, namespace, wanted)
         }
-        rows = [got[u] for u in wanted if u in got]
+        rows = [r for u in wanted if (r := got.get(u)) is not None and r.version == checked[u]]
         if rows:
             kept += len(rows)
             yield rows

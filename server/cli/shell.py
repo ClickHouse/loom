@@ -149,6 +149,7 @@ def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
         return
     results = [h for h in data.get("results") or [] if isinstance(h, dict)]
     taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
+    notes = [h for h in data.get("private_results") or [] if isinstance(h, dict)]
     if args.json_agent:
         envelope = {
             "command": "search",
@@ -158,17 +159,19 @@ def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
             "taken_up_results": [
                 {**_agent_hit(h, args.explain), "author": h.get("author", "")} for h in taken_up
             ],
+            **({"private_results": [_agent_hit(h, args.explain) for h in notes]} if notes else {}),
             **_left_out(data),
         }
         print(json.dumps(envelope, indent=2))
         return
-    _print_text(data, results, taken_up, args)
+    _print_text(data, results, taken_up, notes, args)
 
 
 def _print_text(
     data: dict[str, Any],
     results: list[dict[str, Any]],
     taken_up: list[dict[str, Any]],
+    notes: list[dict[str, Any]],
     args: argparse.Namespace,
 ) -> None:
     """The text form. Standard output: the line of an abstaining answer, the hits, then
@@ -178,11 +181,12 @@ def _print_text(
         reason = _one_line(data.get("abstain_reason"))[:200]
         nearest = ": the hits below are the nearest memories, not matches." if results else "."
         print(f"  No confident match{f' ({reason})' if reason else ''}{nearest}")
-    if not results and not taken_up:
+    if not results and not taken_up and not notes:
         print("  (no hits)")
     else:
         _print_home(results, args)
-        _print_taken_up(taken_up, args.explain)
+        _print_beside(taken_up, "taken up", args.explain)
+        _print_beside(notes, "your private notes", args.explain)
     skipped = _strings(data, "namespaces_skipped")
     for namespace in skipped[:_SKIPPED_NAMED]:
         print(f"  Not searched: {_one_line(namespace)}")
@@ -382,11 +386,11 @@ def _one_line(text: object) -> str:
     return "".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text or ""))
 
 
-def _print_taken_up(hits: list[dict[str, Any]], explain: bool) -> None:
-    """The taken-up hits of a search, in the order answered, each namespace's under one
-    heading line, each excerpt opening with the hit's label (`_hit_label`), under one
-    legend line naming the labels printed. With `explain` a hit's last line says why it
-    ranked there."""
+def _print_beside(hits: list[dict[str, Any]], what: str, explain: bool) -> None:
+    """The hits a search answers beside its own, in the order answered, each namespace's
+    under one heading line that says `what` they are, each excerpt opening with the hit's
+    label (`_hit_label`), under one legend line naming the labels printed. With `explain` a
+    hit's last line says why it ranked there."""
     from server.memory.domain import served_label
 
     labels = [_hit_label(h) for h in hits]
@@ -398,7 +402,7 @@ def _print_taken_up(hits: list[dict[str, Any]], explain: bool) -> None:
     for h, label in zip(hits, labels, strict=True):
         groups.setdefault(str(h.get("namespace") or ""), []).append((h, label))
     for namespace, group in groups.items():
-        print(f"  From {_one_line(namespace)} (taken up):")
+        print(f"  From {_one_line(namespace)} ({what}):")
         for i, (h, label) in enumerate(group, 1):
             author = _one_line(h.get("author"))
             by = f"  by {author}" if author else ""
@@ -907,8 +911,8 @@ def _add_memory_search_parser(sub: Any) -> None:
         action="store_true",
         help="Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope "
         "on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries "
-        "`namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has "
-        "them.",
+        "`private_results`, `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` "
+        "when the answer has them.",
     )
     p_msearch.set_defaults(func=_cmd_memory_search)
 

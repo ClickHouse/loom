@@ -69,6 +69,7 @@ from server.observability.consumer import (
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
 from server.observability.run_context import (
+    RUN_ID_NAMES_RUN_READ,
     claimed_run,
     clean_run_id,
     set_claim_stamped,
@@ -691,7 +692,8 @@ async def _handled_within_budget(
             return failed(refusal, request_work.ms_since(began))
         _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
-        mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
+        hinted = private_notes.team_part(result)  # its code is in the ledger row
+        mentor_hint = _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
@@ -900,12 +902,12 @@ _UNCLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlC
 
 async def _held_claim(call: _AdmittedCall, defaults: dict[str, str] | None) -> str:
     """The run the header claims for a CLAIM_FIRST_OPS call that names no run, or a call
-    of an SDK_CALLER connection that names no run or names that one, when that run
-    is an active run of the caller in the connection's default namespace; '' otherwise. A
-    check's answer is kept CHECK_INTERVAL_S for the caller's MCP session, so a connection
-    that claims its run on every call reads the run once an interval. A CLAIM_FIRST_OPS
-    call checks a negative answer again, so a run begun a moment ago is found; a failed
-    check is never kept."""
+    of an SDK_CALLER connection that names no run of its own (`RUN_ID_NAMES_RUN_READ`) or
+    names that one, when that run is an active run of the caller in the connection's
+    default namespace; '' otherwise. A check's answer is kept CHECK_INTERVAL_S for the
+    caller's MCP session, so a connection that claims its run on every call reads the run
+    once an interval. A CLAIM_FIRST_OPS call checks a negative answer again, so a run
+    begun a moment ago is found; a failed check is never kept."""
     first = call.op.name in CLAIM_FIRST_OPS
     # An SDK's toolset helper sends the run its Agent works under, as the same call over
     # HTTP labels it; a coding-agent plugin's connection and a client that declares no type
@@ -919,8 +921,10 @@ async def _held_claim(call: _AdmittedCall, defaults: dict[str, str] | None) -> s
     # A run the caller named is kept, but for an SDK call that names the run it claims, as
     # the toolset helpers stamp it into a write: that call takes the claim. The session
     # stamp may have left none: a begin that failed a moment ago, or a request with no
-    # Mcp-Session-Id.
-    own = "" if call.stamped_run else named(str(call.arguments.get("run_id") or ""))
+    # Mcp-Session-Id. The `run_id` of an op that reads the run it names is no run of the
+    # caller's, so such a call takes the claim as one that names none.
+    unnamed = call.stamped_run or call.op.name in RUN_ID_NAMES_RUN_READ
+    own = "" if unnamed else named(str(call.arguments.get("run_id") or ""))
     if own and not (labels and clean_run_id(own) == claimed):
         return ""
     org, ns = defaults.get("org", ""), defaults.get("namespace", "")

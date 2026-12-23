@@ -1,5 +1,5 @@
-"""The reads behind a person's private notes: the namespaces a person owns, and the heads a
-namespace holds under a note's key."""
+"""The reads behind a person's private notes: the namespaces a person owns, whether one holds
+a note about a team, and the heads it holds under a note's key."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from server.core.naming import SENTINEL
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import pg_memory
 
-# A person owns few namespaces of their own form: a bound, not a page.
+# not a setting: rows come oldest first and `server.memory.app.private_notes.home_of`
+# takes the first one the person owns, so the bound drops only newer namespaces, unless
+# this many older names have one of the prefixes but not the person's own form
 _OWNED_MAX = 20
 
 _OWNED_SQL = f"""
@@ -45,6 +47,21 @@ ORDER BY version DESC
 LIMIT 20 BY memory_key
 SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1
 """
+
+# Any version of a note answers, a deleted one too: its list of deleted memories names it.
+_TAGGED_SQL = """
+SELECT 1 AS held FROM loom.memory
+WHERE org = {org:String} AND /*label*/ AND has(tags, {tag:String})
+LIMIT 1
+"""
+
+
+async def tagged(org: str, namespace: str, tag: str) -> bool:
+    """Whether `namespace` ever held a memory with `tag`, as ClickHouse has it."""
+    params = {"org": org, "tag": tag}
+    sql = label_scope.fill(_TAGGED_SQL, label_scope.every_row(namespace), params)
+    with query_step_tag("private_tagged"):
+        return bool(await get_client().query_all(sql, params=params))
 
 
 async def owned_namespaces(org: str, person: str, own: Sequence[str]) -> list[dict[str, Any]]:

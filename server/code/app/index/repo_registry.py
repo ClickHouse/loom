@@ -53,7 +53,7 @@ from server.settings import settings
 logger = logging.getLogger("loom.code_index.repo_registry")
 
 _LOADED_AT: float = -1e12
-_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,120}$")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,120}")
 _NS_MAX = 63
 # The length the readable part of a mirror's directory name is cut to.
 # not a setting: a change renames every registry mirror, which each host then clones again.
@@ -75,7 +75,7 @@ def normalize_remote(repo: str) -> tuple[str, str, str]:
 
 def valid_branch(branch: str) -> bool:
     b = branch or ""
-    return bool(_BRANCH_RE.match(b)) and ".." not in b and not b.endswith(".lock")
+    return bool(_BRANCH_RE.fullmatch(b)) and ".." not in b and not b.endswith(".lock")
 
 
 def _slug(text: str) -> str:

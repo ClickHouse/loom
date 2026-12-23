@@ -144,7 +144,7 @@ async def test_a_failed_wave_keeps_the_writes_keys_digest_for_its_repair(
     await on_wave([replace(stored(row), keys_digest="k1")])
     assert (links.record(uri)["state"], _keys_part(links, uri)) == ("pending", "k1")
     heads[uri] = row
-    assert await catch_up(SOURCE, [], lambda: False) == 1
+    assert (await catch_up(SOURCE, [], lambda: False)).derived == 1
     assert (links.record(uri)["state"], _keys_part(links, uri)) == ("current", "k1")
 
 
@@ -171,7 +171,7 @@ async def test_a_failed_wave_of_a_write_that_stored_no_chunks_keeps_the_records_
     await on_wave([replace(stored(row), keys_digest=written)])
     assert (links.record(uri)["state"], _keys_part(links, uri)) == ("pending", kept)
     heads[uri] = row
-    assert await catch_up(SOURCE, [], lambda: False) == 1
+    assert (await catch_up(SOURCE, [], lambda: False)).derived == 1
     assert (links.record(uri)["state"], _keys_part(links, uri)) == ("current", kept)
 
 
@@ -190,7 +190,7 @@ async def test_a_failed_catch_up_keeps_the_records_keys_part(
     monkeypatch.setattr(item_links_write, "record_links_deferred", lambda n: None)
     links.fail["links"] = 1
     heads[uri] = doc(uri, refs=["kb://docs/x.md"])
-    assert await catch_up(SOURCE, [uri], lambda: False) == 0
+    assert (await catch_up(SOURCE, [uri], lambda: False)).derived == 0
     assert (links.record(uri)["state"], _keys_part(links, uri)) == ("pending", "k1")
-    assert await catch_up(SOURCE, [], lambda: False) == 1
+    assert (await catch_up(SOURCE, [], lambda: False)).derived == 1
     assert (links.record(uri)["state"], _keys_part(links, uri)) == ("current", "k1")
