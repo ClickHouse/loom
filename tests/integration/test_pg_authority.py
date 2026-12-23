@@ -6326,7 +6326,7 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A delivery claimed before a user erasure rewrites the user as a verifier
-    (`pg_verified_by.scrub`) is fenced by the page that rewrites its commit: the step waits
+    (`pg_memory_principals.scrub`) is fenced by the page that rewrites its commit: the step waits
     out the holder's lease as it read it, the holder can no longer renew it, so it sends
     nothing past that lease, and the next claim publishes the row with `<erased>` as its
     verifier. In pages of one head and one commit, a run that stops at its first page's
@@ -6334,6 +6334,7 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     page's rows rewritten, reads the fenced lease before its own first page and waits it
     out with that page's leases."""
     from server.core import pg
+    from server.core.ch import get_client
     from server.erasure.store import steps_pg
     from server.memory.store import pg_memory
     from server.settings import settings
@@ -6402,9 +6403,12 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     )
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
     monkeypatch.setattr(pg, "wait_out", stopped)
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
     try:
         with pytest.raises(asyncio.CancelledError):
-            await steps_pg.scrub_pg_verifier(org, ["test-suite"])
+            await steps_pg.scrub_pg_principals(org, ["test-suite"])
         # The holder's lease as the first page read it, which its wait covers.
         assert len(waited) == 1 and max(waited[0]) > 30, waited
         fenced = await pg_conn.fetchval(
@@ -6422,11 +6426,12 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
 
         waited.clear()
         monkeypatch.setattr(pg, "wait_out", wait_out)
-        assert await steps_pg.scrub_pg_verifier(org, ["test-suite"]) >= 4
+        assert await steps_pg.scrub_pg_principals(org, ["test-suite"]) >= 4
         # The fenced lease, read before the first page of this run, which finds that page's
         # rows rewritten; then a wait per page.
         assert len(waited) > 2 and max(waited[0], default=0) > 30, waited
     finally:
+        await ch.disconnect()
         await pg.close_pool()
     left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
     assert left and set(left) == {"process:<erased>"}, left

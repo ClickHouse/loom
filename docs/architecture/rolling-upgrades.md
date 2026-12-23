@@ -15655,7 +15655,58 @@ in ClickHouse as before.
      `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
      gate does not check this rule.
 
-685. **An org admin change and an org's default retention say whether the call changed
+685. **A user erasure rewrites the user as a memory's lock holder, as who settled a
+     conflict over it and as the writer of a memory not their own** (no migration, no
+     stored form): N's user erasure writes `human:<erased>` (`process:<erased>` for a
+     service account) where a memory of any writer names the user, on every version, as
+     its `locked_by`, as the principal of a `resolve:` marker in its `source_trace`, and
+     as its `actor` unless the user or a token they made wrote its first and its
+     current version, in `loom.memory`, `loom.memory_versions` and, under the Postgres
+     authority, the heads and the journal's rows, a journal row's `actor` column with its
+     payload. The lock stays, and a memory of the user's own keeps their name under both
+     builds. One step on each store does this and the verifier rewrite of rule 603:
+     `pg_memory_principals.scrub` and `memory_principals.scrub` replace
+     `pg_verified_by.scrub` and `verified_by.scrub`, and the census counts
+     `locked_by:<table>`, `source_trace:<table>` and `actor:<table>` beside
+     `verified_by:<table>`, each reopening the new steps. N-1 has the old steps only: a
+     user saga it runs while both builds serve completes with the locks, the markers and
+     the writes named, and its census counts none of them. A saga N-1 started and N
+     resumes runs the new steps, which N-1's checkpoint does not list, and rewrites the
+     attestations again, which changes nothing; a saga N started and N-1 resumes runs the
+     old steps, which N's checkpoint does not list, and N-1 ignores the census keys it
+     does not know when it reopens steps. Each build's Postgres step waits out the org's
+     latest delivery fence before its first page, so a page the other build committed and
+     stopped before waiting for is waited for. Every user erasure a build without the new
+     steps completed, during the roll or before it, left the locks, the markers and the
+     writes. Once every server runs N,
+     `loom erasure-re-verify --completed-since <oldest completed user erasure> --resume`
+     rewrites those from before each erasure's census, as for rule 603, with the same
+     bound of 90 days and the same reach of the user id alone. Both builds store rows of
+     one form, and a rollback needs no step. `tests/unit/test_erasure_principal_scrub.py`,
+     `tests/unit/test_erasure_verifier_scrub.py` and
+     `tests/integration/test_erasure_memory_principals.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+686. **An org's evidence pack is exported once every process knows its table**
+     (`358_compliance_exports.sql`, a new table; `COMPLIANCE_EXPORTS_MIGRATION` in
+     `server/insights/domain/compliance.py`). N adds `compliance.export` and its stream
+     route `POST /v1/compliance/pack`; N-1 serves neither, so a call that reaches an N-1
+     replica answers as for an unknown op or route. N answers both with 503 `OVERLOADED`,
+     `reason: "rollout_incomplete"` and `retry_after_s` 30 until `machines.fleet_at` says
+     every live process runs migration 358: an N-1 process neither reads the table nor
+     scrubs its `actor` in a user erasure, so no export row is written while one serves.
+     One export per org runs under the lease `compliance.export:<org>`, a name N-1 never
+     takes. A pack is never stored: a replica that stops mid-stream leaves the client a
+     file with no central directory, which `loom compliance verify` answers as incomplete,
+     and its row `running`; the org's next export writes that row `failed` with
+     `abandoned` before it starts. A rollback leaves the table, which N-1 neither reads nor
+     erases and whose rows hold ids, the window, sizes and the manifest's digest, never a
+     pack's content. `tests/unit/test_compliance_window.py` checks the gate's migration
+     and refusal, and `tests/unit/test_compliance_route.py` the route's; the mixed-version
+     gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
+     once N-1 stops.
+
+687. **An org admin change and an org's default retention say whether the call changed
      anything** (no migration; no stored form but keys of an audit row's subject; wire
      change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
      `org.retention`). N answers `changed` on the first three: false when the account

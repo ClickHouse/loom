@@ -1,6 +1,51 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "export"],
+    "ops": ["compliance.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "export",
+      "--org",
+      "acme",
+      "--from",
+      "2026-01-01",
+      "--to",
+      "2026-01-31",
+      "--check",
+      "--json"
+    ],
+    "answers": {
+      "compliance.export": {
+        "org": "acme",
+        "since": "2026-01-01T00:00:00Z",
+        "until": "2026-02-01T00:00:00Z",
+        "role": "org_admin",
+        "scope": "caller_reach",
+        "scope_statement": "This pack holds what an org admin's own reads return for the window. Those reads leave out restricted namespaces without the admin's direct grant and literal claim, and collections the admin holds no grant on.",
+        "sections": [
+          { "section": "audit", "bytes": 4096 },
+          { "section": "reads_summary", "bytes": 1024 },
+          { "section": "erasures", "bytes": 512 }
+        ],
+        "estimated_bytes": 5632,
+        "max_bytes": 2147483648,
+        "key_id": "ak-1",
+        "stream": {
+          "path": "/v1/compliance/pack",
+          "body": {
+            "org": "acme",
+            "since": "2026-01-01T00:00:00Z",
+            "until": "2026-02-01T00:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["docs", "cat"],
     "ops": ["knowledge.get"],
     "json": true,

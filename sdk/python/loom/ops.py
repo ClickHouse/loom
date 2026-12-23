@@ -150,6 +150,7 @@ OpName = Literal[
     "collection.list",
     "collection.move",
     "collection.settings_set",
+    "compliance.export",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -738,6 +739,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.list",
     "collection.move",
     "collection.settings_set",
+    "compliance.export",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -2331,6 +2333,20 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+    ),
+    "compliance.export": OpSpec(
+        "compliance.export",
+        "ComplianceExportInput",
+        "ComplianceExportBody",
+        "ComplianceExportOutput",
+        True,
+        "org_admin",
+        "experimental",
+        2000,
+        False,
+        False,
+        client_timeout_s=120,
+        replays=False,
     ),
     "conflicts.allowlist_list": OpSpec(
         "conflicts.allowlist_list",
@@ -8755,6 +8771,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.verify_citations": {"reply_offset": "", "audience": "audience"},
     "code.why": {"reply_offset": "", "audience": "audience"},
     "collection.list": {"reply_offset": "", "audience": "audience"},
+    "compliance.export": {"audience": "audience"},
     "conflicts.allowlist_list": {"reply_offset": "", "audience": "audience"},
     "conflicts.list": {"reply_offset": "", "audience": "audience"},
     "conflicts.propose_revision": {"reply_offset": "", "audience": "audience"},
@@ -10001,6 +10018,7 @@ class AuditListInput(TypedDict, total=False):
     event_type: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
@@ -10019,6 +10037,7 @@ class AuditListBody(TypedDict, total=False):
     event_type: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
@@ -15703,6 +15722,50 @@ class AttributionPreview(TypedDict, total=False):
     added: NotRequired[int]
     removed: NotRequired[int]
     preview_sha256: NotRequired[str]
+
+
+class ComplianceExportInput(TypedDict, total=False):
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
+
+    org: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    read_rows: NotRequired[bool]
+
+
+class ComplianceExportBody(TypedDict, total=False):
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
+
+    org: NotRequired[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    read_rows: NotRequired[bool]
+
+
+class ComplianceExportOutput(TypedDict, total=False):
+    org: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    role: Required[str]
+    scope: NotRequired[str]
+    scope_statement: Required[str]
+    sections: Required[list["SectionEstimate"]]
+    estimated_bytes: Required[int]
+    max_bytes: Required[int]
+    key_id: Required[str]
+    stream: Required["StreamPlan"]
+
+
+class SectionEstimate(TypedDict, total=False):
+    section: Required[str]
+    bytes: Required[int]
+
+
+class StreamPlan(TypedDict, total=False):
+    path: NotRequired[str]
+    body: Required[dict[str, Any]]
 
 
 class ConflictsAllowlistListInput(TypedDict, total=False):

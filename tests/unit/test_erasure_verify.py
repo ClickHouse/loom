@@ -279,18 +279,19 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # the links, aliases, facet values, derivation records and audit samples the user
     # wrote or that name the user's person entity
     assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
-    # the memories of any writer, and their history, that name the user as their verifier
-    assert set(erasure_census.VERIFIER_RESIDUE) <= set(out)
+    # the memories of any writer, and their history, that name the user as their verifier,
+    # the holder of their lock or the writer of a version of another writer's memory
+    assert set(erasure_census.PRINCIPAL_RESIDUE) <= set(out)
     # the label sets that hold the user's person entry
     assert "loom.label_sets" in out and "loom.label_removals" not in out
     # the consents the user gave a bot, or revoked
     assert "loom.delegation_consents" in out
-    assert len(out) == 111
+    assert len(out) == 117
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
-    # Each count is the user's, but the verifier's, which finds any writer's memories by the
+    # Each count is the user's, but the principals', which find any writer's memories by the
     # user's spellings.
     for sql, params in ch.query_one_calls:
         if "verified_by" in sql:

@@ -396,6 +396,7 @@ export interface AuditListInput {
   /** Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. */
   actor?: string[] | null;
   since?: string | null;
+  until?: string | null;
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
@@ -4532,6 +4533,42 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+}
+
+export interface ComplianceExportInput {
+  org: string;
+  /** Window start, inclusive. */
+  since: string; // date-time
+  /** Window end, exclusive; clamped to now. */
+  until: string; // date-time
+  /** The sections to export; default every section. */
+  sections?: Array<"audit" | "reads_summary" | "erasures">;
+  /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
+  read_rows?: boolean;
+}
+
+export interface SectionEstimate {
+  section: string;
+  bytes: number;
+}
+
+export interface StreamPlan {
+  path?: string;
+  body: Record<string, unknown>;
+}
+
+export interface ComplianceExportOutput {
+  org: string;
+  since: string; // date-time
+  until: string; // date-time
+  role: string;
+  scope?: string;
+  scope_statement: string;
+  sections: SectionEstimate[];
+  estimated_bytes: number;
+  max_bytes: number;
+  key_id: string;
+  stream: StreamPlan;
 }
 
 export interface ConflictsAllowlistListInput {
@@ -26313,6 +26350,7 @@ export type OpName =
   | "collection.list"
   | "collection.move"
   | "collection.settings_set"
+  | "compliance.export"
   | "conflicts.allowlist_list"
   | "conflicts.allowlist_remove"
   | "conflicts.bulk_accept"
@@ -26901,6 +26939,7 @@ export interface OpMap {
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
   "collection.settings_set": { input: CollectionSettingsSetInput; output: CollectionSettingsSetOutput };
+  "compliance.export": { input: ComplianceExportInput; output: ComplianceExportOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
   "conflicts.allowlist_remove": { input: ConflictsAllowlistRemoveInput; output: ConflictsAllowlistRemoveOutput };
   "conflicts.bulk_accept": { input: ConflictsBulkAcceptInput; output: ConflictsBulkAcceptOutput };
@@ -27489,6 +27528,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": ""} },
+  { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false, appliedFields: {"audience": "audience"} },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },

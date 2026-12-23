@@ -454,6 +454,8 @@ named when it wrote, or that an end-user token pins. What a person or a service 
 writes with their own token is filed under another user id, usually `-`, with them as its
 `actor`, and stays
 ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
+It keeps their name while they, or a token they made, wrote its first and its current
+version; their versions of any other memory read `<erased>` ([the saga](#the-saga)).
 Every erasure deletes the rows it reaches and tombstones none. `memory.clear` tombstones
 one agent's or user's memories in one namespace only
 ([delete is not erase](#delete-is-not-erase)).
@@ -668,35 +670,70 @@ flowchart TD
   that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
   ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
   names how many documents still name the user and their namespaces.
-- **A person's attestations on memories other people wrote.** A user erasure writes
+- **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
-  user as its verifier (`verified_by`), on the row and on every version of its history,
-  under every spelling the directory ties to the user; a check by a service-account token
-  of one of those spellings becomes `process:<erased>`. The attestation keeps its time
-  and the hash it covers, so the memory still reads as checked by a person, as a
-  decision's review records keep standing with `<erased>` as their actor and project the
-  same attestation. Under the Postgres authority `pg_verified_by.scrub` rewrites the
-  heads and the journal's rows in pages of `pg_erasure_page_rows` heads, each followed by
-  the wait for the publishers that may still send a row it rewrote as it was. Each run
-  also waits, with its first page, for the publishers of the org's fenced deliveries,
-  which covers an earlier run that stopped between a page and its wait, so a recent fence
-  anywhere in the org, such as a redaction's, delays the step. `verified_by.scrub` then
-  rewrites the ClickHouse rows. The census counts the rows that still name the user
-  (`verified_by:<table>`), and a `loom authority migrate` pre-copy forgets the namespaces
-  holding one, to be copied again. A write that carries an attestation forward from a head
-  read before the rewrite can name the user again. The census counts it, and a resumed
-  saga runs the steps again, when it names the user id: the census runs after
-  `personal.retire`, so the directory then ties the user to their user id alone, and an
-  attestation under another spelling the person used is reached by an `erasure.request`
-  with that spelling as its `user_id`
-  ([maintenance](../../operations/maintenance.md#erasure)).
-  Every user erasure completed by a build without these steps left the name:
-  `loom erasure-re-verify --completed-since <ISO timestamp>` counts the attestations made
-  before each one's census and, with `--resume`, rewrites them. Run it from the oldest
-  completed user saga the ledger holds, at most 90 days back; a user erasure older than
-  that is reached only by issuing its `erasure.request` again, which starts a new saga:
-  it erases everything the user holds then, what they wrote after the first erasure
-  included.
+  user under any spelling the directory ties to them (`process:<erased>` where it names a
+  service-account token of one of those spellings), on the row and on every version of
+  its history: as its verifier (`verified_by`), as the holder of its lock (`locked_by`),
+  as who settled a conflict over it in the `resolve:<decision>:<reason>:<principal>`
+  marker that `conflicts.resolve` and `conflicts.bulk_accept` add to its `source_trace`
+  (the rest of the trace is kept), and as the writer (`actor`) of a version of a memory
+  that is not their own. A memory is the user's own when its first version and its
+  current version were each written by them or by a token they made: one they wrote
+  under their own account and still hold. The erasure keeps their name as its writer on
+  every version and lists it in `memories_written_left`
+  ([below](#memories-a-person-wrote-under-their-own-account)).
+  Any other memory has each version naming the user as its writer rewritten, the current
+  one included: a decision another writer recorded, or one mined from a meeting, that the
+  user corrected with `decision.review`, or a memory another principal revised after
+  them. The check keeps its time and the hash it covers, so the memory still reads as
+  checked by a person, as a decision's review records keep standing with `<erased>` as
+  their actor and project the same attestation. The lock stays as it was: its mode,
+  reason, end and time are kept, it refuses the writes it refused, an admin releases it
+  with `memory.unlock`, and a lock with an end lapses then. The erasure rewrites the
+  holder rather than releasing the lock: releasing it would let other writers make the
+  edits and deletes it refuses, which only an admin may allow, and let Loom's automatic
+  retirement take a memory no writer asked to remove. `locked_by` only records who placed
+  the lock, so `<erased>` there changes what no one can do. Free text is not parsed: a
+  lock's reason, a value and what a writer typed into a source trace keep their text. A
+  marker's principal is its last segment, after a reason that may hold colons and lines,
+  with or without a kind (`human:`, `process:`), since `conflicts.resolve` stores
+  `resolved_by` as the request typed it. The marker ends at the end of the trace, at a
+  later move's `moved:` line, or at the pipe between two spaces that separates it from
+  the next marker. A service account whose name is one of the spellings
+  (`process:sa:<name>`) is not the user, so a name typed without a kind after a reason
+  that is `sa` or ends in `:sa` stays. A reason that holds one of the user's names right
+  before such a pipe or a line starting `moved:` ends the marker there: that name is
+  rewritten too, and the marker's own principal waits for the next run of the step, as
+  the census counts it and a resumed saga runs the steps again. Under the Postgres authority
+  `pg_memory_principals.scrub` rewrites the heads and the journal's rows, a journal
+  row's writer column with its payload, in pages of `pg_erasure_page_rows` heads, each
+  followed by the wait for the publishers that may still send a row it rewrote as it
+  was. Each run also waits, with its first page, for the publishers of the org's fenced
+  deliveries, which covers an earlier run that stopped between a page and its wait, so a
+  recent fence anywhere in the org, such as a redaction's, delays the step.
+  `memory_principals.scrub` then rewrites the ClickHouse rows. Whose memory it is comes
+  from the Postgres head and the first version either store holds, so a revision whose
+  delivery to ClickHouse is owed counts. The census counts the rows that still name the
+  user (`verified_by:<table>`, `locked_by:<table>`, `source_trace:<table>`,
+  `actor:<table>`), and a `loom authority migrate` pre-copy forgets the namespaces
+  holding a head that names the user in one of these ways, to be copied again. A write
+  that carries a check, a lock or a marker forward from a head read before the rewrite
+  can name the user again, as can a write by the user of another writer's memory. The
+  census counts it, and a resumed saga runs the steps again, when it names the user id:
+  the census runs after `personal.retire`, so the directory then ties the user to their
+  user id alone, and a name under another spelling the person used is reached by an
+  `erasure.request` with that spelling as its `user_id`
+  ([maintenance](../../operations/maintenance.md#erasure)). Every user erasure completed
+  by a build without `memory_principals.scrub` left the locks, the markers and the
+  writes, and one without `verified_by.scrub` the attestations too:
+  `loom erasure-re-verify --completed-since <ISO timestamp>` counts those from before
+  each one's census (a writer's and a marker's when the memory's earliest version naming
+  the user is from before it) and, with `--resume`, rewrites them. Run it from the
+  oldest completed user saga the ledger holds, at most 90 days back; a user erasure
+  older than that is reached only by issuing its `erasure.request` again, which starts a
+  new saga: it erases everything the user holds then, what they wrote after the first
+  erasure included.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -1025,8 +1062,20 @@ both fields.
 
 A `user_id` erasure deletes the rows filed under the user id. A memory a person writes
 with their own token is filed under another user id, usually `-`, with the person as its
-`actor`, and the erasure leaves it. The answer of `erasure.request` and the status of a
-`user_id` erasure carry two fields that say what is left, read at the call:
+`actor`, and the erasure keeps their name as its writer while the person, or a token they
+made (as `memories_written_left` below counts it), wrote its first and its current
+version. A memory another principal wrote first or revised after them belongs to that
+principal: the erasure rewrites the person's versions of it to `<erased>` and leaves its
+text ([the saga](#the-saga)). The erasure does not record which memories it left as the
+person's: each read judges that again from the memory's versions. A memory it left as the
+person's that another principal revises afterwards belongs to that principal from then on
+and leaves `memories_written_left`, but the person's versions of it keep their name.
+Nothing rewrites them on its own: only a run of `loom erasure-re-verify --completed-since`
+with `--resume` after that revision, while the ledger still holds the saga (at most 90
+days), counts and rewrites them, as it does what an erasure run by an older build left
+([maintenance](../../operations/maintenance.md#erasure)). The answer of `erasure.request`
+and the status of a `user_id` erasure carry two fields that say what is left, read at the
+call:
 
 - `memories_written_left`: the `namespace` and the number of `memories` of each namespace
   that holds a memory filed under another user id whose `actor`, lower-cased, is one of
