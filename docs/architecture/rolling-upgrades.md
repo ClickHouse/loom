@@ -15564,7 +15564,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_chain_markers.py` that every receipt delete marks first; the
      mixed-version gate does not check this rule.
 
-680. **An SDK connection's calls take the run they claim, and `initialize` names the
+681. **An SDK connection's calls take the run they claim, and `initialize` names the
      listing it applied** (`POST /mcp`; no migration, no stored form): on N a call that
      names no run or names the claimed one, on a connection that declares
      `x-loom-caller-type: sdk` as the SDKs' toolset helper does, is filed under the run
