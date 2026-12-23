@@ -88,9 +88,13 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def none_deleted(*_: Any, **__: Any) -> bool:
         return False
 
+    async def none_blocked(**_: Any) -> None:
+        return None
+
     monkeypatch.setattr(app, "fleet_at_cached", ready)
     monkeypatch.setattr(store, "for_change", for_change)
     monkeypatch.setattr(app.refusals, "refused_values", none_deleted)
+    monkeypatch.setattr(app.blacklist_guard, "find_match", none_blocked)
     monkeypatch.setattr(invocation, "call_transport", lambda: "mcp")
     return rows
 
@@ -115,8 +119,9 @@ def _decided(state: str, at: datetime = _AT) -> dict[str, Any]:
 
 async def test_next_is_bound_to_the_version_read(asked: list[dict[str, Any]]) -> None:
     refusal = _refused(_head(), _NEW)
-    async with _leaving(refusal):
-        pass
+    with pytest.raises(MemoryProtectedError):
+        async with protection_gate.refusals():
+            raise refusal
     detail = refusal.to_detail()
     assert detail["next"] == {
         "op": "memory.suggest_change",
@@ -141,21 +146,6 @@ async def test_next_is_bound_to_the_version_read(asked: list[dict[str, Any]]) ->
         )
     )
     assert _NEW not in str(refusal) and _NEW not in repr(refusal.change)
-
-
-class _leaving:
-    """The block a commit runs in: the refusal leaves it, counted and explained."""
-
-    def __init__(self, refusal: MemoryProtectedError) -> None:
-        self.refusal = refusal
-
-    async def __aenter__(self) -> None:
-        with pytest.raises(MemoryProtectedError):
-            async with protection_gate.refusals():
-                raise self.refusal
-
-    async def __aexit__(self, *_: object) -> None:
-        return None
 
 
 async def test_a_change_with_no_text_asks_for_the_action_alone(
@@ -196,8 +186,10 @@ async def test_rejected_answer_has_no_next(
         "rollout",
         "worker",
         "person",
+        "code member",
         "secret",
         "labelled",
+        "blacklisted",
         "deleted",
         "surrogate",
         "store",
@@ -216,6 +208,9 @@ async def test_nothing_is_offered_that_could_not_be_filed(
     async def deleted(_ch: Any, key: Any, values: Any, *, erasure_only: bool) -> bool:
         return key == ("o", "n", "-") and values == [_NEW] and not erasure_only
 
+    async def blocked(*, org: str, namespace: str, value: str) -> bool:
+        return (org, namespace, value) == ("o", "n", _NEW)
+
     text, head = _NEW, _head()
     if why == "rollout":
         monkeypatch.setattr(app, "fleet_at_cached", rolling_out)
@@ -223,12 +218,16 @@ async def test_nothing_is_offered_that_could_not_be_filed(
         monkeypatch.setattr(invocation, "call_transport", lambda: "")
     elif why == "person":
         monkeypatch.setattr(app.reviewers, "own_call", lambda: True)
+    elif why == "code member":
+        monkeypatch.setattr(app, "admitted_as_code_member", lambda: True)
     elif why == "store":
         monkeypatch.setattr(store, "for_change", down)
     elif why == "secret":
         text = "the card is 4111 1111 1111 1111"
     elif why == "labelled":
         head = _head(sensitivity="high")
+    elif why == "blacklisted":
+        monkeypatch.setattr(app.blacklist_guard, "find_match", blocked)
     elif why == "surrogate":
         text = f"{_NEW} \ud800"
     elif why == "deleted":

@@ -1020,8 +1020,11 @@ async def _scrub_version(
         )
     from server.memory.store import change_requests
 
-    asked_about = [target.memory_id, *(str(p.head.memory_id) for p in profiles if p.head)]
-    await change_requests.purge_memory(org, target.namespace, asked_about)
+    asked_about = [
+        (target.agent, target.user_id, target.session_id, target.memory_key),
+        *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
+    ]
+    await change_requests.purge_keys(org, target.namespace, asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not

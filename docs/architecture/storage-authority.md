@@ -1390,19 +1390,20 @@ the three under this authority, and the boot refuses the two settings.
 A ClickHouse send of memory content that no memory delivery publishes (an evidence row, a
 long value's chunks, a user correction, a change request, and a search document or vector
 retirement: an embedding fill, a fence, an entity copy, a retirement of a key's older
-vectors) takes no refusal fence under this authority. Before its checked transaction it commits one row of
-`loom.content_deliveries` per (org, namespace) of its rows, in one autocommitted statement,
-leased for `LOOM_PG_DELIVERY_LEASE_SECONDS` (`server/core/content_deliveries.py`). The
-checked transaction takes the refusal locks (and for search documents the heads' locks),
-checks the refusals and the open erasures, runs the insert, which starts only within the
-row's lease, and deletes the row as its last statement. A send refused before it sent
-anything (a held lock, an open erasure, a refused value, checks that outlasted the lease)
-deletes its row at once, through a cancellation too. So does a search document send whose
-orphan vector delete, which is synchronous, answered before a later check refused it:
-nothing it sent can still land. One whose insert or delete may still be running (a
-timeout, a cancel) leaves it, and the retention sweep deletes it once its lease and the
-insert bound have passed. So a send costs two round trips where a fence took three, an org
-has no cap on its sends in flight, and an uncertain send holds back no other writer.
+vectors) takes no refusal fence under this authority. Before its checked transaction it
+commits one row of `loom.content_deliveries` per (org, namespace) of its rows, in one
+autocommitted statement, leased for `LOOM_PG_DELIVERY_LEASE_SECONDS`
+(`server/core/content_deliveries.py`). The checked transaction takes the refusal locks
+(and for search documents the heads' locks), checks the refusals and the open erasures,
+runs the insert, which starts only within the row's lease, and deletes the row as its last
+statement. A send refused before it sent anything (a held lock, an open erasure, a refused
+value, checks that outlasted the lease) deletes its row at once, through a cancellation
+too. So does a search document send whose orphan vector delete, which is synchronous,
+answered before a later check refused it: nothing it sent can still land. One whose insert
+or delete may still be running (a timeout, a cancel) leaves it, and the retention sweep
+deletes it once its lease and the insert bound have passed. So a send costs two round
+trips where a fence took three, an org has no cap on its sends in flight, and an uncertain
+send holds back no other writer.
 
 An erasure's Postgres step reads its scope's rows after its ledger row committed and waits
 until each is gone or past its lease and the insert bound ([erasure](#erasure)). A row it

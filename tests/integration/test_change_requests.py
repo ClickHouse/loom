@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import hash_text, sha256_text
+from server.core.hashing import hash_text, sha256_text, sha256_value
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.memory.domain import change_requests as domain
@@ -28,7 +28,16 @@ from server.memory.store import change_requests as store
 from tests.integration import _in_process
 from tests.integration._eventually import wait_until
 from tests.integration._spawn import loom_server
-from tests.integration.test_memory_protection import ANN, KEY, NS, OTHER, TEXT, _note, _Team
+from tests.integration.test_memory_protection import (
+    AGENT,
+    ANN,
+    KEY,
+    NS,
+    OTHER,
+    TEXT,
+    _note,
+    _Team,
+)
 
 pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
 
@@ -325,6 +334,12 @@ def _row(org: str, memory_id: str, n: int, **over: Any) -> dict[str, Any]:
     return made | over
 
 
+def _asked_about(team: _Asked) -> set[str]:
+    """The memories whose requests are stored. A decision row holds no text, and the close
+    of a settled change writes one after the response."""
+    return {str(r["memory_id"]) for r in _stored(team.ch, team.org) if r["requester"]}
+
+
 def _put(rows: Sequence[dict[str, Any]]) -> None:
     _in_process.run(lambda: store.put(rows))
 
@@ -433,6 +448,90 @@ def test_unreadable_row_is_not_listed_or_counted(
         "narrow", "memory.suggest_change", memory_id=theirs[:-4] + "0000", value=THIRD
     )
     assert (r.status_code, _detail(r)["message"]) == (404, _detail(missing)["message"])
+
+
+def test_a_redaction_reaches_the_requests_on_every_memory_of_its_key(team: _Asked) -> None:
+    """A key written again takes a new id, and a request there may quote the old text too."""
+    first = team.set("ann", pinned=True)
+    by_key = {"agent": AGENT, "memory_key": KEY}
+    asked = {first["memory_id"]}
+    team.ask(first["memory_id"])
+    for week in ("one", "two"):
+        team.call("ann", "memory.delete", **by_key)
+        again = team.set("ann", f"Refunds take {week} weeks.", pinned=True)["memory_id"]
+        team.ask(again)
+        asked.add(again)
+    # Another identity's memory at the key is another memory.
+    kept = team.set("ann", THIRD, agent="other", pinned=True)["memory_id"]
+    team.ask(kept)
+    assert _asked_about(team) == asked | {kept} and len(asked) == 3
+    redacted = {"memory_id": first["memory_id"], "version": str(first["version"])}
+    assert team.call("ann", "memory.redact", reason="a secret", **redacted)["redacted"]
+    assert _asked_about(team) == {kept}
+
+
+def test_a_text_is_accepted_over_a_redacted_head(team: _Asked) -> None:
+    """A redaction scrubs the pinned profile built from the memory, its live head included,
+    and keeps the hash of the text it scrubbed."""
+    user = {"user_id": "u1"}
+    fact = team.set("ann", memory_key="fact", **user)
+    profile = team.set(
+        "ann",
+        agent="-",
+        memory_type="profile",
+        source_trace=f"profile.fold:card:{fact['memory_id']}",
+        pinned=True,
+        **user,
+    )["memory_id"]
+    team.set("ann", THIRD, memory_key="fact", **user)
+    redacted = {"memory_id": fact["memory_id"], "version": str(fact["version"])}
+    assert team.call("ann", "memory.redact", reason="a secret", **redacted)["redacted"]
+    head = team.head(profile)
+    assert (head.value, head.content_sha256) == ("[REDACTED]", sha256_value(TEXT))
+    team.ask(profile)
+    [card] = team.cards()["cards"]
+    decided = team.decide("ann", card, "accept")
+    assert decided.json() == {"decided": True, "state": "accepted"}, decided.text[:400]
+    head = team.head(profile)
+    assert (head.value, head.pinned) == (OTHER, True)
+
+
+def test_a_key_files_the_request_on_its_guarded_memory(team: _Asked) -> None:
+    """Of the memories at a key, the one an agent was refused on, whichever was written last."""
+    free = team.set("bot", agent="other")["memory_id"]
+    pinned = team.set("ann", pinned=True)["memory_id"]
+    team.call("ann", "memory.update_by_id", memory_id=free, tags=["billing"])
+    assert team.head(free).version > team.head(pinned).version
+    by_key = {"memory_key": KEY, "value": OTHER}
+    assert team.call("bot", "memory.suggest_change", **by_key)["recorded"]
+    assert _asked_about(team) == {pinned}
+
+    second = team.call("ann", "memory.pin", **_note(THIRD, agent="other"))["memory_id"]
+    r = team.post("bot", "memory.suggest_change", **by_key)
+    said = _detail(r)
+    assert (r.status_code, said["code"]) == (409, "AMBIGUOUS_KEY"), r.text[:400]
+    assert {c["memory_id"] for c in said["candidates"]} == {pinned, second}
+    assert "send the memory_id of one of them" in said["message"]
+
+
+def test_a_key_does_not_tell_of_a_memory_the_caller_may_not_read(
+    team: _Asked, mint_test_token: Callable[..., str]
+) -> None:
+    team.tokens["narrow"] = mint_test_token(
+        org=team.org, roles=["writer"], subject="u1-bot", read_user_id="u1"
+    )
+    theirs = team.set("ann", pinned=True, user_id="u2")["memory_id"]
+    r, missing = (
+        team.post("narrow", "memory.suggest_change", memory_key=key, value=OTHER)
+        for key in (KEY, "no-such-key")
+    )
+    assert (r.status_code, _detail(r)["message"]) == (404, _detail(missing)["message"])
+    # Beside a free memory of their own, the answer is about that one alone.
+    team.set("ann", user_id="u1")
+    r = team.post("narrow", "memory.suggest_change", memory_key=KEY, value=OTHER)
+    assert (r.status_code, _detail(r)["code"]) == (409, "NOT_PROTECTED"), r.text[:400]
+    assert theirs not in r.text
+    assert _stored(team.ch, team.org) == []
 
 
 def test_redact_deletes_the_requests_on_the_memory(team: _Asked) -> None:

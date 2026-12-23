@@ -1244,8 +1244,8 @@ A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question` and
-`correction` kinds are the exception: their answers depend on the caller, so each one's read is shared only
-by the calls of one caller under one principal.
+`correction` kinds are the exception: their answers depend on the caller, so each one's
+read is shared only by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`

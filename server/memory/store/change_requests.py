@@ -18,7 +18,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.change_requests import DECISION, TABLE, Group, State
 from server.memory.domain.protection import RefusedChange
 from server.memory.store import refusals
-from server.memory.store.rows import next_version
+from server.memory.store.rows import KeyInNamespace, next_version
 
 # not a setting: the groups one statement of the open page reads
 PAGE: Final = 400
@@ -35,9 +35,12 @@ def _newest(column: str, name: str = "") -> str:
     return f"argMaxIf({column}, (asked_at, version), {_ASKED}) AS {name or 'last_' + column}"
 
 
-# The changes that wait, each with every ask of it counted. The text itself stays in the
-# store: its hash is what a memory's own is compared with.
-_OPEN: Final = f"""
+def _open_sql(*, one_memory: bool) -> str:
+    """The changes that wait, each with every ask of it counted: those on the memory `mid`, or
+    on every memory. The text itself stays in the store: its hash is what a memory's own is
+    compared with."""
+    memory = " AND memory_id = {mid:UUID}" if one_memory else ""
+    return f"""
     SELECT toString(memory_id) AS mid, fingerprint AS fp,
       {_newest("memory_key")}, {_newest("action")},
       {_newest("if(action = 'text', lower(hex(SHA256(suggested_value))), '')", "value_sha256")},
@@ -49,7 +52,7 @@ _OPEN: Final = f"""
       anyIf(state, {_DECIDED}) AS decision,
       maxIf(decided_at, {_DECIDED}) AS decided
     FROM loom.memory_change_requests FINAL
-    WHERE {_NS}
+    WHERE {_NS}{memory}
     GROUP BY memory_id, fingerprint
     HAVING asked > 0
       AND (decision = '' OR (decision != 'rejected' AND last_asked > decided))"""
@@ -207,9 +210,8 @@ async def open_page(
     """Up to `PAGE` open changes, the last asked first, below `after`, the last of the page
     before. With `memory_id`, that memory's alone."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "page": PAGE}
-    statement = _OPEN
+    statement = _open_sql(one_memory=bool(memory_id))
     if memory_id:
-        statement = statement.replace(_NS, f"{_NS} AND memory_id = {{mid:UUID}}")
         params["mid"] = memory_id
     if after is not None:
         statement += (
@@ -254,14 +256,16 @@ async def texts(
     }
 
 
-async def purge_memory(
-    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
+async def purge_keys(
+    org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
 ) -> None:
-    """Delete every request and decision on the memories, waited for on every replica: a
-    request may quote the text that was removed."""
-    if memory_ids:
-        await (ch or _default_client()).execute(
-            f"DELETE FROM loom.memory_change_requests WHERE {_NS}"
-            " AND memory_id IN {ids:Array(UUID)} SETTINGS lightweight_deletes_sync = 2",
-            params={"org": org, "ns": namespace, "ids": sorted(set(memory_ids))},
-        )
+    """Delete every request and decision on the memories at `keys`, waited for on every
+    replica: a request may quote the text that was removed. By key and not by id: a key
+    written again after a delete takes a new id."""
+    await (ch or _default_client()).execute(
+        f"DELETE FROM loom.memory_change_requests WHERE {_NS}"
+        " AND (agent, user_id, session_id, memory_key)"
+        " IN {keys:Array(Tuple(String, String, String, String))}"
+        " SETTINGS lightweight_deletes_sync = 2",
+        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+    )

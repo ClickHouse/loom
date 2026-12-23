@@ -228,8 +228,8 @@ pinned. A pin is a write-time rule, not a ranking hint:
 
 The refusal tells an agent to keep following the pinned memory, to tell its user what it
 would change or [put the change in front of a person](#asking-for-a-change), and not to
-save its version under another key. The change is the user's decision: on the pinned row, `memory.update` keeps the pin, and a `memory.set` with
-`pinned: true` pins the new value.
+save its version under another key. The change is the user's decision: on the pinned row,
+`memory.update` keeps the pin, and a `memory.set` with `pinned: true` pins the new value.
 
 ### Protected memories
 
@@ -299,10 +299,11 @@ text, its pin and its protection until a person decides.
   `text`, and the version the agent was refused on. A text over 16,000 characters is left
   out, and the refusal says to add it as `value`. An agent can add a `reason`, up to 1,000
   characters.
-- **No `next`** is sent to a person or a worker, for a memory the caller may not read, for a
-  text that no request stores (below), for a write refused because its text is close to a
-  pinned memory under another key, for one memory of a call over many, or before every
-  replica can store a request.
+- **No `next`** is sent to a person or a worker, to a repository's member who writes its
+  team rules without the writer role, for a memory the caller may not read, for a text that
+  no request stores (below), for a write refused because its text is close to a pinned
+  memory under another key, for one memory of a call over many, or before every replica can
+  store a request.
 - **What is refused.** A memory that is neither pinned nor protected answers 409
   `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
   refuses is refused here too. So is one that was deleted or erased for the memory's user
@@ -339,7 +340,7 @@ memory's `current.version_text`:
 Each decision leaves an audit row `memory.change_request` that names the asking agent and
 holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
 user, the asker, either session or the namespace, and `memory.redact` deletes every
-request on the memory.
+request on the memory's key.
 
 ### A replaced value's restatements
 

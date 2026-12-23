@@ -15,7 +15,8 @@ listed keys were served to are read next, from the read receipts, where the depl
 records them; that read failing leaves the run numbers unread and the list whole. A kind
 that is not a memory row is read by its lister, after the statements and one lister
 after another; a lister that fails makes its own kind unavailable and the others answer.
-A kind above the caller's role is not read at all. Nothing is written.
+A kind above the caller's role is not read at all. Nothing is written, except that listing
+change requests closes the ones their memories settled, after the response.
 
 A count-only call, as a badge makes, answers for the kinds it names alone and lists none:
 it reads the citing rule and the ranking statement only when it counts their kinds, each

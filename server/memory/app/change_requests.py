@@ -17,14 +17,13 @@ import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Final
-
-from fastapi import HTTPException
 
 from server.auth.authz import row_reach
 from server.auth.machines import fleet_at_cached, require_fleet_cached
 from server.auth.single_user import single_user_person
+from server.code.app.member_writes import admitted_as_code_member
 from server.core import label_scope
 from server.core.background import create_deferred_task
 from server.core.ch import get_client, sequential_reads
@@ -71,6 +70,7 @@ from server.memory.domain.change_requests import (
     Card,
     Group,
     History,
+    State,
     cards,
     encodes,
     fingerprint,
@@ -119,10 +119,12 @@ def next_for(change: RefusedChange) -> dict[str, Any]:
 
 
 def _too_long(change: RefusedChange) -> bool:
-    if change.action != "text":
-        return False
-    value = change.value
-    return len(value if isinstance(value, str) else json.dumps(value)) > MAX_NEXT_VALUE
+    return change.action == "text" and len(_as_text(change.value)) > MAX_NEXT_VALUE
+
+
+def _as_text(value: Any) -> str:
+    """A requested value as the blacklist reads it."""
+    return value if isinstance(value, str) else json.dumps(value)
 
 
 async def offer(change: RefusedChange | None) -> tuple[str, dict[str, Any]]:
@@ -149,10 +151,13 @@ async def offer(change: RefusedChange | None) -> tuple[str, dict[str, Any]]:
 
 async def _sendable(change: RefusedChange) -> bool:
     """Whether the caller can ask a person for `change`: an agent's call, since a worker
-    reads no refusal and a person needs no other, that the refusal answers; on a fleet that
-    holds requests; for a memory it may read; and with no text that a request does not
-    store: one that is `high`, that was deleted or that UTF-8 cannot encode."""
+    reads no refusal and a person needs no other, that the refusal answers; by a writer, which
+    a member of a code namespace may not be; on a fleet that holds requests; for a memory it
+    may read; and with no text that a request does not store: one that is `high`, that the
+    blacklist refuses, that was deleted or that UTF-8 cannot encode."""
     if invocation.call_transport() == "" or protection.unanswered_now() or reviewers.own_call():
+        return False
+    if admitted_as_code_member():
         return False
     if not await fleet_at_cached(CHANGE_REQUESTS_MIGRATION):
         return False
@@ -161,6 +166,10 @@ async def _sendable(change: RefusedChange) -> bool:
     if change.action != "text":
         return True
     if change.high or not encodes(change.value) or value_reads_high(change.value):
+        return False
+    if await blacklist_guard.find_match(
+        org=change.org, namespace=change.namespace, value=_as_text(change.value)
+    ):
         return False
     for user_id in change.users:
         key = (change.org, change.namespace, user_id)
@@ -412,9 +421,8 @@ async def _refuse_text(input: SuggestChangeInput, head: MemoryRow) -> None:
                 "The request reads as a secret, and a request stores none. Tell the user.",
                 reason="high_sensitivity",
             )
-        text = value if isinstance(value, str) else json.dumps(value)
         await blacklist_guard.enforce_on_insert(
-            org=input.org, namespace=input.namespace, value=text
+            org=input.org, namespace=input.namespace, value=_as_text(value)
         )
 
 
@@ -590,8 +598,8 @@ async def _asked_change(input: ChangeRequestDecideInput) -> tuple[Group | None, 
     return (group if text else None), text  # none: the request was erased since it was listed
 
 
-async def _record(input: ChangeRequestDecideInput, group: Group, state: Any) -> None:
-    now: datetime = naive_utc_now()
+async def _record(input: ChangeRequestDecideInput, group: Group, state: State) -> None:
+    now = naive_utc_now()
     await store.put(
         [
             store.decision_row(
@@ -633,7 +641,6 @@ async def _accept(
                 org=input.org,
                 memory_id=group.memory_id,
                 value=json.loads(text),
-                if_match_sha256=row_content_sha256(head),
                 char_limit=head.char_limit,  # None would drop the row's cap
             ),
             head,
@@ -641,10 +648,6 @@ async def _accept(
         )
     except PreconditionFailedError as e:
         raise await _moved_now(input) from e
-    except HTTPException as e:
-        if isinstance(e.detail, dict) and e.detail.get("code") == PreconditionFailedError.code:
-            raise await _moved_now(input) from e
-        raise
     if not out.updated:
         raise NotFoundError("no live memory has that id in the namespace")
 
