@@ -920,15 +920,27 @@ a killed pass left behind before it indexes. scip-python indexes the changed fil
 files they import, directly or through other files, so a pass's memory and time follow that
 import closure rather than the size of the tree, and a window with a file whose imports
 reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
-checkout's `exclude`, or pyright's defaults when it names none, so a window leaves out what
-a whole-tree pass leaves out: a changed file under it is indexed only when a window file
-imports it. One that only unchanged files import keeps its old rows, which a whole-tree pass
-would replace, until a first run, or a window that changes it and a file that imports it,
-indexes it again. A first run indexes the whole tree, and so does a delta when the checkout
-has its own `scip-pyrightconfig.json`, when its `pyrightconfig.json` names an `include`, or
-when the harness cannot read that file as one plain JSON object of the checkout, as with a
-link to a shared config; the pass's output names which. A list of changed files cannot stand
-in for what such a config selects.
+checkout's `exclude` as it is, so pyright applies it, or its defaults when it names none, as
+in a whole-tree pass. With no `exclude`, pyright also leaves out each virtual environment
+directory it walks into, but not a file `include` names inside one, so the window config
+leaves out the changed files inside one. So a window leaves out what a whole-tree pass
+leaves out, and a changed file under `exclude` is indexed only when a window file imports
+it. One that only unchanged files import keeps its old rows, which a whole-tree pass would
+replace, and they read as current: `code.callers` and `code.callees` serve its old edges and
+do not name it in `scip_stale_files`. They stay until a window that changes both it and a
+file that imports it, directly or through other files, indexes it again, or a first run
+does. To start a first run, delete the entry's watermark; the next pass indexes the whole
+tree, with a whole-tree pass's memory and time:
+
+```sql
+DELETE FROM loom.code_index_state
+WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
+```
+
+A delta indexes the whole tree too when the checkout has its own `scip-pyrightconfig.json`,
+when its `pyrightconfig.json` names an `include`, or when the harness cannot read that file
+as one plain JSON object of the checkout, as with a link to a shared config; the pass's
+output names which. A list of changed files cannot stand in for what such a config selects.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left

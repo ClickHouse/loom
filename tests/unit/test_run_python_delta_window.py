@@ -2,8 +2,9 @@
 scip-pyrightconfig.json that is the checkout's pyrightconfig.json with `include` set to the
 window's changed .py files, and the file is gone when the pass ends, failed or not. A first
 run reads the whole tree, as does a delta whose checkout has a config that selects the files
-itself. The window keeps the checkout's exclude. A window config a killed pass left behind is
-removed before the next pass indexes."""
+itself. The window keeps the checkout's exclude, and leaves out a changed file in a virtual
+environment when that config names no exclude, as pyright does as it walks the tree. A
+window config a killed pass left behind is removed before the next pass indexes."""
 
 from __future__ import annotations
 
@@ -212,6 +213,70 @@ def test_a_delta_that_changes_an_excluded_file_keeps_the_checkouts_exclude(
         **json.loads(config),
         "include": sorted(["src/a.py", changed]),
     }
+
+
+def _venv(repo: Path, marker: str) -> None:
+    """A committed virtual environment at venv/, as pyright tells one by `marker`."""
+    path = repo / "venv" / marker
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+
+
+@pytest.mark.parametrize(
+    ("config", "marker"),
+    [
+        ('{"extraPaths": ["lib"]}', "pyvenv.cfg"),
+        ('{"extraPaths": ["lib"]}', "bin/activate"),
+        ('{"extraPaths": ["lib"]}', "Scripts/activate"),
+        ('{"exclude": ["/abs/build"]}', "pyvenv.cfg"),
+    ],
+    ids=["pyvenv.cfg", "bin/activate", "Scripts/activate", "only an absolute exclude"],
+)
+def test_a_window_leaves_out_a_changed_file_in_a_virtual_environment(
+    tmp_path: Path, config: str, marker: str
+) -> None:
+    """With no `exclude` pyright reads, a whole-tree pass skips each virtual environment
+    it walks into, but an `include` file inside one is indexed."""
+    t = _Tree(tmp_path, {"pyrightconfig.json": config})
+    _venv(t.repo, marker)
+    (t.repo / "venv" / "lib").mkdir(exist_ok=True)
+    (t.repo / "venv" / "lib" / "x.py").write_text("x = 2\n")
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, "edit a and the environment"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _window_config(t.seen.read_text()) == {**json.loads(config), "include": ["src/a.py"]}
+    assert not t.left_behind
+
+
+def test_a_window_of_virtual_environment_files_alone_indexes_none(tmp_path: Path) -> None:
+    """An empty `include` would read as the whole tree: each file is excluded instead."""
+    t = _Tree(tmp_path, {"pyrightconfig.json": '{"extraPaths": ["lib"]}'})
+    _venv(t.repo, "pyvenv.cfg")
+    (t.repo / "venv" / "lib").mkdir()
+    for name in ("x", "y"):
+        (t.repo / "venv" / "lib" / f"{name}.py").write_text("x = 2\n")
+    done = t.run(t.base, _commit(t.repo, "update the environment"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    changed = ["venv/lib/x.py", "venv/lib/y.py"]
+    assert _window_config(t.seen.read_text()) == {
+        "extraPaths": ["lib"],
+        "include": changed,
+        "exclude": changed,
+    }
+
+
+def test_a_checkout_exclude_keeps_a_virtual_environment_file_in_the_window(
+    tmp_path: Path,
+) -> None:
+    """Any `exclude` entry turns pyright's own leaving out of virtual environments off, for
+    a whole-tree pass as for a window."""
+    t = _Tree(tmp_path, {"pyrightconfig.json": '{"exclude": ["build"]}'})
+    _venv(t.repo, "pyvenv.cfg")
+    (t.repo / "venv" / "x.py").write_text("x = 2\n")
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, "edit a and the environment"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _window_config(t.seen.read_text())["include"] == ["src/a.py", "venv/x.py"]
 
 
 def test_a_linked_pyrightconfig_reads_the_whole_tree_and_says_why(tmp_path: Path) -> None:
