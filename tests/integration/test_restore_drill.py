@@ -37,6 +37,7 @@ import pytest
 from server.core.backup_groups import GROUPS
 from tests.integration import _journal as journal
 from tests.integration._eventually import wait_until
+from tests.integration._op_calls import ok, post
 from tests.integration._pg_database import copy_database, create_database, drop_database
 from tests.integration._required_receipts import AGENT, token
 from tests.integration._resources import ch_client_from_env, unique_org
@@ -159,16 +160,14 @@ def _library(url: str, org: str) -> None:
         for s in SUBJECTS
         for p in PLACES
     ]
-    journal.ok(journal.post(url, librarian, "knowledge.bulk_add", {**at, "entries": entries}))
+    ok(post(url, librarian, "knowledge.bulk_add", {**at, "entries": entries}))
 
     def chunked() -> bool:
-        r = journal.post(url, librarian, "knowledge.vector_search_status", at)
+        r = post(url, librarian, "knowledge.vector_search_status", at)
         return r.status_code == 200 and r.json()["chunks_live"] == len(entries)
 
     wait_until(chunked, max_wait=_CHUNKED_S, interval=3, description="the library chunked")
-    switched = journal.ok(
-        journal.post(url, librarian, "knowledge.vector_search_set", {**at, "method": "hnsw"})
-    )
+    switched = ok(post(url, librarian, "knowledge.vector_search_set", {**at, "method": "hnsw"}))
     assert switched["method"] == "hnsw", switched
 
 
@@ -203,16 +202,16 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     url, env = production.url, production.env
     admin = token(org, TEAM, f"sa:admin-{uuid.uuid4().hex[:6]}", role="admin")
     at = {"org": org, "namespace": TEAM}
-    journal.ok(
-        journal.post(
+    ok(
+        post(
             url,
             admin,
             "memory.set",
             {**at, "agent": AGENT, "memory_key": "fact/plan", "value": "x"},
         )
     )
-    journal.ok(
-        journal.post(
+    ok(
+        post(
             url,
             admin,
             "knowledge.add",
@@ -227,8 +226,8 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     paths = _backup(env)
 
     erased = datetime.now(UTC)
-    journal.ok(
-        journal.post(
+    ok(
+        post(
             url,
             admin,
             "erasure.request",

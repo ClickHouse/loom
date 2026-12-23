@@ -4,8 +4,8 @@ or in Postgres under the Postgres authority. The drainer appends nothing before 
 key signs, and the workers make the first one within their first hour: `first_key` makes
 it with `loom secrets rotate --audit-key` and waits for the genesis. `bucket_copy` makes a
 restore drill's own document bucket, holding a copy of the journal alone. Every journal
-helper takes the server's environment. Also the op calls those cases make (`post`, `ok`)
-and the restrictive outbox rows the journal is to hold (`restrictive_since`)."""
+helper takes the server's environment. Also the restrictive outbox rows the journal is to
+hold (`restrictive_since`)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
@@ -28,7 +27,6 @@ from tests.integration._redact import redact
 ROOT = Path(__file__).resolve().parents[2]
 _GENESIS_S = 120.0
 _CLI_S = 600
-_OP_S = 120.0
 # The local store's credentials and region.
 _S3 = {
     "AWS_ACCESS_KEY_ID": "test",
@@ -165,17 +163,6 @@ def restrictive_since(
         Outboxed(str(r), at if at.tzinfo else at.replace(tzinfo=UTC), str(kind))
         for r, at, kind in rows
     ]
-
-
-def post(url: str, bearer: str, op: str, body: dict[str, Any]) -> httpx.Response:
-    """`POST /v1/<op>` with `body`, as the holder of `bearer`."""
-    with httpx.Client(base_url=url, timeout=_OP_S) as c:
-        return c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"})
-
-
-def ok(r: httpx.Response) -> dict[str, Any]:
-    assert r.status_code == 200, r.text[:300]
-    return dict(r.json())
 
 
 def _started(env: Mapping[str, str]) -> bool:

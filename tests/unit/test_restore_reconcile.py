@@ -1751,21 +1751,24 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restored: str
 ) -> None:
     """Under the Postgres authority the document index's state is in Postgres and its
-    partitions in ClickHouse, so a restore of either leaves `ready` rows that vouch for
-    partitions they no longer describe. Fails unless one Postgres statement resets every
-    index with the reason `restore` after the erasures, over a pending drop too: a Postgres
-    restore can bring one back from an erasure ClickHouse records as done, and the build
-    would wait on it for good. The listing counts the `hnsw` indexes."""
+    partitions and centroids in ClickHouse, so a restore of either leaves `ready` rows that
+    vouch for partitions, or a generation, they no longer describe. Fails unless one
+    Postgres statement resets every `hnsw` and `ivf` index with the reason `restore` after
+    the erasures, over a pending drop too: a Postgres restore can bring one back from an
+    erasure ClickHouse records as done, and the build would wait on it for good. The
+    listing counts those indexes."""
     from tests.unit.pg_state_fake import FakePg
 
     order: list[str] = []
     _erasure_order(monkeypatch, order)
     monkeypatch.setattr(index_state, "build_states", _BUILD_STATES)
     db = FakePg(clock=lambda: 1_800_000_000_000).install(monkeypatch)
-    for ns in ("a", "b", "pending"):
-        db.put("o", ns, vi.METHOD, vi.HNSW, written_ms=1_700_000_000_000)
+    indexed = {"a": vi.HNSW, "b": vi.HNSW, "pending": vi.HNSW, "clustered": vi.IVF}
+    for ns, method in indexed.items():
+        db.put("o", ns, vi.METHOD, method, written_ms=1_700_000_000_000)
         db.put("o", ns, vi.RESET, detail={"reason": vi.RESET_SET}, written_ms=1_700_000_000_000)
-    db.put("o", "pending", vi.RESET, detail=dict(vi.PENDING_DETAIL), written_ms=1_700_000_000_000)
+    for ns in ("pending", "clustered"):
+        db.put("o", ns, vi.RESET, detail=dict(vi.PENDING_DETAIL), written_ms=1_700_000_000_000)
     db.put("o", "scan", vi.METHOD, vi.BRUTE_FORCE)
 
     async def reset(*a: Any, **k: Any) -> None:
@@ -1786,11 +1789,11 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
     assert db.statements() == [pg_state.BUILD_STATES, pg_state.WRITE_RESTORE_RESET]
     resets = {ns: row["detail"] for (_, ns, slot), row in db.rows.items() if slot == vi.RESET}
-    assert resets == dict.fromkeys(("a", "b", "pending"), {"reason": vi.RESET_RESTORE})
+    assert resets == dict.fromkeys(indexed, {"reason": vi.RESET_RESTORE})
     actors = {db.rows[("o", ns, vi.RESET)]["actor"] for ns in resets}
     assert actors == {"process:cli:reconcile"}
     out = capsys.readouterr().out
-    assert "document vector indexes to build again: 3, searches scanning" in out
+    assert "document vector indexes to build again: 4, searches scanning" in out
     assert "document vector indexes: reset" in out
 
 

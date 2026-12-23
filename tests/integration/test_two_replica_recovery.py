@@ -33,6 +33,7 @@ import pytest
 
 from tests.integration import _journal as journal
 from tests.integration._eventually import wait_until
+from tests.integration._op_calls import ok, post
 from tests.integration._replica_shapes import ReplicaStack, replica_stack
 from tests.integration._required_receipts import AGENT, token
 from tests.integration._resources import unique_org
@@ -239,13 +240,9 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     at = {"org": org, "namespace": namespace, "agent": AGENT}
     memory = {**at, "memory_key": "fact/plan"}
     grant = {**at, "subject": _SUBJECT}
-    journal.ok(
-        journal.post(
-            stack.url, admin, "memory.set", {**memory, "value": "the plan moves to friday"}
-        )
-    )
-    journal.ok(journal.post(stack.url, admin, "grants.create", {**grant, "role": "writer"}))
-    journal.ok(journal.post(stack.url, leaver, "memory.get", memory))
+    ok(post(stack.url, admin, "memory.set", {**memory, "value": "the plan moves to friday"}))
+    ok(post(stack.url, admin, "grants.create", {**grant, "role": "writer"}))
+    ok(post(stack.url, leaver, "memory.get", memory))
 
     # 1. ch-2 stops; the point is a little before, as the runbook takes it.
     point = datetime.now(UTC) - timedelta(seconds=5)
@@ -254,14 +251,14 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
 
     # 2-3. On ch-1, a token revocation and a memory deletion, then both in the journal.
     _revoke_token(stack.url, leaver)
-    journal.ok(journal.post(stack.url, admin, "memory.delete", memory))
+    ok(post(stack.url, admin, "memory.delete", memory))
     made = _journalled(stack, point)
     assert {r.kind for r in made.values()} >= {"revoked_tokens", "memory.delete"}, made
 
     # 4-5. A grant revocation, then ch-1 lost with its disk two seconds later, and no Loom
     # left serving.
     revoked = datetime.now(UTC)
-    journal.ok(journal.post(stack.url, admin, "grants.revoke", grant))
+    ok(post(stack.url, admin, "grants.revoke", grant))
     late = [r for r in _restrictive_since(stack, revoked) if r.record_id not in made]
     assert late, "the grant revocation wrote no restrictive record"
     time.sleep(2)
@@ -302,12 +299,12 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
             if kind == "revoked_tokens":
                 _revoke_token(url_b, leaver)
             elif kind == "memory.delete":
-                journal.ok(journal.post(url_b, admin, "memory.delete", memory))
+                ok(post(url_b, admin, "memory.delete", memory))
             else:
                 assert kind == "namespace_grants", again
-                journal.ok(journal.post(url_b, admin, "grants.revoke", grant))
-        assert journal.post(url_b, leaver, "memory.get", memory).status_code == 401
-        got = journal.post(url_b, admin, "memory.get", memory)
+                ok(post(url_b, admin, "grants.revoke", grant))
+        assert post(url_b, leaver, "memory.get", memory).status_code == 401
+        got = post(url_b, admin, "memory.get", memory)
         assert got.status_code == 404 or not got.json().get("found"), got.text[:300]
 
     _new_replica(stack)

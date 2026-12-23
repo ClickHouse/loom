@@ -4206,7 +4206,7 @@
  ],
  "loom restore-drill": [
   "usage: loom restore-drill [-h] COMMAND ...",
-  "positional arguments: COMMAND run On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only, build every reset vector index again, load the graphs and run the residue census, each timed; write the report FILE (owner-only) and FILE.reconcile.json. Exits 0 when the drill passed, 1 when it failed, 2 when refused. record On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read.",
+  "positional arguments: COMMAND run On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only, build every reset vector index again, load the graphs, check the ivf centroids and run the residue census, each timed; write the report FILE (owner-only) and FILE.reconcile.json. Exits 0 when the drill passed, 1 when it failed, 2 when refused. record On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read.",
   "options: -h, --help show this help message and exit"
  ],
  "loom restore-drill run": [

@@ -1996,8 +1996,11 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
 - `a ready ivf index lacks the centroids of the generation it serves`: the drill's error
   output names each such index and the generation its `generation` state row serves, which
   `loom.vector_centroids` does not hold, so a real restore would read it as one cluster, a
-  scan of its whole copy. Check that the content group's backups hold
-  `loom.vector_centroids`.
+  scan of its whole copy. Under the Postgres authority, which holds that row, the reconcile
+  resets every `ivf` index and the drill checks only those it built again, so a build that
+  served no centroids caused it: file it as a bug with the report. With no Postgres
+  authority the row and the centroids restore from the content group's backups: check that
+  those hold `loom.vector_centroids`.
 
 The alert clears once a passing drill is recorded.
 

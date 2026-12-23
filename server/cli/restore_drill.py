@@ -35,7 +35,13 @@ before the restore writes there. Steps, each timed:
    keys stands in for it: under that authority the reconcile applies only erasures (a
    redaction or a clear is skipped, the memory it names being in Postgres), and an
    erasure's record names a scope, not keys, so the check would be that same census of the
-   scope, counting the same Postgres rows.
+   scope, counting the same Postgres rows. With no Postgres authority the census is the
+   whole check too, since the redactions and clears the reconcile also applies there name
+   no key that must be gone: a redaction scrubs one version's text and leaves its key live
+   (one of a version that is the live head again is listed `re-issue`, and the reconcile
+   exits 3), and a clear names a user or an agent of a namespace and a time, not keys,
+   and tombstones their rows written before it. Each one's outcome is in the reconcile's
+   report, and one that fails fails the reconcile.
 
 The drill passes when the whole run, the rebuild included, fits the recovery time, the
 reconcile exits 0, the census finds nothing, every reset index a worker would build is built
@@ -779,9 +785,9 @@ def _add_restore_drill_parser(sub: Any) -> None:
         help="On a drill deployment (its own empty ClickHouse and Keeper paths, "
         "LOOM_CH_DATABASE equal to production's, every worker off): restore every group, "
         "reconcile with the governance journal read only, build every reset vector index "
-        "again, load the graphs and run the residue census, each timed; write the report "
-        "FILE (owner-only) and FILE.reconcile.json. Exits 0 when the drill passed, 1 when "
-        "it failed, 2 when refused.",
+        "again, load the graphs, check the ivf centroids and run the residue census, each "
+        "timed; write the report FILE (owner-only) and FILE.reconcile.json. Exits 0 when the "
+        "drill passed, 1 when it failed, 2 when refused.",
     )
     drill.add_argument(
         "--capacity-class",

@@ -370,7 +370,13 @@ It runs and times each step:
    keys stands in for it: under that authority the reconcile applies only erasures (a
    redaction or a clear is skipped, the memory it names being in Postgres), and an
    erasure's record names a scope, not keys, so the check would be that same census of
-   the scope, counting the same Postgres rows.
+   the scope, counting the same Postgres rows. With no Postgres authority the census is
+   the whole check too: the redactions and clears the reconcile also applies there name
+   no key that must be gone. A redaction scrubs one version's text and leaves its key
+   live, and one of a version that is the live head again is listed `re-issue`, for which
+   the reconcile exits 3. A clear names a user or an agent of a namespace and a time, and
+   tombstones their rows written before it. The reconcile's report holds what each one
+   did, and one that fails fails the reconcile.
 
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
 census finds no row, every index it built is ready again, every ready index kept its graphs
@@ -1212,16 +1218,19 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   holds copies of it. Search serves none under a key Postgres no longer holds; under a
   key it still holds, a hit and `memory.history` can show the lost rewrite
   ([storage authority](../architecture/storage-authority.md#erasure));
-- after a restore of either store, once the erasures ran: resets every document vector index
-  with the reason `restore`, in one Postgres statement; the listing, in the dry run too,
-  prints how many. The index's state is in Postgres and its partitions in ClickHouse, so a
-  restore of one leaves the other out of step; searches scan until each index is built
-  again ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
+- after a restore of either store, once the erasures ran: resets every document vector index,
+  `hnsw` and `ivf`, with the reason `restore`, in one Postgres statement; the listing, in
+  the dry run too, prints how many. The index's state is in Postgres and its partitions and
+  an `ivf` index's centroids in ClickHouse, so a restore of one leaves the other out of
+  step; searches scan until each index is built again
+  ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
   The reset is written over a user erasure's `drop: pending` reset too, which a Postgres
-  restore brings back when its point falls between the erasure's two resets: the build
-  drops every partition of the namespace before it copies the chunks again, as that drop
-  would. An open erasure's resumed drop still finds the user's namespaces by the user's
-  rows in `loom.chunk_vectors`;
+  restore brings back when its point falls between the erasure's two resets: an `hnsw`
+  build drops every partition of the namespace before it copies the chunks again, as that
+  drop would, and an `ivf` build, which waits while that reset stands, trains again on the
+  copy rows the erasure left. An open erasure's resumed step still finds the user's
+  namespaces by the user's rows in `loom.chunk_vectors`, and those of the vector copy by
+  the user's documents;
 - under the Postgres authority, after a restore of either store, once every erasure,
   redaction and the index reset ran again, before the thread projection's rebuild (step
   `shared_heads`, once the first boot has copied the shared copies into Postgres): makes

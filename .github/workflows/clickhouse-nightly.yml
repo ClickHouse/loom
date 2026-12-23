@@ -37,14 +37,18 @@ on:
       - server/core/schema/preflight.py
       - server/core/vectors/index/**
       - server/knowledge/app/connected_restore.py
+      - server/knowledge/app/restore_reconcile.py
       - server/knowledge/app/vector_index_build.py
+      - server/knowledge/app/vector_ivf_build.py
       - server/knowledge/domain/vector_index.py
+      - server/knowledge/store/vector_centroids.py
       - server/knowledge/store/vector_index.py
       - server/memory/app/vector_index_build.py
       - server/memory/domain/vector_index.py
       - server/memory/store/vector_index.py
       - tests/_no_skips.py
       - tests/integration/_journal.py
+      - tests/integration/_op_calls.py
       - tests/integration/_pg_database.py
       - tests/integration/_replica_shapes.py
       - tests/integration/test_clickhouse_mixed_versions.py
