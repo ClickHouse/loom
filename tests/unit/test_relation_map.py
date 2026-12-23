@@ -164,6 +164,11 @@ def test_a_spelling_stored_as_one_character_or_none_is_unstorable() -> None:
     assert claims.collides(RelationDef("kind_of", inverse="is")) == Collision(
         "relation_name_unstorable", "is", "inverse", ""
     )
+    # A verb that is its own inverse spells it once, and its aliases keep their paths.
+    symmetric = RelationDef("married_to", inverse="married_to", aliases=("wed_to", "a"))
+    assert claims.collides(symmetric) == Collision(
+        "relation_name_unstorable", "a", "aliases[1]", "a"
+    )
 
 
 def test_a_pending_verb_claims_its_forms_and_a_retired_one_none() -> None:

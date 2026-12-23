@@ -517,6 +517,17 @@ describe("TermDialog", () => {
       );
     });
 
+    // Fails if a save the server answered `written: false` (the term already stood so, as
+    // after the retry of a save that landed) reads as a save that stored something.
+    it("says nothing changed when the term already stood as saved", async () => {
+      vi.mocked(registerOntologyTerm).mockResolvedValueOnce({ registered: true, written: false });
+      const { onClose } = open(opened);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledExactlyOnceWith("Customer already stands this way; nothing changed.", "info");
+    });
+
     // Fails if a change the digest covers but the table leaves out (refs the reader cannot
     // read, an entity kind) shows the notice with no word of what changed.
     const spec: EntitySpec = {

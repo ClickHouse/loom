@@ -52,11 +52,19 @@ def test_a_term_hashes_its_form_as_compact_sorted_json() -> None:
     assert term_sha256(TERM) == sha256(text.encode()).hexdigest()
 
 
-def test_fields_a_later_build_adds_at_their_defaults_hash_as_this_form() -> None:
-    # A row read by a build that knows more fields hashes alike while they are unset, so
-    # two builds serving side by side never refuse each other's digest.
-    later = {**TERM, "parent_type": "", "follow": None, "memory_facts": False, "source": ""}
-    assert term_sha256(later) == term_sha256(TERM)
+def test_a_hashed_field_at_its_default_hashes_as_the_term_without_it() -> None:
+    # A field joins the digest only on the terms that set it, so a build that covers one
+    # more digests an unchanged term as a build that does not know it.
+    bare = {k: v for k, v in TERM.items() if k != "code_refs_hidden"}
+    for default in (
+        {"usage_notes": ""},
+        {"transitive": False},
+        {"code_refs_hidden": 0},
+        {"attributes": []},
+        {"entity": None},
+    ):
+        assert term_sha256({**bare, **default}) == term_sha256(bare), default
+        assert term_sha256({**bare, **{k: "set" for k in default}}) != term_sha256(bare)
 
 
 def test_order_authors_and_times_change_no_digest_and_content_does() -> None:

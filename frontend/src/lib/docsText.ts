@@ -619,7 +619,7 @@ export const DOCS_TEXT = {
     "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
   "ui.structure.change_failed": "Couldn't change {name}",
-  // A row action the term already stood as: nothing was written (`written: false`).
+  // A row action or a save the term already stood as: nothing was written (`written: false`).
   "ui.structure.unchanged": "{name} already stands this way; nothing changed.",
   // A save refused because the term changed after it was read (409 ontology_entry_moved).
   "ui.structure.moved_row": "{by} changed {name} {ago}, after this list was read; try again on the updated row.",

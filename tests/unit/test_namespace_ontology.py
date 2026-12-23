@@ -681,6 +681,21 @@ async def test_a_register_warns_once_of_a_relation_it_cannot_read(
     ]
 
 
+async def test_a_preview_whose_checks_read_no_relation_verb_warns_of_none(
+    table: Ontology, fleet: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The dashboard previews each change of a create dialog's form (namespace.try_ontology).
+    colour = json.dumps([{"name": "sev", "type": "colour"}])
+    await table.ch.insert("loom.namespace_ontology", [_stored("rates", attributes=colour)])
+    term = NamespaceRegisterOntologyInput(
+        org="acme", namespace="eng", kind="entity_type", name="customer"
+    )
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        row, _view, _live = await onto.preview_entry(term, status=None, description="Pays us.")
+    assert (row["name"], row["description"]) == ("customer", "Pays us.")
+    assert [r for r in caplog.records if "cannot be read" in r.msg] == []
+
+
 async def test_load_ontology_never_holds_seed_relations(table: Ontology, fleet: list[int]) -> None:
     await _register(kind="entity_type", name="service", description="x" * 300)
     await _register(name="works_at", cardinality="one")
@@ -2798,6 +2813,26 @@ async def test_the_precondition_answers_a_landed_save_before_it_compares_the_dig
     assert len(table.ch.inserted("namespace_ontology")) == 1
     saved = await _register(name="blocks", description="Mine.", if_match_sha256=out.sha256)
     assert saved.written
+
+
+async def test_a_save_that_only_reorders_aliases_or_endpoint_types_is_written(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # The list and the delivered line show them in stored order; the digest sorts them.
+    out = await _entity(name="customer", aliases=["client", "account"])
+    moved = await _entity(name="customer", aliases=["account", "client"])
+    assert moved.written and moved.entry.aliases == ["account", "client"]
+    assert moved.sha256 == out.sha256
+    await _register(name="closes", from_types=["item:change", "item"], to_types=["item", "entity"])
+    turned = await _register(
+        name="closes", from_types=["item", "item:change"], to_types=["entity", "item"]
+    )
+    assert turned.written
+    assert (turned.entry.from_types, turned.entry.to_types) == (
+        ["item", "item:change"],
+        ["entity", "item"],
+    )
+    assert len(table.ch.inserted("namespace_ontology")) == 4
 
 
 async def test_two_saves_of_one_term_take_turns_and_both_fields_survive(

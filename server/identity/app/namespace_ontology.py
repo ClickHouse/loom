@@ -29,6 +29,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import cached_property
 from hashlib import sha256
 from typing import Any, NamedTuple
 
@@ -258,7 +259,7 @@ async def _guarded_write(
         with query_step_tag("ontology.layers"):
             keys = [(input.kind, input.name)]
             rows = await store.read_layers(org, ns, keys=keys, chars=DESCRIPTION_CHARS)
-        layers = layers_view(rows)
+        layers = LayersView(rows)
         stored = layers.stored(input.kind, input.name)
         live = await _live_rows(org, ns, stored)
     _check_description(input, stored)
@@ -458,7 +459,7 @@ async def preview_entry(
     relation = None
     if input.kind == "relation_verb":
         relation = _candidate(input, stored, sent)
-    _check_names(input, stored, relation, layers_view(rows))
+    _check_names(input, stored, relation, LayersView(rows))
     refs = await _final_refs(input, stored, live)
     row = {
         "kind": input.kind,
@@ -497,24 +498,24 @@ def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, 
         raise ValidationError(_TEXT["relation_fields_on_kind"], reason="relation_fields_on_kind")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class LayersView:
     """What a write checks: the rows read for it (a register's `store.read_layers`, under
-    the scope's claim), and their relation verbs, parsed once so a row this build cannot
-    read is warned of once. Never cached: a write that checked the snapshot cache could
-    miss another replica's write, which `_forget` drops from the writer's process alone."""
+    the scope's claim). Never cached: a write that checked the snapshot cache could miss
+    another replica's write, which `_forget` drops from the writer's process alone."""
 
     rows: list[dict[str, Any]]
-    defs: list[RelationDef]  # the relation verbs among `rows` this build can read
+
+    @cached_property
+    def defs(self) -> list[RelationDef]:
+        """The relation verbs among `rows` this build can read, parsed on first use: a row
+        it cannot read is warned of once per write, and not by a preview that never reads
+        them, which the dashboard sends at each change of a create dialog's form."""
+        return _relation_defs(self.rows)[0]
 
     def stored(self, kind: str, name: str) -> dict[str, Any] | None:
         """The namespace's row of the term, any status; None when it holds none."""
         return next((r for r in self.rows if (r["kind"], r["name"]) == (kind, name)), None)
-
-
-def layers_view(rows: list[dict[str, Any]]) -> LayersView:
-    """The view a write checks over the rows it read."""
-    return LayersView(rows, _relation_defs(rows)[0])
 
 
 def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dict[str, Any]:
@@ -565,9 +566,15 @@ def entry_sha256(row: Mapping[str, Any], declared: Sequence[str]) -> str:
 
 def _same(stored: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     """Whether `row` stores the term as `stored` holds it: every field a digest covers is
-    equal, every code ref included."""
+    equal, every code ref included. The digest sorts its sets, but the list serves the
+    aliases and endpoint types in stored order, and the delivered line prints the aliases
+    so: a new order is a change. The code refs are compared as a set, since the register
+    appends the refs its writer cannot read after those it sent (`_final_refs`)."""
     before = _hashed(stored, stored.get("code_refs") or ())
-    return ontology_hash.form(before) == ontology_hash.form(_hashed(row, row["code_refs"]))
+    after = _hashed(row, row["code_refs"])
+    return ontology_hash.form(before) == ontology_hash.form(after) and all(
+        before[k] == after[k] for k in ("aliases", "from_types", "to_types")
+    )
 
 
 async def _live_rows(org: str, ns: str, entry: Mapping[str, Any] | None) -> list[RefRow]:

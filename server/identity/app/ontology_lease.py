@@ -34,11 +34,14 @@ def lease_name(org: str, namespace: str) -> str:
 @asynccontextmanager
 async def scope_lease(org: str, namespace: str) -> AsyncIterator[None]:
     """Hold the scope's claim for the block. OverloadedError when another write of the
-    scope keeps it past the wait; LeaseUnavailable when the lease store cannot answer, and
-    ClaimExpired when the block runs past its share of the TTL: nothing is written then.
-    `settle_writes`: an insert the server has not answered keeps the claim until it can no
-    longer land, so the next holder's read never misses a row an earlier holder sent.
-    The wait is recorded either way (`loom.ontology.lease_wait`)."""
+    scope keeps it past the wait; LeaseUnavailable when the lease store cannot answer.
+    ClaimExpired when the block runs past its share of the TTL: a cut before the insert
+    writes nothing, and one at the insert answers `outcome_unknown`, as does the
+    LeaseUnavailable of an insert still unanswered when the block ends: the row may have
+    landed, so read the term before sending the save again. `settle_writes`: an insert
+    the server has not answered keeps the claim until it can no longer land, so the next
+    holder's read never misses a row an earlier holder sent. The wait is recorded either
+    way (`loom.ontology.lease_wait`)."""
     started = time.monotonic()
     async with leases.holding(
         lease_name(org, namespace),

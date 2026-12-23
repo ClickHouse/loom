@@ -633,6 +633,8 @@ export function TermDialog({
       // A server a release behind saves without comparing the digest, so the save may have
       // landed over a change made after the dialog opened: the person is told.
       if (answer.ignored_args?.includes("if_match_sha256")) toast(t("ui.structure.saved_unchecked"), "info");
+      // The term already stood so, as after the retry of a save that landed.
+      else if (answer.written === false) toast(t("ui.structure.unchanged", { name: term.name }), "info");
       else toast(savedWords(term.name, answer.entry, pastCap(term, entries, delivery)), "ok");
       onSaved(answer.entry);
       onClose();

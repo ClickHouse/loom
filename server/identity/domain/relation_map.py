@@ -134,12 +134,13 @@ class SpellingClaims:
 
 
 def _fields(rel: RelationDef) -> list[tuple[str, bool, str]]:
-    """(spelling, is_inverse, request path) of each of `rel`'s spellings."""
-    out = [(rel.name, False, "name")]
-    if rel.inverse and rel.inverse != rel.name:
-        out.append((rel.inverse, True, "inverse"))
-    out.extend((alias, False, f"aliases[{i}]") for i, alias in enumerate(rel.aliases))
-    return out
+    """(spelling, is_inverse, request path) of each of `rel`'s spellings, in the order of
+    `RelationDef.spellings`: the name, the inverse when it has one of its own, then each
+    alias."""
+    spelled = rel.spellings()
+    paths = ["name", "inverse"][: len(spelled) - len(rel.aliases)]
+    paths += (f"aliases[{i}]" for i in range(len(rel.aliases)))
+    return [(s, is_inverse, at) for (s, is_inverse), at in zip(spelled, paths, strict=True)]
 
 
 def _role_at(at: str) -> Role:
