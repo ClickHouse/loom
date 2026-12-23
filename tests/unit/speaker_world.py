@@ -269,9 +269,11 @@ def decision(key: str, uri: str, *, ns: str = NS, naming: bool = False) -> Found
     )
 
 
-def mined_edge(f: FoundDecision, doc_ns: str, uri: str, revision: int, turn: int) -> LineageEdge:
+def mined_edge(
+    f: FoundDecision, doc_ns: str, uri: str, revision: int, turn: int, text: str = SHIP
+) -> LineageEdge:
     """The served edge of a decision mined from revision `revision` of `uri`, its one
-    quote located in turn `turn` there."""
+    quote, `text`, located in turn `turn` there."""
     return LineageEdge(
         org=ORG,
         key=f.key,
@@ -283,7 +285,7 @@ def mined_edge(f: FoundDecision, doc_ns: str, uri: str, revision: int, turn: int
         origin="meeting",
         item_type="meeting_transcript",
         item_time=WHEN,
-        quotes=(Quote(SHIP, turn, "", None, None, None, ""),),
+        quotes=(Quote(text, turn, "", None, None, None, ""),),
         outcome_quote_sha256="",
         check_flags=(),
         state="live",
@@ -753,22 +755,40 @@ class World:
             return {u: w.holds[(ns, u)] for u in uris if (ns, u) in w.holds}
 
         async def find_decisions(org: str, ns: str, runs: Mapping[str, Any], **kw: Any) -> Any:
+            """As the real one judges a quote by the person's turn at the revision its edge
+            cites, over the edges given, or read when none are."""
             w.calls.append("find_decisions")
             out = [f for u in sorted(runs) for f in w.quoting.get(u, [])]
             turns = kw["person_turn_ids"]
+            edges = kw.get("edges")
+            if edges is None:
+                edges = await speaker_decisions.served_edges(org, ns, sorted(runs))
+            by_key = {f.key: f for at, mined in w.mined.items() for f, _r, _t in mined}
             out += [
-                f
-                for u in sorted(runs)
-                for f, rev, turn in w.mined.get((ns, u), [])
-                if turn in turns.get((u, rev), ())
+                by_key[e.key]
+                for e in edges
+                if e.source_uri in runs
+                and any(
+                    q.turn_id in turns.get((e.source_uri, e.doc_revision), ()) for q in e.quotes
+                )
             ]
             return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
+
+        def said(ns: str, uri: str, revision: int, turn: int) -> str:
+            """The words of turn `turn` in the stored revision `revision` of `uri`."""
+            for d in (*w.versions.get((ns, uri), ()), head_of(ns, uri)):
+                if d is not None and d.row.revision == revision:
+                    for t in d.turn_map.turns:
+                        if t.turn_id == turn:
+                            return sm.turn_body(d.text, t)
+            return SHIP
 
         async def edges_of_documents(
             org: str, doc_namespace: str, uris: Sequence[str], **kw: Any
         ) -> list[LineageEdge]:
+            w.calls.append(f"edges:{doc_namespace}:{','.join(sorted(set(uris)))}")
             return [
-                mined_edge(f, doc_namespace, u, rev, turn)
+                mined_edge(f, doc_namespace, u, rev, turn, said(doc_namespace, u, rev, turn))
                 for u in sorted(set(uris))
                 for f, rev, turn in w.mined.get((doc_namespace, u), [])
             ]

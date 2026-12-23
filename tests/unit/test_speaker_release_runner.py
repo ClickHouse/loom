@@ -32,6 +32,7 @@ from server.erasure.store.speaker_items import key_text
 from server.knowledge.app import removal_requests, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.document_purge import PurgeResult
 from tests.unit import speaker_world as sw
@@ -93,6 +94,33 @@ async def test_a_released_meeting_is_erased_with_its_quoting_decisions_and_versi
     assert world.purged_keys == [[d.key]]
     assert world.below[(NS, PLANNING)] == 0
     assert world.calls.index("purge_decisions") < world.calls.index(f"rewrite:{PLANNING}")
+
+
+# Fails when the release judges a held document's decisions by its head alone and then
+# purges the versions below it: a decision mined from a version below, quoting the person
+# there under another label tied to their email, would stay with no map left to tell.
+# One quoting another speaker there stays, and so does one quoting a namesake by a name
+# alone, which the entry cannot tell the preview showed.
+async def test_a_released_document_has_the_decisions_below_its_head_purged_first(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope(names=["Ana"])))
+    earlier = "Friday works if the review lands before then"
+    world.below_head(
+        sw.timed(
+            PLANNING,
+            [("Ben Ode", DEMO, 0), ("A. Ruiz", earlier, 1_000), ("Ana", DEMO, 5_000)],
+            (Participant("A. Ruiz", sw.EMAIL, ""), BEN),
+            revision=1,
+        )
+    )
+    world.add(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
+    hers, his, namesakes = (sw.decision(k, PLANNING) for k in ("k1", "k2", "k3"))
+    world.mined[(NS, PLANNING)] = [(hers, 1, 2), (his, 1, 1), (namesakes, 1, 3)]
+    world.stored_keys |= {hers.key, his.key, namesakes.key}
+    assert await _release(world, PLANNING) == []
+    assert world.purged_keys == [[hers.key]]
+    assert world.calls.index("purge_decisions") < world.calls.index(f"purge_below:{PLANNING}")
 
 
 async def test_a_removed_entry_erases_nothing(

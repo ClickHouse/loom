@@ -17213,66 +17213,57 @@ in ClickHouse as before.
      the earlier build skips, and a lap under way resumes at its cursor once N serves
      again ([links](links.md#re-deriving-after-a-profile-change)).
 
-740. **A person erasure judges a decision at the revision it was mined from**
+741. **A person erasure judges a decision at the revision it was mined from and reads
+     each scope namespace past the listed documents by every stored version**
      (`376_speaker_scope_versions_gate.sql`, no statement;
-     `scopes.SCOPE_VERSIONS_MIGRATION`): N's `speaker.decisions` also reads the stored
-     map of each revision below a found document's head, or of every revision of one with
-     no head, that a served decision edge cites, and records a decision whose quote is the
-     person's turn there, whether or not the head still holds them; in an included mirror
-     it reads every document any stored version of which names the person (S6a), as
-     `speaker.rewrite` does. N-1 judges a decision against the head alone and reads a
-     mirror by its heads, so a saga it runs leaves such a decision on the pages it judges,
-     and no census key of either build counts it; once `speaker.purge_versions` took the
-     versions below the head, the maps that tell it are gone, so a later erasure of the
-     person does not find it there either. So every confirmation on N answers 503
-     `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at` says every live
-     replica runs migration 376, which implies 371 and 327, erasing nothing; and N stores
-     every scope with `scope_versions: true`, a top-level key N-1's parser refuses, as it
-     refuses any key it does not know (rule 695). An N-1 replica that resumes a saga N
-     started fails it before any step, having erased nothing more, and N-1's
-     `erasure.status` and `erasure.list` read every scope N stored as unreadable and show
-     it to an org-wide admin only; N's `loom erasure-re-verify --resume` finishes it,
-     after a rollback once N serves again. A scope N-1 stored parses on N and runs on
-     either build: N judges the decisions below the heads when it runs
-     `speaker.decisions`, N-1 at the heads. The saga's items keep their shape, each build
-     purges the decision keys the other recorded, and the fence form of a speaker saga is
-     unchanged, so N-1's fences hold N's sagas as before.
-     `tests/unit/test_speaker_prepare_refusals.py`, `tests/unit/test_speaker_scope.py`,
-     `tests/unit/test_speaker_saga_steps.py` and
+     `scopes.SCOPE_VERSIONS_MIGRATION`): N reads the stored map of each revision below a
+     found document's head, or of every revision of one with no head, that a served
+     decision edge cites, and records a decision whose quote is the person's turn there,
+     whether or not the head still holds them: in `speaker.decisions`, in
+     `speaker.rewrite` before a page's writes, and in the release of a hold before its
+     purge. In each namespace a `speaker` erasure names, N's saga also reads, past the
+     documents the preview listed and never one the request left out, every document any
+     stored version of which names the person by email, Slack id or upstream id (S6a),
+     as it reads an included mirror. It records `erased` one whose head no longer holds
+     the person, names them by a name alone or has none, once it has judged that
+     document's decisions, purges the versions below its head, or every row under a
+     deleted head that does not name them by a name alone, and counts it in
+     `copies_purged`; N's census counts such a document the saga did not record and
+     reopens `speaker.rewrite`. N-1 judges a decision against the head alone and reads a
+     scope namespace and a mirror by their heads, so a saga it runs leaves a decision
+     quoting the person in a version below a head, which no census key of either build
+     counts and, once `speaker.purge_versions` took that version, no later erasure finds,
+     and leaves the versions below a head that stopped naming the person before the
+     preview, which its census does not count. Migration 376 gates both behaviours: every
+     confirmation on N answers 503 `OVERLOADED`, reason `rollout_incomplete`, until
+     `machines.fleet_at` says every live replica runs migration 376, which implies 371,
+     327, 276 and 261, erasing nothing; and N stores every scope with
+     `scope_versions: true`, a top-level key N-1's parser refuses, as it refuses any key
+     it does not know (rule 695). An N-1 replica that resumes a saga N started fails it
+     before any step, having erased nothing more, and N-1's `erasure.status` and
+     `erasure.list` read every scope N stored as unreadable and show it to an org-wide
+     admin only; N's `loom erasure-re-verify --resume` finishes it, after a rollback once
+     N serves again. A scope N-1 stored parses on N: N resumes it reading the scope's
+     namespaces by every version from the step it resumes at, and its census, which ends
+     every run, counts a document a step N-1 completed left there and reopens
+     `speaker.rewrite`, which judges the decisions of each document it rewrites, removes
+     or records `erased`, at the head and below it, before it does: a decision N-1's
+     `speaker.decisions` judged at the head alone is judged below it too. When N-1 then
+     runs `speaker.purge_versions` of such a saga, it purges the documents N recorded
+     `erased` and counts them in `copies_purged`, as N does. The saga's items keep their
+     shape, each build purges the decision keys the other recorded, and the fence form of
+     a speaker saga is unchanged, so N-1's fences hold N's sagas as before. After a
+     rollback, N-1's release runner judges a held document N recorded `erased` by every
+     match and its decisions at the head alone: it rewrites a head that names the person
+     by a name alone, which N keeps. A saga a build before 376 completed may have left
+     such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again, which judge their decisions; a decision whose version
+     that saga purged is found by no build. `tests/unit/test_speaker_prepare_refusals.py`,
+     `tests/unit/test_speaker_scope.py`, `tests/unit/test_speaker_saga_steps.py`,
+     `tests/unit/test_speaker_release_runner.py` and
      `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
      gate does not check this rule.
-
-741. **A person erasure reads each scope namespace past the listed documents by every
-     stored version** (the gate of rule 740, `376_speaker_scope_versions_gate.sql`, no
-     migration of its own; `scopes.SCOPE_VERSIONS_MIGRATION`): in each namespace a
-     `speaker` erasure names, N's saga reads, past the documents the preview listed and
-     never one the request left out, every document any stored version of which names the
-     person by email, Slack id or upstream id (S6a), not only those whose head does. It
-     records `erased` one whose head no longer holds the person, names them by a name
-     alone or has none, purges the versions below its head, or every row under a deleted
-     head that does not name them by a name alone, and counts it in `copies_purged`;
-     `speaker.decisions` judges the decisions mined from its versions, and N's census
-     counts such a document the saga did not record and reopens `speaker.rewrite`. N-1
-     reads a scope namespace by its heads alone: it leaves the versions below a head that
-     stopped naming the person before the preview, and its census counts none of them.
-     The build that first carries migration 376 carries this rule too, so rule 740's gate
-     holds it: every confirmation on N answers 503 `OVERLOADED`, reason
-     `rollout_incomplete`, until `machines.fleet_at` says every live replica runs
-     migration 376, erasing nothing, and N stores every scope with `scope_versions: true`,
-     which N-1's parser refuses. An N-1 replica that resumes a saga N started fails it
-     before any step, and N's `loom erasure-re-verify --resume` finishes it, after a
-     rollback once N serves again. A scope N-1 stored parses on N: N resumes it reading
-     the scope's namespaces by every version from the step it resumes at, and its census,
-     which ends every run, counts what a step N-1 completed left there, so the next resume
-     runs that step again. When N-1 then runs `speaker.purge_versions` of such a saga, it
-     purges the documents N recorded `erased` and counts them in `copies_purged`, as N
-     does. Both builds' release runners judge a held document N recorded `erased` alike,
-     by the entry's choices and every name. A saga a build before 376 completed may have
-     left such versions: once N serves alone,
-     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
-     steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,
-     `tests/unit/test_speaker_scope.py` and `tests/unit/test_speaker_saga_steps.py`
-     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

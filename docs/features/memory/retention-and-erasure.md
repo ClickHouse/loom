@@ -1552,9 +1552,11 @@ documents, deleted ones for good (they can no longer be restored), and the decis
 quote them, in the current text or in an older version. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
-edited at its source before the preview, which the preview does not list; a document you
-leave out is never touched, and an older version that names the person by a name alone,
-which another person may share, is not followed. It takes the text out of the
+edited at its source before the preview, which the preview does not list. Such a
+document deleted at its source is removed for good and can no longer be restored, unless
+its deleted text names the person by a name alone: that text stays and its older versions
+go. A document you leave out is never touched, and an older version that names the person
+by a name alone, which another person may share, is not followed. It takes the text out of the
 change-history rows the person's code-host logins wrote (each keeps its number, files and
 merge commit), with the decisions read back from those changes, and erases the person's
 words in the copies of each mirror line it includes. It keeps the person's turns out of

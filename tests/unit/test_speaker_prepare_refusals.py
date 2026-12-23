@@ -37,10 +37,12 @@ from server.erasure.domain.scopes import (
     MIRROR_VERSIONS_MIGRATION,
     PERSON_SOURCES_MIGRATION,
     SCOPE_VERSIONS_MIGRATION,
+    SPEAKER_ERASURE_MIGRATION,
 )
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
 from server.knowledge.app.speaker_documents import LoadedDoc
+from server.memory.app import read_receipts
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, NS, ORG, PREVIEW_ID, SHIP, World
 
@@ -217,8 +219,9 @@ async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
 
 def test_the_gates_name_their_migrations_in_order() -> None:
     """A renumbered gate file fails here, not silently in the confirmation's gate, and the
-    confirmation's gate implies the mirror's, the person sources' and the one an entry's
-    upstream ids wait for."""
+    confirmation's gate, the only one a speaker request waits for, implies the mirror's,
+    the person sources', the one an entry's upstream ids wait for, the speaker scope's and
+    the read receipts' person columns."""
     gate = MIGRATIONS_DIR / f"{PERSON_SOURCES_MIGRATION:03d}_person_erasure_sources_gate.sql"
     assert "PERSON_SOURCES_MIGRATION" in gate.read_text()
     assert PERSON_SOURCES_MIGRATION > KEEP_OUT_UIDS_MIGRATION
@@ -228,6 +231,8 @@ def test_the_gates_name_their_migrations_in_order() -> None:
     scope = MIGRATIONS_DIR / f"{SCOPE_VERSIONS_MIGRATION:03d}_speaker_scope_versions_gate.sql"
     assert "SCOPE_VERSIONS_MIGRATION" in scope.read_text()
     assert SCOPE_VERSIONS_MIGRATION > MIRROR_VERSIONS_MIGRATION
+    assert SCOPE_VERSIONS_MIGRATION > SPEAKER_ERASURE_MIGRATION
+    assert SCOPE_VERSIONS_MIGRATION > read_receipts.MIGRATION_V2
 
 
 async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) -> None:
