@@ -16492,14 +16492,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 363: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 367: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 364 when that is later, or from when the last `loom`
+     first process applied migration 368 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:

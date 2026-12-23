@@ -585,7 +585,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 363 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 367 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds erasures from the last time any build before migration `368_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that

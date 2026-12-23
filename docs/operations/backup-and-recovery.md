@@ -1396,7 +1396,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone. It also names each erasure but a session's that the store completed and whose
   request is older than the ledger it reads, with its scope and its latest completion, by
   its `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 364 wrote it best effort after), or by its ledger row in the day before
+  before migration 368 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1530,12 +1530,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 363 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 367 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 363 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 367 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 363 in `loom.instances`, which keeps it for good, plus the time
+  process of any build to 367 in `loom.instances`, which keeps it for good, plus the time
   it may have run on after it, or from when migration `368_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
