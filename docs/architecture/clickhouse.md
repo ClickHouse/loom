@@ -3815,12 +3815,13 @@ cache skips. Two registry reads keep it too: the repository counts of a quota re
 the join policy the retirement row of an operator entry keeps.
 Of the reads of legal holds that only fill an answer, those with a statement of their
 own keep it (the holds an admin's document and source reads show, a hold's counts by
-source and by repository, the pages of the hold ops, the head tags of a stored hold's
-document targets), and so does the version of a namespace's holds, which only tells a
-leg where to look again; the head tags of the document targets of a hold a place, an
-update or a release built, the title of the one document an admin's refusal names and,
-for the documents a hold lists, the erasures waiting on them and the other holds that
-keep them are read through the reads above and are decision statements with them.
+source and by repository, the pages of the hold ops, the head tags of the document
+targets in the answer of a get, a list or a release that writes no hold row), and so
+does the version of a namespace's holds, which only tells a leg where to look again; the
+head tags of the document targets in the answer of a place, an update or a release that
+writes one, the title of the one document an admin's refusal names and, for the
+documents a hold lists, the erasures waiting on them and the other holds that keep them
+are read through the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
