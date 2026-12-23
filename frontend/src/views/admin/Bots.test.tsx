@@ -15,7 +15,13 @@ import { axeViolations } from "../../test/axe";
 
 const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
-const delegations = vi.hoisted(() => ({ listDelegations: vi.fn(), revokeDelegation: vi.fn() }));
+const delegations = vi.hoisted(() => ({
+  listDelegations: vi.fn(),
+  revokeDelegation: vi.fn(),
+  listGroupConsents: vi.fn(),
+  setGroupConsent: vi.fn(),
+  revokeGroupConsent: vi.fn(),
+}));
 vi.mock("../../api/delegation", () => delegations);
 const confirmAction = vi.hoisted(() => vi.fn());
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
@@ -102,6 +108,7 @@ function field(region: HTMLElement, label: string): HTMLElement {
 beforeEach(() => {
   for (const f of [...Object.values(api), ...Object.values(delegations), confirmAction]) f.mockReset();
   delegations.listDelegations.mockResolvedValue(delegationPage([]));
+  delegations.listGroupConsents.mockResolvedValue({ org: "acme", consents: [], next_cursor: "", max_days: 90 });
   signIn("org_admin");
 });
 afterEach(() => {
@@ -362,6 +369,27 @@ describe("Bots delegations", () => {
       { org: "acme", scope: "org", bot: "b1", person: "cy@example.com" },
       expect.anything(),
     );
+  });
+
+  it("shows the group consents of a bot that reads as people, and of no other", async () => {
+    const flags = { ...bot().flags!, delegation: "consented" };
+    api.adminListBots.mockResolvedValue(page([bot({ flags })]));
+    render(<Bots />);
+    const region = await openDetail();
+    expect(within(region).getByText("Group consent", { selector: "dt" })).toBeInTheDocument();
+    expect(
+      await within(region).findByText(
+        "No group consent. Members of a group you add here are read for without approving.",
+      ),
+    ).toBeInTheDocument();
+    expect(delegations.listGroupConsents).toHaveBeenCalledWith({ org: "acme", bot: "b1" }, expect.anything());
+    cleanup();
+    delegations.listGroupConsents.mockClear();
+    api.adminListBots.mockResolvedValue(page([bot()]));
+    render(<Bots />);
+    const plain = await openDetail();
+    expect(within(plain).queryByText("Group consent", { selector: "dt" })).toBeNull();
+    expect(delegations.listGroupConsents).not.toHaveBeenCalled();
   });
 
   it("says when the bot holds no delegation", async () => {

@@ -2289,7 +2289,10 @@ CREATE TABLE IF NOT EXISTS loom.delegation_consents
     `revoked` UInt8 DEFAULT 0,
     `revoked_by` String DEFAULT '',
     `revoked_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `kind` LowCardinality(String) DEFAULT 'person',
+    `group_name` String DEFAULT '',
+    `granted_by` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, bot_id, person_id, consent_id)

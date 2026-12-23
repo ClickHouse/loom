@@ -49,6 +49,8 @@ export interface TokenProvider {
 }
 
 export const ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+/** The header `typ` of a person assertion, which names the person a bot asks to read as. */
+export const PERSON_ASSERTION_TYP = "loom-person+jwt";
 export const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 export const KEY_SOURCES = ["LOOM_CLIENT_KEY_FILE", "LOOM_CLIENT_KEY", "LOOM_CLIENT_KEY_SECRET"] as const;
 export type KeySource = (typeof KEY_SOURCES)[number];
@@ -160,6 +162,19 @@ export class MachineLogin implements TokenProvider {
   async clientAssertion(): Promise<string> {
     if (!this.#key) throw new AuthError(`bot ${this.clientId}: reading as a person needs the bot's key`);
     return this.#assertion(await this.#assertionAudience(), await this.#keyPem(this.#key), this.#key.source);
+  }
+
+  /**
+   * A fresh person assertion for the token endpoint: the bot's own signed statement that it
+   * asks to read as the person `email` names, which an exchange under an org admin's group
+   * consent sends as its subject token.
+   */
+  async personAssertion(email: string): Promise<string> {
+    if (!this.#key) throw new AuthError(`bot ${this.clientId}: reading as a person needs the bot's key`);
+    return this.#assertion(await this.#assertionAudience(), await this.#keyPem(this.#key), this.#key.source, {
+      sub: email,
+      typ: PERSON_ASSERTION_TYP,
+    });
   }
 
   /** What JSON.stringify and inspect show: never the token. */
@@ -278,7 +293,13 @@ export class MachineLogin implements TokenProvider {
     return this.#tokenEndpoint;
   }
 
-  async #assertion(audience: string, pem: string, source: KeySource): Promise<string> {
+  /** A JWT of the bot's key for `audience`, naming `sub` (the bot itself by default) with header `typ`. */
+  async #assertion(
+    audience: string,
+    pem: string,
+    source: KeySource,
+    { sub = "", typ = "JWT" }: { sub?: string; typ?: string } = {},
+  ): Promise<string> {
     const crypto = (await this.#import("node:crypto")) as typeof import("node:crypto");
     let key: import("node:crypto").KeyObject;
     try {
@@ -293,13 +314,13 @@ export class MachineLogin implements TokenProvider {
     const now = Math.floor(this.#now() / 1000);
     const claims = {
       iss: this.clientId,
-      sub: this.clientId,
+      sub: sub || this.clientId,
       aud: audience,
       iat: now,
       exp: now + 120,
       jti: crypto.randomUUID().replace(/-/g, ""),
     };
-    const input = `${b64url(JSON.stringify({ alg, typ: "JWT" }))}.${b64url(JSON.stringify(claims))}`;
+    const input = `${b64url(JSON.stringify({ alg, typ }))}.${b64url(JSON.stringify(claims))}`;
     const data = Buffer.from(input);
     const sig =
       alg === "ES256"

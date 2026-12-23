@@ -521,6 +521,18 @@ async def _scim_deactivation(client: _SettingsRecorder) -> None:
     assert "loom.scim_users" in client.sent[-1][0]
 
 
+async def _group_consents_covering(client: _SettingsRecorder) -> None:
+    """The group consents of a person's groups and their opt-outs: read only for a person
+    in some group, so the membership read answers one."""
+
+    async def groups_of(org: str, principal: str) -> list[str]:
+        return ["group:support-team"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.auth.sharing.groups_of", groups_of)
+        await consent.covering("acme", "ada", ["ada"], bot="helpdesk")
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -803,6 +815,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "orgs holding a live consent": lambda c: consent.live_orgs(),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
+    # An org admin's group consents: the live one of a bot and group a set or a revoke
+    # changes, the org's count a set caps, the ones that hold a person (and their opt-out)
+    # an exchange, a person's listing and an opt-out read, and the admin's listing.
+    "group consent of a bot and group": lambda c: consent.admin_live(
+        "acme", "helpdesk", "support-team"
+    ),
+    "group consents of an org": lambda c: consent.admin_count("acme"),
+    "group consents covering a person": _group_consents_covering,
+    "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),

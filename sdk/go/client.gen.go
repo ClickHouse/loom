@@ -14,6 +14,27 @@ type AccessListIn = wire.AccessListIn
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
+// AdminConsent is a model used by Loom operations.
+type AdminConsent = wire.AdminConsent
+
+// AdminConsentListInput is a model used by Loom operations.
+type AdminConsentListInput = wire.AdminConsentListInput
+
+// AdminConsentListOutput is a model used by Loom operations.
+type AdminConsentListOutput = wire.AdminConsentListOutput
+
+// AdminConsentRevokeInput is a model used by Loom operations.
+type AdminConsentRevokeInput = wire.AdminConsentRevokeInput
+
+// AdminConsentRevokeOutput is a model used by Loom operations.
+type AdminConsentRevokeOutput = wire.AdminConsentRevokeOutput
+
+// AdminConsentSetInput is a model used by Loom operations.
+type AdminConsentSetInput = wire.AdminConsentSetInput
+
+// AdminConsentSetOutput is a model used by Loom operations.
+type AdminConsentSetOutput = wire.AdminConsentSetOutput
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput = wire.AdminUsersInput
 
@@ -1654,6 +1675,24 @@ type DefinitionEntry = wire.DefinitionEntry
 
 // DefinitionException is a model used by Loom operations.
 type DefinitionException = wire.DefinitionException
+
+// DelegationAdminConsentListInput is the request to delegation.admin_consent.list.
+type DelegationAdminConsentListInput = wire.DelegationAdminConsentListInput
+
+// DelegationAdminConsentListOutput is the response from delegation.admin_consent.list.
+type DelegationAdminConsentListOutput = wire.DelegationAdminConsentListOutput
+
+// DelegationAdminConsentRevokeInput is the request to delegation.admin_consent.revoke.
+type DelegationAdminConsentRevokeInput = wire.DelegationAdminConsentRevokeInput
+
+// DelegationAdminConsentRevokeOutput is the response from delegation.admin_consent.revoke.
+type DelegationAdminConsentRevokeOutput = wire.DelegationAdminConsentRevokeOutput
+
+// DelegationAdminConsentSetInput is the request to delegation.admin_consent.set.
+type DelegationAdminConsentSetInput = wire.DelegationAdminConsentSetInput
+
+// DelegationAdminConsentSetOutput is the response from delegation.admin_consent.set.
+type DelegationAdminConsentSetOutput = wire.DelegationAdminConsentSetOutput
 
 // DelegationConsentLinkInput is the request to delegation.consent_link.
 type DelegationConsentLinkInput = wire.DelegationConsentLinkInput
@@ -8832,6 +8871,32 @@ func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[Decisio
 	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
 }
 
+// AdminConsentList calls delegation.admin_consent.list.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) AdminConsentList(ctx context.Context, opts ...Option[DelegationAdminConsentListInput]) (*DelegationAdminConsentListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationAdminConsentListOutput](s.client, ctx, "delegation.admin_consent.list", in)
+}
+
+// AdminConsentRevoke calls delegation.admin_consent.revoke.
+func (s DelegationService) AdminConsentRevoke(ctx context.Context, in DelegationAdminConsentRevokeInput) (*DelegationAdminConsentRevokeOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationAdminConsentRevokeOutput](s.client, ctx, "delegation.admin_consent.revoke", in)
+}
+
+// AdminConsentSet calls delegation.admin_consent.set.
+func (s DelegationService) AdminConsentSet(ctx context.Context, in DelegationAdminConsentSetInput) (*DelegationAdminConsentSetOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationAdminConsentSetOutput](s.client, ctx, "delegation.admin_consent.set", in)
+}
+
 // ConsentLink calls delegation.consent_link.
 func (s DelegationService) ConsentLink(ctx context.Context, in DelegationConsentLinkInput) (*DelegationConsentLinkOutput, error) {
 	if len(in.Org) == 0 && s.client.identity.Org != "" {
@@ -14842,6 +14907,9 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.record":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},
+	"delegation.admin_consent.list":          {idempotent: true, readOnly: false, replays: true},
+	"delegation.admin_consent.revoke":        {idempotent: true, readOnly: false, replays: true},
+	"delegation.admin_consent.set":           {idempotent: true, readOnly: false, replays: true},
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},

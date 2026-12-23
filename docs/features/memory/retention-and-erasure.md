@@ -855,14 +855,17 @@ flowchart TD
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
-  takes every consent whose person is the user, or that the user revoked, under any
-  spelling the directory ties to them, and a namespace erasure every consent that names
-  the namespace. It revokes each live one first, so no token issued under it is served,
-  and then deletes every version of each, since deleting only the matched version would
-  bring an older live version back; a consent narrowed out of the namespace since keeps
-  its newest version, and only its older versions that name the namespace are deleted.
-  Erasing an admin therefore ends the consents that admin revoked; they read nothing
-  already, and the audit log and the governance journal keep their history as ids
+  takes every consent whose person is the user, or that the user set or revoked, under
+  any spelling the directory ties to them, and a namespace erasure every consent that
+  names the namespace. It revokes each live one first, so no token issued under it is
+  served, and then deletes every version of each, since deleting only the matched version
+  would bring an older live version back; a consent narrowed out of the namespace since
+  keeps its newest version, and only its older versions that name the namespace are
+  deleted. Erasing an admin therefore ends the consents that admin revoked; they read
+  nothing already, and the audit log and the governance journal keep their history as
+  ids. An org admin's group consent names the admin who set it, so erasing that admin
+  ends it for every member of the group, its tokens first; a member's opt-out names the
+  member, so erasing the member deletes it
   ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade

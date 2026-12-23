@@ -49,6 +49,74 @@ type ActiveRun struct {
 	OldestQuestion Optional[QuestionRef]   `json:"oldest_question,omitempty"`
 }
 
+// AdminConsent is a model used by Loom operations.
+type AdminConsent struct {
+	ConsentID  string   `json:"consent_id"`
+	Bot        string   `json:"bot"`
+	Group      string   `json:"group"`
+	Namespaces []string `json:"namespaces"`
+	GrantedBy  string   `json:"granted_by"`
+	GrantedAt  string   `json:"granted_at"`
+	ExpiresAt  string   `json:"expires_at"`
+}
+
+// AdminConsentListInput is a model used by Loom operations.
+type AdminConsentListInput struct {
+	Org    string  `json:"org"`
+	Bot    *string `json:"bot,omitempty"`
+	Limit  *int64  `json:"limit,omitempty"`
+	Cursor *string `json:"cursor,omitempty"`
+}
+
+// AdminConsentListOutput is a model used by Loom operations.
+type AdminConsentListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Consents    []AdminConsent     `json:"consents"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+	MaxDays     int64              `json:"max_days"`
+}
+
+// AdminConsentRevokeInput is a model used by Loom operations.
+type AdminConsentRevokeInput struct {
+	Org   string `json:"org"`
+	Bot   string `json:"bot"`
+	Group string `json:"group"`
+}
+
+// AdminConsentRevokeOutput is a model used by Loom operations.
+type AdminConsentRevokeOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Bot              string             `json:"bot"`
+	Group            string             `json:"group"`
+	Revoked          bool               `json:"revoked"`
+	EffectiveWithinS int64              `json:"effective_within_s"`
+}
+
+// AdminConsentSetInput is a model used by Loom operations.
+type AdminConsentSetInput struct {
+	Org       string `json:"org"`
+	Bot       string `json:"bot"`
+	Group     string `json:"group"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// AdminConsentSetOutput is a model used by Loom operations.
+type AdminConsentSetOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Consent     AdminConsent       `json:"consent"`
+	Created     bool               `json:"created"`
+}
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput struct {
 	Org                    string           `json:"org"`
@@ -7708,6 +7776,24 @@ type DefinitionException struct {
 	Current    bool   `json:"current"`
 }
 
+// DelegationAdminConsentListInput is the request to delegation.admin_consent.list.
+type DelegationAdminConsentListInput = AdminConsentListInput
+
+// DelegationAdminConsentListOutput is the response from delegation.admin_consent.list.
+type DelegationAdminConsentListOutput = AdminConsentListOutput
+
+// DelegationAdminConsentRevokeInput is the request to delegation.admin_consent.revoke.
+type DelegationAdminConsentRevokeInput = AdminConsentRevokeInput
+
+// DelegationAdminConsentRevokeOutput is the response from delegation.admin_consent.revoke.
+type DelegationAdminConsentRevokeOutput = AdminConsentRevokeOutput
+
+// DelegationAdminConsentSetInput is the request to delegation.admin_consent.set.
+type DelegationAdminConsentSetInput = AdminConsentSetInput
+
+// DelegationAdminConsentSetOutput is the response from delegation.admin_consent.set.
+type DelegationAdminConsentSetOutput = AdminConsentSetOutput
+
 // DelegationConsentLinkInput is the request to delegation.consent_link.
 type DelegationConsentLinkInput struct {
 	Org              Optional[string] `json:"org,omitempty"`
@@ -7786,6 +7872,7 @@ type DelegationRevokeOutput struct {
 	ConsentID        string             `json:"consent_id"`
 	Revoked          bool               `json:"revoked"`
 	EffectiveWithinS int64              `json:"effective_within_s"`
+	OptedOut         *bool              `json:"opted_out,omitempty"`
 }
 
 // DelegationRow is a model used by Loom operations.
@@ -7793,6 +7880,9 @@ type DelegationRow struct {
 	ConsentID  string   `json:"consent_id"`
 	Bot        string   `json:"bot"`
 	Person     string   `json:"person"`
+	Kind       *string  `json:"kind,omitempty"`
+	Group      *string  `json:"group,omitempty"`
+	OptedOut   *bool    `json:"opted_out,omitempty"`
 	Namespaces []string `json:"namespaces"`
 	GrantedAt  string   `json:"granted_at"`
 	ExpiresAt  string   `json:"expires_at"`
