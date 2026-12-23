@@ -526,9 +526,10 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
     tmp_path: Path,
 ) -> None:
     """The source's pending items are those whose newest record reads pending, in address
-    order up to the bound, in its own org and namespace only, leaving out one whose derive
-    failed alone at a version from the read's `failed_since` on; it holds items while one
-    reads pending or current, and none once its retraction ran."""
+    order past an address up to the bound, in its own org and namespace only, leaving out
+    one whose derive failed alone at a version from the read's `failed_since` on, when it
+    names one; it holds items while one reads pending or current, and none once its
+    retraction ran."""
     ch = item_link_rows.kept(tmp_path)
     await _source_world(ch)
     k = "kb://docs/k.md"
@@ -550,14 +551,17 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
         ],
     )
 
-    async def pending(source: str, limit: int, failed_since: int = 5) -> list[str]:
+    async def pending(source: str, limit: int, failed_since: int = 5, after: str = "") -> list[str]:
         return await pending_items(
-            ORG, "pub", source, limit=limit, failed_since=failed_since, ch=ch
+            ORG, "pub", source, limit=limit, failed_since=failed_since, after=after, ch=ch
         )
 
     assert await pending("docs", 10) == [E, "kb://docs/h.md"]
     assert await pending("docs", 10, failed_since=6) == [E, "kb://docs/h.md", k]
     assert await pending("docs", 1) == [E]
+    assert await pending("docs", 10, failed_since=6, after=E) == ["kb://docs/h.md", k]
+    every = await pending_items(ORG, "pub", "docs", limit=10, ch=ch)
+    assert every == [E, "kb://docs/h.md", k]
     assert await pending("other", 10) == []
     records = await derivation_records(ORG, "pub", [E, k], ch=ch)
     assert (records[E].failed_alone, records[k].failed_alone) == (False, True)

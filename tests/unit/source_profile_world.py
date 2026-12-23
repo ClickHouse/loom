@@ -17,7 +17,7 @@ from server.knowledge.app import item_links_write, source_profile, sources
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import source_rules
+from server.knowledge.store import item_derive, source_rules
 from tests.fixtures.links.relation_seed_world import world as relation_world
 
 ORG, NS = "acme", "eng"
@@ -38,6 +38,10 @@ class ProfileWorld:
         self.removed = False
         # the source the registry holds under the name
         self.source = SOURCE
+        # the source's live copies, as a backfill would count them
+        self.copies = 0
+        # its re-derivation rows, by (namespace, state key)
+        self.derive_rows: dict[tuple[str, str], dict[str, Any]] = {}
 
     def store(self, p: SourceProfile, version: int, extra: dict[str, Any] | None = None) -> None:
         """`p` stored at `version` by an earlier apply."""
@@ -89,6 +93,17 @@ class ProfileWorld:
     async def links_open(self) -> bool:
         return self.gate
 
+    async def live_count(self, *_: Any, **__: Any) -> int:
+        return self.copies
+
+    async def read_keyed(
+        self, org: str, keys: Sequence[tuple[str, str]], **_: Any
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        return {k: dict(v) for k, v in self.derive_rows.items() if k in keys}
+
+    async def write_state(self, org: str, ns: str, key: str, detail: dict[str, Any]) -> None:
+        self.derive_rows[(ns, key)] = dict(detail)
+
     @contextlib.asynccontextmanager
     async def lease(self, org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
         self.order.append("lease")
@@ -116,4 +131,7 @@ def profile_world(monkeypatch: pytest.MonkeyPatch) -> ProfileWorld:
     monkeypatch.setattr(sources, "sources_lease", w.lease)
     monkeypatch.setattr(sources.store, "get_source", w.get_source)
     monkeypatch.setattr(item_links_write, "links_open", w.links_open)
+    monkeypatch.setattr(item_derive, "live_count", w.live_count)
+    monkeypatch.setattr(item_derive, "read_keyed", w.read_keyed)
+    monkeypatch.setattr(sources.store, "write_backfill_state", w.write_state)
     return w

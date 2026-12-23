@@ -470,14 +470,20 @@ _OF_SOURCE: Final = (
     f"FROM {DERIVATION_TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     "AND source_name = {src:String}"
 )
-# The items whose record the source wrote that read `pending`: a failed wave's, a deleted
-# copy's among them, but not one whose derive failed alone since `failed_since`. The set
-# index on `state` skips every granule that holds no pending version, so the read costs
-# the granules of those records and of the recent writes.
-_PENDING_ITEMS: Final = (
-    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
-    f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
-    "ORDER BY source_uri LIMIT {limit:UInt32}"
+# The items past an address whose record the source wrote that read `pending`: a failed
+# wave's, a deleted copy's among them. The set index on `state` skips every granule that
+# holds no pending version, so the read costs the granules of those records and of the
+# recent writes, past the address in the key.
+_PENDING_OF_SOURCE: Final = (
+    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' AND source_uri > {{after:String}} "
+)
+_PENDING_ORDER: Final = "ORDER BY source_uri LIMIT {limit:UInt32}"
+_PENDING_ITEMS: Final = _PENDING_OF_SOURCE + _PENDING_ORDER
+# Those items but one whose derive failed alone since `failed_since`.
+_PENDING_NOT_SET_ASIDE: Final = (
+    _PENDING_OF_SOURCE
+    + f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
+    + _PENDING_ORDER
 )
 # Whether the source still holds an item whose record is not retracted: a range of the
 # namespace's key, read whole when it holds none.
@@ -565,20 +571,24 @@ async def pending_items(
     source_name: str,
     *,
     limit: int,
-    failed_since: int,
+    failed_since: int | None = None,
+    after: str = "",
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The first `limit` items, in address order, whose derivation record `source_name`
-    wrote and reads `pending`, leaving out a record whose derive failed alone
-    (`FAILED_ALONE`) at a version from `failed_since` on."""
-    params = {
+    """The first `limit` items past `after`, in address order, whose derivation record
+    `source_name` wrote and reads `pending`, leaving out, with `failed_since`, a record
+    whose derive failed alone (`FAILED_ALONE`) at a version from `failed_since` on."""
+    params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "src": source_name,
         "limit": limit,
-        "failed_since": failed_since,
+        "after": after,
     }
-    rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
+    statement = _PENDING_ITEMS
+    if failed_since is not None:
+        statement, params["failed_since"] = _PENDING_NOT_SET_ASIDE, failed_since
+    rows = await (ch or _default_client()).query_all(statement, params=params)
     return [str(r["source_uri"]) for r in rows]
 
 

@@ -37,6 +37,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import (
     blacklist_guard,
+    change_requests,
     graph_holders,
     kind_status,
     pg_admission,
@@ -223,9 +224,7 @@ async def _guard_existing_row(
         if holder is not None and not pin_guard.pin_stands(
             existing, holder.scope_id, restated=restated
         ):
-            over = await pin_guard.pin_refusal(
-                input.memory_key, holder, org=input.org, namespace=input.namespace
-            )
+            over = await pin_guard.pin_refusal(holder, input, input.value)
         if over is None:
             input.pinned = True
             return restated, None
@@ -233,9 +232,14 @@ async def _guard_existing_row(
             return restated, _pinned_dry_run_output(
                 input, over.extra["memory_id"], retyped_from, over.message
             )
+        await change_requests.explain(over)
         raise over
+    change: protection.RefusedChange | None
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
+        change = (
+            None if hidden else protection.change_of(existing, "text", input.value, written=input)
+        )
     elif (
         holder is None
         # A create over the writer's own row is told that the row exists.
@@ -245,11 +249,12 @@ async def _guard_existing_row(
         return restated, None
     else:
         blocker = pin_guard.blocker_id(holder)
+        change = pin_guard.held_change(holder, input, input.value)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
             input, blocker, retyped_from, pinned_key_text(input.memory_key)
         )
-    raise pin_guard.pinned_refusal(input.memory_key, blocker)
+    raise await pin_guard.offered_refusal(input.memory_key, blocker, change)
 
 
 def _pinned_dry_run_output(
@@ -924,6 +929,24 @@ async def _pin_maker(input: MemorySetInput) -> str:
     return await app_provenance.hold_mark() if input.pinned else ""
 
 
+def _as_restated(input: MemorySetInput, head: MemoryRow, advice: list[str]) -> MemorySetInput:
+    """A restatement of the live `head`: refused when it would make a pinned row undecided
+    (a pin decides), else with the tags `_kept_tags` keeps, appending to `advice` the
+    advisory that names a scope it kept."""
+    if head.pinned and input.stage == "undecided":
+        raise ValidationError(
+            "A pin decides: unpin the memory before stage='undecided'.",
+            field="stage",
+            memory_key=input.memory_key,
+        )
+    kept = _kept_tags(input, head)
+    if kept != input.tags:
+        if kept_advice := fact_scope.kept_advisory(input.tags, kept):
+            advice.append(kept_advice)
+        input = input.model_copy(update={"tags": kept})
+    return input
+
+
 def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
     """An agent's restatement of the protected `head`, which weakens nothing it holds: its
     type and end stay, as its scope and repositories do (`_kept_tags`), and its confidence is
@@ -982,17 +1005,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
     if _restated and existing is not None:
-        if existing.pinned and input.stage == "undecided":
-            raise ValidationError(
-                "A pin decides: unpin the memory before stage='undecided'.",
-                field="stage",
-                memory_key=input.memory_key,
-            )
-        kept = _kept_tags(input, existing)
-        if kept != input.tags:
-            if kept_advice := fact_scope.kept_advisory(input.tags, kept):
-                advice.append(kept_advice)
-            input = input.model_copy(update={"tags": kept})
+        input = _as_restated(input, existing, advice)
 
     if held and existing is not None:
         input = _as_held(input, existing)

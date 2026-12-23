@@ -943,6 +943,7 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
         "conversations.tombstone",
         "raw_evidence.delete",
         "link_suggestions.delete",
+        "change_requests.delete",
         "run_ledger.delete",
         "instance_transfers.drop",
     )

@@ -114,6 +114,11 @@ class ReplyShape:
     # item first, before it drops or clips any item; a reply that then fits is not cut,
     # unless its parker names the rest of the answer, as for any reply that fits.
     shed: ShedHook | None = None
+    # items: the dotted paths of what the answer holds beside the op's own rows for this
+    # caller alone (their private notes): a list, then the fields about it. The answer is
+    # fitted without them, then given what its budget has room for, so they never cost it a
+    # row, a character or the reply.
+    spare: tuple[str, ...] = ()
 
     def lead_of(self, payload: Mapping[str, Any]) -> str | None:
         """The field of `payload` that leads: the first of `lead` that holds text there;

@@ -351,15 +351,28 @@ describe("the settle memory", () => {
 
   it("drops a row's notes from before a whole-row settle, by the server's time", () => {
     const row = { namespace: "ns", key: "decisions/x", agent: "a", user_id: "-", session_id: "-" };
-    U.rememberRow("r-2", row, Date.parse("2026-12-13T10:00:00Z"), 1_000);
+    U.rememberRow("r-2", row, "attestation", Date.parse("2026-12-13T10:00:00Z"), 1_000);
     expect(U.settledHere("r-2", change({ since: "2026-12-03 09:00:00" }), 2_000)).toBe(true);
     // A note whose reference time is after the settle came from a later change.
     expect(U.settledHere("r-2", change({ since: "2026-12-13 10:00:05" }), 2_000)).toBe(false);
     expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(true);
     // A revoked attestation brings the notes back at once.
-    U.forgetRow("r-2", row);
+    U.forgetAttestation("r-2", row);
     expect(U.settledHere("r-2", change({ since: "2026-12-03 09:00:00" }), 2_000)).toBe(false);
     expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(false);
+  });
+
+  it("keeps what an edit settled when the attestation after it is revoked", () => {
+    const row = { namespace: "ns", key: "decisions/y", agent: "a", user_id: "-", session_id: "-" };
+    U.rememberRow("r-3", row, "edit", Date.parse("2026-12-13T10:00:00Z"), 1_000);
+    U.rememberRow("r-3", row, "attestation", Date.parse("2026-12-13T10:00:09Z"), 2_000);
+    const between = change({ since: "2026-12-13 10:00:05" });
+    expect(U.settledHere("r-3", between, 3_000)).toBe(true);
+    U.forgetAttestation("r-3", row);
+    // A read that lags the edit still serves the notes from before it.
+    expect(U.settledHere("r-3", change({ since: "2026-12-03 09:00:00" }), 3_000)).toBe(true);
+    expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-12 00:00:00" }, 3_000)).toBe(true);
+    expect(U.settledHere("r-3", between, 3_000)).toBe(false);
   });
 });
 

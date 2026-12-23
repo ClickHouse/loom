@@ -292,7 +292,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
     # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, and link suggestions.
+    # quote the key, link suggestions, and what agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
@@ -305,6 +305,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_conflicts",
                 "loom.decision_proposals",
                 "loom.memory_suggestions",
+                "loom.memory_change_requests",
                 "loom.code_answers",
                 "loom.llm_response_cache",
                 "loom.memory_ask_precedents",
@@ -874,6 +875,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_user_corrections",
             "loom.memory_suggestions",
             "loom.memory_suggestion_rejections",
+            "loom.memory_change_requests",
             "loom.procedure_runs",
             "loom.learnings_queue",
             "pg:loom.records",
@@ -1704,13 +1706,13 @@ async def governed_write[T](
     none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
-    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
-    the table's store; and only when a journal store is configured, since nothing else
-    reads them. A restrictive record is written before the write, as quorum writes (a
-    refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
-    it returns, or inside `pg_conn`'s transaction under a savepoint. A failed widening
-    record leaves the change in place: the record it misses is a restore's audit event of
-    a widening. The records name the writing principal (`install`).
+    `stored` names for a table whose Postgres head keys its rows apart from its ClickHouse
+    table, else read from the table's store; and only when a journal store is configured,
+    since nothing else reads them. A restrictive record is written before the write, as
+    quorum writes (a refused one is GovernanceOutboxUnavailable, and nothing changed); a
+    widening one after it returns, or inside `pg_conn`'s transaction under a savepoint. A
+    failed widening record leaves the change in place: the record it misses is a restore's
+    audit event of a widening. The records name the writing principal (`install`).
 
     A field the inventory does not classify, or a value its `per_value` rule does not list
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises

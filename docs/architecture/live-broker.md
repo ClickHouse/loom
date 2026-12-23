@@ -634,21 +634,21 @@ checkout expires, is no client error and still fails the read: `read_item.read_o
 answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
 `deadline`. The live plane imports the readers inside its functions.
 
-- **Who may read.** The caller's role on the source's namespace is read first, so a
-  namespace the caller may not read says nothing of its sources (`not_permitted`); a
-  [reach](#reach) that cannot be read answers `unavailable`, whatever its org. A
-  `shared` source reads under its own credential, as a `service` leg. A `connected`
-  source reads only for its owner, under the owner's own account. Before the leg starts,
-  `fresh._refusal` answers `not_permitted` to a read other than in the owner's own
-  sign-in session (`connected_accounts.own_subject`): anyone else's, one with no person,
-  and the owner's through a token with no live session of its own (a minted, service,
-  password sign-in or acting-for token, or an expired one). An owner whose standing the
-  directory, account, SCIM or revocation evidence no longer holds reads `not_permitted`
-  there too. Around the call, `connected_accounts.resolve` and the checkout it hands
-  the reader check the session, the owner's standing and the caller's role again,
-  before and after the upstream call. `read_item.read_once` answers a refusal there
-  `credential`, which the fresh read answers `unavailable`: a token that expires, or an
-  owner who loses standing, between `fresh._refusal` and the last recheck reads
+- **Who may read.** The caller's role on the source's namespace is read before the
+  registry is read, so a namespace the caller may not read says nothing of its sources
+  (`not_permitted`); a [reach](#reach) that cannot be read answers `unavailable`, whatever
+  its org. A `shared` source reads under its own credential, as a `service` leg. A
+  `connected` source reads only for its owner, under the owner's own account. Before the
+  leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
+  own sign-in session (`connected_accounts.own_subject`): anyone else's, one with no
+  person, and the owner's through a token with no live session of its own (a minted,
+  service, password sign-in or acting-for token, or an expired one). An owner whose
+  standing the directory, account, SCIM or revocation evidence no longer holds reads
+  `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
+  checkout it hands the reader check the session, the owner's standing and the caller's
+  role again, before and after the upstream call. `read_item.read_once` answers a refusal
+  there `credential`, which the fresh read answers `unavailable`: a token that expires, or
+  an owner who loses standing, between `fresh._refusal` and the last recheck reads
   `unavailable`. Any other credential mode, a kind with no reader, an address its reader
   does not bind, a mirrored copy of an earlier source of the same name, and a `shared`
   source's mirrored copy of a kind whose reader reads no access list (every kind but
