@@ -241,11 +241,6 @@ def page_item(page: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def ends_turn(e: notion.VendorError) -> bool:
-    """A rate limit or a refused token: the turn's, not one page's."""
-    return isinstance(e, notion.RateLimited) or e.status == 401
-
-
 # The wait reason of a known child the store refuses (403).
 _CHILD_REFUSED = "child_http_403"
 
@@ -280,7 +275,7 @@ def _container_failed(result: sync.TurnResult, e: notion.VendorError) -> None:
     """A listed page, database or data source, or a known child, that could not be
     read: the turn fails and retires nothing, but goes on with the others. A rate
     limit or a 401 stops it."""
-    if ends_turn(e):
+    if notion.ends_turn(e):
         raise TurnStop(e)
     result.fail("failed", sync.client_error(e))
 
@@ -389,7 +384,7 @@ async def _lookup(t: _Turn, page_id: str) -> bool | None:
     try:
         page = await notion.page(t.token, page_id)
     except notion.VendorError as e:
-        if ends_turn(e):
+        if notion.ends_turn(e):
             fail_turn(t.result, e)
             return None
         # Only a 404 says the page is gone; a refusal (403) or a failure keeps it.
@@ -435,7 +430,7 @@ async def block_page(token: Credential, block_id: str) -> str | None:
         except notion.NotFound:
             return ""
         except notion.VendorError as e:
-            if ends_turn(e):
+            if notion.ends_turn(e):
                 raise
             return None
         parent = block.get("parent") or {}
@@ -518,7 +513,7 @@ async def read_page(
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
     except notion.VendorError as e:
-        if ends_turn(e):
+        if notion.ends_turn(e):
             fail_turn(result, e)
             return "stop"
         if e.refused:
@@ -624,7 +619,7 @@ async def _add_new_children(t: _Turn, children: list[str]) -> None:
         try:
             page = await notion.page(t.token, child)
         except notion.VendorError as e:
-            if ends_turn(e):
+            if notion.ends_turn(e):
                 fail_turn(t.result, e)
                 return
             if isinstance(e, notion.NotFound):
@@ -646,7 +641,6 @@ __all__ = [
     "SETTLE_S",
     "TurnStop",
     "block_page",
-    "ends_turn",
     "fail_turn",
     "page_item",
     "read_page",

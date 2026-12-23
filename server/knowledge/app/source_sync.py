@@ -2556,6 +2556,7 @@ async def retire_absent(
     *,
     copies: Sequence[dict[str, str]] | None = None,
     mechanism_of: Callable[[str], Mechanism] | None = None,
+    mark_cut: bool = True,
 ) -> tuple[bool, set[str]]:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
@@ -2578,13 +2579,15 @@ async def retire_absent(
     are its own candidates; one listed at another address by that lookup. The confirmed
     ones are retired a page at a time once the lookups end, even when the lookups spent
     the pass's time: each already counted in the pass's document bound, which bounds them
-    as it bounds the lookups. A stop asked for ends them (`PassStopped`). The addresses
-    retired join `turn.addresses_touched`. Answers whether every document judged was
-    decided, False when unread holds decided none, or when the pass bound or a stop `gone`
-    answered ended the lookups early; and the file ids of the documents judged that it
-    decided without asking `gone`: listed at their address, at an address the turn wrote or
-    retired, or deferred under a hold already; none when unread holds or document heads
-    retired nothing."""
+    as it bounds the lookups. The pass's bound reached ends the lookups and marks the turn
+    cut, unless `mark_cut` is False: a caller that keeps its own place among its candidates
+    resumes there, and the turn keeps its stamp. A stop asked for ends them
+    (`PassStopped`). The addresses retired join `turn.addresses_touched`. Answers whether
+    every document judged was decided, False when unread holds decided none, or when the
+    pass bound or a stop `gone` answered ended the lookups early; and the file ids of the
+    documents judged that it decided without asking `gone`: listed at their address, at an
+    address the turn wrote or retired, or deferred under a hold already; none when unread
+    holds or document heads retired nothing."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
@@ -2626,7 +2629,8 @@ async def retire_absent(
             continue  # its retirement waits on the hold already
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
-            turn.mark(TurnMark.PASS_BOUND, bound=bound)
+            if mark_cut:
+                turn.mark(TurnMark.PASS_BOUND, bound=bound)
             whole = False
             break
         run.left -= 1

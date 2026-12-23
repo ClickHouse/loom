@@ -4951,8 +4951,9 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   search's page ids, then looks up each stored page the search did not return: only a
   lookup that answers not found, in the trash or archived retires, recorded as decided by
   `lookup`. Absence from the search retires nothing. A page it retires from a workspace
-  source leaves `child_pages`, so the next generation does not read it. A rate limit
-  stops the pass alone, and the turn keeps what its own reading completed
+  source leaves `child_pages`, so the next generation does not read it. A rate limit or
+  the end of the pass's time stops the pass alone, and the turn keeps what its own
+  reading completed
   ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 - **The fleet gate.** Workspace and exclusion items need migration 378 on every live
   process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule

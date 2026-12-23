@@ -18,6 +18,7 @@ import pytest
 
 from server.auth import machines
 from server.clients import notion
+from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.api.models_sources import KnowledgeSourceKindOptions
 from server.knowledge.app import source_sync
 from server.knowledge.app import sources as app
@@ -402,6 +403,32 @@ def test_an_expired_search_cursor_restarts_the_listing_with_the_ids_kept(
     assert (held["listed"], held["listing"]) == (153, 0)
 
 
+def test_a_store_that_refuses_every_cursor_stops_the_pass_after_one_restart(
+    world: Workspace,
+) -> None:
+    _add_pages(world, range(10, 160))
+    asked: list[str] = []
+
+    def refusing(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["filter"]["value"] == "page":
+            asked.append(str(body.get("start_cursor") or ""))
+        if body.get("start_cursor"):
+            return httpx.Response(400, json={"object": "error", "code": "validation_error"})
+        return world._search(body)
+
+    world.answers["/search"] = refusing
+    world.now += timedelta(seconds=BOUND)
+    world.ledger.clear()
+    _run()
+    # The turn's own reading, then the pass's listing, which starts over once and stops at
+    # the second refusal: the turn keeps its time for the legs after the pass.
+    assert asked == ["", "", "100", "", "100"]
+    detail = world.detail()
+    assert detail["status"] == "ok" and detail["error"].startswith("unshare id pass: ")
+    assert (_pass(world)["step"], _lookups(world), world.removals) == ("pages", [], [])
+
+
 def test_a_turn_that_stops_before_its_id_pass_still_measures_the_source(
     world: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -456,9 +483,11 @@ def test_an_overdue_pass_and_a_late_retirement_each_log_the_source_never_a_page(
         assert gone not in record.getMessage() and gone.replace("-", "") not in record.getMessage()
 
 
-def _database_source(monkeypatch: pytest.MonkeyPatch) -> tuple[Workspace, str, list[str]]:
-    """A source of one database item whose one data source holds three rows, every one
-    written: the store, the data source and the rows."""
+def _database_source(
+    monkeypatch: pytest.MonkeyPatch, count: int = 3
+) -> tuple[Workspace, str, list[str]]:
+    """A source of one database item whose one data source holds `count` rows, every one
+    written: the store, the data source and the rows, in id order."""
     w = Workspace().install(monkeypatch)
     database, data_source = oid(1, "d"), oid(1, "5")
     w.source()
@@ -469,12 +498,19 @@ def _database_source(monkeypatch: pytest.MonkeyPatch) -> tuple[Workspace, str, l
     )
     w.add_page(ROOT, title="Handbook")
     w.add_database(database, ROOT, [data_source])
-    rows = [oid(n, "6") for n in range(1, 4)]
+    rows = [oid(n, "6") for n in range(1, count + 1)]
     for row in rows:
         w.add_row(row, data_source)
     _run()
     assert w.written() == set(rows)
     return w, data_source, rows
+
+
+def _unstamped(w: Workspace) -> None:
+    """The stored state without the stamps of a complete turn, so a turn that writes them
+    shows."""
+    held = {k: v for k, v in w.detail().items() if k not in ("full_listed_at", "last_complete_at")}
+    w.states["wiki"]["detail"] = json.dumps(held)
 
 
 def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retired_once(
@@ -503,8 +539,7 @@ def test_a_rate_limit_in_the_id_pass_leaves_a_full_turn_its_listing_and_retireme
     old = w.uri(gone)
     w.unshared.add(gone)
     w.answers["/search"] = httpx.Response(429)
-    held = {k: v for k, v in w.detail().items() if k not in ("full_listed_at", "last_complete_at")}
-    w.states["wiki"]["detail"] = json.dumps(held)
+    _unstamped(w)
     w.now += timedelta(seconds=BOUND // 2)
     asyncio.run(source_sync.run_sync(full=True))
     detail = w.detail()
@@ -518,6 +553,66 @@ def test_a_rate_limit_in_the_id_pass_leaves_a_full_turn_its_listing_and_retireme
     assert detail["full_listed_at"] and detail["last_complete_at"]
     # The pass resumes at the next turn.
     assert (_pass(w)["step"], _pass(w)["cursor"]) == ("pages", "")
+
+
+def test_the_time_running_out_in_the_lookups_stops_the_pass_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, _, rows = _database_source(monkeypatch, 30)
+    assert kind.lookup_cap(30) == 2
+    first, second = rows[:2]
+    # The search leaves both out, though the store and the data source have them.
+    w.unlisted.update({first, second})
+    spent: list[str] = []
+    real = PassBudget.exhausted
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(spent) or real(self))
+
+    def last_in_time(request: httpx.Request) -> httpx.Response:
+        spent.append(first)
+        return w._found(w.pages, first)
+
+    w.answers[f"/pages/{first}"] = last_in_time
+    _unstamped(w)
+    w.now += timedelta(seconds=BOUND // 2)
+    w.ledger.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = w.detail()
+    # The turn's listing and writes completed: it keeps its stamps, and nothing cut it.
+    assert (detail["status"], detail.get("cut_reason", "")) == ("ok", "")
+    assert detail["full_listed_at"] and detail["last_complete_at"]
+    assert _lookups(w) == [first] and w.removals == []
+    assert (_pass(w)["step"], _pass(w)["missing"]) == ("lookup", [second])
+    spent.clear()
+    del w.answers[f"/pages/{first}"]
+    w.ledger.clear()
+    _run()
+    assert _lookups(w) == [second] and _pass(w)["step"] == "done"
+
+
+@pytest.mark.parametrize("refused", ["search", "lookup"])
+def test_a_refused_token_in_the_id_pass_ends_the_turn_and_retires_nothing(
+    monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    w, _, rows = _database_source(monkeypatch)
+    gone = rows[1]
+    old = w.uri(gone)
+    w.unshared.add(gone)
+    path = "/search" if refused == "search" else f"/pages/{gone}"
+    w.answers[path] = httpx.Response(401)
+    _unstamped(w)
+    w.now += timedelta(seconds=BOUND // 2)
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = w.detail()
+    assert detail["status"] == "credential_invalid"
+    # The full listing no longer has the row, and its retirement did not run.
+    assert w.removals == [] and gone in w.written()
+    assert "full_listed_at" not in detail and "last_complete_at" not in detail
+    resumes = ("pages", []) if refused == "search" else ("lookup", [gone])
+    assert (_pass(w)["step"], _pass(w).get("missing", [])) == resumes
+    del w.answers[path]
+    _run()
+    assert [(uri, d.mechanism) for uri, d in w.removals] == [(old, "lookup")]
+    assert _pass(w)["step"] == "done"
 
 
 def test_the_smallest_bound_two_passes_fit_in_a_quarter_of_the_rate_and_the_turns(

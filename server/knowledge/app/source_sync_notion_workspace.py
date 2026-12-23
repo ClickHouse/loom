@@ -346,7 +346,7 @@ def _retry_granted(t: _WorkspaceTurn, stored: Any) -> None:
 
 def _ends(e: notion.VendorError) -> None:
     """A rate limit or a refused token ends the turn."""
-    if pages.ends_turn(e):
+    if notion.ends_turn(e):
         raise pages.TurnStop(e) from e
 
 
@@ -862,7 +862,7 @@ async def _window(
                 t.token, data_source_id, created_from=start, created_before=end, cursor=cursor
             )
         except notion.VendorError as e:
-            if pages.ends_turn(e):
+            if notion.ends_turn(e):
                 put_back(_window_entry(end, failed))  # the next turn runs it
                 raise pages.TurnStop(e) from e
             if e.refused:
@@ -950,7 +950,7 @@ async def _page_gone(t: _WorkspaceTurn, page_id: str) -> bool | None:
             return True
         holder = _holder(obj, "")
     except notion.VendorError as e:
-        if pages.ends_turn(e):
+        if notion.ends_turn(e):
             pages.fail_turn(t.result, e)
             return None
     except pages.TurnStop as stop:

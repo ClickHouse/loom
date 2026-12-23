@@ -3617,10 +3617,12 @@ one reached: a round ends in the pass whose lookups reach the page it started af
 that pass starts the next. While pages wait, the bound counts from the start of the first
 pass of the last round to end, or before one has, from the start of the pass before the
 first that left pages. A rate limit, a refused token or the end of the pass's time stops
-the pass; the next turn resumes it from the search's cursor. A rate limit stops the pass
-alone: the turn keeps what its own reading completed (its stamp, a full listing's
-retirement, a workspace's generation), and its `error` names the pass
-(`unshare id pass: ...`). A refused token ends the turn `credential_invalid`.
+the pass; the next turn resumes it from the search's cursor. A rate limit or the end of
+the pass's time stops the pass alone: the turn keeps what its own reading completed (its
+stamp, a full listing's retirement, a workspace's generation), and a rate limit's `error`
+names the pass (`unshare id pass: ...`). A refused token ends the turn
+`credential_invalid`. A search cursor the store refuses starts the listing over, once a
+turn; a second refusal stops the pass as a failure does.
 
 A pass spends one search request for each 100 pages the search returns. The rate check
 counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for

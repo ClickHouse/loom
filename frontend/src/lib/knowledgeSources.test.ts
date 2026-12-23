@@ -1233,6 +1233,8 @@ describe("a page store source's unshare bound", () => {
       "The server's sync turns hold an unshare bound of 2 h 40 min at the least. Set at least 2 h 40 min.",
     );
     expect(cadenceRefusal({ detail: { reason: "kind_options" } })).toBeNull();
+    // A refusal that does not say what sets the smallest bound falls back to its message.
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340 } })).toBeNull();
     expect(cadenceRefusal(new Error("x"))).toBeNull();
   });
 
@@ -1241,9 +1243,11 @@ describe("a page store source's unshare bound", () => {
       bound_s: 7200,
       last_pass_at: "",
       pass_age_s: 720,
+      listed: 100_000,
       pages: 100_000,
       smallest_bound_s: 5340,
       binds: "rate" as const,
+      deferred: 0,
       missed: 0,
     };
     expect(unshareLine({ sync: { unshare: held } })).toEqual({ text: "2 h · last id pass 12 min ago", warn: "" });

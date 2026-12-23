@@ -612,9 +612,11 @@ Causes and remedies:
    A turn cut short resumes the pass at the next one, and its `cut_reason` in `inspect`
    says what cut it. `documents`: the turn's writes spent its document budget, which the
    pass's lookups share, so a source that keeps writing leaves them waiting; raise
-   `knowledge_source_sync_documents_per_turn`. `time`: the pass ran out of time; raise
-   `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the
-   sync turns hold.
+   `knowledge_source_sync_documents_per_turn`. `time`: the turn's own reading ran out of
+   time and left the pass none. A pass that runs out of time itself stops alone, with no
+   `cut_reason`, and resumes at the next turn, so a large listing spans turns and the
+   last pass's age grows. For either, raise `knowledge_source_sync_max_pass_seconds`,
+   which also raises the smallest bound the sync turns hold.
 5. The source's turns are not running: a sync pass held by an embedder or store outage,
    an upstream hold, or an upstream turned off. Nothing measures the source then, so no
    line names it, and the gauge goes on from the time its last turn stored. Health →
