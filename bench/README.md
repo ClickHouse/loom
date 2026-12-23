@@ -287,6 +287,12 @@ External harnesses with loom plugged in live in their own folders:
   the handoff instant, with `known_as_of` between the ingestions, and back to
   their source commits. Deterministic, no LLM. Its pure scenario is
   `temporal_adr_scenario.py`; `docs/benchmarks/running.md` has the run guide.
+- **`stale_memory.py`** — STALE: does an answer notice that a later event made
+  a fact untrue, asked three ways for two types of change, under the
+  benchmark's own judge. `--control` asks again with the old fact still true
+  and reports `doubted_valid`, the share of answers that doubt it.
+  `--answer ask|search`, `--sessions evidence|full`; `--max-usd` caps a paid
+  run and `--dry` runs with no network.
 
 ## Agents, operations and cost
 
@@ -946,6 +952,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
+| Does an answer notice a fact that a later event made untrue?                   | `stale_memory.py --control` (paid; `--dry` offline)                           |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
