@@ -33,12 +33,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import attempts, org_host, sign_in_client
+from server.auth import attempts, org_host, sign_in_client, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_mirrors, pg_registry, write_deadline
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import subject_refusal
@@ -558,6 +558,7 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
             status_code=403,
             detail={"code": "AUTH_INSUFFICIENT", "message": refused, "reason": "public_reserved"},
         )
+    await refuse_unadmitted_org(org)
     token = mint_token(
         subject=subject,
         org=org,
@@ -583,6 +584,15 @@ def handle_refusal(subject: str) -> str:
     carries its login handle (`subject_refusal`), as for `public`, which an older build let
     an account take before it was reserved. Every sign-in checks it before its mint."""
     return RESERVED_HANDLE if subject_refusal(subject) else ""
+
+
+async def refuse_unadmitted_org(org: str) -> None:
+    """Refuse a sign-in to `org` as a call in it is refused (`tenancy.check_registry`):
+    403 ORG_SUSPENDED for an org that is suspended or being deleted, 404 ORG_NOT_FOUND for
+    one the required registry has no row for, 503 when the registry cannot be read. Every
+    sign-in checks it before its mint, so nobody gets a token that every call refuses."""
+    write_deadline.start()  # before the check that admits the org
+    await tenancy.check_registry(org)
 
 
 async def sso_only_refusal(org: str) -> str:

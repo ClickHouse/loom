@@ -1361,28 +1361,40 @@ async def _refused_sign_in(
     subject: str, pending: dict[str, Any], upstream: str, *, org: str = "", verified_email: str = ""
 ) -> Response | None:
     """A person refused by provisioning or by a login handle no token carries
-    (`login.handle_refusal`), a retryable read failure, or None to carry on."""
+    (`login.handle_refusal`), an org a call is refused in (`login.refuse_unadmitted_org`),
+    a retryable read failure, or None to carry on."""
     from server.auth import device
-    from server.auth.login import SignInUnavailable, handle_refusal
+    from server.auth.login import SignInUnavailable
 
-    if refused := handle_refusal(subject):
-        why, shown = "reserved login handle", refused
-    else:
-        try:
-            deactivated = await scim.refuses_subject(
-                subject, org=org, verified_email=verified_email
-            )
-        except SignInUnavailable:
-            await revoke_at(pending, upstream)
-            return sign_in_unavailable(restart_url(pending))
-        if not deactivated:
-            return None
-        why, shown = _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
+    try:
+        why, shown = await _sign_in_refusal(subject, org, verified_email)
+    except (SignInUnavailable, BackendUnavailableError):
+        await revoke_at(pending, upstream)
+        return sign_in_unavailable(restart_url(pending))
+    if not why:
+        return None
     await signin_denied(subject, why)
     await revoke_at(pending, upstream)
     if pending["kind"] == "device":
         await device.deny(pending["user_code"])
     return denied_page(shown)
+
+
+async def _sign_in_refusal(subject: str, org: str, verified_email: str) -> tuple[str, str]:
+    """Why `subject` signs in to nothing, for the audit row and for the page; ('', '')
+    when they may sign in. An org is checked only when the sign-in names one."""
+    from server.auth.login import handle_refusal, refuse_unadmitted_org
+
+    if refused := handle_refusal(subject):
+        return "reserved login handle", refused
+    if org:
+        try:
+            await refuse_unadmitted_org(org)
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            return "org not active", e.message
+    if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
+        return _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
+    return "", ""
 
 
 def _link_cookie(ticket: str) -> str:

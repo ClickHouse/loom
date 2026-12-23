@@ -4,9 +4,10 @@ SSO-only paths: every grant and every refusal, against the in-memory store."""
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -31,6 +32,8 @@ from server.auth import (
 )
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
+from server.core import org_names, org_registry
+from server.core.errors import OrgSuspendedError
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
@@ -1260,6 +1263,90 @@ def test_no_token_is_issued_on_a_grant_saved_for_a_handle_no_token_carries(_worl
         "invalid_grant",
         login.RESERVED_HANDLE,
     )
+
+
+# ── an org that is not active ───────────────────────────────────────────────
+
+
+@pytest.fixture(params=["no router", "cell"])
+def acme_state(request, monkeypatch) -> Iterator[dict[str, str]]:
+    """acme's state as the op gate reads it: from the deployment's own directory with no
+    router under the ClickHouse authority, or from a cell's loaded registry map."""
+    states = {"acme": "active"}
+    org_registry._reset_for_tests()
+    if request.param == "cell":
+        monkeypatch.setattr(oauth.settings, "cell", "eu-1")
+        monkeypatch.setattr(org_registry, "_loaded", True)
+        monkeypatch.setattr(org_registry, "_orgs", states)
+    else:
+
+        async def read() -> dict[str, str]:
+            return {org: s for org, s in states.items() if s != "active"}
+
+        monkeypatch.setattr(type(oauth.settings), "auth_actually_required", lambda self: True)
+        monkeypatch.setattr(oauth.settings, "cell", "")
+        monkeypatch.setattr(oauth.settings, "storage_authority", "clickhouse")
+        monkeypatch.setattr(org_registry._local, "_read", read)
+    yield states
+    org_registry._reset_for_tests()
+
+
+def _login_client() -> TestClient:
+    from fastapi import FastAPI
+
+    from server.core.errors import register_exception_handler
+
+    app = FastAPI()
+    register_exception_handler(app)
+    app.include_router(login.router)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("state", ["suspended", org_names.DELETING])
+def test_a_password_sign_in_to_an_org_that_is_not_active_mints_nothing(
+    acme_state, monkeypatch, state
+) -> None:
+    """Fails when the sign-in answers a token that every call then refuses with 403
+    ORG_SUSPENDED, rather than that refusal."""
+    minted: list[str] = []
+
+    def mint(**kw: Any) -> str:
+        minted.append(kw["subject"])
+        return mint_token(**kw)
+
+    monkeypatch.setattr(login, "mint_token", mint)
+    acme_state["acme"] = state
+    body = {"identifier": "alice@example.com", "password": "pw"}
+    r = _login_client().post("/v1/auth/login", json=body)
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "ORG_SUSPENDED" and detail["state"] == state
+    assert detail["message"] == OrgSuspendedError("acme", state).message
+    assert minted == []
+    acme_state["acme"] = "active"
+    org_registry.note_local_change()
+    r = _login_client().post("/v1/auth/login", json=body)
+    assert r.status_code == 200 and minted == ["alice@example.com"]
+
+
+@pytest.mark.parametrize("state", ["suspended", org_names.DELETING])
+def test_an_sso_or_device_sign_in_to_an_org_that_is_not_active_is_denied(
+    _world, acme_state, state
+) -> None:
+    """Fails when the dashboard's SSO sign-in mints a token for the org, or a device sign-in
+    asks for an approval the token endpoint then refuses, rather than a denied page that
+    says why and ends the grant."""
+    acme_state["acme"] = state
+    said = html.escape(OrgSuspendedError("acme", state).message)
+    signed_in = asyncio.run(oauth._dashboard_signed_in(_USER, {"kind": "dashboard"}))
+    assert signed_in.status_code == 403 and "#token=" not in signed_in.headers.get("location", "")
+    assert said in bytes(signed_in.body).decode()
+    c = _client()
+    grant = _start(c)
+    page = _sign_in(c, grant["user_code"])
+    assert page.status_code == 403 and said in page.text and 'name="ticket"' not in page.text
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
 
 
 def test_password_login_is_closed_under_sso(monkeypatch) -> None:
