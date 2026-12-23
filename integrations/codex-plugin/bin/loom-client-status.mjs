@@ -448,12 +448,14 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         },
         config,
       ),
-      // Outside a checkout the hook compares nothing, and no settings file was searched.
+      // Outside a checkout the hook compares nothing, and no settings file was searched. The
+      // hook also searches the repository the session started in, which the host names to it.
       workingTree:
         root && planeEnabled("code", { LOOM_MODE: mode })
           ? workingTreeMode({
               env: {
                 ...process.env,
+                CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || claudeStartDir(),
                 CLAUDE_PLUGIN_OPTION_WORKING_TREE:
                   process.env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || installWorkingTree(),
               },

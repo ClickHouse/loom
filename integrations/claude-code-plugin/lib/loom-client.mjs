@@ -1568,9 +1568,11 @@ const SECRET_VALUE_RES = [
   URL_CREDENTIALS_RE,
 ];
 // A literal a source file gives a secret's name, past what the language writes between
-// them: a type (`token: str = "…"`), `:=`, `=>`, `==`, the end of a key (`["token"] =`).
+// them: a type (`token: str = "…"`), `:=`, `=>`, `==`, the end of a key (`["token"] =`), and
+// the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
+// literal mostly holds an expression.
 const SECRET_LITERAL_RE = new RegExp(
-  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*)("[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`)`,
+  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)("[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`)`,
   "gi",
 );
 // A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
@@ -1596,9 +1598,11 @@ export function holdsSecret(text, { path = "", token = foundToken().token } = {}
   const literals = values(SECRET_LITERAL_RE)
     .filter((v) => !expanded?.test(v))
     .map((v) => v.slice(1, -1));
-  const bare = values(SECRET_ASSIGNMENT_RE)
-    .filter((v) => !/^["']/.test(v))
-    .map((v) => (expanded ? (expanded.test(v) ? "" : v) : (BARE_LITERAL_RE.exec(v)?.[0] ?? "")));
+  // In other source a bare word after a colon is a type or a name: `privateKey: Uint8Array`.
+  const typed = path && !expanded ? /:\s*$/ : null;
+  const bare = [...s.matchAll(SECRET_ASSIGNMENT_RE)]
+    .filter(([, name, value]) => !/^["']/.test(value) && !typed?.test(name))
+    .map(([, , v]) => (expanded ? (expanded.test(v) ? "" : v) : (BARE_LITERAL_RE.exec(v)?.[0] ?? "")));
   return [...literals, ...bare].some(isRealSecret);
 }
 

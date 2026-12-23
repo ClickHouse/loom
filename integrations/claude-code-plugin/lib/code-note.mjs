@@ -288,40 +288,50 @@ export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000
   return { files, deleted: gone.slice(0, DELETED_MAX), skipped };
 }
 
-/** The files of the definitions that `shown` gives with another body, or signature, than
- *  `now`. The changes the server lists are of calls and of the lines things start at, so an
- *  edit inside a body is in none of them. */
+/** How many lines the definition of a row goes on for. The server lists one that moved, not
+ *  one that grew. */
+const span = (row) => row.end_line - row.start_line;
+
+/** The files of the definitions that `shown` gives with another body, signature, doc comment
+ *  or number of lines than `now`. The changes the server lists are of calls and of the lines
+ *  things start at, so an edit inside a body is in none of them. */
 function changedTexts(shown, now) {
   const rows = (body) => [...(body.definitions ?? []), ...(body.entries ?? [])].map((r) => ({ path: body.path, ...r }));
   // A body from the index ends with its last line's end, one from a sent file does not.
   const plain = (text) => text?.replace(/\r?\n?$/, "");
   const key = (row, text) =>
-    JSON.stringify([row.path, bareName(row.qualified_name ?? row.symbol ?? row.name), plain(text)]);
-  const current = new Set(rows(now).flatMap((row) => [key(row, row.body), key(row, row.signature)]));
-  const old = rows(shown).filter((row) => {
-    const text = row.body || row.signature;
-    return text && !current.has(key(row, text));
-  });
+    JSON.stringify([row.path, bareName(row.qualified_name ?? row.symbol ?? row.name), span(row), plain(text)]);
+  const current = new Set(
+    rows(now).flatMap((row) => [row.body, row.signature, row.description].map((text) => key(row, text))),
+  );
+  // The compiler tier words a doc comment its own way. Over MCP a tier most rows have is said once.
+  const doc = (row) => ((row.tier ?? shown.defaults?.tier) === "scip" ? "" : row.description);
+  const old = rows(shown).filter((row) =>
+    [row.body || row.signature, doc(row)].some((text) => text && !current.has(key(row, text))),
+  );
   return old.map((row) => row.path);
 }
 
 /** A row that says where something is. `at` is how a change the server lists names it: by
- *  its line, or by its name where the row has no line. */
-const place = (p, line, ...names) => ({
+ *  its line, or by its name where the row has no line. `lines`: the span of a definition. */
+const place = (p, line, names, lines) => ({
   path: p,
   at: `${p}:${line ?? bareName(names[0])}`,
-  key: JSON.stringify([p, line, ...names.map(bareName)]),
+  key: JSON.stringify([p, line, lines, ...names.map(bareName)]),
 });
 
 /** The rows of an answer beside its definitions. */
 function places(body) {
   const sites = (body.candidate_sites?.groups ?? []).flatMap((group) => group.sites ?? []);
-  const symbols = [body.impacted_symbols, body.touched_symbols, body.candidates].flatMap((rows) => rows ?? []);
+  const cited = (body.citations ?? []).map((citation) => citation.candidates);
+  const symbols = [body.impacted_symbols, body.touched_symbols, body.candidates, ...cited].flatMap(
+    (rows) => rows ?? [],
+  );
   return [
     // Over MCP the one definition that every edge leads to is named once, as `seed`.
-    ...(body.edges ?? []).map((e) => place(e.path, e.line, e.from_symbol, e.to_symbol ?? body.seed)),
-    ...sites.map((s) => place(s.path, s.line, s.caller)),
-    ...symbols.map((s) => place(s.path, s.start_line, s.qualified_name)),
+    ...(body.edges ?? []).map((e) => place(e.path, e.line, [e.from_symbol, e.to_symbol ?? body.seed])),
+    ...sites.map((s) => place(s.path, s.line, [s.caller])),
+    ...symbols.map((s) => place(s.path, s.start_line, [s.qualified_name], span(s))),
   ];
 }
 
@@ -330,7 +340,7 @@ function places(body) {
  *  or a call it could not bind moves, comes and goes unlisted. */
 function changedPlaces(shown, now) {
   const callers = (body) => body.lead?.[0]?.callers ?? {};
-  const first = (body) => (callers(body).top ?? []).map((c) => place(c.path, c.line, c.caller));
+  const first = (body) => (callers(body).top ?? []).map((c) => place(c.path, c.line, [c.caller]));
   const was = [...places(shown), ...first(shown)];
   const is = [...places(now), ...first(now)];
   const [old, current] = [was, is].map((rows) => new Set(rows.map((row) => row.key)));
@@ -349,13 +359,29 @@ function changedPlaces(shown, now) {
     .map((row) => row.path);
 }
 
+/** Whether `now` judges a citation of `shown` another way with no listed change to name it.
+ *  The server lists one that is found, lost or moved, not one that got a second definition or
+ *  whose new file ends before the line. */
+function changedVerdicts(shown, now) {
+  const key = ({ text, verdict, reason, target = {} }) => {
+    const name = bareName(target.symbol ?? target.qualified_name);
+    // A line in no definition has the lines of its chunk, or of the whole sent file.
+    return JSON.stringify([text, verdict, reason ?? "", target.path, name, name && span(target)]);
+  };
+  const told = new Set((now.overlay_changes ?? []).map((change) => change.callee));
+  const current = new Set((now.citations ?? []).map(key));
+  return (shown.citations ?? []).some((citation) => !told.has(citation.text) && !current.has(key(citation)));
+}
+
 /** The files of `checked` that keep their note: the first answer, `shown`, and the one given
- *  the edits, `now`, differ in their text or their rows with no listed change to say so, or
- *  `now` cannot tell. */
+ *  the edits, `now`, differ in their text, their rows or a verdict with no listed change to
+ *  say so, or `now` cannot tell. */
 export function staleFiles(shown, now, checked) {
   // Without the block of sites, a call that the edits add and nothing binds is only counted.
   const declined = (body) => (body.unresolved_calls ?? 0) + (body.ambiguous_calls ?? 0);
   if (!now.candidate_sites && declined(now) > declined(shown)) return checked;
+  // Any of the edits can be why: a second definition is in a file the citation does not name.
+  if (changedVerdicts(shown, now)) return checked;
   // The server takes these from the index for both answers.
   const { uses, hierarchy, touched_symbols } = shown;
   const examples = (shown.definitions ?? []).flatMap((definition) => definition.examples ?? []);

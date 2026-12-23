@@ -214,10 +214,24 @@ test("source that names a secret without holding one is sent", () => {
     'password = "changeme123"',
     "token = `${prefix}-12345678`",
     'token = "abcdefgh"',
+    "privateKey: Uint8Array",
+    "private_key: Ed25519PrivateKey",
+    `token = f"${value}"`,
   ])
     assert.equal(holds(text), false, text);
-  for (const text of [`token: str = "${value}"`, `secret := "${value}"`, `password = '${value}'`, `token=${value}`])
+  for (const text of [
+    `token: str = "${value}"`,
+    `secret := "${value}"`,
+    `password = '${value}'`,
+    `token=${value}`,
+    `SECRET_KEY = b"${value}"`,
+    `token = u'${value}'`,
+    `token = u8"${value}"`,
+    `secret = @"${value}"`,
+    `secret = r#"${value}"#`,
+  ])
     assert.equal(holds(text), true, text);
+  assert.equal(holds(`token: ${value}`, "run.sh"), true, "a shell has no types");
   assert.equal(holds(`TOKEN=${value}.x`), false);
   assert.equal(holds(`TOKEN=${value}.x`, "run.sh"), true, "a shell takes a bare word as it is");
   assert.equal(holds('TOKEN="$(read_token 12345678)"', "run.sh"), false);
@@ -303,6 +317,70 @@ test("a file whose shown text the edits change is told apart, as no change names
   const now = outline("qualified_name", "a::f", "def f(x)");
   assert.deepEqual(staleFiles(outline("name", "f", "def f()"), now, ["a.py"]), ["a.py"]);
   assert.deepEqual(staleFiles(outline("name", "f", "def f(x)"), now, ["a.py"]), []);
+});
+
+test("a definition shown without all of its lines is told apart when it grew, and not when it moved", () => {
+  const at = (start_line, end_line, more) => ({ path: "a.py", start_line, end_line, ...more });
+  const stale = (shown, now) => staleFiles(shown, now, ["a.py"]);
+  const outline = (start, end) => ({
+    path: "a.py",
+    entries: [at(1, 8, { name: "f", signature: "def f()" }), at(start, end, { name: "g", signature: "def g()" })],
+  });
+  assert.deepEqual(stale(outline(10, 40), outline(10, 45)), ["a.py"]);
+  assert.deepEqual(stale(outline(10, 40), outline(15, 45)), []);
+  // The bodies of a large class are left out of its text.
+  const skeleton = (end) => ({ definitions: [at(1, end, { symbol: "a::C", body: "class C:\n    ..." })] });
+  assert.deepEqual(stale(skeleton(200), skeleton(200)), []);
+  assert.deepEqual(stale(skeleton(200), skeleton(205)), ["a.py"]);
+  const near = (end) => ({ candidates: [at(10, end, { qualified_name: "a::login" })] });
+  assert.deepEqual(stale(near(40), near(40)), []);
+  assert.deepEqual(stale(near(40), near(45)), ["a.py"]);
+});
+
+test("a doc comment the edits rewrite is told apart, unless the compiler worded the one shown", () => {
+  const answer = (description, tier) => ({
+    definitions: [{ path: "a.go", symbol: "a::F", body: "func F() {}", description, tier }],
+  });
+  const stale = (shown, now) => staleFiles(shown, now, ["a.go"]);
+  const now = answer("// F is new", "overlay");
+  assert.deepEqual(stale(answer("// F is old", "treesitter"), now), ["a.go"]);
+  assert.deepEqual(stale(answer("// F is new", "treesitter"), now), []);
+  assert.deepEqual(stale(answer(undefined, "treesitter"), now), [], "none was shown");
+  assert.deepEqual(stale(answer("F is new", "scip"), now), []);
+  // Over MCP the tier most definitions have is named once.
+  assert.deepEqual(stale({ ...answer("F is new"), defaults: { tier: "scip" } }, now), []);
+});
+
+test("a citation judged another way that no change names leaves nothing settled", () => {
+  const edited = ["retry.py", "new.py"];
+  const cite = (text, verdict, more) => ({ text, verdict, reason: "", ...more });
+  const stale = (shown, now, overlay_changes = []) =>
+    staleFiles({ citations: [shown] }, { citations: [now], overlay_changes }, edited);
+  const at = (path, start_line, end_line) => ({ path, start_line, end_line, qualified_name: "login" });
+  const one = cite("login", "resolved", { target: at("auth.py", 3, 9) });
+  const two = cite("login", "ambiguous", {
+    reason: "several_definitions",
+    target: { definitions: 2 },
+    candidates: [at("retry.py", 1, 2), at("auth.py", 3, 9)],
+  });
+  assert.deepEqual(stale(one, two), edited);
+  assert.deepEqual(stale(two, one), edited);
+  assert.deepEqual(stale(two, two), []);
+  const candidates = [at("retry.py", 5, 6), at("auth.py", 3, 9)];
+  assert.deepEqual(stale(two, { ...two, candidates }), ["retry.py"], "one of the definitions moved");
+  // Over MCP an empty reason is left out, and the kind most citations have is named once.
+  assert.deepEqual(stale({ ...one, reason: undefined }, { ...one, kind: "name" }), []);
+  assert.deepEqual(stale(one, { ...one, target: at("auth.py", 3, 12) }), edited, "its definition grew");
+  assert.deepEqual(stale(one, { ...one, reason: "qualifier_mismatch" }), edited);
+
+  const line = (verdict, reason, target) => cite("new.py:100", verdict, { reason, target });
+  const unknown = line("unresolved", "path_not_indexed");
+  assert.deepEqual(stale(unknown, line("stale", "line_beyond_eof", { path: "new.py" })), edited);
+  const found = line("resolved", "", { path: "new.py", unit: "file", start_line: 1, end_line: 120 });
+  const added = { change: "added", path: "new.py", line: 100, was_line: 0, caller: "", callee: "new.py:100" };
+  assert.deepEqual(stale(unknown, found, [added]), [], "a listed change names it");
+  const chunk = line("resolved", "", { path: "new.py", unit: "other", start_line: 90, end_line: 110 });
+  assert.deepEqual(stale(chunk, found), [], "a line in no definition");
 });
 
 test("a file is told apart when only one answer has a row of it and no change says so", () => {

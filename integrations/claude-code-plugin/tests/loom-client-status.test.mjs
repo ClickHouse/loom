@@ -1376,6 +1376,39 @@ test("after a cd below the start directory the native memory row reads the setti
   }
 });
 
+test("after a cd into another checkout the settings of the repository the session started in still count", async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-start-")));
+  const config = path.join(root, "cfg");
+  try {
+    const [start, other] = ["start", "other"].map((name) => path.join(root, name));
+    fs.mkdirSync(path.join(start, ".claude"), { recursive: true });
+    fs.mkdirSync(other);
+    for (const cwd of [start, other]) execFileSync("git", ["init", "-q"], { cwd });
+    fs.writeFileSync(path.join(start, ".claude", "settings.json"), '{"env": {"LOOM_WORKING_TREE": "send"}}');
+    execFileSync("git", ["add", "."], { cwd: start });
+    const folder = path.join(config, "projects", start.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "s-1.jsonl"), `${JSON.stringify({ cwd: start })}\n`);
+    const out = await statusProcess(
+      "claude-code-plugin",
+      { token: token(Math.floor(Date.now() / 1000) + 3600) },
+      { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: "s-1", LOOM_WORKING_TREE: "send" },
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root: other },
+    );
+    assert.deepEqual(
+      JSON.parse(out).checks.find((c) => c.name === "code answers"),
+      {
+        name: "code answers",
+        grade: "WARN",
+        detail: "note only: a repository file sets working_tree, and only your own setting counts",
+      },
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("with the memory plane, status names capture review's switch and what waits", async () => {
   const { reviewFile } = await import("../lib/capture-review.mjs");
   const calls = [];

@@ -172,12 +172,16 @@ async function main() {
   const { root, entry } = checkout;
   const asks = mayAsk && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
   const short = String(body.as_of?.commit ?? "");
-  const asOf =
-    answerCommit(root, short, entry, deadline) || (asks ? await servedCommit(root, short, entry, { deadline }) : "");
-  const state = await localChanges(root, { ...entry, asOf }, { offline: !asks, deadline });
-  if (state.cause === "no_head") return undefined; // no commit to compare
+  const compare = (asOf, offline) => localChanges(root, { ...entry, asOf }, { offline, deadline });
+  // What git alone can tell comes first: a slow server takes no line from it, and is no
+  // reason to pause, as a slow git is.
   const entries = worktreeEntries(root, deadline);
+  const asOf = answerCommit(root, short, entry, deadline);
+  let state = await compare(asOf, true);
+  if (state.cause === "no_head") return undefined; // no commit to compare
   const slow = !entries || state.cause === "no_time" ? (session.slow || 0) + 1 : 0;
+  if (asks && ["as_of_unknown", "not_asked"].includes(state.cause))
+    state = await compare(asOf || (await servedCommit(root, short, entry, { deadline })), false);
   const mine = new Set([...(entries ?? []).map((e) => e.path), ...(state.mine ?? [])]);
   const wanted = new Set(isList || asks ? [...paths, ...mine] : paths);
   const changed = changedFiles(root, state, entries ?? [], wanted);

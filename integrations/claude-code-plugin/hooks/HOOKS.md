@@ -1684,11 +1684,14 @@ in.
   - At most 8 changes and 600 characters, then how many more there are and in
     which files. "No difference" is said only when the server compared the
     files and both answers show the same of each (`staleFiles`): the same text
-    and the same rows (edges, sites that may call, impacted symbols). A file
-    with a row or a text that only one of them has keeps its line above, unless
-    a listed change accounts for it. So does a file named in `uses`, `examples`,
-    `hierarchy` or `touched_symbols`, which the server takes from the index
-    both times.
+    and number of lines for each definition, and the same rows (edges, sites
+    that may call, impacted symbols, near misses). A file with a row or a text
+    that only one of them has keeps its line above, unless a listed change
+    accounts for it. So does a file named in `uses`, `examples`, `hierarchy` or
+    `touched_symbols`, which the server takes from the index both times. A
+    citation that the second answer judges another way, with no listed change
+    to name it, keeps the line of every file. A doc comment from the compiler
+    tier is not compared: it is worded differently from the source.
   - No time left in the hook's 2.4 s, a timeout, a refusal or a server that
     does not take the files leaves the lines above. Off the record nothing is
     sent. The agent's own call is not rewritten, so no file text is in the

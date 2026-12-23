@@ -101,6 +101,24 @@ async function session(t, serve) {
   return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
 }
 
+/** The environment of a git that runs `first` before each `git status`, and the file that
+ *  lists what it was called with. */
+function slowGit(t, first) {
+  const bin = temp(t, "loom-note-bin-");
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const calls = path.join(bin, "calls");
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; esac\nexec "${real}" "$@"\n`;
+  fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
+  return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
+}
+
+/** What the hook keeps of the session in `tmp`, and the file that holds it. */
+function keptState(tmp) {
+  const [name] = fs.readdirSync(tmp).filter((file) => file.startsWith("loom-code-note-session-"));
+  const file = path.join(tmp, name);
+  return { file, state: JSON.parse(fs.readFileSync(file, "utf8")) };
+}
+
 test("an edited file gets the full line, then the short one, and the full one after a compaction", async (t) => {
   const { dir, ask, compact } = await session(t);
   assert.equal(await ask(["a.py", "b.py"]), "", "nothing differs");
@@ -204,12 +222,7 @@ test("a git status that does not end gives the compare line once, and after two 
   skip: process.platform === "win32",
 }, async (t) => {
   const { dir, tmp, ask, compact } = await session(t);
-  const bin = temp(t, "loom-note-bin-");
-  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  const calls = path.join(bin, "calls");
-  const slow = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) exec sleep 20 ;; esac\nexec "${real}" "$@"\n`;
-  fs.writeFileSync(path.join(bin, "git"), slow, { mode: 0o755 });
-  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const { env, calls } = slowGit(t, "exec sleep 20");
   write(dir, "a.py", "a = 2\n");
   assert.equal(await ask(["a.py"], { env }), CANNOT_COMPARE);
   await compact();
@@ -218,11 +231,11 @@ test("a git status that does not end gives the compare line once, and after two 
   assert.equal(await ask(["a.py"], { env, agent_id: "sub" }), "");
   assert.equal(fs.readFileSync(calls, "utf8"), before, "no git was started");
   // The pause over, one answer tries again; a status that ends clears the count.
-  const [state] = fs.readdirSync(tmp).filter((name) => name.startsWith("loom-code-note-session-"));
-  const kept = () => JSON.parse(fs.readFileSync(path.join(tmp, state), "utf8"));
-  fs.writeFileSync(path.join(tmp, state), JSON.stringify({ ...kept(), pausedUntil: Date.now() - 1 }));
+  const { file, state } = keptState(tmp);
+  fs.writeFileSync(file, JSON.stringify({ ...state, pausedUntil: Date.now() - 1 }));
   assert.equal(await ask(["a.py"]), NEWER("a.py"));
-  assert.deepEqual([kept().slow, kept().pausedUntil], [0, 0]);
+  const { slow, pausedUntil } = keptState(tmp).state;
+  assert.deepEqual([slow, pausedUntil], [0, 0]);
 });
 
 test("a call without a namespace is about the repository the session started in", async (t) => {
@@ -413,6 +426,27 @@ test("an older server, a refusal and a slow server leave the note, inside 2.5 se
   // The hook's own stop, and the start of its process.
   assert.ok(Date.now() - start < 3_000, `${Date.now() - start} ms`);
   assert.equal(requests.length, 4, "no request is repeated");
+});
+
+test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  // The commit of the answer comes after a second, the list of what changed since not at all.
+  const { dir, tmp, requests, ask } = await session(t, (_, { as_of }) =>
+    as_of ? new Promise(() => {}) : new Promise((r) => setTimeout(r, 1_000, { as_of: NOWHERE })),
+  );
+  write(dir, "a.py", "a = 2\n");
+  const env = { ...SEND, ...slowGit(t, "sleep 0.4").env };
+  const body = { as_of: { commit: NOWHERE.slice(0, 9) } };
+  assert.equal(await ask(["a.py"], { body, env }), `${NEWER("a.py")}\n${CANNOT_COMPARE}`);
+  assert.deepEqual(
+    requests.map(({ op, body: sent }) => [op, sent.as_of]),
+    [
+      ["code.changed_paths", ""],
+      ["code.changed_paths", NOWHERE],
+    ],
+  );
+  assert.equal(keptState(tmp).state.slow, 0);
 });
 
 test("nothing is sent off the record, for a tracked setting, or for a file only the index changed", async (t) => {
