@@ -743,9 +743,6 @@ def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None)
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def get_states(org, ns, keys):
-        return {k: state[k] for k in keys if k in state}
-
     async def get_state_entry(org, ns, key):
         if key not in state:
             return None
@@ -763,7 +760,6 @@ def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None)
 
     writes: list[str] = []
     repo.get_state.side_effect = get_state
-    repo.get_states.side_effect = get_states
     repo.get_state_entry.side_effect = get_state_entry
     repo.set_state.side_effect = set_state
     repo.writes = writes
@@ -1119,7 +1115,7 @@ async def _marking_pass(
     async def tracked(co, modules):
         return [p for p in _TRACKED if any(p.startswith(f"{m}/") for m in modules)]
 
-    async def marks(org, ns, tier, *, value=""):
+    async def marks(org, ns, tier, *, value="", value_prefix=""):
         from server.core.ch import sequential_reads_active
 
         repo.consistent.append(sequential_reads_active())  # read after this pass's writes
@@ -1127,7 +1123,10 @@ async def _marking_pass(
         return {
             k.removeprefix(prefix)
             for k, v in state.items()
-            if k.startswith(prefix) and v and (not value or v == value)
+            if k.startswith(prefix)
+            and v
+            and (not value or v == value)
+            and v.startswith(value_prefix)
         }
 
     async def revision_marks(org, ns, tier):
@@ -1498,12 +1497,15 @@ async def _retiring_pass(
         state.update({f"scip_stale:go:{p}": delta.commit for p in skipped})
         return scip_delta.ScipApplyStats()
 
-    async def marks(org, ns, tier, *, value="", **_):
+    async def marks(org, ns, tier, *, value="", value_prefix="", **_):
         prefix = f"scip_stale:{tier}:"
         return {
             k.removeprefix(prefix)
             for k, v in state.items()
-            if k.startswith(prefix) and v and (not value or v == value)
+            if k.startswith(prefix)
+            and v
+            and (not value or v == value)
+            and v.startswith(value_prefix)
         }
 
     async def set_states(org, ns, values):
@@ -2377,12 +2379,15 @@ def test_removed_modules_are_the_go_mod_dirs_the_target_lacks() -> None:
 def _marked_repo(state: dict[str, str]) -> AsyncMock:
     """`_stateful_repo` whose stale marks are the `scip_stale:` keys of `state`."""
 
-    async def marks(org, ns, tier, *, value=""):
+    async def marks(org, ns, tier, *, value="", value_prefix=""):
         prefix = f"scip_stale:{tier}:"
         return {
             k.removeprefix(prefix)
             for k, v in state.items()
-            if k.startswith(prefix) and v and (not value or v == value)
+            if k.startswith(prefix)
+            and v
+            and (not value or v == value)
+            and v.startswith(value_prefix)
         }
 
     async def set_states(org, ns, values):

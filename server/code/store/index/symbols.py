@@ -1177,19 +1177,22 @@ class SymbolsMixin(CodeRepoBase):
         tier: str | None = None,
         *,
         value: str = "",
+        value_prefix: str = "",
         paths: list[str] | None = None,
     ) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
         (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, the Go
         watermark moved past a change to the file without applying it, or a build found its
         row indexed past the build's commit, and this build has not ended the mark since
-        (`_marks_in_force`). With `value`, only the
-        marks that hold it; with `paths`, only theirs, whose marks travel in lists that each
-        fit one HTTP form field (`chunks`)."""
+        (`_marks_in_force`). With `value`, only the marks that hold it; with `value_prefix`,
+        only those whose value starts with it; with `paths`, only theirs, whose marks travel
+        in lists that each fit one HTTP form field (`chunks`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         keys = "startsWith(state_key, {mark:String})"
         if value:
             keys += " AND state_value = {value:String}"
+        if value_prefix:
+            keys += " AND startsWith(state_value, {value_prefix:String})"
         groups: list[list[str]] = [[]]
         if paths is not None:
             keys += " AND state_key IN {marks:Array(String)}"
@@ -1200,7 +1203,14 @@ class SymbolsMixin(CodeRepoBase):
         for group in groups:
             rows = await self._ch.query_all(
                 _marks_in_force(keys),
-                {"org": org, "ns": ns, "mark": prefix, "value": value, "marks": group},
+                {
+                    "org": org,
+                    "ns": ns,
+                    "mark": prefix,
+                    "value": value,
+                    "value_prefix": value_prefix,
+                    "marks": group,
+                },
             )
             marked |= {str(r["path"]) for r in rows}
         return marked

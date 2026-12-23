@@ -52,16 +52,17 @@ owes in full where the pass's map did not, as another pass may have written its 
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
 module still owed whose `go.mod` the target lacks leaves the key, and each module that
 holds one of its files marked from its base, or from any base where the key owes it in
-full, is owed from there in its place, whether the pass read the entry or another pass
-wrote it since (`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window
-from the watermark hands on or deletes with it, which that window's runs answer for. A
-module whose delta applied is built, whatever line of the output names it failed. A
-module noted `unavailable` runs again when a window changes it, or with a module that
-failed or was held beside it. A module failure that no retry key names clears the
-watermark, so every module runs until a run gets as far as naming the modules that
-failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
-pass or a later one, still retires the Go files the branch deleted since, and so does a
-pass that finds the watermark set to its target since by another writer.
+full, is owed from that entry's base (in full for one the key owes so) in its place,
+whether the pass read the entry or another pass wrote it since (`_known_retry`,
+`_absorb`, `_of_checkout`), but for a file the window from the watermark hands on or
+deletes with it, which that window's runs answer for. A module whose delta applied is
+built, whatever line of the output names it failed. A module noted `unavailable` runs
+again when a window changes it, or with a module that failed or was held beside it. A
+module failure that no retry key names clears the watermark, so every module runs until
+a run gets as far as naming the modules that failed; the commit it clears is kept first
+(`DELETED_SINCE`), so the full run, in that pass or a later one, still retires the Go
+files the branch deleted since, and so does a pass that finds the watermark set to its
+target since by another writer.
 Each refused delta holds the run it came from (a retry's base, or the window's), and a
 pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -137,7 +138,6 @@ from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
 from server.core.ch import own_write_reads
-from server.core.ch_params import chunks
 from server.core.datetimes import utc_now
 from server.core.listed_names import quoted_name
 from server.core.paths import SCIP_HARNESS_DIR
@@ -738,19 +738,16 @@ async def _unbuilt_under(repo: CodeRepo, cfg: RepoConfig, base: str, gone: list[
     `_owe_before_move`), whose marks stand, and a full run of the module that holds such a
     file now applies or retires it, or marks it as a skipped document, in place of that
     mark (`_apply_run`). A skipped document's mark and a revision mark are no unbuilt
-    marks; the values are read in lists that each fit one HTTP form field (`chunks`)."""
-    prefix = f"{SCIP_STALE_PREFIX}{PRODUCER}:"
+    marks, and the read leaves them out; the paths are matched off the event loop, as the
+    marks of every module can be many."""
+    value, value_prefix = (_UNBUILT + base, "") if base else ("", _UNBUILT)
     with own_write_reads():  # a stopped pass can have written them just now
         marked = await repo.scip_stale_marks(
-            cfg.org, cfg.namespace, PRODUCER, value=(_UNBUILT + base) if base else ""
+            cfg.org, cfg.namespace, PRODUCER, value=value, value_prefix=value_prefix
         )
-        under = sorted(p for p in marked if any(m == "." or p.startswith(f"{m}/") for m in gone))
-        if base or not under:
-            return set(under)
-        values: dict[str, str] = {}
-        for part in chunks([prefix + p for p in under]):
-            values |= await repo.get_states(cfg.org, cfg.namespace, part)
-    return {p for p in under if values.get(prefix + p, "").startswith(_UNBUILT)}
+    return await asyncio.to_thread(
+        lambda: {p for p in marked if any(m == "." or p.startswith(f"{m}/") for m in gone)}
+    )
 
 
 async def _absorb(
