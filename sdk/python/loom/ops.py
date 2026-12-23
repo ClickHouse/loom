@@ -29281,6 +29281,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
+    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
     changed: NotRequired[bool]
 
 
@@ -29326,6 +29327,18 @@ class VectorIvfStatus(TypedDict, total=False):
     checked_recall_strict: NotRequired[Optional[float]]
     phase: NotRequired[str]
     detail: NotRequired[str]
+
+
+class VectorCopyStatus(TypedDict, total=False):
+    "The namespace's coded copy of its vectors, which searches rescore from once ready."
+
+    state: Required[Literal["waiting", "queued", "backfilling", "ready"]]
+    copied: NotRequired[int]
+    total: NotRequired[int]
+    progress: NotRequired[int]
+    started_at: NotRequired[Optional[str]]
+    ready_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -29390,6 +29403,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
+    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
 
 
 class LearningsListInput(TypedDict, total=False):

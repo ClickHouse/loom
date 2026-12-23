@@ -78554,6 +78554,37 @@ pub struct VectorIvfStatus {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorCopyStatusState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "ready")]
+    Ready,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorCopyStatus {
+    pub state: VectorCopyStatusState,
+    #[serde(default = "default_vector_copy_status_copied")]
+    pub copied: Integer,
+    #[serde(default = "default_vector_copy_status_total")]
+    pub total: Integer,
+    #[serde(default = "default_vector_copy_status_progress")]
+    pub progress: Integer,
+    #[serde(default = "default_vector_copy_status_started_at")]
+    pub started_at: Option<String>,
+    #[serde(default = "default_vector_copy_status_ready_at")]
+    pub ready_at: Option<String>,
+    #[serde(default = "default_vector_copy_status_reason")]
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
@@ -78597,6 +78628,8 @@ pub struct VectorSearchSetOutput {
     pub class_defaults: Vec<VectorClassDefault>,
     #[serde(default = "default_vector_search_set_output_ivf")]
     pub ivf: Option<VectorIvfStatus>,
+    #[serde(default = "default_vector_search_set_output_vector_copy")]
+    pub vector_copy: Option<VectorCopyStatus>,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
 }
@@ -78768,6 +78801,8 @@ pub struct VectorSearchStatusOutput {
     pub class_defaults: Vec<VectorClassDefault>,
     #[serde(default = "default_vector_search_status_output_ivf")]
     pub ivf: Option<VectorIvfStatus>,
+    #[serde(default = "default_vector_search_status_output_vector_copy")]
+    pub vector_copy: Option<VectorCopyStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154992,6 +155027,27 @@ fn default_vector_ivf_status_detail() -> String {
 fn default_vector_search_set_output_ivf() -> Option<VectorIvfStatus> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_vector_copy_status_copied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_progress() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_started_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_copy_status_ready_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_copy_status_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_set_output_vector_copy() -> Option<VectorCopyStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -155042,6 +155098,9 @@ fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefaul
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_status_output_ivf() -> Option<VectorIvfStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_vector_copy() -> Option<VectorCopyStatus> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_learnings_list_output_audience() -> Option<String> {

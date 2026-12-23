@@ -3338,6 +3338,7 @@ class KnowledgeSettings(BaseModel):
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
     # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+    # Each namespace's copy back-fill into the coded copy takes one until it is ready.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3387,7 +3388,9 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
+    # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
+    # most rows of the coded copies one search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )

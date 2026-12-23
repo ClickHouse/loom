@@ -4861,7 +4861,7 @@ document is never served from the index. The answer says what ranked the leg:
 | Field                  | Holds                                                                                                                                                                           |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
-| `vector_index_skipped` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}`.                                                                |
+| `vector_index_skipped` | Each searched namespace whose method is `hnsw` or `ivf`, or whose complete coded copy could not be read, that this search ranked by brute force, as `{namespace, reason}`.      |
 
 `hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
 miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;

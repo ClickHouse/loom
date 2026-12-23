@@ -28185,6 +28185,17 @@ type VectorClassDefault struct {
 	ExactTables *[]string `json:"exact_tables,omitempty"`
 }
 
+// VectorCopyStatus is a model used by Loom operations.
+type VectorCopyStatus struct {
+	State     string           `json:"state"`
+	Copied    *int64           `json:"copied,omitempty"`
+	Total     *int64           `json:"total,omitempty"`
+	Progress  *int64           `json:"progress,omitempty"`
+	StartedAt Optional[string] `json:"started_at,omitempty"`
+	ReadyAt   Optional[string] `json:"ready_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
+}
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip struct {
 	Namespace string `json:"namespace"`
@@ -28267,6 +28278,7 @@ type VectorSearchSetOutput struct {
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
+	VectorCopy      Optional[VectorCopyStatus]      `json:"vector_copy,omitempty"`
 	Changed         *bool                           `json:"changed,omitempty"`
 }
 
@@ -28310,6 +28322,7 @@ type VectorSearchStatusOutput struct {
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
+	VectorCopy      Optional[VectorCopyStatus]      `json:"vector_copy,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

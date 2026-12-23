@@ -6500,6 +6500,9 @@ type Validity = wire.Validity
 // VectorClassDefault is a model used by Loom operations.
 type VectorClassDefault = wire.VectorClassDefault
 
+// VectorCopyStatus is a model used by Loom operations.
+type VectorCopyStatus = wire.VectorCopyStatus
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
 

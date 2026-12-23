@@ -345,11 +345,12 @@ async def hybrid_search(
     """The vector leg: the top-K chunks by cosine distance ascending, under the
     request's filters. The namespaces whose vector index the request may read
     (`vector_index_read.plan`) are ranked through it, those read through their
-    clusters through those, and every other namespace by the scan of `loom.chunks`,
-    all at once; their lists merge by distance, which each computes exactly from the
-    same stored values. An index or clustered read that fails or cannot fill its page
-    is answered by the scan of its namespaces, and so is a namespace whose coded copy
-    the clustered read found emptied. What ranked the leg is recorded for the request
+    clusters through those, those read through their complete copy through it, and
+    every other namespace by the scan of `loom.chunks`, all at once; their lists merge
+    by distance, which each computes exactly from the same stored values. An index,
+    clustered or copy read that fails or cannot fill its page is answered by the scan
+    of its namespaces, and so is a namespace whose coded copy the clustered read found
+    emptied. What ranked the leg is recorded for the request
     (`vector_index_read.record`), unless `record` is False.
 
     The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
@@ -389,12 +390,18 @@ async def _vector_page(q: HybridSearchQuery, ch: _CHClient, record: bool) -> lis
     from server.knowledge.app import vector_index_read
 
     plan = await vector_index_read.plan(q, ch)
-    if not plan.indexed and not plan.ivf:
+    if not plan.routed():
         if record:
             vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)
     hits, plan, clamped = await _merged(
-        q, ch, plan, vector_index_read.page, _scan, vector_index_read.ivf_page
+        q,
+        ch,
+        plan,
+        vector_index_read.page,
+        _scan,
+        vector_index_read.ivf_page,
+        vector_index_read.copy_page,
     )
     if record:
         vector_index_read.record(plan, q.namespaces, clamped)
@@ -408,25 +415,33 @@ async def _merged(
     through: Callable[..., Awaitable[list[ChunkHit] | None]],
     scan: Callable[[HybridSearchQuery, _CHClient], Awaitable[list[ChunkHit]]],
     clustered: Callable[..., Awaitable[ClusteredPage]] | None = None,
+    copied: Callable[..., Awaitable[list[ChunkHit] | None]] | None = None,
 ) -> tuple[list[ChunkHit], Plan, dict[str, tuple[int, int]]]:
     """The `q.top_k` chunks of `q.namespaces` nearest the query: those of the namespaces
     `plan` reads through their index ranked by `through` (`vector_index_read.page`),
     those it reads through their clusters by `clustered` (`vector_index_read.ivf_page`),
-    the others by `scan`, all at once, merged by distance; without `clustered`, `scan`
-    ranks the clustered namespaces too. An index or clustered read that fails or cannot
-    fill its page is answered by `scan` of its namespaces, and so is a namespace whose
-    coded copy the clustered read found emptied; the plan returned says so
-    (`Plan.failed`, `Plan.ivf_failed`, `Plan.ivf_emptied`), beside the probes asked for
-    and read of each namespace whose clustered read was clamped."""
+    those it reads through their complete copy by `copied`, codes first and at full
+    precision (`vector_index_read.copy_page`), the others by `scan`, all at once, merged
+    by distance; without `clustered` or `copied`, `scan` ranks those namespaces too. An
+    index, clustered or copy read that fails or cannot fill its page is answered by
+    `scan` of its namespaces, and so is a namespace whose coded copy the clustered read
+    found emptied; the plan returned says so (`Plan.failed`, `Plan.ivf_failed`,
+    `Plan.ivf_emptied`, `Plan.copy_failed`), beside the probes asked for and read of
+    each namespace whose clustered read was clamped."""
     if clustered is None:
         plan = plan._replace(ivf=())
-    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed and ns not in plan.ivf)
-    found, read, scanned = await asyncio.gather(
+    if copied is None:
+        plan = plan._replace(copy=(), exact=())
+    routed = plan.routed()
+    rest = tuple(ns for ns in q.namespaces if ns not in routed)
+    found, read, coded, exact, scanned = await asyncio.gather(
         through(q, plan.indexed, ch, rows=plan.rows) if plan.indexed else _no_hits(),
         clustered(q, plan.ivf, ch) if clustered is not None else _no_page(),
+        copied(q, plan.copy, ch, exact=False) if copied is not None and plan.copy else _no_hits(),
+        copied(q, plan.exact, ch, exact=True) if copied is not None and plan.exact else _no_hits(),
         scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
     )
-    # The namespaces the index and clustered reads left to the scan, scanned together.
+    # The namespaces the index, clustered and copy reads left to the scan, scanned together.
     late = read.emptied
     plan = plan.ivf_emptied(read.emptied)
     if found is None:
@@ -435,7 +450,13 @@ async def _merged(
     if read.hits is None:
         late += plan.ivf
         plan = plan.ivf_failed()
-    hits = [*(found or ()), *(read.hits or ()), *scanned]
+    if coded is None:
+        late += plan.copy
+        plan = plan.copy_failed(exact=False)
+    if exact is None:
+        late += plan.exact
+        plan = plan.copy_failed(exact=True)
+    hits = [*(found or ()), *(read.hits or ()), *(coded or ()), *(exact or ()), *scanned]
     if late:
         hits += await scan(dataclasses.replace(q, namespaces=late), ch)
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
@@ -468,17 +489,17 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     (`cut_where`), each its key and distance alone (`cut_hit`). They are ranked as the
     namespaces of the page are: through the vector index of each the request may read
     (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`), a
-    namespace the page reads through its clusters among them. The read runs under a
-    query tag of its own, is recorded nowhere and keeps its notes: no row of the answer
-    comes from it. Its statements stop when its task is cancelled
-    (`stops_when_cut`)."""
+    namespace the page reads through its clusters or its coded copy among them, so no
+    copy is planned for it. The read runs under a query tag of its own, is recorded
+    nowhere and keeps its notes: no row of the answer comes from it. Its statements stop
+    when its task is cancelled (`stops_when_cut`)."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
     set_query_tag("knowledge.search.audience_count")
     cut = dataclasses.replace(q, namespaces=q.audience_withheld, audience_withheld=())
     with degradations.scoped(), stops_when_cut():
-        plan = await vector_index_read.plan(cut, ch)
+        plan = await vector_index_read.plan(cut, ch, copies=False)
         if not plan.indexed:
             return await _cut_scan(cut, ch)
         through = functools.partial(vector_index_read.page, keys_only=True)

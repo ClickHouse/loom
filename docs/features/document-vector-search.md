@@ -212,7 +212,8 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
 The defaults are reported, and no search reads them: a namespace keeps the method its
-row stores, and one with no row is ranked by brute force. The memory default sets the
+row stores, and one with no row is ranked by brute force, from its coded copy once that
+is complete ([below](#searches-read-the-copy-once-it-is-complete)). The memory default sets the
 method of a write's conflict check candidate read in a namespace with no row. A default
 is changed by a platform administrator (`/v1/admin/settings.set`), and a method this
 release does not serve for the class is refused.
@@ -235,6 +236,51 @@ stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The c
 written once every server of the deployment runs the migration that adds it, and deletes,
 purges, erasure and the chunks' retention remove its rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
+
+## Searches read the copy once it is complete
+
+The rows written before the copy existed are copied by a back-fill that the
+`knowledge_vector_index` worker runs after its index and cluster builds, once every
+server of every deployment runs the release that adds the back-fill. It copies the most
+searched namespaces of the last week first, then the largest, one namespace for each
+build slot the index and cluster builds leave free (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
+`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`); a copy holds its slot until it is ready.
+A namespace whose method row says `hnsw`, with at least
+`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains centroids on a sample of its
+chunks first, so each vector is copied once, into its cluster, and its clusters serve
+once their recall check passes. A namespace with no method row is copied as one cluster.
+A namespace whose method is `ivf` is copied by its own build.
+
+Once a namespace's copy is complete, a search that ranks it by brute force (no method
+row, `brute_force`, or an `hnsw` index that is not built) scores its vectors in the
+copy, codes first, and reads only the hits' rows from `loom.chunks`; the answer still
+names the namespace `brute_force`. The copies one search reads this way hold no more
+rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's
+probes are cut to under the same time limit, taken in the order the request names the
+namespaces; the rest are scanned from `loom.chunks`. A copy's rows are counted when it
+becomes complete and again at its hourly check. A search scans `loom.chunks` instead
+when it has a filter other than the one that keeps the shared documents, reads at a past
+time, asks for hidden chunks or for brute force, or asks for a page past the candidate
+bound, and so does a namespace with a withheld source. The read of the copy applies the
+caller's label scope before it ranks, so a namespace whose rows the caller may not read
+is still scored in its copy. A search whose read of the copy fails scans the namespace
+too, and so does each search of it in the next 30 seconds; each names it in
+`vector_index_skipped` with `failed`. A search reads a copy in place of the chunks only
+once every server runs the release that adds the back-fill. An embedding rebuild empties
+every copy: it marks each copy incomplete first and waits out the searches that still
+read it as complete, about 30 seconds, before it publishes the emptied copies.
+
+The status's `vector_copy` block holds the copy's `state` (`waiting` until every server
+runs the release that adds the back-fill, `queued`, `backfilling` or `ready`), `copied`
+rows (an upper bound, never shown past `total`) and `total` rows, `progress` (whole
+percent, rounded down, and 100 only once ready), `started_at`, `ready_at`, and `reason`
+`copy_rows_missing` when the hourly check of a ready copy found a chunk row with no copy
+row and the copy is being filled again. The command and the dashboard print the same
+figure:
+
+```text
+Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z
+```
 
 ## Namespaces read through clusters
 
@@ -280,9 +326,11 @@ An erasure of a user deletes the centroids of each namespace it touched, as they
 hold the erased vectors. Those namespaces' searches scan the coded copy as one cluster
 until the centroids are trained again from the rows left; past the threshold such a read
 mostly passes its time limit, so the searches are answered by the scan of the chunks
-until then. An erasure of a namespace deletes its centroids. Under a legal hold, the erasure
-and the release of the held documents delete the namespace's centroids too, and its
-build trains again from the documents the hold keeps
+until then. The centroids the copy back-fill trained for a namespace whose method is not
+`ivf` go the same way, and its copy is read as one cluster from then on. An erasure of a
+namespace deletes its centroids. Under a legal hold, the erasure and the release of the
+held documents delete the namespace's centroids too, and its build trains again from
+the documents the hold keeps
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Settings
@@ -299,7 +347,7 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                                                                                    |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                          |
-| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, and the rows a clustered read's probes are cut to.                                                                           |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |

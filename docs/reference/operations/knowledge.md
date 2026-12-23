@@ -1629,7 +1629,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate), `ivf` (a namespace's clusters, approximate), or more than one; empty when no vector leg ran. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` or `ivf` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when… |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf` clusters or complete copy, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -3194,6 +3194,7 @@ Set a namespace's document vector search method.
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 | `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
+| `vector_copy` | `VectorCopyStatus \| None` | The namespace's coded copy; null for a namespace with no live chunk and no copy. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -3237,5 +3238,6 @@ Read a namespace's document vector search method and the status of its index.
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 | `ivf` | `VectorIvfStatus \| None` | For a namespace whose method row says `ivf`: its clusters; null otherwise. |
+| `vector_copy` | `VectorCopyStatus \| None` | The namespace's coded copy; null for a namespace with no live chunk and no copy. |
 
 <!-- prettier-ignore-end -->

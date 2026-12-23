@@ -15169,6 +15169,16 @@ export interface VectorIvfStatus {
   detail?: string;
 }
 
+export interface VectorCopyStatus {
+  state: "waiting" | "queued" | "backfilling" | "ready";
+  copied?: number;
+  total?: number;
+  progress?: number;
+  started_at?: string | null;
+  ready_at?: string | null;
+  reason?: string;
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -15194,6 +15204,7 @@ export interface KnowledgeVectorSearchSetOutput {
   refusal?: string;
   class_defaults?: VectorClassDefault[];
   ivf?: VectorIvfStatus | null;
+  vector_copy?: VectorCopyStatus | null;
   changed?: boolean;
 }
 
@@ -15231,6 +15242,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   refusal?: string;
   class_defaults?: VectorClassDefault[];
   ivf?: VectorIvfStatus | null;
+  vector_copy?: VectorCopyStatus | null;
 }
 
 export interface LearningsListInput {
