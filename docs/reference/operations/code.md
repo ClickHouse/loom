@@ -472,7 +472,9 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
-| `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
+| `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
+| `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -542,7 +544,9 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
-| `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
+| `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
+| `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -1017,6 +1021,8 @@ Before editing, read source, tests and notes.
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
 | `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
+| `registrations` | `list[RegistrationWire]` | code.symbol only (code.edit_context never reads it): where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
+| `registrations_more` | `int` | code.symbol only: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -2519,7 +2525,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
 | `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
-| `coverage` | `Coverage \| None` | Set when an audience cut namespaces the request named: the code leg read partly (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at most 200 each, left out when the count is zero or failed. |
+| `coverage` | `Coverage \| None` | Set when an audience cut namespaces the request named: the code leg read partly (`audience`), and `withheld.audience` their lexical candidates, at most 200 each, unless zero or uncounted (`code_index: audience_uncounted` in `degraded`). |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |
@@ -2661,6 +2667,8 @@ Find an exact definition by name or path:line.
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
 | `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
+| `registrations` | `list[RegistrationWire]` | code.symbol only (code.edit_context never reads it): where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
+| `registrations_more` | `int` | code.symbol only: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

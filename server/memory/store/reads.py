@@ -35,7 +35,11 @@ from server.memory.domain.delete_marks import (
     WITHDRAW_VERSION_TRACE,
 )
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
+from server.memory.domain.expire_reasons import (
+    ANONYMIZED_REASON,
+    MOVED_TO_TEAM,
+    SWEEP_REASON_PREFIX,
+)
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.lock import locked_predicate
@@ -2175,13 +2179,15 @@ def memory_id_where(
     applies: str = "",
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
+    private_tag: str | None = None,
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
     the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
-    filter), and only memories kept for the scope `applies` names ('' = any,
+    filter), only memories kept for the scope `applies` names ('' = any,
     `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
-    branches as (repo tag, branch tag, merged at)."""
+    branches as (repo tag, branch tag, merged at); and the private notes `private_tag` asks
+    for (`record_kinds.private_where`), less the ones the team was given."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
@@ -2193,6 +2199,9 @@ def memory_id_where(
     if applies == "ended":
         params["fs_ended_lineages"] = list(ended_lineages)
         params["fs_merged"] = list(merged)
+    where.extend(record_kinds.private_where(private_tag, params))
+    if private_tag:
+        where.append(f"expire_reason != '{MOVED_TO_TEAM}'")
 
 
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
@@ -2276,6 +2285,7 @@ async def list_by_namespace(
     applies: str = "",
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
+    private_tag: str | None = None,
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -2307,8 +2317,8 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
-      - ref_states, id_prefix, applies, ended_lineages, merged: memory.list's id
-                     filters (`memory_id_where`)
+      - ref_states, id_prefix, applies, ended_lineages, merged, private_tag:
+                     memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
@@ -2396,6 +2406,7 @@ async def list_by_namespace(
         applies=applies,
         ended_lineages=ended_lineages,
         merged=merged,
+        private_tag=private_tag,
     )
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
@@ -2697,6 +2708,7 @@ async def count_by_namespace(
     applies: str = "",
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
+    private_tag: str | None = None,
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -2751,6 +2763,7 @@ async def count_by_namespace(
         applies=applies,
         ended_lineages=ended_lineages,
         merged=merged,
+        private_tag=private_tag,
     )
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")

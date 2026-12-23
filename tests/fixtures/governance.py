@@ -22,7 +22,7 @@ import contextlib
 import hashlib
 import struct
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -433,8 +433,10 @@ def genesis_pending(
     store: str = "bucket",
     at: datetime | None = None,
     coverage_start: str = "2026-03-01T09:58:00.000000Z",
+    previous_store: Mapping[str, Any] | None = None,
 ) -> journal_store.Pending:
-    """The genesis the drainer appends, naming every key of `ring`."""
+    """The genesis the drainer appends, naming every key of `ring` and the store the
+    deployment journalled to before, if any."""
     body = {
         "coverage_start": coverage_start,
         "outbox_migration": 279,
@@ -449,7 +451,7 @@ def genesis_pending(
             }
             for k in ring.keys.values()
         ],
-        "previous_store": None,
+        "previous_store": previous_store,
     }
     start = at or datetime(1970, 1, 1, tzinfo=UTC)
     return journal_store.control("genesis", journal_store.genesis_id(), start, body)

@@ -50,6 +50,7 @@ Grep UNCOMMITTED or unindexed files.
 - `as_of` names the indexed commit. Line numbers are that commit's; when your
   checkout is at another commit, report them as the index's.
 - Caller and impact counts are floors: static evidence may miss dynamic calls.
+  `registrations` says where a function without callers is registered; it is not dead code.
   A structural claim ("nothing calls X") needs `loom_code_callers`
   evidence, not a hunch.
 

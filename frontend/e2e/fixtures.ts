@@ -2311,23 +2311,21 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           days: [],
           not_shown: [],
         });
-      // A namespace that holds no documents: the settings dialog reads the estimate of
-      // this answer, which the default answer does not carry.
+      // A namespace that holds no vectors: every class with its default and no scope, so
+      // the settings dialog offers no method to set.
       case "/v1/knowledge.vector_search_status":
         return json({
-          method: "brute_force",
-          state: "off",
-          serving: false,
-          detail: "",
-          chunks_live: 0,
-          chunks_indexed: 0,
-          checked_recall: null,
-          index_bytes: 0,
-          memory_bytes: 0,
-          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
-          reference: null,
-          eligible: false,
-          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+          classes: ["documents", "memory", "code", "conversations", "entities", "tracker", "other"].map((c) => ({
+            vector_class: c,
+            default: c === "documents" ? "hnsw" : "codes_first",
+            exact_tables: [],
+            embedding_model: "m",
+            embedding_dim: 1536,
+            vector_copy: null,
+            scopes: [],
+          })),
+          can_change_defaults: false,
+          org_budget: null,
         });
       // A namespace no SQL user is granted: the settings dialog's SQL read access line.
       case "/v1/insights.sql_access":

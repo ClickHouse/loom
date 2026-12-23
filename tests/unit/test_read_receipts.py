@@ -72,8 +72,9 @@ _WRITES = {
     "memory.set_from_messages",
     "decision.record",
 }
-# Every op whose answer is receipted.
-RECEIPTED = {
+# The reads receipted before the coverage migration: every live process that honours
+# `audit_reads_required` receipts them.
+RECEIPTED_BEFORE = {
     "memory.search",
     "memory.ask",
     "memory.brief",
@@ -90,6 +91,10 @@ RECEIPTED = {
     "knowledge.list",
     "memory.list",
     "skill.get",
+}
+# The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`), which
+# an older release serves with no receipt.
+RECEIPTED_GATED = {
     "memory.history",
     "knowledge.grep",
     "live.query",
@@ -106,8 +111,14 @@ RECEIPTED = {
     "memory.related",
     "memory.inspect",
     "run.get",
-    *_WRITES,
 }
+# Every op whose answer is receipted.
+RECEIPTED = {*RECEIPTED_BEFORE, *RECEIPTED_GATED, *_WRITES}
+
+
+def test_no_receipted_op_is_in_two_groups() -> None:
+    groups = (RECEIPTED_BEFORE, RECEIPTED_GATED, _WRITES)
+    assert [a & b for i, a in enumerate(groups) for b in groups[i + 1 :]] == [set()] * 3
 
 
 # ------------------------------------------------------------------- pairing rules

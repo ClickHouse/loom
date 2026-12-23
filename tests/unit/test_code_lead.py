@@ -29,7 +29,7 @@ from server.code.api.models_symbol import (
     CodeSymbolOutput,
 )
 from server.code.api.models_testing import CodeCoverageClaimOutput
-from server.code.app import at_commit, lead
+from server.code.app import at_commit, lead, registrations
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import ch, request_work
@@ -1277,6 +1277,22 @@ def test_every_budget_serves_the_definitions_lead_false_serves(monkeypatch, sort
             led_at.append(budget)
             assert out.tokens_returned <= budget
     assert led_at and led_at[-1] >= whole.tokens_returned + block
+
+
+@pytest.mark.usefixtures("_intel_on")
+@pytest.mark.parametrize("sort_by", ["score", "fan_in"])
+def test_the_registrations_of_a_definition_are_not_shown_beside_another(monkeypatch, sort_by):
+    """They are read for the first definition found; sorted by fan-in it is served second."""
+
+    class _Registered(_TwoRepo):
+        async def registrations_of(self, org, ns, symbols, roles, first):
+            row = {"key": "ops[]", "role": "table", "container": "ops", "receiver": ""}
+            return [{**row, "path": p, "line": 9, "symbol": f"{p}::DB::Foo::bar"} for p in first]
+
+    monkeypatch.setattr(registrations, "repo_for_namespace", lambda org, ns: None)
+    out, _, _ = _symbol(monkeypatch, name="DB::Foo::bar", sort_by=sort_by, repo=_Registered())
+    texts = [r["text"] for r in out.model_dump().get("registrations", ())]
+    assert texts == (["registered in `ops` at `src/Foo.cpp:9`"] if sort_by == "score" else [])
 
 
 @pytest.mark.usefixtures("_intel_on")

@@ -372,11 +372,13 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
 ) -> None:
     paths: list[str] = []
     search: list[Callable[[], httpx.Response]] = [lambda: httpx.Response(200, json={})]
+    graph = {"scope": "", "configured": "hnsw", "serving": "hnsw", "refused": {}}
+    documents = {"vector_class": "documents", "scopes": [graph]}
 
     def answer(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
         if request.url.path.endswith("vector_search_status"):
-            return httpx.Response(200, json={"eligible": True, "serving": True})
+            return httpx.Response(200, json={"classes": [documents]})
         if request.url.path.endswith("knowledge.search"):
             return search[0]()
         return httpx.Response(200, json={"results": []})
@@ -405,6 +407,14 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
     run.ch = _CH(lambda sql, p: [(60, 0)])
     assert rm.index_row(run, {rm.INDEX_WORKER})["misses"] == []
     assert "not registered" in rm.index_row(run, set())["not_built"]
+    # a status that lists no documents scope of `a` sets nothing
+    paths.clear()
+    documents["scopes"] = []
+    assert rm.index_row(run, {rm.INDEX_WORKER}) == {
+        "not_built": "the status lists no documents scope of a"
+    }
+    assert paths == ["/v1/knowledge.vector_search_status"]
+    documents["scopes"] = [graph]
 
     # a search that timed out or was refused is a miss of the row, not the end of the run
     def timed_out() -> httpx.Response:

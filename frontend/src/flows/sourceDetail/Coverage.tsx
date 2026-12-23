@@ -17,6 +17,7 @@ import {
 } from "../../lib/knowledgeSources";
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
+import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
@@ -168,11 +169,36 @@ export function LinksLastPass({ detail }: { detail: KnowledgeSourceDetail }) {
   );
 }
 
+/** The re-derivation of the source's items after a change of its link profile: a line
+ *  while a backfill runs or after a cancel, and the items it gave up on, one line per
+ *  reason. Nothing while it is current with nothing given up, or for an answer without
+ *  it. */
+export function Derivation({ detail }: { detail: KnowledgeSourceDetail }) {
+  const line = derivationLine(detail.derivation);
+  const given = unprocessedReasons(detail.derivation);
+  if (!line && given.length === 0) return null;
+  return (
+    <div className="space-y-1 text-sm">
+      {line && <p>{line}</p>}
+      {given.length > 0 && (
+        <ul aria-label="Items not re-derived, by reason" className="space-y-0.5 text-xs">
+          {given.map(([reason, n]) => (
+            <li key={reason}>
+              <span className="font-mono">{reason}</span> {fmtInt(n)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /**
- * How much of a source Loom has read: its progress line for every reader, and for the
- * place's administrator the controls over what it reads (a Slack source's channels, and
- * those its follow item found that wait for their notice) and what its last turn did to
- * its items' links. Another reader is told how many channels wait, never which.
+ * How much of a source Loom has read: its progress line and the re-derivation of its
+ * items for every reader, and for the place's administrator the controls over what it
+ * reads (a Slack source's channels, and those its follow item found that wait for their
+ * notice) and what its last turn did to its items' links. Another reader is told how many
+ * channels wait, never which.
  */
 export function Coverage({
   org,
@@ -203,6 +229,7 @@ export function Coverage({
       <MetaList>
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
       </MetaList>
+      <Derivation detail={detail} />
       {admin && <LinksLastPass detail={detail} />}
       {controls ? (
         <>

@@ -134,6 +134,11 @@ def tag_value(tags: Iterable[str], prefix: str, default: str = "") -> str:
     return next((t[len(prefix) :] for t in map(str, tags) if t.startswith(prefix)), default)
 
 
+def private_to(tags: Iterable[str]) -> str:
+    """The team a row with `tags` is a person's private note about; "" for any other row."""
+    return tag_value(tags, PRIVATE_TO)
+
+
 def wire_of(tags: Iterable[str]) -> tuple[FactScope, str]:
     """(scope, branch) as a read serves them: the branch of a branch row, else ""."""
     tags = [str(t) for t in tags]

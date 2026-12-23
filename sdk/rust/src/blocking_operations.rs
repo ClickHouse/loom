@@ -1259,6 +1259,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemorySuggestionDecideOutput>, crate::CallFailure> {
         self.call("memory.suggestion_decide", &request, options)
     }
+    /// Call `memory.suggest_change`.
+    pub fn memory_suggest_change(
+        &self,
+        request: crate::SuggestChangeInput,
+    ) -> Result<crate::SuggestChangeOutput, crate::Error> {
+        self.memory_suggest_change_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggest_change` with per-request options and metadata.
+    pub fn memory_suggest_change_with_options(
+        &self,
+        request: crate::SuggestChangeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SuggestChangeOutput>, crate::CallFailure> {
+        self.call("memory.suggest_change", &request, options)
+    }
+    /// Call `memory.change_requests`.
+    pub fn memory_change_requests(
+        &self,
+        request: crate::ChangeRequestsInput,
+    ) -> Result<crate::ChangeRequestsOutput, crate::Error> {
+        self.memory_change_requests_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.change_requests` with per-request options and metadata.
+    pub fn memory_change_requests_with_options(
+        &self,
+        request: crate::ChangeRequestsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ChangeRequestsOutput>, crate::CallFailure> {
+        self.call("memory.change_requests", &request, options)
+    }
+    /// Call `memory.change_request_decide`.
+    pub fn memory_change_request_decide(
+        &self,
+        request: crate::ChangeRequestDecideInput,
+    ) -> Result<crate::ChangeRequestDecideOutput, crate::Error> {
+        self.memory_change_request_decide_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.change_request_decide` with per-request options and metadata.
+    pub fn memory_change_request_decide_with_options(
+        &self,
+        request: crate::ChangeRequestDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ChangeRequestDecideOutput>, crate::CallFailure> {
+        self.call("memory.change_request_decide", &request, options)
+    }
     /// Call `memory.consolidate`.
     pub fn memory_consolidate(
         &self,

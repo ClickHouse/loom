@@ -903,6 +903,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
 
@@ -959,11 +960,13 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
     await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
     await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
+    # `_resume` re-centres the clusters it split, not the new ones. More ids send more
+    # statements of the same text (`mean_batches`), so one id renders the shape.
     await C.survivor_means(
         ORG,
         NS,
         model=MODEL,
-        cids=[1, 2],
+        cids=[1],
         where=NONE_ERASED.where,
         params=dict(NONE_ERASED.params),
         rows={1: 1},
@@ -973,10 +976,11 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The centroid generation statements of an `ivf` build (`vector_ivf_build`) and the
-    copy back-fill's check: whether the generation it trained is still stored, which an
-    erasure may have deleted, and the delete of the generations below the one it served
-    but the serving one."""
+    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`) and of
+    the copy back-fill's check (`vector_copy_backfill`): whether the generation it
+    trained is still stored, which an erasure may have deleted, and the delete of the
+    generations below one but the serving one (`keep`; the check keeps none). Their reads
+    of a generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
     from server.knowledge.store import vector_centroids
 
     await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
@@ -3442,13 +3446,20 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 
 
 async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The namespaces a person owns, one of which a private save is addressed to, and the
-    heads a namespace holds under a note's keys."""
+    """The namespaces a person owns, one of which a private save is addressed to, the heads a
+    namespace holds under a note's keys, whether it holds a note about a team, and
+    memory.list's page and count of those notes."""
     from server.auth.personal_namespace import OWN_PREFIXES
     from server.memory.store import private_notes
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
 
     await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
     await private_notes.heads(ORG, NS, ["k1", "k2"])
+    await private_notes.tagged(ORG, NS, "private-to:team")
+    every = Identity(org=ORG, namespace=NS, agent="*")
+    notes: dict[str, Any] = {"scope": WHOLE_NAMESPACE, "private_tag": "private-to:team", "ch": ch}
+    await list_by_namespace(every, preview=True, limit=51, **notes)
+    await count_by_namespace(every, **notes)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
