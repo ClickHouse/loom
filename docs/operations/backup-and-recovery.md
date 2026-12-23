@@ -1586,8 +1586,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   than the point, and name each: a store that is not a restored copy, or a point earlier
   than the backup's start, shows one, and run again the erasure would delete what its user
   wrote after it. With `--point` the backup's start time, a checkpoint at or before the
-  backup's end (`end_time` in `system.backup_log`) is one the backup copied after a saga's
-  later steps: pass `--checkpoints-after-point`. An erasure other than a session's runs
+  backup's end (`end_time` in `system.backup_log`) and the clocks' skew after it is one
+  the backup copied after a saga's later steps: pass `--checkpoints-after-point`. An erasure other than a session's runs
   again past the steps a checkpoint shows done more than 60 seconds, the bound on two
   clocks' skew, before `--point`'s whole second: a step's checkpoint is stamped on the
   clock of the process that ran it, so one that landed while the backup ran may read up to

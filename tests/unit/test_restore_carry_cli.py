@@ -5442,7 +5442,7 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
 )
 def test_a_merge_that_keeps_a_checkpoint_in_the_point_s_second_leaves_both_reads_empty() -> None:
     """On clickhouse-local: a session saga's last run checkpointed every step and found
-    the session empty 10 seconds before the backup, and its completed row and the backup's
+    the session empty 2 minutes before the backup, and its completed row and the backup's
     start fell in one second. Before a merge, the trusted read (`<` the point) names the
     checkpoint; once a merge kept only the completed row, neither it nor the
     later-checkpoint read (`>`) names the saga (`_ledger_unproven`)."""
@@ -5451,7 +5451,7 @@ def test_a_merge_that_keeps_a_checkpoint_in_the_point_s_second_leaves_both_reads
     from server.erasure.store.ledger import trusted_row
     from tests.unit import clickhouse_local
 
-    eid, census = "00000000-0000-0000-0000-0000000000e1", POINT - timedelta(seconds=10)
+    eid, census = "00000000-0000-0000-0000-0000000000e1", POINT - timedelta(minutes=2)
 
     def ledger(at: datetime, version: int, status: str) -> str:
         def naive(t: datetime) -> str:
