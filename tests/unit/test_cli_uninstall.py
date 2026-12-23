@@ -460,6 +460,117 @@ def test_preview_redacts_arbitrary_headers_and_quoted_toml(
     assert all(secret not in rendered for secret in secrets)
 
 
+@pytest.mark.parametrize(
+    "scheme",
+    [
+        "http",
+        "https",
+        "HTTP",
+        "postgres",
+        "postgresql",
+        "mysql",
+        "mongodb",
+        "mongodb+srv",
+        "redis",
+        "rediss",
+        "amqp",
+        "git+ssh",
+        "custom-v1.2",
+    ],
+)
+@pytest.mark.parametrize("host", ["localhost:5432", "[2001:db8::1]:5432"])
+@pytest.mark.parametrize(
+    "userinfo",
+    ["alice:private-password", "alice:p%40ss%2Fword%3F%23", ":private-password", "alice:p!&=ss"],
+)
+def test_connection_url_credentials_are_redacted_on_both_diff_sides(
+    scheme: str, host: str, userinfo: str
+) -> None:
+    from server.cli.install_diff import redact_text, unified_diff
+
+    url = f"{scheme}://{userinfo}@{host}/db"
+    changed_url = f"{scheme}://{userinfo}@{host}/other"
+    masked = f"{scheme}://<redacted>@{host}"
+    assert redact_text(url) == masked + "/db"
+    before = json.dumps({"args": [url]})
+    after = json.dumps({"args": [changed_url]})
+    rendered = unified_diff(Path("client.json"), before, after)
+    assert userinfo not in rendered
+    assert "-" + json.dumps({"args": [masked + "/db"]}) in rendered
+    assert "+" + json.dumps({"args": [masked + "/other"]}) in rendered
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://localhost/path",
+        "https://[2001:db8::1]:8443/path",
+        "postgresql://localhost/db",
+        "mysql://[2001:db8::1]:3306/db",
+        "mongodb+srv://cluster.example/db",
+        "redis://localhost:6379/0",
+        "custom-v1.2://localhost/path",
+        "https://localhost/path/alice@example.com",
+        "postgresql://localhost/db?owner=alice@example.com",
+        "mysql://localhost/db#alice@example.com",
+    ],
+)
+def test_connection_urls_without_userinfo_are_preserved(url: str) -> None:
+    from server.cli.install_diff import redact_text
+
+    assert redact_text(url) == url
+    text = json.dumps({"args": [url]})
+    assert redact_text(text) == text
+
+
+def test_vscode_previews_redact_unrelated_connection_credentials(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = cli.resolve_install_path("vscode")
+    path.parent.mkdir(parents=True)
+    url = "postgresql://alice:private-password@localhost/db"
+    server = {"command": "postgres-mcp", "args": [url]}
+    path.write_text(json.dumps({"servers": {"db": server}}, separators=(",", ":")))
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+
+    assert _install("--client", "vscode", "--no-hook", "--diff") == 0
+    output = capsys.readouterr()
+    assert "private-password" not in output.out + output.err
+    assert "postgresql://<redacted>@localhost/db" in output.out
+    assert f"--- {path}" in output.out
+    assert _complete_snapshot(home) == before
+
+    assert _install("--client", "vscode", "--no-hook") == 0
+    assert json.loads(path.read_text())["servers"]["db"] == server
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert _uninstall("--client", "vscode", "--diff") == 0
+    output = capsys.readouterr()
+    assert "private-password" not in output.out + output.err
+    assert "postgresql://<redacted>@localhost/db" in output.out
+    assert _complete_snapshot(home) == before
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_registration_diagnostics_redact_connection_credentials(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str
+) -> None:
+    import subprocess
+
+    url = "postgresql://alice:p%40ss%2Fword@[2001:db8::1]:5432/db"
+
+    def fail(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout=url + "\n", stderr=url + "\n")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert cli._run_registration([client, "mcp", "add", "loom"], client) == 1
+    output = capsys.readouterr()
+    for text in (output.out, output.err):
+        assert "alice" not in text and "p%40ss%2Fword" not in text
+        assert "postgresql://<redacted>@[2001:db8::1]:5432/db" in text
+
+
 def test_token_only_preview_still_shows_a_change() -> None:
     from server.cli.install_diff import unified_diff
 

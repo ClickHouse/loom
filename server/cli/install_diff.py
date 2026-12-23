@@ -13,7 +13,8 @@ _JSON_PAIR = re.compile(r'("(?:\\.|[^"\\])*"\s*:\s*)"((?:\\.|[^"\\])*)"')
 _TOML_PAIR = re.compile(r"""^(\s*(?:[A-Za-z0-9_.-]+|"(?:\\.|[^"\\])*"|'[^']*')\s*=\s*)(.*)$""")
 _BEARER = re.compile(r"(?i)\b(Bearer)\s+[^\s\"',}]+")
 _AUTH_HEADER = re.compile(r"(?i)\b(Authorization\s*:\s*)(?:(?:Bearer)\s+)?[^\s\"',}]+")
-_URL_USERINFO = re.compile(r"(https?://)[^/@\s\"']+@")
+# Userinfo belongs to the authority; @ in a path, query or fragment stays untouched.
+_URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@?#\s\"']+@")
 _URL_QUERY_SECRET = re.compile(
     r"(?i)([?&](?:token|access_token|api_key|apikey|key|secret|password|auth)=)[^&\s\"']+"
 )
