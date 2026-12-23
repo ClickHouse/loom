@@ -287,10 +287,33 @@ def test_an_item_with_version_0_and_no_note_is_kept() -> None:
 
 
 def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> None:
+    """The dumped table's check is the reserved names `is_private_answer` sends to the
+    private store, as a ClickHouse term."""
     from server.core import naming
 
-    ddl = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
-    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl
+    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl("read_receipts")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+)
+def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
+    """Run against the dumped table: ClickHouse reads the reserved forms as
+    `is_reserved_name` does, a line break before `~derived` included."""
+    from server.core import naming
+    from tests.unit.clickhouse_local import run
+
+    insert = (
+        "INSERT INTO loom.read_receipts (org, namespace, kind, item_key, operation)"
+        f" SELECT 'o', {{ns:String}}, '{MEMORY}', 'k', 'memory.search'"
+    )
+    count = "SELECT count() AS n FROM loom.read_receipts"
+    if naming.is_reserved_name(namespace):
+        with pytest.raises(AssertionError, match="VIOLATED_CONSTRAINT"):
+            run([ddl("read_receipts"), insert], count, {"ns": namespace})
+    else:
+        assert run([ddl("read_receipts"), insert], count, {"ns": namespace}) == [{"n": 1}]
 
 
 def test_a_row_holds_the_tables_columns_and_no_content() -> None:

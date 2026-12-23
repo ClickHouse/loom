@@ -15373,6 +15373,23 @@ in ClickHouse as before.
      operator step, and a rollback needs none.
      `tests/unit/test_same_text_write_time.py` checks N's side.
 
+674. **The ordinary receipt table refuses a derived shadow's name**
+     (`351_read_receipts_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a name that ends in `~derived` after at
+     least one character as well as a mirror's and a code store's, so an insert that
+     carries one is refused (code 469) with every row it holds. N-1 runs on N's schema
+     with the constraint and no insert of N-1 meets it: N-1 carries migration 350, files
+     every answer that carries an item under a reserved name in
+     `loom.read_receipts_private` (`is_private_answer`), and its gate refuses every
+     request that names a `~derived` namespace (rule 671). A build before migration 350
+     files such a name's receipts in the ordinary table, and no release is one: 1.4 ends
+     at migration 119 and has no receipt table. ClickHouse checks a constraint on an
+     insert only, so the rows already stored, merges, and the erasure and retention
+     deletes of both builds run as before. A rollback keeps the constraint, which N-1
+     never meets. `tests/unit/test_read_receipts.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
