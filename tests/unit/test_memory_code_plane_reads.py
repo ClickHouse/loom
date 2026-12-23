@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.symbol.symbol import _member_lessons
 from server.code.domain.declaration import fingerprint_version
 from server.core.naming import RESERVED_NAME_PATTERN
 from server.identity.domain.read_scope import (
@@ -22,7 +23,11 @@ from server.identity.domain.read_scope import (
     bind_request_read_filters,
 )
 from server.memory.app import code_plane_reads
-from server.memory.domain.code_change import DependencyChange, dependency_fields
+from server.memory.domain.code_change import (
+    DependencyChange,
+    dependency_fields,
+    without_dependencies,
+)
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -301,19 +306,18 @@ async def _lessons(
 
 
 @pytest.mark.asyncio
-async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monkeypatch) -> None:
+async def test_symbol_lessons_are_whole_until_an_opt_in_budget_fits_them(monkeypatch) -> None:
     links = [_link("m1"), _link("m2")]
     value = "Keep the original context object. " * 80 + "Source: https://example.com/design#context"
     excerpts = [dict(_excerpt("m1", "long"), excerpt=value), _excerpt("m2", "short")]
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 0)
+    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
     whole = await _lessons(monkeypatch, links, excerpts, definitions)
     assert whole[0]["excerpt"] == value
     assert len(whole) == 2
     assert whole[1]["use_guidance"]["next_step"] == "validate_lead"
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
-    bounded = await _lessons(monkeypatch, links, excerpts, definitions)
-    assert [row["memory_key"] for row in bounded] == ["short"]
+    fitted = code_plane_reads.fit_symbol_lessons(whole)
+    assert [row["memory_key"] for row in fitted] == ["short"]
 
 
 def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
@@ -328,6 +332,41 @@ def test_the_changed_code_a_symbol_lesson_names_leaves_no_lesson_out(monkeypatch
         cap = sum(map(code_plane_reads.lesson_tokens, rows))
         monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
         assert code_plane_reads.fit_symbol_lessons(marked) == rows
+
+
+@pytest.mark.asyncio
+async def test_a_capped_lesson_of_two_members_names_all_that_changed_or_nothing(
+    monkeypatch,
+) -> None:
+    # the first member's marks cost more than the second's
+    members = {
+        "src.a::Reader::read": ["src.b::f", "src.b::g"],
+        "src.a::Reader::close": ["src.b::h"],
+    }
+    mark = {"path": "src/b.py", "commit": "c" * 40, "at": datetime(2026, 3, 3)}
+    links = [
+        _link("m1", qn=qn, deps=[mark | {"name": name} for name in names])
+        for qn, names in members.items()
+    ]
+    links.append(_link("m2", qn="src.a::Reader::read"))
+    excerpts = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    definitions = [("src/a.py", qn, "h1") for qn in members]
+
+    async def served(cap: int) -> list[dict[str, Any]]:
+        monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+        read = [await _lessons(monkeypatch, links, excerpts, definitions, qn=qn) for qn in members]
+        return code_plane_reads.fit_symbol_lessons(_member_lessons([*members], read, []))
+
+    def named(lessons: list[dict[str, Any]]) -> list[str]:
+        return [c["symbol"] for row in lessons for c in row.get("dependencies_changed", ())]
+
+    whole = await served(0)
+    assert named(whole) == ["src.b::f", "src.b::g", "src.b::h"]
+    total = sum(map(code_plane_reads.lesson_tokens, whole))
+    assert await served(total) == whole
+    alone = sum(code_plane_reads.lesson_tokens(without_dependencies(row)) for row in whole)
+    for cap in range(alone, total, 5):
+        assert named(await served(cap)) == []
 
 
 @pytest.mark.asyncio

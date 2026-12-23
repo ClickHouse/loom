@@ -12,7 +12,8 @@ that did not write the code labels the sample.
              first commit), and runs the link pass after each write and every --every
              commits. Keeps each mark `memory.get` would have shown after a pass, once per
              note, definition and commit, with the note's text, the linked code and the
-             definition's diff.
+             definition's diff. A mark with no diff to show is left out: git no longer pairs
+             the definition's file with the one it was renamed from.
     sample   Draws --size marks of the replays named, all repositories together, with a
              fixed --seed, and writes them with `worth_a_look: null`. Fewer marks than that
              are refused.
@@ -300,9 +301,9 @@ class Replay:
                 }
                 if _place(mark) not in self.marks:
                     callee = change.path, change.symbol
-                    self.marks[_place(mark)] = mark | await self._shown(
-                        head, state.links, callee, mark
-                    )
+                    row = mark | await self._shown(head, state.links, callee, mark)
+                    if row["diff"]:  # none under a path the file did not have at that commit
+                        self.marks[_place(mark)] = row
 
     async def _shown(
         self, head: Json, links: Sequence[Any], callee: tuple[str, str], mark: Json

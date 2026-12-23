@@ -1,5 +1,6 @@
 """`bench/dependency_marks.py`: which note is written at which commit, the sample drawn from
-the marks, what its labels say, and one mark for a change whose file is renamed later."""
+the marks, what its labels say, and one mark for a change whose file is renamed later, also
+where git no longer pairs the two files."""
 
 from __future__ import annotations
 
@@ -134,3 +135,7 @@ async def test_a_mark_is_kept_once_with_its_diff_when_the_file_is_renamed(
     )
     assert mark["linked_code"] == [{"path": "src/use.py", "symbol": "src.use::price"}]
     assert "-    return n > 1\n+    return n > 2" in mark["diff"]
+    # a file at the old path again: git pairs the two no more
+    again = repo.commit({"src/rules.py": "from src.limits import price_limit\n"})
+    await shown_at("src/limits.py", again)
+    assert run.marks == before

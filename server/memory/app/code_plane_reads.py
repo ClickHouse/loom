@@ -104,7 +104,8 @@ async def lessons_for_symbol(
     symbol than the memory was written against (`_moved_here`) and, on trunk, what that
     code calls or reads that changed (`code_change.dependencies`).
     `fresh_at_commit` restricts the answer to lessons confirmed fresh at that revision.
-    Otherwise an unreadable branch uses trunk's state."""
+    Otherwise an unreadable branch uses trunk's state. The caller applies the token cap
+    (`fit_symbol_lessons`), once to everything it serves together."""
     from server.code.app import memory_links as code
     from server.memory.app.code_link_reads import current_links, inputs_now, readable_namespaces
     from server.memory.app.for_file import current_file_rows, guided_file_rows
@@ -197,9 +198,9 @@ async def lessons_for_symbol(
         local_code_changes=local_code_changes,
         unchecked=trunk_only,  # the branch's files were not read: trunk's check is not theirs
     )
-    return fit_symbol_lessons(
-        [lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked]
-    )
+    return [
+        lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
+    ]
 
 
 def _on_branch(a: LinkRow, state: str) -> dict[str, Any]:

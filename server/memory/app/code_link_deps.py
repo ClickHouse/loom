@@ -242,23 +242,26 @@ class _Dependencies:
             stored = [_placed(m, moved) for m in a["deps_changed"]]
             shown = _shown({**a, "deps_changed": stored}, heads[a["memory_id"]])
             marks = _by_place(stored)
+            # no revert of a mark older than the anchor: the text there is the changed one
+            reverted = {
+                p
+                for p, text in texts.items()
+                if p in marks and text == changes[p].after and not await self._older(marks[p], a)
+            }
             # a callee without a mark may be one of those counted, as when a cut pass reads its
             # range again, and one of those takes the place of a mark that a revert takes away
-            counted = shown["deps_more"] > 0 and any(
-                p not in marks or text == changes[p].after for p, text in texts.items()
-            )
+            counted = shown["deps_more"] > 0 and bool(reverted or texts.keys() - marks.keys())
             if counted or any(not text or not changes[p].after for p, text in texts.items()):
                 uncomputed.append((a, stored, a["deps_more"]))
                 continue
             answered = [m for m in stored if m not in shown["deps_changed"]]
             for place, text in texts.items():
                 mark = marks.get(place)
-                if text == changes[place].after:
-                    # no revert of a mark older than the anchor: the text there is the changed one
-                    if mark and not await self._older(mark, a):
-                        del marks[place]
-                        self.result.deps_cleared += 1
-                elif mark is None or mark in answered:  # answered: it changed since
+                if place in reverted:
+                    del marks[place]
+                    self.result.deps_cleared += 1
+                elif text != changes[place].after and (mark is None or mark in answered):
+                    # answered: it changed since
                     self.result.deps_marked += 1
                     marks[place] = ChangedCallee(
                         path=place[0], name=place[1], commit=commits[place], at=now

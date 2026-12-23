@@ -465,7 +465,7 @@ Access patterns where vector-only memory falls down.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
 - **`dependency_marks.py`** — replays a repository's history under a namespace's exported
-  notes, collects every mark `memory.get` would have shown for a changed function that a
+  notes, collects the marks `memory.get` would have shown for a changed function that a
   note's code calls, and draws a seeded sample (50) for a person or an agent to label as
   worth a second look or not; `score` counts the labels by language. No model call.
 - **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each

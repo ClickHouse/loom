@@ -654,6 +654,23 @@ async def test_a_mark_from_before_its_link_was_anchored_again_stands(world, whol
     assert world.marks() == [("limit", changed)]
 
 
+async def test_a_link_anchored_again_keeps_its_count_when_a_callee_is_as_it_was_there(world):
+    names = [f"pkg/r{i}.py" for i in range(7)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
+    await world.follow(base)
+    for name in names:
+        await world.calls(base, (USE, "apply"), (name, "limit"))
+    await world.link(base, USE, "apply")
+    changed = world.repo.commit(dict.fromkeys(names, TWO))
+    await world.follow(changed)
+    named = world.links[0]["deps_changed"]
+    world.links[0]["anchored_commit"] = changed
+    for text in (THREE, TWO):
+        result = await world.follow(world.repo.commit({names[0]: text}))
+        assert result.deps_cleared == 0
+        assert (world.links[0]["deps_changed"], world.links[0]["deps_more"]) == (named, 2)
+
+
 async def test_a_link_never_computed_names_no_change_its_memory_was_confirmed_after(world):
     await _caller_of_limit(world, computed=False)
     world.repo.commit({RULES: TWO})
