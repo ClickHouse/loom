@@ -647,7 +647,10 @@ moves to another function, has no edge in the answer.
 Any other changed file keeps its index rows and hides nothing: its language has no call list,
 its parse, its calls, their binding or their merge failed, it was not reached in time, it is
 over the size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
-`PrOverlay.unused` holds the reason.
+`PrOverlay.unused` holds the reason. `overlay_note` counts the files past those two limits and
+the ones without text, and the deleted files and removed definitions whose callers were not
+checked. A review brief leaves these counts out of its own `overlay_note` (`brief_note`): only
+callers and callees lack something then, and the brief's verdict rests on the changed lines.
 
 The rows of a renamed file are looked for in the text at its new path. A row found has the new
 path, and the callers and callees that moved with the file have the names of its new module.
@@ -660,14 +663,24 @@ definition around its line, since the two tiers can spell one name differently, 
 while the index names a file outside the change for its id. For each tier the index holds one
 file for a name and signature. So when two C files define `static void usage()`, it can name
 only the changed one: a call that the parser bound inside its own C or C++ file is never marked.
+A Go name holds its package and not its file, so no definition of a Go file for one platform or
+build tag (`open_linux.go`, `//go:build linux`) counts as removed: the files of the other builds
+can define it too.
 While a changed source file is unread, a definition counts as removed only when its name holds
 its module (`pkg.util::store`): any other (`DB::load`) can be in that file now.
+
+A bare name follows its definition. When the pull request removes a definition that the index
+has for the name, or the file of one, the definitions of that name in the changed files are
+starting points of the walk too: a function that moved to another module, file or class, and a
+type with its methods. The old qualified name stands for the removed definition alone.
 
 A call follows the import of its file to another module, whether the definition moves there or
 both modules define the name. The imports of a Python, TypeScript or JavaScript file decide
 this. In another language, or under an import alias (`load as fetch`), a call that switches
 between two definitions that both stay can keep its indexed target. So can one through a Python
-module of one word that is not at the root of the repository, which can be a library's.
+module of one word that is not at the root of the repository, which can be a library's. A
+method without a body has no counterpart in the new text: a call of one whose interface moves
+keeps the old target, with `resolved: false`.
 
 The merge makes one read of the edges and one of the definitions of the changed files for
 each tier, one of their declined calls and one by the ids of the removed definitions, all in

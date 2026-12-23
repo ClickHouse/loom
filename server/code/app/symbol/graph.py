@@ -54,7 +54,7 @@ from server.code.app.symbol.dispatch import (
     _fold_members,
     _widen_dispatch,
 )
-from server.code.app.symbol.edges import _pr_overlay, _walk_edges
+from server.code.app.symbol.edges import _pr_overlay, _walk_edges, _with_overlay_seeds
 from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import Envelope
@@ -294,7 +294,9 @@ async def graph_walk(
     # Their callers join the walk, each edge tagged `via: member`.
     via_member: dict[str, str] = {}
     if direction == "callers" and few:
-        via_member, seed_ids, note = await _fold_members(repo, org, ns, seeds, seed_ids, note)
+        via_member, seed_ids, note = await _fold_members(
+            repo, org, ns, seeds, seed_ids, note, overlay=overlay
+        )
 
     # On request the walk widens across dispatch: a base seed's overrides join the seeds,
     # and every edge reached through a dispatch seed carries `via_override`.
@@ -550,8 +552,8 @@ async def graph_seeds(
     direction: str,
 ) -> tuple[list[dict[str, Any]], Any]:
     """(seeds, overlay). With `pr_number` an open PR's post-image is merged over the
-    index: a seed the PR adds resolves here (tier `overlay`), and its call sites inside
-    the PR are edges."""
+    index: a seed the PR adds or moves resolves here (tier `overlay`), and its call sites
+    inside the PR are edges."""
     overlay: Any = None
     if input.pr_number:
         with code_span(f"{direction}.overlay", seeds=input.pr_number) as sp:
@@ -559,8 +561,7 @@ async def graph_seeds(
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
     with code_span(f"{direction}.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
-        if not seeds and overlay is not None and overlay.ok and input.name:
-            seeds = [s.row() for s in overlay.symbols_named(input.name)]
+        seeds = _with_overlay_seeds(seeds, overlay, input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     return seeds, overlay
 

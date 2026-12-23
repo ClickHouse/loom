@@ -1793,14 +1793,22 @@ class _Index:
 
     async def symbols_by_name(self, org: str, ns: str, name: str, **kw: Any) -> Any:
         self.reads.append("symbols_by_name")
-        return [r for r in self.symbols if name in (r["qualified_name"], r["name"])]
+        return [
+            r
+            for r in self.symbols
+            if name in (r["qualified_name"], r["name"]) or r["qualified_name"].endswith(f"::{name}")
+        ]
+
+    async def members_of(self, org: str, ns: str, names: list[str]) -> Any:
+        self.reads.append("members_of")
+        return [r for r in self.symbols if r["qualified_name"].rpartition("::")[0] in names]
 
     async def edges_for_symbols(
-        self, org: str, ns: str, ids: list[str], *, direction: str, **kw: Any
+        self, org: str, ns: str, ids: list[str], *, direction: str, edge_kinds: Any, **kw: Any
     ) -> Any:
         self.reads.append("edges_for_symbols")
         near = "to_symbol_id" if direction == "callers" else "from_symbol_id"
-        return [r for r in self.edges if r[near] in ids]
+        return [r for r in self.edges if r[near] in ids and r["edge_kind"] in edge_kinds]
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return ""
@@ -1950,6 +1958,42 @@ def test_a_call_of_a_static_function_of_its_own_file_stays_resolved() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("files", "tag", "resolved"),
+    [
+        (("open_windows.go", "open_linux.go"), "", True),
+        (("windows.go", "linux.go"), "//go:build {}\n\n", True),
+        (("a.go", "b.go"), "", False),
+    ],
+)
+def test_a_go_function_that_another_build_defines_too_is_not_removed(
+    files: tuple[str, str], tag: str, resolved: bool
+) -> None:
+    """A Go name holds its package alone, so the index names one file of the two."""
+    body = "package store\n\nfunc Open() {}\n"
+    other, changed = (f"svc/store/{name}" for name in files)
+    now = tag.format("linux") + body
+    index = _Index(
+        {
+            other: tag.format("windows") + body,
+            changed: now,
+            "cmd/b.go": "package main\n\nfunc run() { store.Open() }\n",
+        },
+        [("cmd.main::run", "svc.store.store::Open", "cmd/b.go", 3)],
+    )
+    for sent, diff in (
+        ({changed: now.replace("Open", "New")}, ""),
+        ({}, GONE_DIFF.replace(UTIL, changed)),
+    ):
+        ov = _overlay_of(index, sent, diff)
+        [row] = po.apply_overlay(index.edges, ov, _ids(index, "Open"), direction="callers").rows
+        assert row.get("resolved", True) is resolved
+
+
+def _ids(index: _Index, name: str) -> list[str]:
+    return [r["symbol_id"] for r in index.symbols if r["name"] == name]
+
+
 def test_a_go_call_of_a_removed_function_of_another_package_is_unresolved() -> None:
     """The import binds it, as surely as a call inside one file."""
     store = "package store\n\nfunc Open() {}\n"
@@ -1995,6 +2039,170 @@ def test_a_call_follows_a_definition_that_moves_when_its_import_does(
     [edge] = [e for e in ov.edges if e.to_qualified_name.endswith("::store")]
     assert (edge.to_qualified_name, edge.line) == ("pkg.util::store", 7)
     assert edge.to_symbol_id in ov.gone
+
+
+STORE_CALLS = "from pkg.util import load\n\n\ndef store():\n    return load()\n"
+STORE_CLASS = "class Store:\n    def save(self):\n        return 1\n"
+USES_CLASS = "from {} import Store\n\n\ndef run():\n    s = Store()\n    s.save()\n"
+CALLS_STORE = "from {} import store\n\n\ndef run():\n    return store()\n"
+
+
+@pytest.mark.parametrize(
+    ("direction", "name", "edges"),
+    [
+        (
+            "callers",
+            "store",
+            [
+                ("pkg.app::run", "pkg.store::store", 5, "overlay", True),
+                ("pkg.other::other", "pkg.util::store", 5, "treesitter", False),
+            ],
+        ),
+        ("callees", "store", [("pkg.store::store", "pkg.util::load", 5, "overlay", True)]),
+        # the old qualified name is that of the removed definition alone
+        (
+            "callers",
+            "pkg.util::store",
+            [("pkg.other::other", "pkg.util::store", 5, "treesitter", False)],
+        ),
+        ("callees", "pkg.util::store", []),
+    ],
+)
+def test_a_bare_name_follows_a_definition_to_another_module(
+    monkeypatch: pytest.MonkeyPatch, direction: str, name: str, edges: list[Any]
+) -> None:
+    util = UTIL_WAS.replace("return 2", "return load()")
+    index = _Index(
+        {UTIL: util, APP: CALLS_STORE.format("pkg.util"), OTHER: OTHER_WAS},
+        [
+            ("pkg.util::store", "pkg.util::load", UTIL, 6),
+            ("pkg.app::run", "pkg.util::store", APP, 5),
+            ("pkg.other::other", "pkg.util::store", OTHER, 5),
+        ],
+    )
+    sent = {
+        UTIL: util.partition("\n\n\ndef store")[0] + "\n",
+        STORE: STORE_CALLS,
+        APP: CALLS_STORE.format("pkg.store"),
+    }
+    answer = _hop(monkeypatch, index, direction, name, pr_number=7, pr_files=sent)
+    resolved = [e.get("resolved", True) for e in answer["edges"]]
+    assert [(*e, r) for e, r in zip(_ends(answer), resolved, strict=True)] == edges
+
+
+@pytest.mark.parametrize(
+    ("direction", "name"), [("callers", "step"), ("callees", "run"), ("callers", "Job::step")]
+)
+@pytest.mark.parametrize(
+    ("old", "new", "text"),
+    [
+        (
+            "pkg/job.py",
+            "pkg/task.py",
+            "class Job:\n    def run(self):\n        self.step()\n\n    def step(self):\n        pass\n",
+        ),
+        (
+            "web/job.ts",
+            "web/task.ts",
+            "export class Job {\n  run() { this.step(); }\n  step() {}\n}\n",
+        ),
+        (
+            "a/job.go",
+            "b/job.go",
+            "package jobs\n\ntype Job struct{}\n\nfunc (j Job) run() { j.step() }\n\nfunc (j Job) step() {}\n",
+        ),
+        # the index can hold these names of another build's file, so none counts as removed
+        (
+            "a/job_linux.go",
+            "b/job_linux.go",
+            "package jobs\n\ntype Job struct{}\n\nfunc (j Job) run() { j.step() }\n\nfunc (j Job) step() {}\n",
+        ),
+    ],
+)
+def test_a_bare_name_follows_a_file_that_is_renamed(
+    monkeypatch: pytest.MonkeyPatch, direction: str, name: str, old: str, new: str, text: str
+) -> None:
+    index = _Index({old: text}, [])
+    run, step = (next(r for r in index.symbols if r["name"] == n) for n in ("run", "step"))
+    line = next(n for n, row in enumerate(text.splitlines(), 1) if "step()" in row)
+    index.edges = _Index(
+        {old: text}, [(run["qualified_name"], step["qualified_name"], old, line)]
+    ).edges
+    answer = _hop(
+        monkeypatch,
+        index,
+        direction,
+        name,
+        pr_number=7,
+        pr_files={new: text},
+        pr_diff=_move(old, new),
+    )
+    now = {r["name"]: r["qualified_name"] for r in _Index({new: text}, []).symbols}
+    assert _ends(answer) == [(now["run"], now["step"], line, "overlay")]
+
+
+def test_a_bare_name_follows_a_function_into_a_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    index = _Index(
+        {
+            UTIL: "def save():\n    return 1\n",
+            APP: "from pkg.util import save\n\n\ndef run():\n    save()\n",
+        },
+        [("pkg.app::run", "pkg.util::save", APP, 5)],
+    )
+    sent = {UTIL: STORE_CLASS, APP: USES_CLASS.format("pkg.util")}
+    answer = _hop(monkeypatch, index, "callers", "save", pr_number=7, pr_files=sent)
+    assert _ends(answer) == [("pkg.app::run", "pkg.util::Store::save", 6, "overlay")]
+
+
+def test_the_name_of_a_class_that_moves_finds_its_uses_and_its_members_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _Index(
+        {UTIL: STORE_CLASS, APP: USES_CLASS.format("pkg.util")},
+        [
+            ("pkg.app::run", "pkg.util::Store", APP, 5),
+            ("pkg.app::run", "pkg.util::Store::save", APP, 6),
+        ],
+    )
+    sent = {STORE: STORE_CLASS, APP: USES_CLASS.format("pkg.store")}
+    answer = _hop(
+        monkeypatch,
+        index,
+        "callers",
+        "Store",
+        pr_number=7,
+        pr_files=sent,
+        pr_diff=_move(UTIL, STORE),
+    )
+    via = [e.get("via", "") for e in answer["edges"]]
+    assert [(*e, v) for e, v in zip(_ends(answer), via, strict=True)] == [
+        ("pkg.app::run", "pkg.store::Store", 5, "overlay", ""),
+        ("pkg.app::run", "pkg.store::Store::save", 6, "overlay", "member"),
+    ]
+
+
+def test_an_interface_that_moves_keeps_its_implementations() -> None:
+    interface = "export interface Store {\n  save(): void;\n}\n"
+    disk = 'import {{ Store }} from "{}";\n\nexport class Disk implements Store {{\n  save() {{}}\n}}\n'
+    index = _Index({"web/util.ts": interface, "web/disk.ts": disk.format("./util")}, [])
+    sent = {"web/store.ts": interface, "web/disk.ts": disk.format("./store")}
+    ov = _overlay_of(index, sent, _move("web/util.ts", "web/store.ts"))
+    assert [(e.edge_kind, e.to_qualified_name) for e in ov.edges] == [
+        ("inherits", "web.store::Store")
+    ]
+    assert ov.edges[0].to_symbol_id not in ov.gone
+
+
+def test_impact_of_a_bare_name_starts_at_the_moved_definition_too() -> None:
+    from server.code.app.symbol import impact
+
+    index = _index()
+    ov = _overlay_of(index, {UTIL: "def load():\n    return 1\n", STORE: STORE_CALLS})
+    seeds, ids, paths, *_ = asyncio.run(
+        impact._symbol_seeds(index, "acme", "code-ch", CodeImpactInput(name="store"), ov)  # type: ignore[arg-type]
+    )
+    assert [r["qualified_name"] for r in seeds] == ["pkg.util::store", "pkg.store::store"]
+    assert ids == [r["symbol_id"] for r in seeds] and paths == [STORE, UTIL]
 
 
 def _move(old: str, new: str) -> str:
@@ -2141,7 +2349,8 @@ def test_the_changed_files_past_the_most_an_overlay_parses_keep_their_rows() -> 
     ov = _overlay_of(_index(), files)
     assert ov.unused == {"pkg/m50.py": po.OVER_CAP, "pkg/m51.py": po.OVER_CAP}
     assert len(ov.replaced) == po.MAX_FILES
-    assert ov.note == "2 changed file(s) past the first 50 or the diff's cut, not read"
+    assert ov.note == "calls of 2 changed file(s) not read: past the first 50 or the diff's cut"
+    assert po.brief_note(ov.note) == "" and ov.disclosure()["overlay_note"] == ov.note
 
 
 CPP_WAS = "namespace DB\n{\nvoid load()\n{\n}\n\nvoid run()\n{\n    load();\n}\n}\n"
@@ -2185,7 +2394,7 @@ def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known
     assert (
         ov.note
         == {
-            "no text": "1 changed file(s) sent without their text",
+            "no text": "calls of 1 changed file(s) not read: sent without their text",
             "calls unbound": "1 changed file(s) whose calls could not be extracted",
             "sent": "",
         }[state]
@@ -2425,6 +2634,7 @@ def test_the_deleted_files_past_the_checked_ones_are_hidden_and_counted(
     assert ov.note == (
         "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not checked"
     )
+    assert po.brief_note(f"{ov.note}; {po.INDEX_ROWS_UNREAD}") == po.INDEX_ROWS_UNREAD
 
 
 def test_deleted_paths_names_deleted_and_renamed_files_not_a_mode_change() -> None:
@@ -2553,3 +2763,45 @@ def test_the_candidate_sites_of_a_class_are_those_of_its_methods(
         callee_candidates(index, "acme", "code-ch", seeds, max_nodes=9, overlay=ov)  # type: ignore[arg-type]
     )
     assert [(s.line, s.caller) for g in block.groups for s in g.sites] == [(3, caller)]
+
+
+@pytest.mark.parametrize(
+    ("seed", "lines"),
+    [
+        ({"qualified_name": "run", "tier": "treesitter"}, [3]),
+        ({"qualified_name": "run()", "tier": "scip"}, [3]),
+        ({"qualified_name": "Job::run", "tier": "treesitter"}, [7]),
+        ({"qualified_name": "Job", "tier": "treesitter"}, [7, 9]),
+        # the text has no `app::Job::run`: the compiler tier spells it so
+        ({"qualified_name": "app::Job::run()", "tier": "scip"}, [7]),
+        ({"qualified_name": "app::Job::run", "tier": "treesitter"}, []),
+        # a function the PR removes makes no call
+        ({"qualified_name": "stop()", "tier": "scip", "symbol_id": "gone"}, []),
+    ],
+)
+def test_the_candidate_sites_of_a_function_are_not_those_of_its_namesakes(
+    seed: dict[str, Any], lines: list[int]
+) -> None:
+    from server.code.app.candidates import callee_candidates
+
+    path = "src/job.cpp"
+    text = "void run(A a)\n{\n    a.save();\n}\nvoid Job::run(A a)\n{\n    a.save();\n}\n"
+    ov = _overlay_of(_Index({}, []), {path: text})
+    ov.gone = frozenset({"gone"})
+    ov.misses = {
+        path: tuple(
+            po.CallSite(caller, "save", line, "a.save", "ambiguous", 2)
+            for caller, line in (("run", 3), ("Job::run", 7), ("Job::stop", 9))
+        )
+    }
+    block = asyncio.run(
+        callee_candidates(
+            _Index({}, []),  # type: ignore[arg-type]
+            "acme",
+            "code-ch",
+            [{"symbol_id": "id", "path": path, **seed}],
+            max_nodes=9,
+            overlay=ov,
+        )
+    )
+    assert [s.line for g in block.groups for s in g.sites] == lines

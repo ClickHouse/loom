@@ -833,6 +833,28 @@ def merge_file(
     )
 
 
+# What ends the name of a Go file that is built for one platform (`open_linux_arm64.go`)
+_GO_PLATFORMS = frozenset(
+    "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9"
+    " solaris wasip1 windows zos 386 amd64 arm arm64 loong64 mips mips64 mips64le mipsle ppc64"
+    " ppc64le riscv64 s390x wasm".split()
+)
+
+
+def build_constrained(path: str, defs: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether only some builds of its package have the Go file whose definitions the index
+    rows `defs` are. The files of the other builds can define the same names, and a Go name
+    holds no file: the index has one path for all that agree in signature too."""
+    name = path.rpartition("/")[2]
+    if not name.endswith(".go"):
+        return False
+    _, *tags = name.partition(".")[0].removesuffix("_test").split("_")
+    if tags and tags[-1] in _GO_PLATFORMS:
+        return True
+    # the parser writes a file's `//go:build` line into its signatures
+    return any("[go:build " in str(r["signature"]) for r in defs)
+
+
 def lost_definitions(
     parser: Iterable[Mapping[str, Any]],
     compiler: Iterable[Mapping[str, Any]],

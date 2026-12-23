@@ -17,6 +17,7 @@ from server.code.domain.index.overlay_merge import (
     Definition,
     FileMerge,
     SentText,
+    build_constrained,
     lost_definitions,
     merge_file,
     norm,
@@ -874,6 +875,25 @@ def test_a_definition_is_lost_when_no_sent_file_defines_its_name() -> None:
     assert lost_definitions(parser, compiler, set())[1] == ("run", "id:run")
     # nothing calls an SQL statement, and the sent text of a script does not list its own
     assert lost_definitions([_symbol("m::stmt_0001", 2, 2, "statement")], [], set()) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "constrained"),
+    [
+        ("os/open_linux.go", True),
+        ("os/open_windows_arm64.go", True),
+        ("os/open_linux_test.go", True),
+        ("os/linux.go", False),
+        ("os/open_linux_helper.go", False),
+        ("linux_arm64/open.go", False),
+        ("os/open_linux.c", False),
+    ],
+)
+def test_a_go_file_of_one_platform_is_told_by_its_name(path: str, constrained: bool) -> None:
+    assert (
+        build_constrained(path, [{**_symbol("os.os::Open", 3, 3), "signature": "()"}])
+        is constrained
+    )
 
 
 def test_the_languages_whose_calls_can_be_listed() -> None:

@@ -49,6 +49,7 @@ from server.code.app.symbol.edges import (
     _hop_counts,
     _overlay_added_rows,
     _pr_overlay,
+    _with_overlay_seeds,
 )
 from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
@@ -715,7 +716,7 @@ async def _impact(
         touched_symbols, touched_source_left_out = _touched_wire(seeds, ids=input.touched_ids)
     else:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
-            repo, org, ns, input
+            repo, org, ns, input, overlay
         )
     side.start(repo, org, ns, seeds, hunks=changes, files=in_files)
 
@@ -912,13 +913,15 @@ def _impact_risk(
 
 
 async def _symbol_seeds(
-    repo: CodeRepo, org: str, ns: str, input: CodeImpactInput
+    repo: CodeRepo, org: str, ns: str, input: CodeImpactInput, overlay: Any = None
 ) -> tuple[list[dict[str, Any]], list[str], list[str], list[dict[str, Any]], int]:
-    """A symbol-shaped call's seeds: the resolved symbols, their ids plus the ids their
-    virtual dispatch adds, their paths, the dispatch rows and how many ids dispatch
-    added. A name that resolves to nothing is a 404."""
+    """A symbol-shaped call's seeds: the resolved symbols, those an open PR adds or moves
+    included (`_with_overlay_seeds`), their ids plus the ids their virtual dispatch adds,
+    their paths, the dispatch rows and how many ids dispatch added. A name that resolves to
+    nothing is a 404."""
     with code_span("impact.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
+        seeds = _with_overlay_seeds(seeds, overlay, input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
         raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)

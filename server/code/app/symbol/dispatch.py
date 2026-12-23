@@ -5,17 +5,21 @@ and overrides a method seed stands for, whether the namespace's compiler tier ca
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app.candidates import overrides_of
 from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.name_scope import SCRIPT, qualified_name_class
+from server.code.domain.index.overlay_merge import OVERLAY_TIER
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.code.app.index.pr_overlay import PrOverlay
 
 
 async def _widen_dispatch(
@@ -205,10 +209,12 @@ async def _fold_members(
     seeds: list[dict[str, Any]],
     seed_ids: list[str],
     note: str,
+    *,
+    overlay: PrOverlay | None = None,
 ) -> tuple[dict[str, str], list[str], str]:
     """Join the members of every container seed to the walk. Returns (owner qualified
     name per member id, widened seed ids, note)."""
-    member_rows = await _member_seeds(repo, org, ns, seeds)
+    member_rows = await _member_seeds(repo, org, ns, seeds, overlay)
     if not member_rows:
         return {}, seed_ids, note
     owners = {str(r["qualified_name"]): str(r["qualified_name"]) for r in seeds}
@@ -226,18 +232,26 @@ async def _fold_members(
 
 
 async def _member_seeds(
-    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    seeds: list[dict[str, Any]],
+    overlay: PrOverlay | None = None,
 ) -> list[dict[str, Any]]:
     """The direct members of every container seed: a class is used through its methods,
     so their callers are its callers. Empty for a function seed, whose payload is
-    unchanged."""
+    unchanged. Those of a class that an open PR adds or moves are in its `overlay` alone."""
 
     containers = [
         str(r["qualified_name"]) for r in seeds if str(r.get("kind", "")) in _MEMBER_FOLD_KINDS
     ]
     if not containers:
         return []
-    return await repo.members_of(org, ns, list(dict.fromkeys(containers)))
+    rows = await repo.members_of(org, ns, list(dict.fromkeys(containers)))
+    if overlay is None:
+        return rows
+    own = {str(r["qualified_name"]) for r in seeds if r["tier"] == OVERLAY_TIER}
+    return [*rows, *(r for s in overlay.symbols if _member_owner(r := s.row()) in own)]
 
 
 async def _dispatch_seeds(

@@ -29,7 +29,7 @@ from server.code.api.models_symbol import (
     CodeCandidateSiteWire,
 )
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.index.overlay_merge import inside, one_target
+from server.code.domain.index.overlay_merge import inside, norm, one_target
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -332,11 +332,22 @@ async def callee_candidates(
 def _sent_sites_of(
     overlay: PrOverlay, seeds: list[dict[str, Any]], path: str
 ) -> list[dict[str, Any]]:
-    names = [str(s.get("qualified_name") or "") for s in seeds if str(s.get("path") or "") == path]
+    """The calls declined in the sent text of `path` whose caller is a seed or is in one. A
+    seed the PR removes makes none."""
+    defined = {s.qualified_name for s in (*overlay.symbols, *overlay.types) if s.path == path}
+    names = set()
+    for s in seeds:
+        if str(s.get("path") or "") != path or str(s.get("symbol_id")) in overlay.gone:
+            continue
+        name = norm(str(s.get("qualified_name") or ""))
+        if s.get("tier") == "scip" and name not in defined:
+            # the parser names the caller, and can spell the compiler tier's definition otherwise
+            name = max((d for d in defined if one_target(d, name)), key=len, default=name)
+        names.add(name)
     return [
         _sent_row(path, m)
         for m in overlay.misses.get(path, ())
-        if any(one_target(m.caller, q) or inside(m.caller, q) for q in names)
+        if m.caller in names or any(inside(m.caller, q) for q in names)
     ]
 
 

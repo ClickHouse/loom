@@ -55,6 +55,7 @@ from server.code.domain.index.overlay_merge import (
     OverlayEdge,
     SentText,
     bare,
+    build_constrained,
     lost_definitions,
     merge_file,
     norm,
@@ -77,6 +78,8 @@ LOST_MAX = 500
 MISS_NAMES = 1000  # names one read of declined calls takes
 # not a setting: a bound on one such read; a declined call past it is taken as added
 MISS_ROWS = 50_000
+# The kinds of definition besides a function that a call or a base list can name
+TYPE_KINDS = ("class", "struct", "interface", "enum", "type", "trait", "record")
 _CACHE_MAX = 16
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -87,6 +90,8 @@ NO_MERGE_BASE = "no_merge_base"
 NOT_REACHED = "not reached"
 # There too: the changed files' index rows did not read, so their calls are the parsed ones
 INDEX_ROWS_UNREAD = "index rows of the changed files unread; a call may be missing"
+# What starts a part of the note that says what only the edges lack
+_EDGES_ONLY = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
 NOT_PARSED = "not_parsed"  # no text, or its parse, its calls or their binding failed
@@ -121,6 +126,12 @@ def note_may_change(note: str) -> bool:
     of that alone is not."""
     causes = (NOT_REACHED, INDEX_ROWS_UNREAD, HEAD_MOVED)
     return overlay_off(note) or any(cause in note for cause in causes)
+
+
+def brief_note(note: str) -> str:
+    """An `overlay_note` without what only the edges of a live overlay lack: a brief judges the
+    lines the PR changes, and names the changed files it did not read by its own caps."""
+    return "; ".join(p for p in note.split("; ") if not p.startswith(_EDGES_ONLY))
 
 
 @dataclass(frozen=True)
@@ -159,7 +170,8 @@ class PrOverlay:
     changed_paths: list[str] = field(default_factory=list)
     diff: str = ""
     hunks: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
-    symbols: list[OverlaySymbol] = field(default_factory=list)
+    symbols: list[OverlaySymbol] = field(default_factory=list)  # functions and methods
+    types: list[OverlaySymbol] = field(default_factory=list)  # definitions of `TYPE_KINDS`
     edges: list[OverlayEdge] = field(default_factory=list)
     reason: str = ""  # '' when the overlay is live
     note: str = ""  # what a live overlay left out
@@ -193,11 +205,12 @@ class PrOverlay:
         name = name.strip()
         if not name:
             return []
-        out = [s for s in self.symbols if s.qualified_name == name]
+        defined = [*self.symbols, *self.types]
+        out = [s for s in defined if s.qualified_name == name]
         if not out:
-            out = [s for s in self.symbols if s.qualified_name.endswith("::" + name)]
+            out = [s for s in defined if s.qualified_name.endswith("::" + name)]
         if not out and "::" not in name:
-            out = [s for s in self.symbols if s.name == name]
+            out = [s for s in defined if s.name == name]
         return out
 
     def disclosure(self) -> dict[str, Any]:
@@ -923,7 +936,7 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
         return None
     if pf is None or err:
         return None, _Facts((), frozenset(), parse_timed_out(err), bool(err))
-    names = {s.name for s in pf.symbols if s.kind in ("function", "method")}
+    names = {s.name for s in pf.symbols if s.kind in ("function", "method", *TYPE_KINDS)}
     calls_failed, sites, text = False, None, SentText()
     try:
         lane_sites = lane_reference_sites(pf)
@@ -1022,15 +1035,14 @@ async def _parse_post_image(
         repo, org, ns, names, pr_number=ov.pr_number, table_at=table_at
     )
     indexed = {c[1] for cands in master_table.values() for c in cands}
-    classes = []
     for p, f in sent.items():
-        symbols = list(f.facts.symbols)
-        ov.symbols.extend(classify_symbols(symbols, indexed, ov.hunks.get(p, [])))
-        classes.extend(classify_symbols(symbols, indexed, [], kinds=("class", "struct")))
+        symbols, hunks = list(f.facts.symbols), ov.hunks.get(p, [])
+        ov.symbols.extend(classify_symbols(symbols, indexed, hunks))
+        ov.types.extend(classify_symbols(symbols, indexed, hunks, kinds=TYPE_KINDS))
     deleted = _indexed_deletions(ov, deleted, path_prefixes)
     ov.replaced = _replaced_paths(ov, sent, deleted)
     index, left_out = await _index_rows(repo, org, ns, ov, sent, deleted)
-    defined = [*ov.symbols, *classes]
+    defined = [*ov.symbols, *ov.types]
     bindable = _Names(
         merge_name_table(master_table, defined),
         lost=frozenset[str]().union(*index.lost.values()) if index else frozenset(),
@@ -1219,7 +1231,8 @@ def _lost_definitions(
 ) -> list[tuple[str, str, str]]:
     """(path, qualified name, id) of each indexed definition of `paths` that the change
     removes. While a changed file is unread, only of a name that holds its module: any
-    other can be defined in that file now."""
+    other can be defined in that file now. None of a file for one platform, whose names
+    another file can define too."""
     from server.code.domain.extract.lang_python import module_scope
 
     defined = {norm(s.qualified_name) for f in sent.values() for s in f.facts.symbols}
@@ -1227,6 +1240,7 @@ def _lost_definitions(
     return [
         (p, name, symbol_id)
         for p in paths
+        if not build_constrained(p, parser[p])
         for name, symbol_id in lost_definitions(parser[p], compiler[p], defined)
         if not unread or name.startswith(f"{module_scope(p)}::")
     ]
@@ -1408,7 +1422,8 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     over the size cap, a parse past its limits or one that raised, and calls the extractor
     could not list, fail the same way for the same content: an overlay with only those is
     cached with this note, and `degraded` does not list them. A file not reached keeps the
-    overlay out of the cache (`load_pr_overlay`)."""
+    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_EDGES_ONLY`
+    is not in a brief's note (`brief_note`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 
     parts = []
@@ -1422,11 +1437,12 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     past_cap = sum(ov.unused[p] == OVER_CAP for p in unread)
     if past_cap:
         parts.append(
-            f"{past_cap} changed file(s) past the first {MAX_FILES} or the diff's cut, not read"
+            f"calls of {past_cap} changed file(s) not read: past the first {MAX_FILES} or the"
+            " diff's cut"
         )
     no_text = sum(ov.unused[p] == NOT_PARSED and p not in sent for p in unread)
     if no_text:
-        parts.append(f"{no_text} changed file(s) sent without their text")
+        parts.append(f"calls of {no_text} changed file(s) not read: sent without their text")
     timed_out = sum(f.facts.timed_out for f in sent.values())
     failed = sum(f.facts.degraded for f in sent.values()) - timed_out
     calls_failed = sum(f.facts.calls_failed or f.edges.failed for f in sent.values())

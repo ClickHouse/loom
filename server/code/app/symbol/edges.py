@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.api.models_symbol import CodeCallersInput, CodeEdgeWire
 from server.code.app.spans import code_span, span_attrs
+from server.code.app.symbol.resolve import _seed_ids_of
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
@@ -277,6 +278,23 @@ def _overlay_added_rows(overlay: PrOverlay | None) -> list[dict[str, Any]]:
     if overlay is None or not overlay.ok:
         return []
     return [{**s.row(), "via": "added"} for s in overlay.added]
+
+
+def _with_overlay_seeds(
+    seeds: list[dict[str, Any]], overlay: PrOverlay | None, name: str
+) -> list[dict[str, Any]]:
+    """`seeds`, the index's definitions of `name`, with the PR's own of that name when the
+    index has none or the PR takes one away: a definition that moves to another module, file
+    or class has a new id there, and the calls that follow it have edges to that id alone. An
+    old qualified name names none of them."""
+    if overlay is None or not overlay.ok or not name:
+        return seeds
+    ids = set(_seed_ids_of(seeds))
+    # a file that is no longer there counts too: `gone` does not hold every id of one
+    left = overlay.replaced.difference(overlay.parsed)
+    if seeds and ids.isdisjoint(overlay.gone) and left.isdisjoint(str(r["path"]) for r in seeds):
+        return seeds
+    return [*seeds, *(s.row() for s in overlay.symbols_named(name) if s.symbol_id not in ids)]
 
 
 async def _pr_overlay(repo: CodeRepo, org: str, ns: str, pr_number: int) -> Any:
