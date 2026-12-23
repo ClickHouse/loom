@@ -768,20 +768,23 @@ def _llm_kept(
         said = [f"{why} (unset {them}{then})"]
     elif elsewhere and (_llm_chosen(settings, named) or (data / "metadata").is_dir()):
         said = []  # their fix is the option, which refuses there
+    elif settings.llm_provider == "none":
+        # An explicit opt-out, which no key infers (so an LLM chosen); one in Lite's
+        # environment is named above (`_llm_shadowing`).
+        where = SETTINGS_FILE
+        if "llm_provider" not in settings.loaded_from("env_file"):
+            where = "the file LOOM_SETTINGS_FILE names"
+        said = [
+            f"{where} sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job "
+            f"({option} over it)"
+        ]
     elif _llm_chosen(settings, named):
         # The YAML file is named where it sets the provider or the model, which the
         # environment and loom.env may leave to it.
         where = f"the environment or {SETTINGS_FILE}"
         if {"llm_provider", "llm_model"} & settings.loaded_from("settings_file"):
             where = f"the environment, {SETTINGS_FILE} or the file LOOM_SETTINGS_FILE names"
-        chooses = "chooses an LLM"
-        if settings.llm_provider == "none":  # an explicit opt-out, which no key infers
-            # Lite's environment's `none` is named above (`_llm_shadowing`).
-            where = SETTINGS_FILE
-            if "llm_provider" not in settings.loaded_from("env_file"):
-                where = "the file LOOM_SETTINGS_FILE names"
-            chooses = "sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job"
-        said = [f"{where} {chooses} ({option} over it)"]
+        said = [f"{where} chooses an LLM ({option} over it)"]
     elif (data / "metadata").is_dir():
         said = [
             "Lite has served this directory, which can hold an LLM saved in Models & keys "

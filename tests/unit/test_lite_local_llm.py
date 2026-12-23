@@ -702,6 +702,12 @@ def test_a_yaml_settings_file_choosing_the_llm_is_named_and_its_preset_lines_cou
             "LOOM_LLM_PROVIDER=none, which runs no server-side LLM job (the `--local-llm "
             "ollama` option writes the local-LLM preset over it)\n"
         ) in out
+        # As the note says: loom.env wins over the YAML file, so the preset runs.
+        _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+        assert _settings_file(data) == LITE_PRESET
+        env_file = str(data / lite.SETTINGS_FILE)
+        loaded = Settings(_env_file=env_file, storage="chdb")  # type: ignore[call-arg]
+        assert (loaded.llm_provider, loaded.llm_model) == ("local", MODEL)
     else:
         assert (
             "! LOOM_LOCAL_MODELS=ollama writes nothing: the environment, loom.env or the file "
