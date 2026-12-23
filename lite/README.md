@@ -187,11 +187,12 @@ To embed with a model Ollama serves, use the OpenAI-compatible provider: after
 `LOOM_EMBEDDING_MODEL=qwen3-embedding:0.6b`, `LOOM_EMBEDDING_DIM=1024` and
 `LOOM_EMBEDDING_MAX_INPUT_TOKENS=4096` (Ollama's default context below 24 GiB of GPU
 memory, unless `OLLAMA_CONTEXT_LENGTH` sets another; Ollama cuts a longer input with no
-error), and leave `LOOM_EMBEDDING_API_KEY` unset: Ollama asks for no key. It sends a
+error), and leave `LOOM_EMBEDDING_API_KEY` unset: Ollama asks for no key. Loom sends a
 query with no instruction, where the [model
 card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) asks for one and reports
-retrieval about 1% to 5% lower without it. Its vectors differ from `local:qwen3-0.6b`'s,
-which embeds a query after the instruction, so moving between the two is a rebuild.
+retrieval about 1% to 5% lower without it. These vectors differ from
+`local:qwen3-0.6b`'s, which embeds a query after the instruction, so moving between the
+two is a rebuild.
 
 Ask AI, the dashboard's chat, runs `qwen3:8b` on [Ollama](https://ollama.com) on your
 machine, free: install Ollama and run `ollama pull qwen3:8b` (a 5.2 GB download, about
