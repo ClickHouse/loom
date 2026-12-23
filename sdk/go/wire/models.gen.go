@@ -9028,28 +9028,40 @@ type ErasureExportInput struct {
 	Requester         string           `json:"requester"`
 	IncludeTombstoned *bool            `json:"include_tombstoned,omitempty"`
 	SectionLimit      *int64           `json:"section_limit,omitempty"`
+	Cursor            *string          `json:"cursor,omitempty"`
 	IncludePerItem    json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ErasureExportOutput is the response from erasure.export.
 type ErasureExportOutput struct {
-	IgnoredArgs         *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                `json:"mirrored,omitempty"`
-	Degraded            *[]string            `json:"degraded,omitempty"`
-	Audience            Optional[string]     `json:"audience,omitempty"`
-	ExportedAt          string               `json:"exported_at"`
-	Org                 string               `json:"org"`
-	ScopeType           string               `json:"scope_type"`
-	ScopeValue          string               `json:"scope_value"`
-	Requester           string               `json:"requester"`
-	Counts              map[string]int64     `json:"counts"`
-	Memory              ErasureExportSection `json:"memory"`
-	Knowledge           ErasureExportSection `json:"knowledge"`
-	Conversations       ErasureExportSection `json:"conversations"`
-	ConversationThreads ErasureExportSection `json:"conversation_threads"`
-	AgentEvents         ErasureExportSection `json:"agent_events"`
-	AuditLog            ErasureExportSection `json:"audit_log"`
+	IgnoredArgs         *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                          `json:"mirrored,omitempty"`
+	Degraded            *[]string                      `json:"degraded,omitempty"`
+	Audience            Optional[string]               `json:"audience,omitempty"`
+	ExportedAt          string                         `json:"exported_at"`
+	AsOf                string                         `json:"as_of"`
+	Org                 string                         `json:"org"`
+	ScopeType           string                         `json:"scope_type"`
+	ScopeValue          string                         `json:"scope_value"`
+	Requester           string                         `json:"requester"`
+	Counts              map[string]int64               `json:"counts"`
+	Memory              Optional[ErasureExportSection] `json:"memory,omitempty"`
+	Knowledge           Optional[ErasureExportSection] `json:"knowledge,omitempty"`
+	Conversations       Optional[ErasureExportSection] `json:"conversations,omitempty"`
+	ConversationThreads Optional[ErasureExportSection] `json:"conversation_threads,omitempty"`
+	AgentEvents         Optional[ErasureExportSection] `json:"agent_events,omitempty"`
+	AuditLog            Optional[ErasureExportSection] `json:"audit_log,omitempty"`
+	ReadReceipts        Optional[ErasureExportSection] `json:"read_receipts,omitempty"`
+	Items               Optional[ErasureExportSection] `json:"items,omitempty"`
+	DerivedRows         Optional[ErasureExportSection] `json:"derived_rows,omitempty"`
+	Decisions           Optional[ErasureExportSection] `json:"decisions,omitempty"`
+	AddedRows           Optional[ErasureExportSection] `json:"added_rows,omitempty"`
+	MatchedIds          Optional[[]ExportMatchedID]    `json:"matched_ids,omitempty"`
+	Unchecked           Optional[[]string]             `json:"unchecked,omitempty"`
+	Scope               Optional[ExportPersonScope]    `json:"scope,omitempty"`
+	ScopeSentence       Optional[string]               `json:"scope_sentence,omitempty"`
+	UserErasureSentence Optional[string]               `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureExportSection is a model used by Loom operations.
@@ -9057,6 +9069,7 @@ type ErasureExportSection struct {
 	Rows      []map[string]json.RawMessage `json:"rows"`
 	Count     int64                        `json:"count"`
 	Truncated *bool                        `json:"truncated,omitempty"`
+	Next      Optional[NextCall]           `json:"next,omitempty"`
 }
 
 // ErasureListInput is the request to erasure.list.
@@ -9498,6 +9511,19 @@ type ExperimentRecordOutput struct {
 	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
 	Next             *string            `json:"next,omitempty"`
 	TestsMissing     *[]string          `json:"tests_missing,omitempty"`
+}
+
+// ExportMatchedID is a model used by Loom operations.
+type ExportMatchedID struct {
+	Kind     string `json:"kind"`
+	IDSHA256 string `json:"id_sha256"`
+	Step     string `json:"step"`
+}
+
+// ExportPersonScope is a model used by Loom operations.
+type ExportPersonScope struct {
+	Namespaces []string  `json:"namespaces"`
+	UserIds    *[]string `json:"user_ids,omitempty"`
 }
 
 // ExposureSummaryInput is a model used by Loom operations.

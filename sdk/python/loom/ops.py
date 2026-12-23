@@ -19752,45 +19752,72 @@ class EntitySuggestionsOutput(TypedDict, total=False):
 class ErasureExportInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
+    cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
+    cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     exported_at: Required[str]  # date-time as ISO-8601 text
+    as_of: Required[str]  # date-time as ISO-8601 text
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     counts: Required[dict[str, int]]
-    memory: Required["ErasureExportSection"]
-    knowledge: Required["ErasureExportSection"]
-    conversations: Required["ErasureExportSection"]
-    conversation_threads: Required["ErasureExportSection"]
-    agent_events: Required["ErasureExportSection"]
-    audit_log: Required["ErasureExportSection"]
+    memory: NotRequired[Optional["ErasureExportSection"]]
+    knowledge: NotRequired[Optional["ErasureExportSection"]]
+    conversations: NotRequired[Optional["ErasureExportSection"]]
+    conversation_threads: NotRequired[Optional["ErasureExportSection"]]
+    agent_events: NotRequired[Optional["ErasureExportSection"]]
+    audit_log: NotRequired[Optional["ErasureExportSection"]]
+    read_receipts: NotRequired[Optional["ErasureExportSection"]]
+    items: NotRequired[Optional["ErasureExportSection"]]
+    derived_rows: NotRequired[Optional["ErasureExportSection"]]
+    decisions: NotRequired[Optional["ErasureExportSection"]]
+    added_rows: NotRequired[Optional["ErasureExportSection"]]
+    matched_ids: NotRequired[Optional[list["ExportMatchedId"]]]
+    unchecked: NotRequired[Optional[list[str]]]
+    scope: NotRequired[Optional["ExportPersonScope"]]
+    scope_sentence: NotRequired[Optional[str]]
+    user_erasure_sentence: NotRequired[Optional[str]]
 
 
 class ErasureExportSection(TypedDict, total=False):
     rows: Required[list[dict[str, Any]]]
     count: Required[int]
     truncated: NotRequired[bool]
+    next: NotRequired[Optional["NextCall"]]
+
+
+class ExportMatchedId(TypedDict, total=False):
+    "One of the person's upstream ids the preview matched, as its hash: never in clear."
+
+    kind: Required[str]
+    id_sha256: Required[str]
+    step: Required[str]
+
+
+class ExportPersonScope(TypedDict, total=False):
+    namespaces: Required[list[str]]
+    user_ids: NotRequired[list[str]]
 
 
 class ErasureListInput(TypedDict, total=False):

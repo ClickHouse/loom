@@ -48424,6 +48424,8 @@ pub enum ErasureExportOutputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "speaker")]
+    Speaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48433,6 +48435,24 @@ pub struct ErasureExportSection {
     pub count: Integer,
     #[serde(default = "default_erasure_export_section_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_erasure_export_section_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExportMatchedId {
+    pub kind: String,
+    pub id_sha256: String,
+    pub step: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExportPersonScope {
+    pub namespaces: Vec<String>,
+    #[serde(default = "default_export_person_scope_user_ids")]
+    pub user_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48441,17 +48461,44 @@ pub struct ErasureExportOutput {
     #[serde(default = "default_erasure_export_output_audience")]
     pub audience: Option<String>,
     pub exported_at: String,
+    pub as_of: String,
     pub org: String,
     pub scope_type: ErasureExportOutputScopeType,
     pub scope_value: String,
     pub requester: String,
     pub counts: std::collections::HashMap<String, Integer>,
-    pub memory: ErasureExportSection,
-    pub knowledge: ErasureExportSection,
-    pub conversations: ErasureExportSection,
-    pub conversation_threads: ErasureExportSection,
-    pub agent_events: ErasureExportSection,
-    pub audit_log: ErasureExportSection,
+    #[serde(default = "default_erasure_export_output_memory")]
+    pub memory: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_knowledge")]
+    pub knowledge: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_conversations")]
+    pub conversations: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_conversation_threads")]
+    pub conversation_threads: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_agent_events")]
+    pub agent_events: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_audit_log")]
+    pub audit_log: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_read_receipts")]
+    pub read_receipts: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_items")]
+    pub items: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_derived_rows")]
+    pub derived_rows: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_decisions")]
+    pub decisions: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_added_rows")]
+    pub added_rows: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_matched_ids")]
+    pub matched_ids: Option<Vec<ExportMatchedId>>,
+    #[serde(default = "default_erasure_export_output_unchecked")]
+    pub unchecked: Option<Vec<String>>,
+    #[serde(default = "default_erasure_export_output_scope")]
+    pub scope: Option<ExportPersonScope>,
+    #[serde(default = "default_erasure_export_output_scope_sentence")]
+    pub scope_sentence: Option<String>,
+    #[serde(default = "default_erasure_export_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48463,6 +48510,8 @@ pub enum ErasureExportInputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "speaker")]
+    Speaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48498,6 +48547,12 @@ pub struct ErasureExportInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -48516,6 +48571,7 @@ impl ErasureExportInput {
             requester: requester.into(),
             include_tombstoned: None,
             section_limit: None,
+            cursor: None,
             include_per_item: None,
         }
     }
@@ -48537,6 +48593,10 @@ impl ErasureExportInput {
     }
     pub fn section_limit(mut self, section_limit: impl Into<Integer>) -> Self {
         self.section_limit = Some(section_limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -161080,6 +161140,60 @@ fn default_erasure_export_output_audience() -> Option<String> {
 }
 fn default_erasure_export_section_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_export_section_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_memory() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_knowledge() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_conversations() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_conversation_threads() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_agent_events() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_audit_log() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_read_receipts() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_items() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_derived_rows() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_decisions() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_added_rows() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_matched_ids() -> Option<Vec<ExportMatchedId>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_unchecked() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_export_person_scope_user_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_export_output_scope() -> Option<ExportPersonScope> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_scope_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_user_erasure_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_list_row_completed_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -583,6 +583,26 @@ async def count(org: str, erasure_id: str, kind: str, *, ch: _CHClient | None = 
     return int(rows[0]["n"]) if rows else 0
 
 
+async def preview_holders(
+    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """key -> the namespaces under which a preview record holds `kind` rows of `keys`:
+    a derived row found from the person's items in several namespaces is recorded under
+    each."""
+    if not keys:
+        return {}
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace, key FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
+            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+        )
+    out: dict[str, set[str]] = {}
+    for r in found:
+        out.setdefault(str(r["key"]), set()).add(str(r["namespace"]))
+    return out
+
+
 async def items_page(
     org: str, erasure_id: str, kind: str, after: After, limit: int, *, ch: _CHClient | None = None
 ) -> list[Item]:
@@ -655,6 +675,7 @@ __all__ = [
     "preview_holds",
     "preview_keys",
     "preview_marker",
+    "preview_holders",
     "preview_page",
     "preview_person",
     "preview_values",

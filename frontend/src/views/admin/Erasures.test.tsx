@@ -21,6 +21,7 @@ vi.mock("../../api", async (importOriginal) => {
     getErasureStatus: vi.fn(),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
     exportErasureScope: vi.fn(async () => exportOf()),
+    followErasureExport: vi.fn(),
   };
 });
 vi.mock("../../api/speakerErasure", async (importOriginal) => {
@@ -45,18 +46,28 @@ import { ApiError } from "../../lib/errors";
 import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 
-function exportOf(...cut: string[]) {
-  const section = (name: string) => ({ rows: [], count: 0, truncated: cut.includes(name) });
+/** A first export page: `memory` holds `rows` and names `next` when given. */
+function exportOf(rows: unknown[] = [], next: { op: string; arguments: Record<string, unknown> } | null = null) {
+  const section = (held: unknown[] = []) => ({ rows: held, count: held.length, truncated: false, next: null });
   return {
     exported_at: "",
+    as_of: "2026-11-02T10:00:00",
     counts: {},
-    memory: section("memory"),
-    knowledge: section("knowledge"),
-    conversations: section("conversations"),
-    conversation_threads: section("conversation_threads"),
-    agent_events: section("agent_events"),
-    audit_log: section("audit_log"),
+    memory: { ...section(rows), truncated: next !== null, next },
+    knowledge: section(),
+    read_receipts: section(),
   };
+}
+
+/** The text of the one file the dashboard saved through a link. */
+async function savedText(createUrl: { mock: { calls: unknown[][] } }): Promise<string> {
+  const blob = createUrl.mock.calls[0][0] as Blob;
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
 }
 
 const ROW: ErasureListRow = {
@@ -473,26 +484,61 @@ describe("ErasuresPanel", () => {
     expect(api.requestErasure).toHaveBeenCalledTimes(1);
   });
 
-  it("exports the scope as a JSON file and says which sections were cut", async () => {
+  it("exports the scope page by page into one JSON file", async () => {
     signIn(["admin"]);
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    vi.mocked(api.exportErasureScope).mockResolvedValueOnce(exportOf("memory", "conversation_threads"));
+    const next = { op: "erasure.export", arguments: { cursor: "c2" } };
+    vi.mocked(api.exportErasureScope).mockResolvedValueOnce(exportOf([{ k: 1 }], next));
+    vi.mocked(api.followErasureExport).mockResolvedValueOnce({
+      exported_at: "",
+      as_of: "",
+      counts: {},
+      memory: { rows: [{ k: 2 }], count: 1, truncated: false, next: null },
+    });
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Export data" }));
     const dialog = await screen.findByRole("dialog", { name: "Export data" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Download" }));
-    await waitFor(() =>
-      expect(api.exportErasureScope).toHaveBeenCalledWith(
-        "dev",
-        { scope_type: "namespace", scope_value: "ns1" },
-        "alice",
-        10_000,
-        expect.anything(),
-      ),
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+    expect(api.exportErasureScope).toHaveBeenCalledWith(
+      "dev",
+      { scope_type: "namespace", scope_value: "ns1" },
+      "alice",
+      expect.anything(),
     );
-    expect(createUrl).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenCalledWith("The export stopped at its limit in memory, conversation threads", "info");
+    expect(api.followErasureExport).toHaveBeenCalledWith("dev", next, expect.anything());
+    const held = JSON.parse(await savedText(createUrl));
+    expect(held.memory).toEqual([{ k: 1 }, { k: 2 }]);
+    expect(held.counts).toEqual({ memory: 2, knowledge: 0, read_receipts: 0 });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Export data" })).not.toBeInTheDocument());
+  });
+
+  it("offers Resume after a refused page and finishes the same file", async () => {
+    signIn(["admin"]);
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const next = { op: "erasure.export", arguments: { cursor: "c2" } };
+    vi.mocked(api.exportErasureScope).mockResolvedValueOnce(exportOf([{ k: 1 }], next));
+    vi.mocked(api.followErasureExport)
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED", message: "busy", requestId: "r-9" }))
+      .mockResolvedValueOnce({
+        exported_at: "",
+        as_of: "",
+        counts: {},
+        memory: { rows: [{ k: 2 }], count: 1, truncated: false },
+      });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Export data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Download" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /Couldn't export namespace ns1 after 1 page.*r-9/,
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(await savedText(createUrl)).memory).toEqual([{ k: 1 }, { k: 2 }]);
+    expect(api.exportErasureScope).toHaveBeenCalledTimes(1);
   });
 
   it("exports one user's data for an org admin", async () => {
@@ -510,7 +556,6 @@ describe("ErasuresPanel", () => {
         "dev",
         { scope_type: "user_id", scope_value: "bob" },
         "alice",
-        10_000,
         expect.anything(),
       ),
     );
