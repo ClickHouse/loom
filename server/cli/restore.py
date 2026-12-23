@@ -357,9 +357,7 @@ async def reconcile(
             return await _applied(store, point, live=live, ch=ch, steps=steps)
         if store == "postgres":
             await _relink_originals(ch, apply=False, steps=steps)
-        return await _reconcile(
-            store, point, apply=False, live=live, ch=ch, steps=steps, tally=_Tally()
-        )
+        return await _reconcile(store, point, live=live, ch=ch, steps=steps)
     finally:
         _print_times(steps)
 
@@ -380,9 +378,7 @@ async def _applied(
             await _copy_source_registry(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
-        code = await _reconcile(
-            store, point, apply=True, live=live, ch=ch, steps=steps, tally=tally
-        )
+        code = await _reconcile(store, point, live=live, ch=ch, steps=steps, tally=tally)
     finally:
         mark = await _restore_mark(store, point, tally, completed=code == 0)
     return max(code, mark)
@@ -509,12 +505,13 @@ async def _reconcile(
     store: Restored,
     point: datetime,
     *,
-    apply: bool,
     live: bool,
     ch: Any,
     steps: list[StepTime],
-    tally: _Tally,
+    tally: _Tally | None = None,
 ) -> int:
+    """The run past the steps of one store: a dry run with no `tally`, else the applied
+    run, which counts into `tally` for its record (`_applied`)."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -525,15 +522,15 @@ async def _reconcile(
     # would delete what the user wrote after it.
     after = point - margin()
     erasures, still_open, redactions = await _listed(store, point, after, steps)
+    if store == "clickhouse":
+        await _print_republication(after)
+    if tally is None:
+        return await _dry_run(ch, store, after, live=live, steps=steps)
     tally.listed = {
         "erasures": len(erasures),
         "open_erasures": len(still_open),
         "redactions": len(redactions),
     }
-    if store == "clickhouse":
-        await _print_republication(after)
-    if not apply:
-        return await _dry_run(ch, store, after, live=live, steps=steps)
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -876,22 +873,25 @@ async def _erasures(
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
-    before = tally.failed
+    failed = 0
     # Every process is stopped, so no copy of the thread rows runs beside a replay.
     with _timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
             print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
-            tally.failed += status != "completed"
+            if status != "completed":
+                failed += 1
+                tally.failed += 1
     with _timed(steps, "open_erasures") as step:
         step.rows = len(still_open)
         for entry in still_open:
-            status = await _run_entry(erasure_replay.requeue(entry, store, point))
-            tally.failed += status == "failed"
+            if await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed":
+                failed += 1
+                tally.failed += 1
     if store == "postgres":
         await _land_namespaces_mirror(ch, steps)
-    return tally.failed - before
+    return failed
 
 
 async def _index_reset(steps: list[StepTime]) -> int:

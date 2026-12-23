@@ -5550,11 +5550,10 @@ def test_a_reconcile_runs_the_transfers_step_last(
         cli_restore._reconcile(
             "postgres",
             _now(),
-            apply=apply,
             live=False,
             ch=_CH(),
             steps=steps,
-            tally=cli_restore._Tally(),
+            tally=cli_restore._Tally() if apply else None,
         )
     )
     assert rc == 0

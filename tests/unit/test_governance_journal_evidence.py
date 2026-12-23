@@ -369,6 +369,8 @@ async def test_a_completed_erasure_records_its_receipt_before_its_completed_row(
         completed["actor"],
     )
     # The requester's free text stays in the ledger row: a journal record is never erased.
+    # The stores reached are the completed row's, as ids and counts.
+    reached = json.loads(completed["detail"])["copies_reached"]
     assert json.loads(receipt["body"]) == {
         "erasure_id": out.erasure_id,
         "scope_type": "namespace",
@@ -378,7 +380,55 @@ async def test_a_completed_erasure_records_its_receipt_before_its_completed_row(
         "steps_completed": sorted(out.steps_completed),
         "residue": 0,
         "mirror_marked": False,
+        "copies_reached": [[r["store"], r["rows"], r["residue"]] for r in reached],
     }
+
+
+def test_a_receipt_naming_every_census_table_fits_a_record_body() -> None:
+    """A namespace scope's census counts the most tables: with every one of them reached,
+    every step completed and counts of thirteen digits, the receipt is within the bound a
+    record body is refused past."""
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga, saga_steps
+    from server.erasure.domain import receipts
+    from server.erasure.store import census as erasure_census
+    from server.erasure.store.provider_copies import fold_census
+
+    big = 10**12
+    census = fold_census(dict.fromkeys(erasure_census.census_tables("namespace"), big))
+    reach = receipts.copies_reached(
+        census,
+        [],
+        {},
+        completed_at=T0,
+        bucket=receipts.BucketReach(True, 30, True),
+        cache_ttl_s=60,
+        mirrors=big,
+    )
+    request = ErasureRequestInput(
+        org="acme", scope_type="namespace", scope_value="docs", requester="ops"
+    )
+    steps = (*saga_steps.USER_STEPS, *saga_steps.NAMESPACE_STEPS, *saga_steps.SESSION_STEPS)
+    run = saga._Run(
+        input=request,
+        row=saga.request_row_template(
+            erasure_id=str(uuid.uuid4()),
+            input=request,
+            actor="admin",
+            requested_at=T0,
+            attempts=1,
+            reference="",
+            detail="",
+        ),
+        erasure_id=str(uuid.uuid4()),
+        requested_at=T0,
+        completed={name for name, _ in steps},
+        scope_value="docs",
+    )
+    body = saga._receipt_change(run, T0, census, reach).body
+    assert len(body["copies_reached"]) == len(reach) > len(census)
+    assert body["residue"] == big * (len(census) - 1)  # the rebuild copies' key counts 0
+    governance_journal.canonical(body)
 
 
 async def test_a_refused_receipt_leaves_the_erasure_in_progress_without_spending_an_attempt(

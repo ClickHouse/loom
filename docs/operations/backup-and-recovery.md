@@ -1019,9 +1019,9 @@ it was requested, so a point within the longest an erasure runs of that edge can
 requested before the edge and completed after the point: keep backups younger than the
 ledger's days by that much. An applied run reads the code repository registry after
 steps that write, the repository registry's mirror among them, and after a Postgres
-restore the originals relink, the lease rows, the source copies and the mirror latch. It
-stops with exit status 2 when that read fails, and with a governance journal store leaves
-its `restore.reconciled` record
+restore the originals relink, the lease rows, the source copies, the mirror latch and the
+code-link cursors. It stops with exit status 2 when that read fails, and with a governance
+journal store leaves its `restore.reconciled` record
 ([verifying the audit log](#verifying-the-audit-log-after-a-restore)). Every step it runs
 is idempotent, so a reconcile cut off, or one that exits 1, is run again whole before the
 deployment starts; the knowledge deliveries it held are listed as parked by

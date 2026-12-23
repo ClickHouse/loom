@@ -354,17 +354,22 @@ async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, acto
 
 
 def _receipt_change(
-    run: _Run, completed_at: datetime, census: dict[str, int] | None
+    run: _Run,
+    completed_at: datetime,
+    census: dict[str, int] | None,
+    reach: Sequence[receipts.CopyReached] | None,
 ) -> governance_journal.Change:
     """The erasure's completion record, filed where its request's record is: what a replay
     after a restore that lost the ledger row needs beside that record, ids, times and
-    counts only. `residue` is None when `census` is, the census having left a store
-    uncounted. Its id is the erasure's, so the journal keeps the body of the first run
-    that wrote it: a run that stops before its completed row leaves a receipt whose
-    `completed_at` and `steps_completed` are its own, not those of the run that completes
-    the ledger row."""
+    counts only. `residue` and `copies_reached` are None when `census` is, the census
+    having left a store uncounted; each store reached is `[store, rows, residue]`, which
+    keeps a namespace scope's every census table within the body bound. Its id is the
+    erasure's, so the journal keeps the body of the first run that wrote it: a run that
+    stops before its completed row leaves a receipt whose times, steps and counts are its
+    own, not those of the run that completes the ledger row."""
     input, row = run.input, run.row
     namespace, filed_on = _filed(input)
+    reached = None if reach is None else [[r.store, r.rows, r.residue] for r in reach]
     return governance_journal.evidence_change(
         "erasure.receipt",
         run.erasure_id,
@@ -378,8 +383,9 @@ def _receipt_change(
             "requested_at": iso_utc_ms(run.requested_at),
             "completed_at": iso_utc_ms(completed_at),
             "steps_completed": sorted(run.completed),
-            "residue": None if census is None else int(run.verify.get("count") or 0),
+            "residue": None if census is None else sum(census.values()),
             "mirror_marked": bool(row.get("mirror_marked")),
+            "copies_reached": reached,
         },
         actor=audit_actor(row),
     )
@@ -871,13 +877,13 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
+    reach = await _reach(run, census, completed_at)
     # Before the completed row, so every completed erasure has its record; a run that
     # stops in between writes the same record id again, and the first body is kept.
     try:
-        await governance_journal.record(_receipt_change(run, completed_at, census))
+        await governance_journal.record(_receipt_change(run, completed_at, census, reach))
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
-    reach = await _reach(run, census, completed_at)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     await checkpoint(
         row=row,
