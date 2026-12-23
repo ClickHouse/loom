@@ -827,11 +827,6 @@ other failure ends after the SDK's own retries. Within the server's 24-hour idem
 window the server replays that answer, and after it the rows' text keys answer `skipped`
 (`unchanged`). Either way no row is stored twice.
 
-An answer that names a field the command sent in `ignored_args` stops the import with exit
-1 and no `--resume` command: the server stored that batch without the field. The
-checkpoint does not record the batch, so a resume sends it again rather than the batches
-after it, and stops there while the server drops the field.
-
 The checkpoint decides what a run may do. The same import is the same file, server, org,
 namespace, agent and user id, cut into the same batches:
 
@@ -842,6 +837,7 @@ namespace, agent and user id, cut into the same batches:
 | the same import, finished                          | prints its counts, sends nothing, exits 0    | the same        |
 | another import, unfinished, with a batch recorded  | exit 2, naming what differs                  | exit 2          |
 | another import, finished or with no batch recorded | a new import that replaces the checkpoint    | exit 2          |
+| another kind of file, such as the one to import    | exit 2: name another with `--checkpoint`     | exit 2          |
 
 An import that recorded no batch, such as one refused at its first batch for a wrong
 `--namespace` or `--agent`, gives way to the run with the flags put right. A version of the

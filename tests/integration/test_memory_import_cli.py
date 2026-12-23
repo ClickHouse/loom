@@ -1,7 +1,7 @@
 """`loom memory import` end to end, run as a subprocess against the server under test: an
-import killed mid-run and continued with `--resume` stores each row once with its
-valid_at and source trace, a dry run writes nothing, and rows land only in the namespace
-`--namespace` names."""
+import killed mid-run and continued with `--resume` stores each row once with its tags,
+sensitivity, valid_at and source trace, a dry run writes nothing, and rows land only in
+the namespace `--namespace` names."""
 
 from __future__ import annotations
 
@@ -53,6 +53,8 @@ def _rows(n: int) -> list[dict[str, Any]]:
     return [
         {
             "value": _value(i),
+            "tags": ["notes", f"topic-{i % 7}"],
+            "sensitivity": ("low", "medium")[i % 2],
             "valid_at": f"2025-{i % 12 + 1:02d}-{i % 28 + 1:02d}T08:00:00Z",
             "source_trace": f"notes:{i}",
         }
@@ -136,14 +138,17 @@ def test_a_killed_import_resumes_and_stores_each_row_once(
     assert tuple(keys[0]) == (ROWS, ROWS)
     sample = {_key(r["value"]): r for r in rows[:: ROWS // 24]}
     stored = ch_client.query(
-        "SELECT memory_key, toString(valid_at, 'UTC'), source_trace, source_class "
-        "FROM loom.memory FINAL "
+        "SELECT memory_key, tags, sensitivity, toString(valid_at, 'UTC'), source_trace, "
+        "source_class FROM loom.memory FINAL "
         "WHERE org = {o:String} AND namespace = {n:String} AND memory_key IN {k:Array(String)}",
         parameters={"o": ORG, "n": ns, "k": list(sample)},
     ).result_rows
     assert len(stored) == len(sample)
-    for key, valid_at, trace, source_class in stored:
+    for key, tags, sensitivity, valid_at, trace, source_class in stored:
         row = sample[key]
+        # The server adds its own labels after the row's tags, such as `sensitivity:medium`.
+        assert list(tags[: len(row["tags"])]) == row["tags"]
+        assert sensitivity == row["sensitivity"]
         assert valid_at == row["valid_at"].replace("T", " ").removesuffix("Z")
         assert (trace, source_class) == (row["source_trace"], "imported")
 

@@ -74,15 +74,14 @@ from loom.cli_docs import _escaped
 from loom.cli_output import (
     FAILURES,
     THEN_RETRY,
-    not_applied_line,
     notes,
     option,
     print_notes,
     printed_command,
+    refuse_unapplied,
     report,
     session_words,
     stored_without,
-    unapplied,
     utc_minute,
 )
 from loom.errors import IdempotentInProgress
@@ -535,20 +534,25 @@ def _well_formed(raw: Mapping[str, Any]) -> bool:
 
 
 def read_checkpoint(path: Path) -> Checkpoint | None:
-    """The checkpoint at `path`, None when there is none; InputError for one that cannot
-    be read or that another version of the command wrote."""
-    unreadable = (
-        f"the checkpoint {_escaped(path)} cannot be read: "
-        f"delete the checkpoint {_escaped(path)} to start over"
-    )
+    """The checkpoint at `path`, None when there is none; InputError for a file that
+    cannot be read or is no checkpoint this version of the command wrote."""
+    shown = _escaped(path)
     try:
         raw = json.loads(path.read_bytes())
     except FileNotFoundError:
         return None
-    except (OSError, ValueError):
-        raise InputError(unreadable) from None
+    except OSError as e:
+        why = e.strerror or type(e).__name__
+        raise InputError(
+            f"the checkpoint {shown} cannot be read ({why}): name another with --checkpoint"
+        ) from None
+    except ValueError:
+        raw = None
     if not isinstance(raw, dict) or not _well_formed(raw):
-        raise InputError(unreadable)
+        raise InputError(
+            f"the file {shown} is not a checkpoint this version of the command reads: "
+            "name another with --checkpoint"
+        )
     del raw["version"]
     return Checkpoint(**raw)
 
@@ -560,6 +564,18 @@ def _now() -> str:
 def _differs(held: Checkpoint, fresh: Checkpoint, names: Iterable[str]) -> str | None:
     """The first of `names` the two checkpoints differ in, None when they agree."""
     return next((n for n in names if getattr(held, n) != getattr(fresh, n)), None)
+
+
+def _import_named(content: str | None, *, finished: bool) -> str:
+    """The checkpoint's import as the refusals name it, by `content`, the first of
+    `_SAME_IMPORT` it differs in: another import when the server or identity differs, one
+    of other content, or, when none differs, one of this file in other batches."""
+    one = "a finished import" if finished else "an unfinished import"
+    if content is None:
+        return f"{one} of this file in other batches"
+    if content == "file_sha256":
+        return f"{one} of other content (file_sha256 differs)"
+    return f"another {'finished' if finished else 'unfinished'} import ({content} differs)"
 
 
 def checkpoint_for(
@@ -589,8 +605,12 @@ def checkpoint_for(
         started_at=now,
         updated_at=now,
     )
-    held = read_checkpoint(path)
     shown = _escaped(path)
+    if str(path.resolve()) == fresh.file:
+        raise InputError(
+            f"the checkpoint {shown} is the file to import: name another with --checkpoint"
+        )
+    held = read_checkpoint(path)
     if held is None:
         if args.resume:
             raise InputError(
@@ -606,23 +626,13 @@ def checkpoint_for(
             f"{held.batches} batches: continue it with --resume, or delete the checkpoint "
             f"{shown} to start over"
         )
-    # The checkpoint's import as the refusals name it: one of this file in other batches,
-    # one of other content, or another import when the server or identity differs.
-    a, an, other = "a", "an", "of this file in other batches"
-    if content == "file_sha256":
-        other = "of other content (file_sha256 differs)"
-    elif content:
-        a = an = "another"
-        other = f"({content} differs)"
     if held.complete or held.next_batch == 0:
         # Nothing to continue: a later export saved under the same name, an import refused
         # at its first batch and run again with its flags put right, or this file in other
         # batches, whose rows already stored a new import's batches answer `skipped`.
-        was = (
-            f"{a} finished import {other}"
-            if held.complete
-            else f"{an} import {other} that recorded no batch"
-        )
+        was = _import_named(content, finished=held.complete)
+        if not held.complete:
+            was += " that recorded no batch"
         if args.resume:
             raise InputError(f"the checkpoint {shown} holds {was}: start this one without --resume")
         print(
@@ -633,9 +643,10 @@ def checkpoint_for(
         return fresh
     if content:
         raise InputError(
-            f"the checkpoint {shown} holds {an} unfinished import {other}: finish that import "
-            f"with --resume and its own flags, delete the checkpoint {shown} to start this one "
-            "over, or keep it and give this import another checkpoint with --checkpoint"
+            f"the checkpoint {shown} holds {_import_named(content, finished=False)}: finish "
+            f"that import with --resume and its own flags, delete the checkpoint {shown} to "
+            "start this one over, or keep it and give this import another checkpoint with "
+            "--checkpoint"
         )
     raise InputError(
         f"the checkpoint {shown} was written by a version of the command that cut this "
@@ -682,11 +693,11 @@ async def send(
     *,
     dry_run: bool,
     key: str | None = None,
-) -> tuple[dict[str, Any], list[str]] | None:
-    """Batch `i`'s answer, sent as a dry run or under `key`, and the fields it sent that
-    the answer names in `ignored_args`; None, after the reason on standard error, for a
-    batch refused or not answered. A dry run sends no key of its own, so the SDK draws
-    one."""
+) -> tuple[dict[str, Any], bool] | None:
+    """Batch `i`'s answer, sent as a dry run or under `key`, and whether the server applied
+    every field it sent, after the not-applied line on standard error when it did not;
+    None, after the reason on standard error, for a batch refused or not answered. A dry
+    run sends no key of its own, so the SDK draws one."""
     body: dict[str, Any] = {"entries": p.entries(i)}
     if dry_run:
         body["dry_run"] = True
@@ -695,17 +706,10 @@ async def send(
     except FAILURES as e:
         report(COMMAND, e)
         return None
-    return out, unapplied(out, body)
-
-
-def _not_applied(missed: Sequence[str], *, dry_run: bool) -> bool:
-    """Whether a batch's answer left a sent field unapplied; its line on standard error,
-    which for a run says the server stored the batch without the field. The command
-    stops there and folds no such answer, so the line is printed once."""
-    if missed:
-        then = THEN_RETRY if dry_run else stored_without(missed, "the batch")
-        print(not_applied_line(missed, then), file=sys.stderr)
-    return bool(missed)
+    # A run's batch stands without the field, so its line never asks to send it again. A
+    # run sends `entries` alone, so the body's fields are the ones its line can name.
+    then = THEN_RETRY if dry_run else stored_without(list(body), "the batch")
+    return out, refuse_unapplied(out, body, then=then) is None
 
 
 def _progress(
@@ -810,14 +814,10 @@ async def preview(agent: Any, args: argparse.Namespace, p: ImportPlan) -> int:
     tally = Tally()
     for i in range(len(p.batches)):
         answered = await send(agent, args, p, i, dry_run=True)
-        if answered is None:
+        if answered is None or not answered[1]:
             finish(args, p, tally, (), complete=False, checkpoint=None)
             return 1
-        out, missed = answered
-        if _not_applied(missed, dry_run=True):
-            finish(args, p, tally, (), complete=False, checkpoint=None)
-            return 1
-        tally, refused = tally.fold(p.batches[i], out, dry_run=True)
+        tally, refused = tally.fold(p.batches[i], answered[0], dry_run=True)
         _progress(i, p, tally, refused, dry_run=True)
     finish(args, p, tally, summary(p, tally, dry_run=True), complete=True, checkpoint=None)
     return 0
@@ -868,11 +868,9 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         answered = await send(agent, args, p, i, dry_run=False, key=key)
         if answered is None:
             return _stopped(args, p, tally, path)
-        out, missed = answered
-        if _not_applied(missed, dry_run=False):
-            # The next batch would be stored without the field too. The checkpoint does
-            # not record this one, so a resume sends it again, never the batches after it,
-            # and stops here while the server drops the field.
+        out, applied = answered
+        if not applied:
+            # Stop unrecorded, with no resume: the next batch would lose the field too.
             finish(args, p, tally, (), complete=False, checkpoint=path)
             return 1
         # A batch is recorded only once answered, so a resume sends an unrecorded batch

@@ -9,13 +9,14 @@ flight under another key, gives up while the server still runs that batch's firs
 or continues batches cut another way, a stopped import counts or reports a batch its
 checkpoint does not record, a checkpoint of another import (another server, identity or
 cut of the file) is taken for this one, or blocks it once finished or with no batch
-recorded, a row is stored twice or without its valid_at and source trace, a valid_at is
-sent in a form the server reads as another time, a repeat the op reads as the same entry
-stops the file, a row holding a credential or a row's text reaches a request, the
-checkpoint or the output, a refused file or checkpoint sends a request, a batch is sent
-past the SDK's attempts for any failure but an answer in progress or waits for one past
-the batch timeout, a batch whose answer ignored a sent field is recorded, and a refusal,
-an ignored field or a held row exits 0.
+recorded, a row is stored twice or without its tags, sensitivity, valid_at and source
+trace, a valid_at is sent in a form the server reads as another time, a repeat the op
+reads as the same entry stops the file, a row holding a credential or a row's text
+reaches a request, the checkpoint or the output, a refused file or checkpoint sends a
+request, the command tells the person to delete a file it does not read as its
+checkpoint, a batch is sent past the SDK's attempts for any failure but an answer in
+progress or waits for one past the batch timeout, a batch whose answer ignored a sent
+field is recorded, and a refusal, an ignored field or a held row exits 0.
 """
 
 from __future__ import annotations
@@ -145,10 +146,13 @@ class _Server:
 
 def _export() -> list[dict[str, Any]]:
     """A 10,000-row store: 9,963 distinct rows, five of them holding a credential, then 37
-    exact repeats of earlier rows. Each row has its own valid_at and source trace."""
+    exact repeats of earlier rows. Each row has its own tags, sensitivity, valid_at and
+    source trace."""
     rows: list[dict[str, Any]] = [
         {
             "value": f"The nightly export job {i} retries after {i % 60 + 1} minutes.",
+            "tags": ["jobs", f"topic-{i % 7}"],
+            "sensitivity": ("low", "medium")[i % 2],
             "valid_at": f"2025-{i % 12 + 1:02d}-{i % 28 + 1:02d}T08:00:00Z",
             "source_trace": f"notes:{i}",
         }
@@ -317,7 +321,9 @@ def _stored_once_with_their_fields(server: _Server, rows: list[dict[str, Any]]) 
     assert set(server.stored.values()) == {1}
     for value, row in sendable.items():
         stored = server.rows[import_key(value)]
-        assert stored["source_trace"] == row["source_trace"]
+        assert [stored[k] for k in ("tags", "sensitivity", "source_trace")] == [
+            row[k] for k in ("tags", "sensitivity", "source_trace")
+        ]
         assert datetime.fromisoformat(stored["valid_at"]) == datetime.fromisoformat(row["valid_at"])
 
 
@@ -501,7 +507,7 @@ def test_an_import_that_recorded_no_batch_gives_way_to_one_with_other_flags(
     assert _import(capsys, path, agent="typo")[0] == 1
     server.refusal = None
     del server.sent[:]
-    was = "another import (agent differs) that recorded no batch"
+    was = "another unfinished import (agent differs) that recorded no batch"
     code, _, err = _import(capsys, path, "--resume")
     assert (code, server.sent) == (2, [])
     assert f"holds {was}: start this one without --resume" in err
@@ -786,7 +792,30 @@ def test_a_malformed_checkpoint_exits_2(
     del server.sent[:]
     code, _, err = _import(capsys, path, "--resume")
     assert (code, server.sent) == (2, [])
-    assert f"the checkpoint {checkpoint} cannot be read" in err
+    assert (
+        f"loom memory import: the file {checkpoint} is not a checkpoint this version of the "
+        "command reads: name another with --checkpoint"
+    ) in err.splitlines()
+
+
+def test_a_checkpoint_that_is_not_one_is_never_to_be_deleted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", _plain(3))
+    notes = _write(tmp_path / "notes.jsonl", _plain(1))
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(path)
+    kept = path.read_bytes(), notes.read_bytes()
+    for checkpoint, why in (
+        (link, f"the checkpoint {link} is the file to import"),
+        (notes, f"the file {notes} is not a checkpoint this version of the command reads"),
+        (tmp_path, f"the checkpoint {tmp_path} cannot be read (Is a directory)"),
+    ):
+        code, _, err = _import(capsys, path, "--checkpoint", str(checkpoint))
+        assert (code, server.sent) == (2, [])
+        assert f"loom memory import: {why}: name another" in err and "delete" not in err
+    assert (path.read_bytes(), notes.read_bytes()) == kept
 
 
 def test_resume_refuses_another_file_or_identity(
@@ -926,7 +955,8 @@ def test_ignored_args_exit_1_before_the_checkpoint_records_the_batch(
     code, _, err = _import(capsys, path)
     assert code == 1 and stored in err.splitlines()
     assert "not applied by the server" not in err and "continue with" not in err
-    # A resume sends the unrecorded batch again under its key, never the batches after it.
+    # Within the key window, a resume sends the unrecorded batch again under its key and
+    # gets the same answer.
     assert _checkpoint(path)["next_batch"] == 0
     code, _, err = _import(capsys, path, "--resume")
     assert code == 1 and stored in err.splitlines()
