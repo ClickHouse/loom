@@ -16471,9 +16471,9 @@ in ClickHouse as before.
      that resumes the erasure skips as any listed document and whose release erases it,
      and a document a server of N-1 reads as not held is rewritten by that server. A
      release pass of either build lists a wait row as free by the head ClickHouse stores,
-     the address and the source the row recorded; the runner of N then reads both heads
-     and leaves a document either covers, and the runner of a server of N-1 reads the head
-     ClickHouse stores alone, until every server runs N. Under
+     the address and the source the row recorded; the runner of a person's erasure on N
+     then reads both heads and leaves a document either covers, and that runner on a
+     server of N-1 reads the head ClickHouse stores alone, until every server runs N. Under
      the Postgres authority, start a person's erasure in a namespace with an active hold
      on a source once every server runs N. A preview of a release or of a target removal
      counts such a document under each other hold that keeps it on N, so a confirm
