@@ -596,7 +596,9 @@ no queue writer rewrites, adding to any record already there. The step reads the
 from the rows against that record, then drops the files it ran over from it. A worker that
 dies between the writes and the step, a commit sliced across passes, or a step that fails
 leaves them for the next commit's step or the next reconciliation; the watermark moves
-with the commit's last file whether or not its step ran.
+with the commit's last file whether or not its step ran. A commit runs a record an earlier
+step left before it writes anything, and fails until that step has run, so a file it
+changes again never keeps an older record that misses a name added and removed in between.
 
 ### Contract facets
 

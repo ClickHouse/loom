@@ -79,6 +79,26 @@ async def _ingest_commit(
 
         with own_write_reads():  # a killed step's record may sit on another replica
             owed = await read_owed(repo, org, ns)
+        if owed:
+            # An earlier step's record runs first, as the retirement scan settles its own
+            # ahead of the scan: a path this commit changes again keeps the older record,
+            # so a name added and removed in between would never reach the delta. Until it
+            # runs, the commit fails and waits for the next pass.
+            await _resolve_owed(
+                repo,
+                org,
+                ns,
+                git_dir,
+                sha,
+                owed,
+                embedding_model=embedder.model_name,
+                gitrepo=gitrepo,
+                ingest_file=ingest_file,
+                denylist=denylist,
+                result=result,
+                fail=True,
+            )
+            owed = {}
     changed_paths, changed_symbols, file_stats, done = await _ingest_commit_files(
         repo,
         org,
@@ -496,6 +516,7 @@ async def _resolve_owed(
     git_dir: str,
     sha: str,
     owed: dict[str, Any],
+    fail: bool = False,
     **step: Any,
 ) -> None:
     """The commit's dependents step from `owed`, the `dependents.OWED_KEY` record its
@@ -503,7 +524,7 @@ async def _resolve_owed(
     what the rows say changed since, as the reconcile's `resolve_owed_dependents` takes
     it, so a worker that died after the writes, a commit sliced across passes and a
     failed step all leave the record for the next step or reconcile to run. It is
-    cleared once the step has run. A failure is recorded, never fatal to the commit."""
+    cleared once the step has run. A failure is recorded; with `fail` it is raised too."""
     from server.code.app.index.dependents import settle_owed
     from server.code.app.index.reconcile import changes_since, symbol_keys
 
@@ -531,6 +552,8 @@ async def _resolve_owed(
         if len(result.errors) == recorded:  # `resolve_dependents` records its own
             result.errors.append(f"{sha[:12]} dependents: {caller_text(e)}")
             logger.exception("code_ingest: dependents record for %s failed", sha[:12])
+        if fail:
+            raise
 
 
 async def resolve_dependents(

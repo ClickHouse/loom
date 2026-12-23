@@ -215,3 +215,72 @@ async def test_a_sliced_commit_killed_at_the_step_binds_the_caller_when_it_resum
     assert await _bound(repo, cfg) == (1, []), "the resumed step reads lib.cpp's change"
     assert await _git_head(repo, cfg) == head
     assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def _fails(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("settle down")
+
+
+async def _settle_fails_after_closure_repair(repo: Any, cfg: Any, work: Path, first: str) -> Any:
+    """Adds `helper`; closure repair binds the caller, then clearing the record fails."""
+    from server.code.app.index import dependents
+
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependents, "settle_owed", _fails)
+        landed, result = await _step(repo, cfg, first, head)
+    assert landed is True, "the commit's files landed: the watermark moves"
+    assert any("dependents: RuntimeError" in e for e in result.errors)
+    assert await _bound(repo, cfg) == (1, []), "closure repair wrote the edge"
+    owed = await dependents.read_owed(repo, cfg.org, cfg.namespace)
+    assert [name for name, _id in owed["src/lib.cpp"]] == ["other"], "recorded before helper"
+    (helper,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
+    return head, helper["symbol_id"]
+
+
+async def _released(repo: Any, cfg: Any, helper_id: str) -> tuple[int, list[str]]:
+    """The caller's edges into the removed `helper`, and its declined callee names."""
+    edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/caller0.cpp", "treesitter")
+    misses = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, "src/caller0.cpp")
+    return (
+        sum(1 for e in edges if e["to_symbol_id"] == helper_id),
+        [m["callee_name"] for m in misses],
+    )
+
+
+async def test_a_failed_settle_followed_by_a_revert_releases_the_callers_edge(env) -> None:
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    head, helper_id = await _settle_fails_after_closure_repair(repo, cfg, work, first)
+    revert = _commit(work, {"src/lib.cpp": _LIB})
+
+    landed, result = await _step(repo, cfg, head, revert)
+
+    assert landed is True and result.errors == []
+    assert await _released(repo, cfg, helper_id) == (0, ["helper"]), "the removal reached it"
+    assert await _git_head(repo, cfg) == revert
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_commit_waits_while_an_earlier_record_cannot_be_settled(env) -> None:
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    head, helper_id = await _settle_fails_after_closure_repair(repo, cfg, work, first)
+    revert = _commit(work, {"src/lib.cpp": _LIB})
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dependents, "settle_owed", _fails)
+        landed, result = await _step(repo, cfg, head, revert)
+    assert landed is False, "the earlier record runs first; until it does, the commit waits"
+    assert any("dependents: RuntimeError" in e for e in result.errors)
+    assert await _git_head(repo, cfg) == head
+    assert await _bound(repo, cfg) == (1, []), "nothing of the revert was written"
+
+    landed, result = await _step(repo, cfg, head, revert)  # the next pass
+
+    assert landed is True and result.errors == []
+    assert await _released(repo, cfg, helper_id) == (0, ["helper"])
+    assert await _git_head(repo, cfg) == revert
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
