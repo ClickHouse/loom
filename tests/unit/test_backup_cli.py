@@ -1424,16 +1424,10 @@ def _probe(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> dict[
         column_names=columns, result_rows=[[r[c] for c in columns] for r in rows]
     )
     sql: list[str] = []
-    no_drill = SimpleNamespace(column_names=["status", "finished_at", "detail"], result_rows=[])
-    client = SimpleNamespace(
-        query=lambda q: (
-            sql.append(q) or (no_drill if q == backup_points.LATEST_DRILL_SQL else result)
-        )
-    )
+    client = SimpleNamespace(query=lambda q: sql.append(q) or result)
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
     series = otel_probes._probe_backups()
-    assert sql == [backup_points.RESTORABLE_SQL, backup_points.LATEST_DRILL_SQL]
-    assert series["restore_drill_failed"] == []
+    assert sql == [backup_points.RESTORABLE_SQL]
     return {name: {labels["table_group"]: v for v, labels in s} for name, s in series.items()}
 
 

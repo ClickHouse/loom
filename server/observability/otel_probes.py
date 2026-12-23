@@ -879,25 +879,25 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
 
 
 def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
-    """Each table group's age from its newest restorable backup, and its recovery point
-    (`backup_groups.restorable_set`); and whether the newest restore drill failed, no
-    point while none is recorded. Two reads of loom.backup_points."""
+    """Each table group's age from its newest restorable backup, and its recovery point:
+    one read of loom.backup_points (`backup_groups.restorable_set`)."""
     from server.core import backup_groups, backup_points
     from server.core.datetimes import naive_utc_now
 
-    client = _probe_client()
+    result = _probe_client().query(backup_points.RESTORABLE_SQL)
+    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
+    return backup_groups.age_series(reading, naive_utc_now())
 
-    def rows(sql: str) -> list[dict[str, Any]]:
-        result = client.query(sql)
-        return [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
 
-    reading = backup_groups.restorable_set(
-        backup_points.head_rows(rows(backup_points.RESTORABLE_SQL))
-    )
-    series = backup_groups.age_series(reading, naive_utc_now())
-    drill = backup_points.drill_of(rows(backup_points.LATEST_DRILL_SQL))
-    series["restore_drill_failed"] = [] if drill is None else [(float(not drill.passed), {})]
-    return series
+def _probe_restore_drill() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Whether the newest restore drill failed, no point while none is recorded: its status
+    alone, read apart from the backup ages, so a drill row that does not read never
+    silences them."""
+    from server.core import backup_points
+
+    rows = _probe_client().query(backup_points.LATEST_DRILL_STATUS_SQL).result_rows
+    return {"restore_drill_failed": [(float(status != "completed"), {}) for (status,) in rows]}
 
 
 def _probe_replicas() -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -934,6 +934,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
         "backup_probe": _census_only(_probe_backups),
+        "restore_drill_probe": _census_only(_probe_restore_drill),
         "replicas_probe": _census_only(_probe_replicas),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.

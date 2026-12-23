@@ -489,9 +489,8 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
 
 def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """Each table group's age from its newest restorable backup, and its recovery point,
-    which `LoomBackupOld` compares; and whether the newest restore drill failed, which
-    `LoomRestoreDrillFailed` reads. No probe, no gauges; a group with no backup row, or a
-    deployment with no drill row, has no series. Cached one minute."""
+    which `LoomBackupOld` compares. No probe, no gauges; a group with no backup row has no
+    series. Cached one minute."""
     if probe is None:
         return
     cache = _TTLCache(60.0, probe)
@@ -510,9 +509,16 @@ def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) 
         "newest restorable backup may lose",
         unit="s",
     )
+
+
+def _register_restore_drill_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """Whether the newest restore drill failed, which `LoomRestoreDrillFailed` reads. No
+    probe, no gauge; a deployment with no drill row has no series. Cached one minute."""
+    if probe is None:
+        return
     meter.create_observable_gauge(
         name="loom.restore_drill.failed",
-        callbacks=[_cached_series(cache, "restore_drill_failed")],
+        callbacks=[_cached_series(_TTLCache(60.0, probe), "restore_drill_failed")],
         description="1 when the newest restore drill recorded in loom.backup_points failed, "
         "0 when it passed; no point while none is recorded",
         unit="1",
@@ -2058,6 +2064,7 @@ def register_state_gauges(
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
     backup_probe: Callable[[], CodeSeries] | None = None,
+    restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
@@ -2078,8 +2085,11 @@ def register_state_gauges(
     `permission_recheck_probe` feeds the share of permission rechecks that failed, by
     source kind, from the rechecks' audit rows, on the lease holder.
 
-    `backup_probe` feeds each table group's backup age and recovery point, and whether
-    the newest restore drill failed, from `loom.backup_points` on the lease holder.
+    `backup_probe` feeds each table group's backup age and recovery point, from one read
+    of `loom.backup_points` on the lease holder.
+
+    `restore_drill_probe` feeds whether the newest restore drill failed, from its status
+    in `loom.backup_points` on the lease holder.
 
     `replicas_probe` feeds the ClickHouse replicas that are not active, from
     `system.replicas` on the lease holder.
@@ -2099,6 +2109,7 @@ def register_state_gauges(
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backup_gauges(meter, backup_probe)
+        _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

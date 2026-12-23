@@ -2413,7 +2413,7 @@ def _reconcile_json(monkeypatch: pytest.MonkeyPatch, *, apply: bool) -> int:
     )
     asyncio.run(journal.append([genesis]))
     monkeypatch.setattr(governance_journal_store, "open_store", lambda **_: journal)
-    monkeypatch.setattr(hygiene, "bucket_client_installed", lambda: True)
+    monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
         restored="clickhouse",
@@ -6163,6 +6163,7 @@ def test_a_reconcile_runs_the_transfers_step_last(
             "postgres",
             _now(),
             live=False,
+            revoke=True,
             ch=_CH(),
             steps=steps,
             tally=cli_restore._Tally() if apply else None,
@@ -6306,11 +6307,16 @@ def test_a_reconcile_whose_cleanup_meets_an_open_upgrade_step_names_the_command(
     type, which holds no credential."""
     from server.core.mode_steps import StepOpen
 
+    def cleanup(*, apply: bool) -> int:
+        return asyncio.run(
+            cli_restore._private_sources(None, apply=apply, restored="postgres", revoke=True)
+        )
+
     async def step_open(*_a: Any, **_k: Any) -> None:
         raise StepOpen("table_copied:oauth_signin_state")
 
     monkeypatch.setattr(cli_restore, "_restore_private_sources", step_open)
-    assert asyncio.run(cli_restore._private_sources(None, apply=True, restored="postgres")) == 1
+    assert cleanup(apply=True) == 1
     err = capsys.readouterr().err
     assert "cleanup failed: the upgrade's one-time step table_copied:" in err
     assert "run `loom migrate`" in err and "publication remains held" in err
@@ -6322,13 +6328,13 @@ def test_a_reconcile_whose_cleanup_meets_an_open_upgrade_step_names_the_command(
         raise AuthorityMismatch("set LOOM_STORAGE_AUTHORITY to match")
 
     monkeypatch.setattr(cli_restore, "_restore_private_sources", mismatched)
-    assert asyncio.run(cli_restore._private_sources(None, apply=True, restored="postgres")) == 1
+    assert cleanup(apply=True) == 1
     assert "cleanup failed: set LOOM_STORAGE_AUTHORITY to match" in capsys.readouterr().err
 
     async def broken(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("postgres://loom:secret@db/loom refused")
 
     monkeypatch.setattr(cli_restore, "_restore_private_sources", broken)
-    assert asyncio.run(cli_restore._private_sources(None, apply=False, restored="postgres")) == 1
+    assert cleanup(apply=False) == 1
     err = capsys.readouterr().err
     assert "check failed: RuntimeError" in err and "secret" not in err

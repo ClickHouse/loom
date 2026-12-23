@@ -217,6 +217,8 @@ def pair(two_replica_shape: ReplicaStack) -> Iterator[tuple[ReplicaStack, str, s
     """The stack, its server on ch-1, and another on ch-2."""
     stack = two_replica_shape
     if line_of(_version(stack, 0)) == line_of(_version(stack, 1)):
+        # The floor's minor is the latest release's. The nightly runs with no skip allowed,
+        # so this fails it until a later line is released: no roll Loom supports is tested.
         pytest.skip("both replicas run one release line: there is no roll to test")
     env = {**stack.env, "LOOM_CH_PORT": str(stack.ports[1])}
     with loom_server("mixed-b", env, ready_timeout=_BOOT_S) as url_b:

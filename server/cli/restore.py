@@ -152,7 +152,7 @@ def _add_restore_cleanup_parser(sub: Any) -> None:
 
 def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     async def _go(ch: Any) -> int:
-        await _restore_private_sources(ch, apply=not args.dry_run, restored=None)
+        await _restore_private_sources(ch, apply=not args.dry_run, restored=None, revoke=True)
         if not args.dry_run:
             print(
                 "connected-account and crawl restore cleanup completed; connections and "
@@ -223,7 +223,7 @@ def _reconcile_reported(
     written, with the recovery target not met but for exit 0 and 3: a refusal, or a
     connection that failed, as exit 2 (no record was replayed); a step that raised as 1."""
     from server.cli import journal_replay
-    from server.cli.hygiene import bucket_client_installed
+    from server.cli.hygiene import _bucket_client_installed
     from server.core import governance_journal_store as journal_store
     from server.core import pg
 
@@ -245,7 +245,7 @@ def _reconcile_reported(
         if not report.journal.kind and not pg.enabled():
             code = _no_record(points, report)
             return code
-        if not args.dry_run and not bucket_client_installed():
+        if not args.dry_run and not _bucket_client_installed():
             return code  # an erasure run again lists the document bucket; it said why
         store = journal_store.open_store(read_only=args.journal_read_only or args.dry_run)
         journal = journal_replay.JournalRun(points, report, store, read_only=args.journal_read_only)
@@ -430,9 +430,7 @@ async def _later_writes(point: datetime) -> str:
     )
 
 
-async def _private_sources(
-    ch: Any, *, apply: bool, restored: Restored | None, revoke: bool = True
-) -> int:
+async def _private_sources(ch: Any, *, apply: bool, restored: Restored | None, revoke: bool) -> int:
     """The worker-source step and the connected-account and crawl cleanup, or their dry
     run: 0, or 1 with its failure on one line."""
     try:
@@ -450,7 +448,7 @@ async def _private_sources(
 
 
 async def _restore_private_sources(
-    ch: Any, *, apply: bool, restored: Restored | None, revoke: bool = True
+    ch: Any, *, apply: bool, restored: Restored | None, revoke: bool
 ) -> None:
     """The worker-source step, then the connected-account cleanup, then the crawl
     cleanup. `restored` is the store a reconcile restored; None for a cleanup with no
@@ -511,12 +509,12 @@ async def reconcile(
                     store, point, live=live, revoke=revoke, ch=ch, steps=steps, journal=journal
                 )
             elif journal is not None and not pg.enabled():
-                code = await _journal_alone(journal, apply=False, ch=ch, steps=steps)
+                code = await _journal_alone(journal, apply=False, revoke=revoke, ch=ch, steps=steps)
             else:
                 if store == "postgres":
                     await _relink_originals(ch, apply=False, steps=steps)
                 code = await _reconcile(
-                    store, point, live=live, ch=ch, steps=steps, journal=journal
+                    store, point, live=live, revoke=revoke, ch=ch, steps=steps, journal=journal
                 )
             return journal.exit_code(code) if journal is not None else code
     finally:
@@ -528,7 +526,7 @@ async def _applied(
     point: datetime,
     *,
     live: bool,
-    revoke: bool = True,
+    revoke: bool,
     ch: Any,
     steps: list[StepTime],
     journal: JournalRun | None = None,
@@ -595,7 +593,7 @@ async def _journal_alone(
     journal: JournalRun,
     *,
     apply: bool,
-    revoke: bool = True,
+    revoke: bool,
     ch: Any,
     steps: list[StepTime],
     tally: _Tally | None = None,
@@ -769,7 +767,7 @@ async def _reconcile(
     point: datetime,
     *,
     live: bool,
-    revoke: bool = True,
+    revoke: bool,
     ch: Any,
     steps: list[StepTime],
     tally: _Tally | None = None,
@@ -1011,7 +1009,8 @@ async def _dry_run(
     holds back, and after a Postgres restore the instance transfers to end. Its exit
     code."""
     with timed(steps, "source_cleanup"):
-        failed = await _private_sources(ch, apply=False, restored=store)
+        # A dry run asks no provider anything.
+        failed = await _private_sources(ch, apply=False, restored=store, revoke=False)
     if store == "postgres" and not failed:
         await _source_requests(after, apply=False, ch=ch, steps=steps)
     holds = await _legal_holds(ch, store, apply=False, steps=steps)

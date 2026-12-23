@@ -146,7 +146,7 @@ async def test_an_owners_worker_row_refuses_the_cleanup_before_any_native_retire
 
     # The command shows a RestoreRefused's message; this one must be shown.
     with pytest.raises(RestoreRefused, match="source worker rows that name an owner"):
-        await cli_restore._restore_private_sources(world, apply=apply, restored=None)
+        await cli_restore._restore_private_sources(world, apply=apply, restored=None, revoke=True)
 
     assert world.rows == rows and world.fences == fences
     assert world.source_history == [native, registration]
@@ -167,10 +167,10 @@ async def test_an_assignment_beside_a_native_row_lets_the_native_cleanup_run(wor
     )
     world.source_history.append(assignment)
 
-    await cli_restore._restore_private_sources(world, apply=False, restored=None)
+    await cli_restore._restore_private_sources(world, apply=False, restored=None, revoke=True)
     assert len(world.source_history) == 2 and world.retirement_rows == []
 
-    await cli_restore._restore_private_sources(world, apply=True, restored=None)
+    await cli_restore._restore_private_sources(world, apply=True, restored=None, revoke=True)
     assert world.source_history == [assignment]
     assert not world.rows and not world.account_history and world.retirement_rows
 

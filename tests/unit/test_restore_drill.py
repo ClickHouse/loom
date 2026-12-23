@@ -703,6 +703,21 @@ def test_the_warm_up_stops_at_the_deadline_counting_what_it_did_not_load(
     assert restore_drill.verdict(_report(scopes_warm_s=warm, errors=errors)) == errors
 
 
+def test_a_ready_build_of_an_older_reset_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reconcile reset `old` after its build: its graphs predate the reset, and the
+    rebuild names it."""
+
+    async def build_states(_spec: Any) -> list[IndexState]:
+        return [
+            _state("docs", vi.READY, reset=1, built_for=1),
+            _state("old", vi.READY, reset=2, built_for=1),
+        ]
+
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store()), float("inf"), []))
+    assert list(warm) == ["documents:acme/docs"] and graphs
+
+
 def test_a_warm_up_that_raises_leaves_no_query_tag(ready_scopes: None) -> None:
     from server.core.ch import current_query_tag
 
@@ -769,6 +784,40 @@ def test_a_rebuild_whose_states_do_not_read_is_a_finding(monkeypatch: pytest.Mon
     ]
 
 
+def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connection opens inside the bulk statements' deadline, which only the reconcile
+    takes: the build passes and the graph loads run as on a replica."""
+    from server.core.ch import statement_timeout_var
+    from server.memory.store.restore_backlog import STATEMENT_TIMEOUT_S
+
+    seen: list[tuple[str, float]] = []
+
+    async def reconcile(*_a: Any, **_k: Any) -> int:
+        seen.append(("reconcile", statement_timeout_var.get()))
+        return 0
+
+    async def build_states(spec: Any) -> list[IndexState]:
+        seen.append((spec.name, statement_timeout_var.get()))
+        return [_state("docs", vi.READY, reset=1, built_for=1)]
+
+    monkeypatch.setattr(restore, "reconcile", reconcile)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    journal: Any = SimpleNamespace(points=[SimpleNamespace(point=NOW)], report=None)
+    out = restore_drill.Measured()
+    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
+        asyncio.run(
+            restore_drill.measure(
+                None, journal, out, deadline=float("inf"), by_class=_warm_planes(_Store())
+            )
+        )
+        assert statement_timeout_var.get() == STATEMENT_TIMEOUT_S
+    # The rebuild's read of the scopes, then the warm-up's.
+    assert seen == [("reconcile", STATEMENT_TIMEOUT_S), ("documents", 0.0), ("documents", 0.0)]
+    assert out.errors == [] and list(out.scopes_warm_s) == ["documents:acme/docs"]
+
+
 # -- record ----------------------------------------------------------------------------------
 
 
@@ -814,24 +863,20 @@ def test_record_refuses_a_file_that_is_not_a_drill_report(
     assert "not a restore drill report" in capsys.readouterr().err
 
 
-def _probe(monkeypatch: pytest.MonkeyPatch, drill_rows: list[dict[str, Any]]) -> list[Any]:
-    empty = SimpleNamespace(column_names=["table_group"], result_rows=[])
-    columns = ["status", "finished_at", "detail"]
-    drills = SimpleNamespace(
-        column_names=columns, result_rows=[[r[c] for c in columns] for r in drill_rows]
-    )
-    client = SimpleNamespace(
-        query=lambda q: drills if q == backup_points.LATEST_DRILL_SQL else empty
-    )
-    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
-    return otel_probes._probe_backups()["restore_drill_failed"]
+def _probe(monkeypatch: pytest.MonkeyPatch, statuses: list[str]) -> list[Any]:
+    def query(sql: str) -> Any:
+        assert sql == backup_points.LATEST_DRILL_STATUS_SQL
+        return SimpleNamespace(column_names=["status"], result_rows=[[s] for s in statuses])
+
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: SimpleNamespace(query=query))
+    return otel_probes._probe_restore_drill()["restore_drill_failed"]
 
 
 def test_the_alerts_reading_follows_the_newest_drill_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its status alone: the detail, which the doctor line parses, is never read here."""
     assert _probe(monkeypatch, []) == []
-    failed = {"status": "failed", "finished_at": NOW.replace(tzinfo=None), "detail": "{}"}
-    assert _probe(monkeypatch, [failed]) == [(1.0, {})]
-    assert _probe(monkeypatch, [failed | {"status": "completed"}]) == [(0.0, {})]
+    assert _probe(monkeypatch, ["failed"]) == [(1.0, {})]
+    assert _probe(monkeypatch, ["completed"]) == [(0.0, {})]
 
 
 def test_the_doctor_line_reads_the_newest_drill(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -911,6 +956,8 @@ def test_the_newest_drill_by_its_end_is_read_and_no_backup_read_takes_a_drill() 
     drill = backup_points.drill_of(clickhouse_local.run(setup, backup_points.LATEST_DRILL_SQL))
     assert drill is not None and drill.passed
     assert drill.finished_at == datetime(2026, 6, 2, 9, 0)
+    status = clickhouse_local.run(setup, backup_points.LATEST_DRILL_STATUS_SQL)
+    assert status == [{"status": "completed"}]
     heads = backup_points.head_rows(clickhouse_local.run(setup, backup_points.RESTORABLE_SQL))
     assert [h.table_group for h in heads] == ["governance"]
 
@@ -1145,6 +1192,64 @@ def test_run_refuses_a_partial_or_unreadable_source_list(
     assert why in err and "loom backup restore" not in err
 
 
+def _run_args(report: Path) -> argparse.Namespace:
+    return argparse.Namespace(
+        capacity_class="10m", sources=[f"{g}={p}" for g, p in PATHS], report=str(report)
+    )
+
+
+@pytest.fixture
+def startable(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """A drill whose every check before the restore passes: each run it starts."""
+    from server.core import object_store
+
+    ran: list[Any] = []
+
+    def run(*args: Any) -> int:
+        ran.append(args)
+        return 0
+
+    monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
+    monkeypatch.setattr(object_store, "require_client", lambda: None)
+    monkeypatch.setattr(restore_drill, "run", run)
+    return ran
+
+
+def test_run_refuses_only_a_file_it_would_write(
+    startable: list[Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "drill.json"
+    # The drill writes no text beside its own report: one left there is no refusal.
+    (tmp_path / "drill.json.txt").write_text("")
+    assert restore_drill._cmd_run(_run_args(report)) == 0 and len(startable) == 1
+    for taken in (report, tmp_path / "drill.json.reconcile.json.txt"):
+        taken.write_text("")
+        assert restore_drill._cmd_run(_run_args(report)) == 2
+        assert f"--report: {taken} exists" in capsys.readouterr().err
+        taken.unlink()
+    assert len(startable) == 1
+
+
+def test_a_missing_bucket_client_is_one_reason(
+    startable: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from server.core import object_store
+
+    def require_client() -> None:
+        raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra)")
+
+    monkeypatch.setattr(object_store, "require_client", require_client)
+    assert restore_drill._cmd_run(_run_args(tmp_path / "drill.json")) == 2
+    assert capsys.readouterr().err.splitlines() == [
+        "loom restore-drill run: LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra): an "
+        "erasure the reconcile runs again lists the document bucket"
+    ]
+    assert startable == []
+
+
 # -- a Postgres that serves ---------------------------------------------------------------
 
 
@@ -1194,7 +1299,7 @@ def test_a_serving_postgres_refuses_the_drill_before_the_restore(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from server.cli import hygiene
+    from server.core import object_store
 
     def restore_groups(*_a: Any, **_k: Any) -> int:
         raise AssertionError("the restore ran against a serving Postgres")
@@ -1202,11 +1307,8 @@ def test_a_serving_postgres_refuses_the_drill_before_the_restore(
     drill_postgres["live"] = 1
     monkeypatch.setattr(backup, "restore_groups", restore_groups)
     monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
-    monkeypatch.setattr(hygiene, "bucket_client_installed", lambda: True)
+    monkeypatch.setattr(object_store, "require_client", lambda: None)
     path = tmp_path / "drill.json"
-    args = argparse.Namespace(
-        capacity_class="10m", sources=[f"{g}={p}" for g, p in PATHS], report=str(path)
-    )
-    assert restore_drill._cmd_run(args) == 2
+    assert restore_drill._cmd_run(_run_args(path)) == 2
     assert restore_drill.LIVE_LEASES in capsys.readouterr().err
     assert not path.exists()

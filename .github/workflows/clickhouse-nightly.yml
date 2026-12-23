@@ -6,6 +6,9 @@ name: ClickHouse nightly
 # two replicas, one lost with its disk, under each storage authority. A restore drill of
 # every group into a second ClickHouse, under each storage authority. Each job's file is
 # the only evidence for what it covers, so a skipped case fails the job (tests/_no_skips.py).
+# That holds for the mixed pair too: while the floor's minor is the latest release's, both
+# replicas run one line and the job fails on its skip, the intended sign that no roll Loom
+# supports is tested until a later line is released.
 # It runs each night, and on a pull request that changes these tests, the backup, restore,
 # reconcile, journal, upgrade and vector index build code they run, or the scripts that
 # start their stacks.

@@ -66,14 +66,18 @@ WHERE s = 'running' AND point >= now64(3) - INTERVAL {int(RUNNING_STALE.total_se
   AND table_group = {{g:String}}
 """
 
-# The newest restore drill recorded, by its end; no row with none. Its end is rendered in
-# UTC, as `RESTORABLE_SQL`'s times are.
-LATEST_DRILL_SQL: Final = """
-SELECT status, toTimeZone(finished_at, 'UTC') AS finished_at, detail FROM loom.backup_points
+# The newest restore drill recorded, by its end; no row with none.
+_LATEST_DRILL: Final = """FROM loom.backup_points
 WHERE table_group = 'drill'
 ORDER BY finished_at DESC
 LIMIT 1
 """
+# Its end is rendered in UTC, as `RESTORABLE_SQL`'s times are.
+LATEST_DRILL_SQL: Final = (
+    f"SELECT status, toTimeZone(finished_at, 'UTC') AS finished_at, detail {_LATEST_DRILL}"
+)
+# Its status alone, which the alert's gauge reads: no detail to parse.
+LATEST_DRILL_STATUS_SQL: Final = f"SELECT status {_LATEST_DRILL}"
 
 # The oldest replay start of a completed backup a restore could still take: the point, or
 # the creation of the oldest mutation in flight while it was taken.

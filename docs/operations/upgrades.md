@@ -1746,7 +1746,11 @@ before it starts and keeps that window:
    ClickHouse, so it records an id of its own. A CronJob does it on Kubernetes. The chart
    sets the ClickHouse address, login and cluster from its values, not in its Secret, so
    the job sets them as staging's pods do; without `LOOM_CH_CLUSTER` it reads the replica
-   it connects to alone:
+   it connects to alone. Under the Postgres memory authority (`postgres.host` set) the
+   command refuses a configuration whose authority differs from the one ClickHouse
+   records, so the job also sets the authority, the DSN, the password and the CA mount
+   as the chart sets them on its pods; under the ClickHouse authority, leave out the
+   lines marked for Postgres:
 
    ```yaml
    apiVersion: batch/v1
@@ -1779,16 +1783,37 @@ before it starts and keeps that window:
                      value: <clickhouse.user>
                    - name: LOOM_CH_CLUSTER
                      value: <clickhouse.cluster>
+                   # Postgres: the next three variables.
+                   - name: LOOM_STORAGE_AUTHORITY
+                     value: postgres
+                   - name: LOOM_PG_DSN
+                     value: postgres://<postgres.user>@<postgres.host>:<postgres.port>/<postgres.database>?sslmode=verify-full&sslrootcert=/etc/loom/pg-ca/<postgres.caSecret.key>
+                   - name: PGPASSWORD
+                     valueFrom:
+                       secretKeyRef:
+                         name: <postgres.passwordSecret.name>
+                         key: <postgres.passwordSecret.key>
                  envFrom:
                    - secretRef:
                        name: <staging's secret>
                  volumeMounts:
                    - name: soak
                      mountPath: /soak
+                   # Postgres: the CA the DSN names.
+                   - name: pg-ca
+                     mountPath: /etc/loom/pg-ca
+                     readOnly: true
              volumes:
                - name: soak
                  persistentVolumeClaim:
                    claimName: loom-soak-record
+               # Postgres
+               - name: pg-ca
+                 secret:
+                   secretName: <postgres.caSecret.name>
+                   items:
+                     - key: <postgres.caSecret.key>
+                       path: <postgres.caSecret.key>
    ```
 
 2. On production, before the upgrade, with a copy of the soak record:
@@ -1817,8 +1842,9 @@ before it starts and keeps that window:
    takes.
 
 3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
-   on every replica, before the first one restarts on the new release. Set it in the
-   profile, not per query: `loom upgrade window` reads each replica's stored profile.
+   or in a profile it inherits, on every replica, before the first one restarts on the new
+   release. Set it in a profile, not per query: `loom upgrade window` reads each replica's
+   stored profiles.
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
    fails for each replica whose profile lacks the pin. Parts written during the roll stay
    readable by both releases.

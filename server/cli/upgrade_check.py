@@ -161,8 +161,13 @@ def check_lines(
                 f"no restorable backup of {group} in the last 24 hours (restorable set at "
                 f"migration head {head}: {at}): run loom backup run --group {group}",
             )
-    if record.deployment == deployment:
-        add(False, "the soak record is this deployment's: soak the target on staging")
+    own = record.deployment == deployment
+    add(
+        not own,
+        "the soak record is this deployment's: soak the target on staging"
+        if own
+        else f"soak record: written by deployment {record.deployment}, not this one",
+    )
     span = soak_span(record, target)
     period = timedelta(days=soak_days)
     add(
@@ -263,11 +268,12 @@ async def seen_now(ch: Any) -> list[Seen]:
 
 async def compatibility_pins(ch: Any) -> dict[str, str]:
     """Each replica's `compatibility` from the profiles Loom's user has on the connected
-    replica, the last of them that sets it; a replica with none is absent. The stored
-    profiles are read: a query sent through clusterAllReplicas carries the sender's changed
-    settings to every replica, so getSetting('compatibility') would read the sender's value
-    everywhere."""
-    row = await ch.query_one("SELECT currentProfiles() AS p")
+    replica, the last of them that sets it; a replica with none is absent. The profiles are
+    the enabled ones, a profile's parents listed before it, so a pin in a profile Loom's
+    user inherits counts and one its own profile sets wins. The stored profiles are read: a
+    query sent through clusterAllReplicas carries the sender's changed settings to every
+    replica, so getSetting('compatibility') would read the sender's value everywhere."""
+    row = await ch.query_one("SELECT enabledProfiles() AS p")
     profiles = [str(p) for p in (row or {}).get("p") or ()]
     if not profiles:
         return {}

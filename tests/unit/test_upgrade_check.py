@@ -173,6 +173,9 @@ def test_every_check_passing_names_the_compatibility_line_to_pin() -> None:
     assert lines[0] == "soak period: 7 days"
     backups = [line for line in lines if "backup: " in line]
     assert [b.split("backup: ")[1].split(" ")[0] for b in backups] == list(GROUPS)
+    # One line for each check, the record's writer among them.
+    assert "ok      soak record: written by deployment staging-1, not this one" in lines
+    assert all(line.startswith(("ok      ", "FAILED  ")) for line in lines[1:-1])
     assert lines[-1].startswith("during the roll, set compatibility = '26.8' in the profile")
     assert f"(`loom upgrade window --from {RUNNING}`)" in lines[-1]
 
@@ -308,7 +311,8 @@ class _CH:
         raise AssertionError(sql)
 
     async def query_one(self, sql: str, params: Any = None, settings: Any = None) -> Any:
-        assert "currentProfiles()" in sql
+        # The enabled profiles, inherited ones included, not only the user's own.
+        assert "enabledProfiles()" in sql
         return {"p": self.profiles}
 
 
@@ -544,3 +548,15 @@ def test_the_pin_is_read_from_the_stored_profiles_the_last_one_winning(
     assert asyncio.run(uc.compatibility_pins(ch)) == {"ch-1": "26.8"}
     (sql,) = [s for s in ch.sent if "settings_profile_elements" in s]
     assert "getSetting" not in sql
+
+
+def test_a_pin_in_a_profile_loom_inherits_counts(connected: list[_CH]) -> None:
+    """`loom` inherits `base`, which sets the pin: the enabled profiles list the parent
+    before the profile, and the profile's own row holds only the inherit."""
+    ch = _CH([], [])
+    ch.profiles = ["default", "base", "loom"]
+    ch.pins = [
+        {"h": "ch-1", "profile_name": "base", "c": "26.8"},
+        {"h": "ch-2", "profile_name": "base", "c": "26.8"},
+    ]
+    assert asyncio.run(uc.compatibility_pins(ch)) == {"ch-1": "26.8", "ch-2": "26.8"}

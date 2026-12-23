@@ -352,11 +352,12 @@ It runs and times each step:
    index turned off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0`), or of an org that takes no
    work (suspended or being deleted). A pass that fails, or that notes a failure such as
    an unread memory budget, ends its vector class's rebuild, and the report names the step
-   and the error type;
-4. the load of each ready index's graphs, as a replica's first search does, and a check that
-   each still reads within the rescoring bound its build was called ready under: a part
-   whose graph files did not restore is scanned whole. An index not reached within the
-   recovery time is counted as not loaded;
+   and the error type. Each statement of the build passes runs under its class timeout, as
+   on a replica, not under the reconcile's longer one;
+4. the load of the graphs of each index ready for its newest reset, as a replica's first
+   search does, and a check that each still reads within the rescoring bound its build was
+   called ready under: a part whose graph files did not restore is scanned whole. An index
+   not reached within the recovery time is counted as not loaded;
 5. on a deployment with no Postgres authority, the erasure residue census of each erasure
    the reconcile ran again. Under the Postgres authority the reconcile runs no census, so
    the drill reads none: the restored ClickHouse sits beside a Postgres that holds what

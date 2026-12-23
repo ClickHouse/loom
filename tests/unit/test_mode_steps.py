@@ -603,7 +603,7 @@ def _gc(monkeypatch: pytest.MonkeyPatch, *, erase: bool) -> list[str]:
         return 0
 
     monkeypatch.setattr(hygiene, "run_connected", run_connected)
-    monkeypatch.setattr(hygiene, "bucket_client_installed", lambda: True)
+    monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
     monkeypatch.setattr(hygiene, "_gc_run", gc_run)
     args = argparse.Namespace(
         erase=erase, prefix=["bench-"], namespace=None, worker_pass=False, org="o"
@@ -636,7 +636,7 @@ def _re_verify(monkeypatch: pytest.MonkeyPatch, *, resume: bool, erase: bool) ->
         return 0
 
     monkeypatch.setattr(hygiene, "run_connected", run_connected)
-    monkeypatch.setattr(hygiene, "bucket_client_installed", lambda: True)
+    monkeypatch.setattr(hygiene, "_bucket_client_installed", lambda: True)
     monkeypatch.setattr(hygiene, "_re_verify_run", re_verify_run)
     hygiene._cmd_erasure_re_verify(argparse.Namespace(resume=resume, erase=erase))
     return ran
