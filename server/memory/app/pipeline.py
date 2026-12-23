@@ -65,6 +65,7 @@ from server.memory.domain.forget_requests import (
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
 from server.observability import degradations
 from server.settings import settings
@@ -569,21 +570,26 @@ async def _fetch_for_forget_requests(
 async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     """Tombstone the live row of every key the user asked to forget, under
     this identity's org/namespace and any agent/session (the row may have
-    been written in an earlier session). Refusal policy failures stop extraction."""
+    been written in an earlier session). Refusal policy failures stop extraction. A row
+    only a person may delete stays, its key in `skipped_protected`."""
     from server.memory.app.handlers import handle_memory_delete
 
     n = 0
     for key in sorted(keys):
-        out = await handle_memory_delete(
-            MemoryDeleteInput(
-                org=state.org,
-                namespace=state.namespace,
-                agent="*",
-                user_id=state.user_id or "-",
-                session_id="-",
-                memory_key=key,
+        try:
+            out = await handle_memory_delete(
+                MemoryDeleteInput(
+                    org=state.org,
+                    namespace=state.namespace,
+                    agent="*",
+                    user_id=state.user_id or "-",
+                    session_id="-",
+                    memory_key=key,
+                )
             )
-        )
+        except MemoryProtectedError:
+            state.skipped_protected.append(key)
+            continue
         n += 1 if getattr(out, "tombstoned", False) else 0
     return n
 
@@ -627,6 +633,9 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
             )
         except PreconditionFailedError:
             continue  # revised since the read: no longer the row the session wrote
+        except MemoryProtectedError:
+            state.skipped_protected.append(key)
+            continue
         if out.tombstoned:
             retired.add(key)
     return retired
@@ -1280,7 +1289,7 @@ async def _forget_plan(
             state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
         else:
             state.forgotten = await _retire_forgotten(state, forget_keys)
-            state.forgotten_keys = sorted(forget_keys)
+            state.forgotten_keys = sorted(forget_keys - set(state.skipped_protected))
     return facts, forget_keys, keep
 
 
@@ -1730,6 +1739,7 @@ def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     state.written = [r.model_dump() for r in bulk_out.written if r.conflict_verdict not in REFUSED]
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])
+    state.skipped_protected += list(getattr(bulk_out, "skipped_protected", None) or [])
     for phase, ms in (getattr(bulk_out, "stage_ms", None) or {}).items():
         state.stage_ms[f"bulk.{phase}"] = float(ms)
 

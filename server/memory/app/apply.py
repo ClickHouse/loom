@@ -42,7 +42,9 @@ two calls.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import math
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -76,7 +78,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
-from server.memory.domain import trust
+from server.memory.domain import protection, trust
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.request_repo import without_request_repo
@@ -91,6 +93,14 @@ from server.memory.store.pg_memory import AdmissionContendedError
 log = logging.getLogger(__name__)
 # The statuses a single-row handler refuses with, rather than fails.
 _REFUSED_STATUS = frozenset({403, 409, 422, 423})
+
+# The actions a protected memory may refuse an agent (`_weakens`), as the memory protection
+# names each.
+PROTECTED_FROM: dict[str, protection.Action] = {
+    "delete": "delete",
+    "expire": "expire",
+    "demote": "lower",
+}
 
 
 # Which lock class each action is (label is metadata: no lock gates it).
@@ -107,7 +117,8 @@ def _ttl_from(ttl_seconds: int | None, until: datetime | None) -> int:
     if ttl_seconds is not None:
         return int(ttl_seconds)
     assert until is not None
-    secs = int((_naive(until) - naive_utc_now()).total_seconds())
+    # Rounded up, so the row never ends before the second asked for.
+    secs = math.ceil((_naive(until) - naive_utc_now()).total_seconds())
     if secs < 1:
         raise HTTPException(
             status_code=422,
@@ -422,7 +433,9 @@ def _selected(row: Any) -> dict[str, Any]:
     }
 
 
-async def apply_named(head: Any | None, ref: ApplyRowRef, input: Any) -> ApplyRow:
+async def apply_named(
+    head: Any | None, ref: ApplyRowRef, input: Any, *, leaves: Callable[[Any], bool]
+) -> ApplyRow:
     """Apply `input.action` to one row of `target.rows`: only while `head`, the key's
     live head under the call's identity, carries the version the caller named. A key
     with no such head answers the same whether it was never written, is erased or is
@@ -440,7 +453,7 @@ async def apply_named(head: Any | None, ref: ApplyRowRef, input: Any) -> ApplyRo
         return ApplyRow(
             **_selected(head), status="refused", detail=ROW_CHANGED_SINCE_PREVIEW_DETAIL
         )
-    return await apply_one(head, input)
+    return await apply_one(head, input, leaves=leaves)
 
 
 async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> ApplyRow:
@@ -471,9 +484,24 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
     return ApplyRow(**base, status="noop")
 
 
-async def apply_one(row: Any, input: Any) -> ApplyRow:
+def _weakens(row: Any, input: Any) -> bool:
+    """Whether the action is one the memory protection refuses an agent on a protected
+    `row`, by the table its commit reads: a later end or a higher confidence is not."""
+    if input.action == "expire":
+        spec: ApplyExpire = input.expire
+        end = spec.until or naive_utc_now() + timedelta(seconds=spec.ttl_seconds or 0)
+        change: dict[str, Any] = {"expires_at": end}
+    elif input.action == "demote":
+        change = {"confidence": _demoted(row, input.demote)[1]}
+    else:
+        return True
+    return bool(protection.refused_change(row.model_copy(update=change), row))
+
+
+async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
-    handlers, each held to `row.version`, translating a refusal into a row status."""
+    handlers, each held to `row.version`, translating a refusal into a row status.
+    `leaves` is the call's `protection_gate.skipper` (`PROTECTED_FROM`)."""
     from server.memory.app.handlers import handle_memory_touch
     from server.memory.app.lock import handle_memory_lock
 
@@ -493,15 +521,17 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
             status="refused",
             detail=f"locked {mode}: {row.lock_reason or 'no reason recorded'}",
         )
-    # A demote row that would be written, is written or needs no change states the
-    # confidence before and after; every other row states neither.
-    stated: dict[str, Any] = {}
-    if input.action == "demote":
-        before, after = _demoted(row, input.demote)
-        stated = {"confidence": round(before, 4), "confidence_after": after}
-    if input.dry_run:
-        return ApplyRow(**base, **stated, status="would_apply")
     try:
+        if _weakens(row, input) and leaves(row):
+            return ApplyRow(**base, status="refused", detail=protection.REASON)
+        # A demote row that would be written, is written or needs no change states the
+        # confidence before and after; every other row states neither.
+        stated: dict[str, Any] = {}
+        if input.action == "demote":
+            before, after = _demoted(row, input.demote)
+            stated = {"confidence": round(before, 4), "confidence_after": after}
+        if input.dry_run:
+            return ApplyRow(**base, **stated, status="would_apply")
         if input.action == "delete":
             return await _delete(row, ident, base)
         if input.action == "expire":
@@ -552,6 +582,8 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         # An exact write found another head under the key's fence. A 503 would invite a
         # retry of the same row; the caller resolves again instead.
         return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
+    except protection.MemoryProtectedError:  # protected since `leaves` judged it
+        return ApplyRow(**base, status="refused", detail=protection.REASON)
     except LoomServerError as e:  # a typed error's message is written for the caller
         if e.status_code in _REFUSED_STATUS:
             return ApplyRow(**base, status="refused", detail=caller_text(e)[:300])

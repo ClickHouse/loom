@@ -139,7 +139,8 @@ class ValidationError(LoomServerError):
     extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
     `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
-    has, `extractor_output_unsupported` for a key output, `pattern_invalid`,
+    has, `profile_key_kind` for a key output's kind longer than 32 characters and
+    `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
     `pattern_too_large` or `template_field` for a rule that does not compile, and
     `container_invalid` for a container rule that names no container field; an update
     answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
@@ -240,9 +241,11 @@ class ValidationError(LoomServerError):
     of the first refused entry and `nearest` (up to five readable source names close to
     it, which the message lists too) for a source name that is not one the caller can
     read: the same answer whether the source does not exist or sits where the caller
-    cannot read. `search.query` answers it with `reason` `sources_without_section` and
-    `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, `catalog`, or the live sources). With a link filter both answer
+    cannot read. Both answer it with `reason` `key_kind_needs_query` and `field` `kinds`
+    for a key kind a readable source declares sent with a query that holds no term.
+    `search.query` answers it with `reason` `sources_without_section` and `field` for
+    `sources` or `kinds` sent with `sections` that hold no section they filter
+    (`knowledge`, `catalog`, or the live sources). With a link filter both answer
     it with `reason` `relation_unknown` and `field` `linked_to.relations` or
     `not_linked.relations` for a relation the addressed namespace does not register,
     `link_filter_address` and `field` `linked_to.address` for an address no link can
@@ -1770,8 +1773,8 @@ class OverloadedError(LoomServerError):
     repository's documents, a repository documents option with a collection, link rules,
     path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
-    opt-out list (its dry run too), a
+    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
+    changes the attribution opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field or an entity kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of

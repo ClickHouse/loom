@@ -199,8 +199,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`
     # names. Empty = every source.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
-    # both must hold. At most `search_sources_max` kinds. Empty = every kind.
+    # Keep only documents from sources of these kinds (a source's `kind`), or the chunks
+    # that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's
+    # extractor declares; with `sources`, both must hold. A key kind needs a term
+    # (`key_kind_needs_query`). At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep only documents with a visible link to the item at `address`, of `relations`
     # (unset: any), `direction` read from the address's side (default both); memory,

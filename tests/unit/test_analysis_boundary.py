@@ -557,6 +557,42 @@ def test_a_clickhouse_error_reads_as_its_code_name_and_known_cause(
     assert bool(fix) is own_fix
 
 
+@pytest.mark.parametrize(
+    ("code", "text", "setting"),
+    [
+        (452, "Code: 452. DB::Exception: Setting SQL_loom_org should not be changed.", NAMES.org),
+        (
+            452,
+            "Code: 452. DB::Exception: loom_analyst: Setting max_threads shouldn't be greater "
+            "than 8: SELECT 1 SETTINGS SQL_loom_sig = 'x'",
+            "max_threads",
+        ),
+        (
+            164,
+            "Code: 164. DB::Exception: Cannot modify 'SQL_loom_ns' setting in readonly mode.",
+            NAMES.ns,
+        ),
+        # The statement ClickHouse quotes says nothing of what it refused.
+        (62, "Code: 62. DB::Exception: Syntax error: Setting SQL_loom_org should not be ", ""),
+        (
+            452,
+            "Code: 452. DB::Exception: x: Unknown: SELECT 'Setting SQL_loom_org should not be '",
+            "",
+        ),
+        (
+            164,
+            "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode",
+            "readonly",
+        ),
+        (None, "Setting SQL_loom_org should not be changed", ""),
+    ],
+)
+def test_a_refused_setting_is_the_one_the_message_head_names(
+    code: int | None, text: str, setting: str
+) -> None:
+    assert boundary.refused_setting(code, text) == setting
+
+
 def test_insights_event_grants_need_only_the_loom_policy_catalog() -> None:
     from unittest.mock import AsyncMock
 

@@ -16,13 +16,14 @@ from typing import Any
 import pytest
 
 from server.auth.fanout import AudienceCut, Split
-from server.core.errors import PastTimeUnsupportedError
+from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import coverage_sources, source_filter
 from server.knowledge.app import knowledge_search as ks
 from server.knowledge.app import search as search_app
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import source_rules as rules_store
 from tests.unit.ch_fake import RecordingCH
 
 # The order statement's one-row-per-version cut, which the chunk reads share with no
@@ -184,7 +185,13 @@ def _source(name: str, **fields: Any) -> KnowledgeSource:
 
 def _registered(monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]) -> None:
     """`registry` as the store's active sources, read as the source filter reads them:
-    those of the namespaces asked for, by the names and kinds sent."""
+    those of the namespaces asked for, by the names and kinds sent; no profile of theirs
+    declares a key kind."""
+
+    async def no_key_kinds(org: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(rules_store, "declared_key_kinds", no_key_kinds)
 
     async def selectable(
         org: str, namespaces: Sequence[str], *, names: Sequence[str] = (), kinds: Sequence[str] = ()
@@ -253,6 +260,37 @@ async def test_a_selected_source_past_the_namespace_limit_is_read(
     assert kinds.sources is not None
     assert [s.name for s in kinds.sources.sources] == ["wiki-0", "wiki-1", "wiki-2"]
     assert [ns for ns, _tag in kinds.sources.homes] == ["ns-0", "ns-1", "ns-2"]
+
+
+async def test_a_key_kind_needs_a_term_and_keeps_its_keys_of_the_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`team-wiki`'s profile declares the key kind `error_code`. Fails when a search
+    under it whose query holds no term is not refused (422 `key_kind_needs_query` on
+    `kinds`), when it keeps a source that does not declare it, or when its kind keys
+    are not the query's terms under it, which every leg keeps a chunk by."""
+
+    async def fan_out(_input: Any) -> tuple[Split, AudienceCut]:
+        return Split(["team"], []), AudienceCut()
+
+    async def declared(org: str) -> list[Any]:
+        return [("team", "team-wiki", "id-team-wiki", ["error_code"])]
+
+    _registered(monkeypatch, [_source("team-wiki"), _source("team-docs")])
+    monkeypatch.setattr(rules_store, "declared_key_kinds", declared)
+    monkeypatch.setattr(ks, "_search_scope", fan_out)
+    for query in ("", "?!"):
+        with pytest.raises(ValidationError) as refused:
+            await ks.resolve_scope(_input(query=query, kinds=["error_code"]))
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["field"]) == ("key_kind_needs_query", "kinds")
+    asked = _input(query="Error 62", kinds=["error_code"])
+    scope = await ks.resolve_scope(asked)
+    assert scope.sources is not None
+    assert [s.name for s in scope.sources.sources] == ["team-wiki"]
+    request = ks.SearchRequest(asked, scope.namespaces, scope.skipped, sources=scope.sources)
+    assert request.kind_keys() == ("error_code:62", "error_code:error")
+    assert ks.SearchRequest(asked, ("team",), ()).kind_keys() == ()
 
 
 async def test_a_source_filter_counts_nothing_the_audience_cut(

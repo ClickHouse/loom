@@ -109,7 +109,9 @@ class DocSetSpec(ClosedModel):
     # Keep documents of these sources, by name, their mirrored copies included; a name the
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep documents of sources of these kinds; with `sources`, both must hold.
+    # Keep documents of sources of these kinds, or those with a chunk holding a term of
+    # `query` as a key (`<kind>:<term>`) of a key kind a source's extractor declares;
+    # with `sources`, both must hold. A key kind needs a term (`key_kind_needs_query`).
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep documents dated at or after this time, ISO 8601 with an offset, by `date`.
     since: AwareDatetime | None = None

@@ -661,6 +661,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
         for name in ("upstream_changed", "upstream_change"):
             if getattr(self, name) is None:
                 data.pop(name, None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -951,6 +954,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     upstream_changed: bool | None = None
     # The newest such change: the upstream key, the change and when; off the wire otherwise.
     upstream_change: UpstreamFlag | None = None
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: Annotated[str, CONTENT] = ""
     # Provenance: the `session_id` the memory was written under; "" when the

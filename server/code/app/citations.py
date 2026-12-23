@@ -54,7 +54,7 @@ from server.code.app.index.mirrors import history_dir
 from server.code.app.index.sent_text import SentTree, sent_tree
 from server.code.app.index.sql_names import combinator_stems, registration_classes
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.symbol.resolve import definition_key
+from server.code.app.symbol.resolve import definition_key, starts_at_name
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.overlay_merge import OverlayChange, norm
@@ -380,7 +380,7 @@ class Edits:
     unsearched: bool = False  # a name was not looked for as a registration string
     # by the citation's `id()`; `_registration_leg` resolves the names it finds in the mirror
     was: dict[int, cit.Citation] = field(default_factory=dict)
-    # (path, qualified name, start line) of the index rows `_starts_at_name` holds for
+    # (path, qualified name, start line) of the index rows `starts_at_name` holds for
     at_name: set[tuple[str, str, int]] = field(default_factory=set)
 
     def judge_index(self, cits: list[cit.Citation], idx: _Index, cfg: Any) -> None:
@@ -391,7 +391,7 @@ class Edits:
             (str(r["path"]), str(r["qualified_name"]), int(r["start_line"]))
             for rows in (*idx.names.values(), *idx.spans.values())
             for r in rows
-            if _starts_at_name(r)
+            if starts_at_name(r)
         }
         copies = [replace(c) for c in cits]
         _judge(copies, idx, cfg)
@@ -402,6 +402,11 @@ class Edits:
     def changes(self, cits: list[cit.Citation]) -> list[OverlayChange]:
         """What the edits change among `cits`, once judged; none when a lookup failed."""
         return [] if self.unread else [ch for c in cits if (ch := self._change(c))]
+
+    def disclosure(self, cits: list[cit.Citation]) -> dict[str, Any]:
+        """The answer's overlay fields, once `cits` are judged."""
+        known = not (self.unread or self.unsearched)
+        return self.tree.disclosure(self.changes(cits), known=known)
 
     def _change(self, c: cit.Citation) -> OverlayChange | None:
         was = self.was[id(c)]
@@ -457,13 +462,6 @@ class Edits:
             for s in f.symbols
             if s.qualified_name == name
         ]
-
-
-def _starts_at_name(row: dict[str, Any]) -> bool:
-    """Whether an index row starts at the line of the definition's name, as the compiler tier
-    gives it, and not at the parser's start, which a row has when both tiers gave the
-    definition one id (`symbol_rank._prefer_scip`)."""
-    return row.get("tier") == "scip" and row.get("tier_ids") != [row.get("symbol_id")]
 
 
 def _found(c: cit.Citation) -> bool:
@@ -1274,15 +1272,5 @@ async def handle_code_verify_citations(input: Any) -> Any:
         as_of=as_of,
         note=_note(ex, at, pr, sent),
         trace_run_id=trace_run_id,
-        **(_overlay_fields(edits, ex.citations) if edits else {}),
+        **(edits.disclosure(ex.citations) if edits else {}),
     )
-
-
-def _overlay_fields(edits: Edits, cits: list[cit.Citation]) -> dict[str, Any]:
-    tree = edits.tree
-    compared = not (edits.unread or edits.unsearched) and bool(tree.files or tree.deleted)
-    return {
-        "overlay": True,
-        "overlay_head_sha": tree.head,
-        **po.working_disclosure(tree.unused, edits.changes(cits), known=compared),
-    }

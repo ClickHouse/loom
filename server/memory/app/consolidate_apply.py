@@ -361,8 +361,10 @@ async def _apply(
     input: MemoryConsolidateApplyInput,
     sent: ConsolidateApplyCluster,
     cover: suite_holds.Cover,
+    out: MemoryConsolidateApplyOutput,
 ) -> ConsolidateApplyResult:
-    """One cluster: verified, its members read again, then written, finished or left."""
+    """One cluster: verified, its members read again, then written, finished or left. The
+    members only a person may change are counted in `out`."""
     started = time.monotonic()
     if not _verifies(input, sent):
         return _answer(sent, SKIPPED, CHANGED)
@@ -370,7 +372,7 @@ async def _apply(
     now = datetime.now(UTC).replace(tzinfo=None)
     ids = [m.memory_id for m in sent.members]
     with sequential_reads():
-        rows = await consolidate.candidates(
+        rows, protected = await consolidate.candidates(
             ch,
             input,
             age_cutoff=now,
@@ -380,6 +382,7 @@ async def _apply(
             # A member under another key than the one sent is not as previewed anyway.
             keys=[m.memory_key for m in sent.members],
         )
+    out.skipped_protected += protected
     read = {str(r["memory_id"]): r for r in rows}
     # A member is as previewed when it is still a candidate with the key and text read.
     previewed = {
@@ -421,7 +424,7 @@ async def handle_memory_consolidate_apply(
     name = "consolidate-apply:" + json.dumps(
         [input.org, input.namespace, input.agent, input.user_id]
     )
-    answers: list[ConsolidateApplyResult] = []
+    out = MemoryConsolidateApplyOutput()
     async with leases.holding(name, ttl_s=_CLAIM_TTL_S) as held:
         if not held:
             raise OverloadedError(
@@ -432,8 +435,8 @@ async def handle_memory_consolidate_apply(
         cover = await suite_holds.required_cover(input.org, input.namespace, ch=ch)
         for sent in input.clusters:
             if time.monotonic() - asked >= _APPLY_SECONDS:
-                answers.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
+                out.clusters.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
                 continue
             with governance_journal.not_journalled("memory.consolidate"):
-                answers.append(await _apply(ch, embedder, input, sent, cover))
-    return MemoryConsolidateApplyOutput(clusters=answers)
+                out.clusters.append(await _apply(ch, embedder, input, sent, cover, out))
+    return out
