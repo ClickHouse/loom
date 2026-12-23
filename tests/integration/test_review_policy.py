@@ -1723,13 +1723,15 @@ def test_an_import_by_a_service_account_stores_proposals(space: _Space) -> None:
     assert [p["memory_key"] for p in listed["proposals"]] == [import_key(new)]
 
 
-def _copies(space: _Space, agent: str) -> dict[str, tuple[str, int]]:
+def _copies(space: _Space, agent: str, **more: Any) -> dict[str, tuple[str, int]]:
     """(status, version) of each row `agent` holds in the namespace, pending proposals
-    included, once the listing answers."""
+    included, once the listing answers: under the Postgres authority, once the commits
+    before it reached ClickHouse. A `loom export` or `loom import` lists the same way and
+    does not ask again, so each run that follows a write is started after this answer."""
 
     def _listed() -> dict[str, Any] | None:
         asked = {"agent": agent, "include_proposed": True, "fields": ["status", "version"]}
-        r = space.post("memory.list", asked, "alice")
+        r = space.post("memory.list", {**asked, **more}, "alice")
         if r.status_code == 503 and r.json()["detail"]["code"] == "PROJECTION_BEHIND":
             return None
         assert r.status_code == 200, f"memory.list: {r.status_code} {r.text[:400]}"
@@ -1745,8 +1747,9 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
 ) -> None:
     """Fails when a second `loom import` of an unchanged bundle writes a pending proposal
     again or stops naming its key as waiting, when `--prune` leaves the proposal of a key
-    that left the bundle in the review queue or a dry run does not list it, or when a
-    proposal whose concept changed keeps its earlier content."""
+    that left the bundle in the review queue or a dry run does not list it, when a
+    proposal whose concept changed keeps its earlier content, or when a rejected proposal
+    is not proposed again by the next run or is sent once more by the run after it."""
     source = {"namespace": "bundle-source", "agent": "writer-a"}
     facts = {
         "fact/b1": "The archive bucket is replicated to a second region.",
@@ -1765,6 +1768,7 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     bot = space.tokens["bot"]
 
     def export(run: int) -> str:
+        _copies(space, source["agent"], namespace=source["namespace"])
         out = ["--org", space.org, "--namespace", source["namespace"], "--no-evidence"]
         _loom(space.main, bot, "export", *out, "--out", str(tmp_path / str(run)))
         return str(tmp_path / str(run))
@@ -1817,12 +1821,28 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     assert space.call("memory.get_by_id", {"memory_id": proposal}, "alice")["value"] == changed
 
     _accept(space, "fact/b1")
+    held = _copies(space, "okf-sync")
+    assert held["fact/b1"][0] == "active" and held["fact/b4"] == after["fact/b4"]
     fourth = imp(bundle)
     assert "0 written, 2 unchanged, 0 failed" in fourth and ", 0 pruned" in fourth
     assert "1 write is stored as a proposal and is served after an admin accepts it" in fourth
     assert waiting(fourth) == ["fact/b4"]
-    held = _copies(space, "okf-sync")
-    assert held["fact/b1"][0] == "active" and held["fact/b4"] == after["fact/b4"]
+    assert _copies(space, "okf-sync") == held
+
+    read = space.call("memory.get_by_id", {"memory_id": proposal}, "alice")
+    verdict = {"decision": "reject", "approved_sha256": {"fact/b4": read["content_sha256"]}}
+    decided = space.call("memory.proposal_decide", {"memory_keys": ["fact/b4"], **verdict}, "alice")
+    assert [(d["memory_key"], d["status"]) for d in decided["results"]] == [("fact/b4", "rejected")]
+    # No listing returns a rejected row, so the concept reads as new to the next run.
+    assert _copies(space, "okf-sync") == {"fact/b1": held["fact/b1"]}
+    fifth = imp(bundle)
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in fifth
+    again = _copies(space, "okf-sync")
+    assert again["fact/b1"] == held["fact/b1"]
+    assert again["fact/b4"][0] == "proposed" and again["fact/b4"][1] != held["fact/b4"][1]
+    sixth = imp(bundle)
+    assert "0 written, 2 unchanged, 0 failed" in sixth and waiting(sixth) == ["fact/b4"]
+    assert _copies(space, "okf-sync") == again
 
 
 # ------------------------------------------------------------------ under load

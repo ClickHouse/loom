@@ -1329,8 +1329,11 @@ def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
 
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
-    """True when the live row already holds everything memory.set would write.
-    `content_sha256` covers the value only, so the metadata is compared too. A row no
+    """True when the row, live or a pending proposal, holds the content and metadata
+    memory.set would write. `content_sha256` covers the value only, so the metadata is
+    compared too. The row's status is not compared: a write of what a pending proposal
+    already holds would store it again or, from a caller the review rule does not cover,
+    serve it, and only `memory.proposal_decide` moves a fact out of its trial. A row no
     import wrote (its trace is not `okf:`) is the concept coming home: the import's own
     marks, its trace, the class that trace implies and the `okf:` tags, are not compared,
     so an unedited round trip leaves the row as it was."""
@@ -1340,8 +1343,10 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
-    tags = _compared(sent, home)
-    row_tags = _compared(row.get("tags") or [], home)
+    tags, row_tags = (
+        [t for t in _without_owned(side) if not (home and t.startswith(_TRACE_PREFIX))]
+        for side in (sent, row.get("tags") or [])
+    )
     return (
         row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
         and row.get("memory_type") == memory_type
@@ -1380,11 +1385,10 @@ def _as_stored(payload: dict[str, Any], row: dict[str, Any]) -> tuple[str, list[
     return retype.memory_type, [*payload["tags"], *retype.tags]
 
 
-def _compared(tags: list[str], home: bool) -> list[str]:
-    """`tags` without those the comparison leaves out on both sides: a tag the server owns
-    (a write drops the payload's and keeps the row's) and, for a row no import wrote, the
-    import's `okf:` tags."""
-    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(_TRACE_PREFIX)))]
+def _without_owned(tags: list[str]) -> list[str]:
+    """`tags` without those the server owns: a write drops the payload's and keeps the
+    row's, so neither side's are a difference."""
+    return [t for t in tags if not is_reserved(t)]
 
 
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:

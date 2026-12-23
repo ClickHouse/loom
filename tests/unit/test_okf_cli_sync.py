@@ -189,6 +189,7 @@ class _FakeLoom:
                     and body["session_id"] in ("*", s)
                     and (r.get("status") != "duplicate" or body.get("include_duplicates"))
                     and (r.get("status") != "proposed" or body.get("include_proposed"))
+                    and r.get("status") != "rejected"  # no flag lists a rejected row
                 ),
                 key=lambda r: r["memory_key"],
             )
@@ -676,6 +677,51 @@ def test_a_pending_proposal_whose_concept_changed_is_sent(
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in out[-1]
 
 
+def test_a_caller_whose_write_would_be_served_leaves_a_pending_proposal(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import by a caller whose write the target would store as served (a
+    person, or anyone once the review rule is off) sends a pending proposal that already
+    holds the concept, which would serve it without a review; or when that run no longer
+    counts it as unchanged and names its key as waiting."""
+    loom.reviewed = True
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
+    assert _run(root) == 0
+    loom.reviewed = False  # a write of this caller is stored as served
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(root) == 0
+    assert loom.writes() == []
+    assert {row["status"] for row in loom.rows.values()} == {"proposed"}
+    out = capsys.readouterr().out.splitlines()
+    assert out[-4:-1] == [_TWO_WAIT, "  a", "  b"]
+    assert "0 written, 2 unchanged, 0 failed" in out[-1]
+
+
+def test_a_rejected_proposal_is_proposed_by_the_next_run_and_then_waits(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the run after a rejection does not propose the concept again (no listing
+    returns a rejected row, so the concept reads as new), or when the run after that one
+    sends the pending proposal once more."""
+    loom.reviewed = True
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
+    assert _run(root) == 0
+    loom.rows[("okf-sync", "-", "b")]["status"] = "rejected"  # an administrator's decision
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(root) == 0
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["b"]
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in capsys.readouterr().out
+    assert loom.rows[("okf-sync", "-", "b")]["status"] == "proposed"
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+    out = capsys.readouterr().out.splitlines()
+    assert out[-4:-1] == [_TWO_WAIT, "  a", "  b"]
+    assert "0 written, 2 unchanged, 0 failed" in out[-1]
+
+
 def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoom) -> None:
     # Each run exports to a fresh directory of the same name, as the CronJob does.
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
@@ -935,7 +981,7 @@ def test_a_tag_the_target_adds_is_not_a_change(tmp_path: Path, loom: _FakeLoom) 
 
 # The state of a record and a set-aside, as the server tags the row that holds them.
 _OWNED = ["kind-status:supported", "kind-status-by:writer", "kind-status-on:2026-08-30"]
-_SET_ASIDE = ["set-aside:obsolete", "set-aside-on:2026-08-31"]
+_SET_ASIDE = ["set-aside:scope", "set-aside-on:2026-08-31"]
 
 
 def test_tags_the_server_owns_are_not_a_change(tmp_path: Path, loom: _FakeLoom) -> None:
