@@ -126,6 +126,7 @@ def _change() -> dict[str, Any]:
         "filed_on": "namespace",
         "change_id": f"load-{record_id.hex[:12]}",
         "actor": "alice@example.com",
+        "config_generation": "",
         "body": json.dumps({"keys": ["fact/launch"]}),
         "agent": "-",
         "user_id": "-",

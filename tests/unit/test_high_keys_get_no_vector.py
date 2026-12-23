@@ -106,6 +106,8 @@ async def test_reindex_stamps_its_rows_above_the_keys_newest_row() -> None:
             self.calls = 0
 
         async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            if "AS stored_excerpt" in sql or "OFFSET {last:UInt32}" in sql:
+                return []  # no vector whose excerpt holds an escape
             self.calls += 1
             if self.calls == 1:
                 return [

@@ -15,6 +15,9 @@ Facts reads serve each stored form back under its registered name (`serve`,
 `edge_reading`), and a read of one spelling reads the forms `forms` names: the verb's
 name and aliases as stated, and its inverse with the ends swapped.
 
+A write folds a forward alias into its verb's stored form (`fold_for_write`), so the
+verb's facts share one form; an inverse spelling is stored as stated.
+
 Pure. `namespace_ontology` builds one map per ontology snapshot from the namespace's own
 relation verbs, so a seed relation counts only once the namespace registers it, and the
 register builds the claims from the rows it read under the scope's claim.
@@ -29,6 +32,7 @@ from types import MappingProxyType
 from typing import Literal, NamedTuple
 
 from server.identity.domain.relations import RelationDef
+from server.identity.domain.vocabulary_fold import char_mask, key_text
 from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE, lemma_relation
 
 Role = Literal["name", "alias", "inverse"]
@@ -111,6 +115,11 @@ class RelationMap:
     defs: Mapping[str, RelationDef]
     # stored form -> the names of the verbs claiming it; in none of the maps above
     collisions: Mapping[str, tuple[str, ...]]
+    # What a note's suggestion compares an unregistered verb with, built once per snapshot:
+    # `key_text` of an accepted verb's name or alias -> the verb (the first verb's where
+    # two fold alike), and each accepted verb -> `key_text` of its name and its `char_mask`
+    by_key: Mapping[str, str]
+    name_keys: Mapping[str, tuple[str, int]]
     # `cardinality()`, built once with the map: every write with relations reads it
     _cardinality: Mapping[str, str] = field(repr=False)
     # registered name -> the stored forms read with the ends swapped: its inverse's, or
@@ -171,6 +180,9 @@ class RelationMap:
         neighbours serves with their ends the other way round."""
         return self._inverse_stored
 
+    # forward alias form -> the stored form of its verb's name, for `fold_for_write`
+    _fold: Mapping[str, str] = field(repr=False)
+
     def resolve(self, stored: str) -> Resolved | None:
         """The accepted verb with a spelling stored as `stored` (`lemma_relation` of the
         spelling sent), with the orientation it reads; None for a form no accepted verb
@@ -183,6 +195,12 @@ class RelationMap:
             "inverse" if is_inverse else "name" if stored == stored_form(name) else "alias"
         )
         return Resolved(name, self.defs[name].inverse, is_inverse, via)
+
+    def fold_for_write(self, stored: str) -> str:
+        """The form a write stores `stored` under: a forward alias's verb's name in its
+        stored form, so the verb's facts share one form; any other form unchanged. An
+        inverse form is never folded: its triple has the other end as its subject."""
+        return self._fold.get(stored, stored)
 
     def cardinality(self) -> Mapping[str, str]:
         """The declared cardinality of each stored form of an accepted verb's name and
@@ -277,15 +295,34 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
     fingerprint = 0
     for stored, (name, is_inverse) in by_stored.items():
         fingerprint ^= hash((stored, name, is_inverse, accepted[name].inverse))
+    # A name whose own form is a collision folds nothing: its facts would land on a form
+    # no verb reads.
+    fold = {
+        alias: target
+        for name, forms in forward.items()
+        if (target := stored_form(name)) in forms
+        for alias in forms - {target}
+    }
+    by_key: dict[str, str] = {}
+    name_keys: dict[str, tuple[str, int]] = {}
+    for d in accepted.values():
+        name_key = key_text(d.name)
+        name_keys[d.name] = (name_key, char_mask(name_key))
+        for spelling in (d.name, *d.aliases):
+            if key := key_text(spelling):
+                by_key.setdefault(key, d.name)
     return RelationMap(
         by_stored=MappingProxyType(by_stored),
         forward=MappingProxyType(frozen),
         defs=MappingProxyType(accepted),
         collisions=MappingProxyType(collisions),
+        by_key=MappingProxyType(by_key),
+        name_keys=MappingProxyType(name_keys),
         _cardinality=MappingProxyType(declared),
         backward=MappingProxyType(backward),
         _inverse_stored=frozenset(f for forms in inverse.values() for f in forms),
         fingerprint=fingerprint,
+        _fold=MappingProxyType(fold),
     )
 
 

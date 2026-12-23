@@ -133,17 +133,19 @@ async def stored_refs(
 async def read_snapshot(
     org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """What the ontology cache holds: the accepted entries of every kind, an entity
-    type's description cut to `chars` (the extraction prompt shows that much) and its
-    entity spec, a relation verb's transitive flag, and every relation verb whatever its
-    status, so a retired relation still renders stored links."""
+    """What the ontology cache holds: the accepted and pending entries of every kind, an
+    entity type's description cut to `chars` (the extraction prompt shows that much) and
+    its entity spec, a relation verb's transitive flag, and every relation verb whatever
+    its status, so a retired relation still renders stored links. A pending entry is read
+    for the notes a write answers (a pending type or verb); readers of the accepted
+    vocabulary test `status` themselves."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, "
         "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
         f"transitive, {_RELATION}, entity_spec FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (status = 'accepted' OR kind = 'relation_verb') "
+        "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb') "
         "ORDER BY kind, name",
         params={"org": org, "ns": namespace, "chars": chars},
     )

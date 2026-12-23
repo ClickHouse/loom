@@ -58,7 +58,10 @@ first sentence of the reply that ended the turn), the checks the session's shell
 ran (name, result, summary line and the redacted command), the commits and pull request
 numbers the session made, the paths of the files the run changes and the outlines of their
 diffs (`run.intent`), session summaries and outlines of
-uncommitted diffs to the configured Loom server. Readers of the run's namespace see the
+uncommitted diffs to the configured Loom server. With `LOOM_WORKING_TREE=send` in your
+own environment, and only then, the text of the source files you changed goes with each
+code question they affect ([code answers and your
+edits](https://github.com/ClickHouse/loom/tree/main/integrations/claude-code-plugin#code-answers-and-your-edits)). Readers of the run's namespace see the
 paths and outlines, and so do the people who see the run's presence (the repository's
 maintainers by default). Once a session start told you who sees it, those people see
 your active runs on a repository in the code index, without goals, summaries, replies or

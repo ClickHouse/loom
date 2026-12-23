@@ -36,7 +36,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
-from server.memory.app import user_corrections
+from server.memory.app import user_corrections, write_notes
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -447,50 +447,6 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
     return steps
 
 
-async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: each entity type the model gave and relation verb outside the
-    namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). A verb is compared and named in the form triples store it, against the
-    stored form of each accepted verb's name and alias, as declared cardinality and a
-    closure read the registry. Cold (no ontology) namespaces return empty."""
-    ontology_warnings: list[str] = []
-    try:
-        from server.identity.app.namespace_ontology import load_namespace_ontology
-        from server.memory.domain.graph_quality import lemma_relation
-
-        ont = await load_namespace_ontology(input.org, input.namespace)
-        if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            accepted_verbs = set(ont.get("relation_verb", []))
-            seen_type_warnings: set[str] = set()
-            seen_verb_warnings: set[str] = set()
-            for fact in state.extracted_facts or []:
-                for t_lc in (fact.get("entity_types") or {}).values():
-                    if (
-                        accepted_types
-                        and t_lc not in accepted_types
-                        and t_lc not in seen_type_warnings
-                    ):
-                        seen_type_warnings.add(t_lc)
-                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
-                for triple in fact.get("relations") or []:
-                    if not isinstance(triple, (list, tuple)) or len(triple) < 3:
-                        continue
-                    stored = lemma_relation(str(triple[1]))
-                    if (
-                        stored
-                        and accepted_verbs
-                        and stored not in accepted_verbs
-                        and stored not in seen_verb_warnings
-                    ):
-                        seen_verb_warnings.add(stored)
-                        ontology_warnings.append(f"relation_verb:{stored} not in accepted ontology")
-    except Exception as e:  # noqa: BLE001 — warnings are advisory
-        _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
-        log.warning("ontology-warning check failed (non-fatal): %s", e)
-    return ontology_warnings
-
-
 async def _project_extraction(
     input: MemorySetFromMessagesInput,
     msgs: list[dict[str, Any]],
@@ -864,8 +820,6 @@ async def _set_from_messages(
     belief_source_links = await _project_extraction(input, msgs, state, evidence_ids)
     _ing_clock.mark("projections")
 
-    ontology_warnings = await _ontology_warnings(input, state)
-    _ing_clock.mark("ontology")
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
@@ -890,7 +844,8 @@ async def _set_from_messages(
         adopted=state.adopted,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
-        ontology_warnings=ontology_warnings,
+        ontology_notes=write_notes.wire(state.ontology_notes),
+        ontology_warnings=write_notes.warning_texts(state.ontology_notes),
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         pipeline_errors=list(state.errors),

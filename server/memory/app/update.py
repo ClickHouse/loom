@@ -9,7 +9,7 @@ import functools
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
@@ -45,7 +45,15 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, graph_write_marks, pin_guard, restates, webhooks
+from server.memory.app import (
+    after_write,
+    graph_holders,
+    graph_write_marks,
+    pin_guard,
+    restates,
+    webhooks,
+    write_notes,
+)
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -80,7 +88,13 @@ from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
-from server.memory.store.rows import identity_key, serves_unread_text, version_over, written_now
+from server.memory.store.rows import (
+    identity_key,
+    row_field,
+    serves_unread_text,
+    version_over,
+    written_now,
+)
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -233,9 +247,14 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     if existing is None:
         return _no_live_row()
     await gate_row("memory.update_by_id")
+    (notes,) = await write_notes.for_writes(input.org, namespace, [input.relations])
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
-    return out if out.updated else _no_live_row()
+    if not out.updated:
+        return _no_live_row()
+    if notes and out._states_facts:
+        out.ontology_notes = write_notes.answered(notes)
+    return out
 
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
@@ -253,7 +272,7 @@ async def revise_fetched_row(
     authorized and decided the revision on: the whole revision path (lock, expiry,
     `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
     (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
-    `input` carries no value."""
+    The request itself carried no value: one that `input` holds came from the store."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
@@ -356,6 +375,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     if existing is None:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
+    (notes,) = await write_notes.for_writes(input.org, input.namespace, [input.relations])
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
@@ -374,6 +394,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         conflict_peers=out.conflict_peers,
         duplicate_of=out.duplicate_of,
         idempotent_replay=out.idempotent_replay,
+        ontology_notes=write_notes.answered(notes) if notes and out._states_facts else [],
     )
 
 
@@ -382,10 +403,15 @@ def ambiguous_key(
     namespace: str,
     candidates: Sequence[dict[str, Any]],
     *,
+    narrow: str = (
+        "pass a named agent/user_id/session_id to narrow it "
+        '("-" does not narrow, nor "*" for agent)'
+    ),
     other: str = ", or memory.update_by_id with one of the ids",
 ) -> HTTPException:
     """409 AMBIGUOUS_KEY for a key live under several identity tuples, listing them.
-    `other`: the message's way out by id, "" for an op that has none."""
+    `narrow`: the message's way out by key; `other`: its way out by id, "" for an op that has
+    none."""
     rows = [
         MemoryUpdateCandidate(
             memory_id=str(r["memory_id"]),
@@ -404,8 +430,7 @@ def ambiguous_key(
             "message": (
                 f"memory_key {memory_key!r} is live under "
                 f"{len(rows)} identity tuples in namespace "
-                f"{namespace!r}; pass a named agent/user_id/session_id "
-                f'to narrow it ("-" does not narrow, nor "*" for agent){other}'
+                f"{namespace!r}; {narrow}{other}"
             ),
             "memory_key": memory_key,
             "candidates": [c.model_dump() for c in rows],
@@ -684,6 +709,14 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     return new_value, serialized_value, new_sha, new_tags, new_concepts
 
 
+def _said_of_old_value(input: Any) -> dict[str, Any]:
+    """The columns a new value clears: it is not the redacted one, nor the one a
+    rejection's reason was about."""
+    if input.value is None:
+        return {}
+    return {"redacted_at": None, "redaction_reason": "", "rejection_reason": ""}
+
+
 def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
     # Server-enforced char cap (None = no cap). Callers preserving an
     # existing cap read the row's char_limit first and pass it back.
@@ -701,19 +734,22 @@ def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
         )
 
 
-async def _update_conflict_check(
-    input: Any,
-    existing: MemoryRow,
+async def row_verdict(
+    row: MemoryRow | Mapping[str, Any],
     *,
     serialized_value: str,
+    tags: Sequence[str],
     embedding: list[float],
     cfg_task: Any,
     op: str,
     undecided: bool,
+    new_valid_at: datetime | None = None,
 ) -> Any:
-    """The semantic conflict check memory.set runs, on the revised value and against
-    peers of the revised row's scope key (an apply-everywhere is judged against
-    everywhere rows); a pinned contradiction raises before the version is written.
+    """The semantic conflict check memory.set runs, on the value a version of `row` will
+    hold and against peers of the scope key its `tags` give it (an apply-everywhere is
+    judged against everywhere rows); a pinned contradiction raises before the version is
+    written. `new_valid_at` dates the value against its peers' (`conflict_date`); without it
+    the value is the newest statement.
 
     Under the Postgres authority no commit checks this verdict again, as memory.set's
     and a batch's commits do, so ClickHouse first holds every revision the namespace
@@ -729,49 +765,53 @@ async def _update_conflict_check(
     from server.observability.otel import traced
 
     cfg = await cfg_task
-    tags = _revised_tags(input, existing)
+    org, namespace = str(row_field(row, "org")), str(row_field(row, "namespace"))
+    memory_type = str(row_field(row, "memory_type"))
     # A row with no vector, of a type judged alone or in an append_only namespace reads no
     # peer.
     waits = (
         pg.enabled()
         and bool(embedding)
-        and not judged_alone(existing)
+        and not judged_alone(row)
         and cfg.policy != APPEND_ONLY_POLICY
     )
     if waits:
-        through = await pg_memory.generation(input.org, existing.namespace)
+        through = await pg_memory.generation(org, namespace)
         try:
-            await pg_admission.wait_searchable(input.org, existing.namespace, through)
+            await pg_admission.wait_searchable(org, namespace, through)
         except pg_admission.ProjectionBehindError as e:
             # Nothing is written yet: the same call can be sent again.
             e.extra["retryable"] = True
             raise
     with (
-        traced("conflicts.check_on_commit", memory_type=existing.memory_type, op=op),
+        traced("conflicts.check_on_commit", memory_type=memory_type, op=op),
         sequential_reads() if waits else nullcontext(),
     ):
         conflict_result = await check_on_commit(
-            org=input.org,
-            namespace=existing.namespace,
-            agent=existing.agent,
-            memory_type=existing.memory_type,
-            memory_key=existing.memory_key,
+            org=org,
+            namespace=namespace,
+            agent=row_field(row, "agent"),
+            memory_type=memory_type,
+            memory_key=row_field(row, "memory_key"),
             new_value=serialized_value,
             new_embedding=embedding,
-            new_user_id=existing.user_id,
-            write_scope=fact_scope.scope_key(tags, existing.session_id),
+            new_user_id=row_field(row, "user_id"),
+            new_valid_at=new_valid_at,
+            write_scope=fact_scope.scope_key(tags, row_field(row, "session_id")),
             write_tags=tags,
             undecided=undecided,
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
         raise pinned_peer_refusal(
-            conflict_result, memory_key=existing.memory_key, memory_id=str(existing.memory_id)
+            conflict_result,
+            memory_key=row_field(row, "memory_key"),
+            memory_id=str(row_field(row, "memory_id")),
         )
     return conflict_result
 
 
-def _status_columns(conflict_result: Any) -> tuple[str, dict[str, Any]]:
+def status_columns(conflict_result: Any) -> tuple[str, dict[str, Any]]:
     """The duplicate_of id and the status columns the verdict gives the new
     version.
 
@@ -885,9 +925,8 @@ def _revision_run_id(input: Any, existing: MemoryRow) -> str:
     return revision_run_id or str(getattr(existing, "run_id", "-") or "-")
 
 
-async def _update_post_write(
-    input: Any,
-    existing: MemoryRow,
+async def land_verdict(
+    row: MemoryRow | Mapping[str, Any],
     conflict_result: Any,
     ch: Any,
     follows: list[Follow],
@@ -898,15 +937,17 @@ async def _update_post_write(
     when the mark flagged nothing (no peer, or the new row, was left live)."""
     from server.observability.otel import traced
 
+    org, namespace = str(row_field(row, "org")), str(row_field(row, "namespace"))
+    memory_id = str(row_field(row, "memory_id"))
     if conflict_result is not None and conflict_result.verdict == "conflict":
         from server.memory.app.conflicts import mark_peers_conflicted
 
         with traced("conflicts.mark_peers", peers=len(conflict_result.peers)):
             landed = await mark_peers_conflicted(
-                org=input.org,
-                new_memory_id=str(existing.memory_id),
+                org=org,
+                new_memory_id=memory_id,
                 peer_ids=[p.memory_id for p in conflict_result.peers],
-                namespace=existing.namespace,
+                namespace=namespace,
             )
         if landed != "conflict":
             # Every peer, or the new row itself, retired before the mark:
@@ -923,10 +964,10 @@ async def _update_post_write(
         refused: list[str] = []
         with traced("conflicts.apply_refines", peers=len(conflict_result.refined_peers)):
             await apply_refines(
-                org=input.org,
-                namespace=existing.namespace,
-                new_memory_id=str(existing.memory_id),
-                new_memory_key=existing.memory_key,
+                org=org,
+                namespace=namespace,
+                new_memory_id=memory_id,
+                new_memory_key=row_field(row, "memory_key"),
                 refined_peers=conflict_result.refined_peers,
                 ch=ch,
                 follows=follows,
@@ -1347,10 +1388,10 @@ async def _embed_and_check(
         key_text,
         restates.retired_text(existing, serialized_value) if embed_retired else "",
     )
-    conflict_result = await _update_conflict_check(
-        input,
+    conflict_result = await row_verdict(
         existing,
         serialized_value=serialized_value,
+        tags=_revised_tags(input, existing),
         embedding=embedding,
         cfg_task=cfg_task,
         op=op,
@@ -1427,7 +1468,9 @@ async def _write_revision(
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
     behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
-    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, behind.columns, ch=ch)
+    pin_asked = await pin_guard.refuse_new_text(
+        existing, new_value, new_sha, new_tags, behind.columns, ch=ch
+    )
 
     # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned
     # contradiction never lands; a non-searchable type meets none. It is labelled as memory.set
@@ -1459,7 +1502,7 @@ async def _write_revision(
         attested=behind.attested,
         held=behind.held,
     )
-    duplicate_of_id, status_cols = _status_columns(conflict_result)
+    duplicate_of_id, status_cols = status_columns(conflict_result)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
@@ -1488,12 +1531,7 @@ async def _write_revision(
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
-        # A new value is not the redacted one, nor the one a rejection's reason was about.
-        **(
-            {"redacted_at": None, "redaction_reason": "", "rejection_reason": ""}
-            if input.value is not None
-            else {}
-        ),
+        **_said_of_old_value(input),
         **status_cols,
         **behind.columns,
     )
@@ -1560,7 +1598,7 @@ async def _write_revision(
         # Its version was drawn when the write began: a slow write indexes its own BM25 stats
         if not pg.enabled():  # under Postgres the lane that sends it does
             after_write.index_late_rows(emb_rows, ch=ch)
-        conflict_result = await _update_post_write(input, existing, conflict_result, ch, follows)
+        conflict_result = await land_verdict(existing, conflict_result, ch, follows)
         await _supersede_and_probe(
             existing,
             memory_row,
@@ -1587,7 +1625,19 @@ async def _write_revision(
     follow()
     if pending is not None:
         raise pending
-    return MemoryUpdateByIdOutput(
+    return _revision_answer(memory_row, new_version, new_sha, conflict_result, duplicate_of_id)
+
+
+def _revision_answer(
+    memory_row: dict[str, Any],
+    new_version: int,
+    new_sha: str,
+    conflict_result: Any,
+    duplicate_of_id: str,
+) -> MemoryUpdateByIdOutput:
+    """The answer of a revision that wrote `memory_row`; its ontology notes are answered
+    when the row states its relations (`graph_holders.states_graph_facts`)."""
+    out = MemoryUpdateByIdOutput(
         updated=True,
         new_version=new_version,
         content_sha256=new_sha,
@@ -1595,3 +1645,5 @@ async def _write_revision(
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,
     )
+    out._states_facts = graph_holders.states_graph_facts(memory_row)
+    return out

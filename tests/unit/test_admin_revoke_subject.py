@@ -2,12 +2,12 @@
 
 A platform admin revokes every token and sign-in session of a subject through
 the code `loom revoke-token --subject` runs (`server.auth.subject_revocation`):
-the subject's row refuses its tokens and the tokens it made, those tokens are
-listed revoked as a SCIM deactivation lists them, the revocation is audited in
-the org the request names, and a repeat answers the same. A subject's own
-revocation and its cutoff name no org and hold in every org, so with auth on
-they are written only for a caller every org admits; an end user's key names
-its org and is decided there.
+the subject's row in the org the request names refuses its tokens there and the
+tokens it made there, those tokens are listed revoked as a SCIM deactivation
+lists them, the revocation is audited in that org, and a repeat answers the same.
+The row also refuses the subject's tokens of no one org, so with auth on it is
+written only for a caller every org admits; an end user's key names its org and
+is decided there.
 """
 
 from __future__ import annotations
@@ -36,6 +36,11 @@ from tests.unit.test_admin_listings_keep_to_admitted_orgs import _as_admin, _dir
 from tests.unit.test_admin_listings_keep_to_admitted_orgs import _client as _client_answering_errors
 
 pytestmark = pytest.mark.usefixtures("stub_model_command")
+
+
+def _in_acme(subject: str) -> str:
+    """The key of `subject`'s revocation in acme, the org most tests revoke in."""
+    return revocation.in_org_key("acme", subject)
 
 
 def _token(
@@ -82,6 +87,8 @@ class _Store:
         self.audits: list[dict[str, Any]] = []
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
+        self.orgs = {"acme", "initech", "globex"}  # the orgs a namespace is registered in
+        self.orgs_down = False  # whether an org's namespaces cannot be read
 
     connected = False
 
@@ -121,6 +128,10 @@ class _Store:
             return next((r for r in live if r["name"] == p["name"]), None)
         if "reason, revoked_by, issued_before" in sql:  # a subject's own row
             return self.revoked().get(p["j"])
+        if "FROM loom.namespaces WHERE org = {org:String} LIMIT 1" in sql:  # a known org
+            if self.orgs_down:
+                raise ConnectionError("ClickHouse is away")
+            return {"x": 1} if p["org"] in self.orgs else None
         return revocation_read(self.revocations, sql, params)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
@@ -147,7 +158,11 @@ class _Store:
             return []  # the orgs the rows name: none, so the list below answers every row
         if "loom.revoked_tokens" in sql:  # the refresh, a subject's keys, the list
             keys, since = p.get("keys"), p.get("since")
-            rows = [r for k, r in self.revoked().items() if keys is None or k in keys]
+            rows = [
+                r
+                for k, r in self.revoked().items()
+                if keys is None or k in keys or _in_some_org(k, p)
+            ]
             if since is not None:
                 rows = [r for r in rows if r["revoked_at"] >= since.replace(tzinfo=None)]
             return rows[: p["lim"]] if "lim" in p else rows
@@ -157,7 +172,8 @@ class _Store:
             assert p["t"] == "session_refresh"
             now, newest = int(time.time()), {}
             for s in self.sessions:
-                if s["subject"] == p["s"] and s["exp"] > now:
+                in_org = p.get("o") in (None, s.get("org", "acme"))
+                if s["subject"] == p["s"] and s["exp"] > now and in_org:
                     newest[s["family"]] = max(newest.get(s["family"], 0), s.get("at", now - 3600))
             return [{"family": f, "at": at} for f, at in sorted(newest.items())]
         if "loom.namespaces" in sql:
@@ -184,6 +200,15 @@ class _Store:
             self.audits.extend({**r, "subject": json.loads(r["subject"])} for r in rows)
         else:
             raise AssertionError(f"unexpected insert into {table}")
+
+
+def _in_some_org(key: str, params: dict[str, Any]) -> bool:
+    """Whether `key` is a revocation in one org (or its cutoff) of the subject a listing
+    names, or of one of the subjects a read takes in every org."""
+    if not key.removeprefix(revocation.CUTOFF_PREFIX).startswith(revocation.IN_ORG_PREFIX):
+        return False
+    subject = key.partition("/")[2]
+    return subject == params.get("subject") or subject in params.get("anywhere", ())
 
 
 @pytest.fixture
@@ -224,7 +249,7 @@ def test_a_temporary_suspension_does_not_permanently_mark_newer_tokens(store: _S
     now = datetime.now(UTC).replace(microsecond=0)
     issued = now - timedelta(minutes=1)
     store.tokens.append(_token("new", "lee", created_at=issued.replace(tzinfo=None)))
-    asyncio.run(revocation.revoke("lee", expires_at=now + timedelta(days=1)))
+    asyncio.run(revocation.revoke("lee", expires_at=now + timedelta(days=1), org="acme"))
     response = _client().post(
         "/v1/admin/revoke_subject",
         json={
@@ -236,11 +261,11 @@ def test_a_temporary_suspension_does_not_permanently_mark_newer_tokens(store: _S
     assert response.status_code == 200
     assert store.heads()["new"]["revoked_at"] is None
     for row in store.revocations:
-        if row["jti"] == "lee":
+        if row["jti"] == _in_acme("lee"):
             row["expires_at"] = now.replace(tzinfo=None) - timedelta(seconds=1)
     revocation._recent.clear()
     asyncio.run(revocation.refresh())
-    assert not revocation.is_revoked("lee", issued_at=int(issued.timestamp()))
+    assert not revocation.is_revoked("lee", issued_at=int(issued.timestamp()), org="acme")
 
 
 def test_direct_cutoff_writers_cannot_be_overwritten_by_a_weaker_admin_cutoff(
@@ -263,7 +288,9 @@ def test_direct_cutoff_writers_cannot_be_overwritten_by_a_weaker_admin_cutoff(
             return snapshot
 
         monkeypatch.setattr(revocation, "stored", paused)
-        admin = asyncio.create_task(subject_revocation.record("sa:bot", by="admin", at=weaker))
+        admin = asyncio.create_task(
+            subject_revocation.record("sa:bot", org="acme", by="admin", at=weaker)
+        )
         await read.wait()
         replacement = asyncio.create_task(
             revocation.cut_off(
@@ -323,7 +350,7 @@ def test_a_subject_revoked_for_good_takes_its_sessions_and_the_tokens_it_made(
         "tokens": 2,  # laptop, and child below it
     }
     assert out["issued_before"] is None and out["outright"] == ["lee"]
-    row = store.revoked()["lee"]
+    row = store.revoked()[_in_acme("lee")]
     assert row["issued_before"] is None and row["revoked_by"] == "admin:local"
     assert row["expires_at"] == datetime(2105, 12, 31)  # for good: as long as the table holds it
     for token in (lee, laptop):
@@ -346,6 +373,64 @@ def test_a_subject_revoked_for_good_takes_its_sessions_and_the_tokens_it_made(
     }
 
 
+def test_a_subjects_revocation_holds_in_the_org_it_names_alone(store: _Store) -> None:
+    """initech and acme each hold an account `ida`, two people. Revoking initech's ends
+    its tokens, its sign-in and the tokens it made there, and leaves acme's working."""
+    store.tokens += [{**_token("ida-laptop", "ida"), "org": "initech"}, _token("ida-ci", "ida")]
+    later = int(time.time()) + 86400
+    store.sessions += [
+        {"subject": "ida", "org": "initech", "family": "s-initech", "exp": later},
+        {"subject": "ida", "org": "acme", "family": "s-acme", "exp": later},
+    ]
+    initech = mint_token("ida", "initech", ["ns"], ["writer"])
+    made_there = mint_token("sa:ida-laptop-abc123", "initech", ["ns"], ["writer"], creator="ida")
+    acme = mint_token("ida", "acme", ["ns"], ["writer"])
+    made_in_acme = mint_token("sa:ida-ci-abc123", "acme", ["ns"], ["writer"], creator="ida")
+
+    r = _client().post("/v1/admin/revoke_subject", json={"org": "initech", "subject": "ida"})
+
+    assert r.status_code == 200, r.text
+    assert (r.json()["sessions"], r.json()["tokens"]) == (1, 1)
+    for token in (initech, made_there):
+        with pytest.raises(TokenError, match="revoked"):
+            verify_token(token)
+    assert verify_token(acme).subject == "ida"
+    assert verify_token(made_in_acme).creator == "ida"
+    now = int(time.time())
+    assert asyncio.run(revocation.subjects_revoked(["ida"], issued_at=now, org="initech"))
+    assert not asyncio.run(revocation.subjects_revoked(["ida"], issued_at=now, org="acme"))
+    heads = store.heads()
+    assert heads["ida-laptop"]["revoked_at"] is not None and heads["ida-ci"]["revoked_at"] is None
+    # A token of no one org reaches initech too.
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("ida", "*", ["ns"], ["writer"]))
+
+
+def test_a_cutoff_holds_in_the_org_it_names_alone(store: _Store) -> None:
+    issued = int(time.time()) - 600
+    initech = mint_token("ida", "initech", ["ns"], ["writer"], issued_at=issued)
+    acme = mint_token("ida", "acme", ["ns"], ["writer"], issued_at=issued)
+    body = {"org": "initech", "subject": "ida", "issued_before": _at(issued + 60).isoformat()}
+    assert _client().post("/v1/admin/revoke_subject", json=body).status_code == 200
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(initech)
+    assert verify_token(acme).subject == "ida"
+    assert verify_token(mint_token("ida", "initech", ["ns"], ["writer"])).org == "initech"
+
+
+def test_a_revocation_from_before_the_upgrade_still_holds_in_every_org(store: _Store) -> None:
+    """A subject's row that names no org was written for every org: it keeps refusing
+    the subject's tokens in each, and an org's revocation leaves it as it is."""
+    asyncio.run(revocation.revoke("ida", reason="left", revoked_by="cli:root"))
+    assert _client().post(
+        "/v1/admin/revoke_subject", json={"org": "initech", "subject": "ida"}
+    ).json()["outright"] == ["ida"]
+    for org in ("initech", "acme"):
+        with pytest.raises(TokenError, match="revoked"):
+            verify_token(mint_token("ida", org, ["ns"], ["writer"]))
+    assert store.revoked()["ida"]["reason"] == "left"
+
+
 def test_a_repeat_answers_the_same_and_marks_nothing_more(store: _Store) -> None:
     _lee_with_tokens_and_sessions(store)
     c, body = _client(), {"org": "acme", "subject": "lee"}
@@ -354,7 +439,7 @@ def test_a_repeat_answers_the_same_and_marks_nothing_more(store: _Store) -> None
     again = c.post("/v1/admin/revoke_subject", json=body).json()
     assert again == first and (again["sessions"], again["tokens"]) == (1, 2)
     assert (len(store.tokens), len(store.revocations)) == (marked, written)
-    assert store.revoked()["lee"]["issued_before"] is None
+    assert store.revoked()[_in_acme("lee")]["issued_before"] is None
     assert [a["event_type"] for a in store.audits] == ["token.revoked"] * 2
     assert [a["subject"]["kept"] for a in store.audits] == [False, True]
 
@@ -373,7 +458,7 @@ def test_only_a_platform_admin_revokes_or_lists(store: _Store, monkeypatch) -> N
     assert store.revocations == [] and store.audits == []
     auth = {"Authorization": f"Bearer {platform}"}
     r = c.post("/v1/admin/revoke_subject", json=body, headers=auth)
-    assert r.status_code == 200 and store.revoked()["kim"]["revoked_by"] == "admin:ops"
+    assert r.status_code == 200 and store.revoked()[_in_acme("kim")]["revoked_by"] == "admin:ops"
     assert store.audits[0]["actor"] == "admin:ops"
     listed = c.get("/v1/admin/revocations", params={"subject": "kim"}, headers=auth)
     assert [row["jti"] for row in listed.json()["revocations"]] == ["kim"]
@@ -393,8 +478,8 @@ def _two_orgs(store: _Store, monkeypatch: pytest.MonkeyPatch, *refusing: str) ->
     ]
     later = int(time.time()) + 86400
     store.sessions += [
-        {"subject": "lee", "family": "s-acme", "exp": later},
-        {"subject": "lee", "family": "s-globex", "exp": later},
+        {"subject": "lee", "org": "acme", "family": "s-acme", "exp": later},
+        {"subject": "lee", "org": "globex", "family": "s-globex", "exp": later},
     ]
     asyncio.run(revocation.revoke("s-ended", reason="logout", revoked_by="oauth"))
     return _refusing(monkeypatch, *refusing)
@@ -409,17 +494,17 @@ def _wrote_nothing(store: _Store) -> None:
 
 
 _REFUSED_BY_AN_ORG = (
-    "a subject's revocation holds in every org, and an org refuses the subject this token "
-    "acts for: send it as a caller every org admits, or run `loom revoke-token --subject` "
-    "on the host"
+    "a subject's revocation also refuses its tokens that act in every org, so every org must "
+    "admit the caller, and an org refuses the subject this token acts for: send it as a "
+    "caller every org admits, or run `loom revoke-token --subject --org` on the host"
 )
 
 
 def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A subject's own revocation and its cutoff name no org and refuse the subject's
-    tokens in every org. Fails when a caller one org refuses writes one, when the refusal
+    """A subject's revocation and its cutoff are written only for a caller every org
+    admits. Fails when a caller one org refuses writes one, when the refusal
     differs by the subject or by `issued_before` or names an org, when a refused call
     stores a row, marks a token or audits, or when a caller every org admits is refused or
     revokes the subject without the spelling the named org's directory pairs with it.
@@ -479,20 +564,22 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     store.accounts.append(
         {"org": "acme", "owner_email": "lee", "contact_email": "lee@acme.example"}
     )
-    by_email = mint_token("lee@acme.example", "globex", ["ns"], ["writer"])
+    by_email = mint_token("lee@acme.example", "acme", ["ns"], ["writer"])
+    in_acme = mint_token("lee", "acme", ["ns"], ["writer"])
     body = {"org": "acme", "subject": "lee"}
     admitted = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
     assert admitted.status_code == 200, admitted.text
     assert admitted.json()["subjects"] == ["lee", "lee@acme.example"]
     assert admitted.json()["outright"] == ["lee", "lee@acme.example"]
-    assert (admitted.json()["sessions"], admitted.json()["tokens"]) == (2, 2)
+    assert (admitted.json()["sessions"], admitted.json()["tokens"]) == (1, 1)  # acme's
     assert [(a["org"], a["actor"], a["subject"]["token_id"]) for a in store.audits] == [
         ("acme", "admin:ops", "lee"),
         ("acme", "admin:ops", "lee@acme.example"),
     ]
-    for token in (lee, by_email):
+    for token in (in_acme, by_email):
         with pytest.raises(TokenError, match="revoked"):
             verify_token(token)
+    assert verify_token(lee).org == "globex"  # globex's lee is another account
 
 
 @pytest.mark.parametrize("unread", ["one decision", "the orgs"])
@@ -651,7 +738,7 @@ def test_an_email_reaches_the_login_handle_its_account_signs_in_with(store: _Sto
     )
     store.tokens.append(_token("laptop", "u-lee-1a2b"))
     store.sessions.append(
-        {"subject": "u-lee-1a2b", "family": "s-1", "exp": int(time.time()) + 3600}
+        {"subject": "u-lee-1a2b", "org": "acme", "family": "s-1", "exp": int(time.time()) + 3600}
     )
     signed_in = mint_token("u-lee-1a2b", "acme", ["u-lee-1a2b"], ["admin"])
     by_email = mint_token("lee@acme.io", "acme", ["u-lee-1a2b"], ["writer"])
@@ -667,6 +754,7 @@ def test_an_email_reaches_the_login_handle_its_account_signs_in_with(store: _Sto
     assert [a["subject"]["token_id"] for a in store.audits] == ["lee@acme.io", "u-lee-1a2b"]
     assert {a["org"] for a in store.audits} == {"acme"}
     # Only the org named resolves spellings: elsewhere the email stands alone.
+    store.orgs.add("other")
     other = _client().post("/v1/admin/revoke_subject", json={**body, "org": "other"}).json()
     assert other["subjects"] == ["lee@acme.io"]
 
@@ -708,9 +796,9 @@ def test_a_cutoff_ends_what_came_before_it_and_lets_a_later_sign_in_live(store: 
             verify_token(token)
     assert [verify_token(token).subject for token in after] == list(spellings)
     # A sign-in mints only once ClickHouse says the subject is not revoked for it.
-    signs_in = revocation.subjects_revoked(list(spellings), issued_at=cut, org="")
+    signs_in = revocation.subjects_revoked(list(spellings), issued_at=cut, org="acme")
     assert not asyncio.run(signs_in)
-    assert asyncio.run(revocation.subjects_revoked(["u-lee-1a2b"], issued_at=cut - 1, org=""))
+    assert asyncio.run(revocation.subjects_revoked(["u-lee-1a2b"], issued_at=cut - 1, org="acme"))
     heads = store.heads()
     assert heads["old"]["revoked_at"] is not None and heads["new"]["revoked_at"] is None
     recorded = [datetime.fromisoformat(a["subject"]["issued_before"]) for a in store.audits]
@@ -720,11 +808,11 @@ def test_a_cutoff_ends_what_came_before_it_and_lets_a_later_sign_in_live(store: 
 def test_a_cutoff_never_lifts_an_outright_revocation(store: _Store) -> None:
     c = _client()
     c.post("/v1/admin/revoke_subject", json={"org": "acme", "subject": "lee"})  # a ban
-    ban = store.revoked()["lee"]
+    ban = store.revoked()[_in_acme("lee")]
     body = {"org": "acme", "subject": "lee", "issued_before": _at(int(time.time())).isoformat()}
     out = c.post("/v1/admin/revoke_subject", json=body).json()
-    assert out["outright"] == ["lee"] and store.revoked()["lee"] == ban  # untouched
-    assert revocation.CUTOFF_PREFIX + "lee" in store.revoked()  # recorded beside it
+    assert out["outright"] == ["lee"] and store.revoked()[_in_acme("lee")] == ban  # untouched
+    assert revocation.CUTOFF_PREFIX + _in_acme("lee") in store.revoked()  # recorded beside it
     with pytest.raises(TokenError, match="revoked"):  # minted after the cutoff: still refused
         verify_token(mint_token("lee", "acme", ["ns"], ["writer"]))
 
@@ -740,8 +828,10 @@ def test_a_later_cutoff_stays_and_a_repeat_writes_nothing_more(store: _Store) ->
     assert len(store.revocations) == written
     cut = now - 60 + 1 + revocation.CLOCK_SKEW_S
     assert datetime.fromisoformat(answer["issued_before"]) == _at(cut)  # the one in force
-    assert revocation.is_revoked("lee", issued_at=cut - 1)  # still refused up to the later one
-    assert not revocation.is_revoked("lee", issued_at=cut)
+    # Still refused up to the later one.
+    assert revocation.is_revoked("lee", issued_at=cut - 1, org="acme")
+    assert not revocation.is_revoked("lee", issued_at=cut, org="acme")
+    assert not revocation.is_revoked("lee", issued_at=cut - 1, org="globex")
 
 
 def test_a_time_boxed_revocation_holds_until_it_lapses_and_the_cutoff_after(
@@ -751,20 +841,24 @@ def test_a_time_boxed_revocation_holds_until_it_lapses_and_the_cutoff_after(
     subject until it lapses; a cutoff the request adds never shortens it, and
     holds once it has lapsed."""
     lapses = datetime.now(UTC) + timedelta(days=1)
-    asyncio.run(revocation.revoke("lee", expires_at=lapses, reason="paused", revoked_by="cli:op"))
+    asyncio.run(
+        revocation.revoke(
+            "lee", expires_at=lapses, reason="paused", revoked_by="cli:op", org="acme"
+        )
+    )
     now = int(time.time())
     t = now - 600
     cut = t + 1 + revocation.CLOCK_SKEW_S
     body = {"org": "acme", "subject": "lee", "issued_before": _at(t).isoformat()}
     out = _client().post("/v1/admin/revoke_subject", json=body).json()
     assert out["outright"] == ["lee"]  # the suspension is in force
-    assert store.revoked()["lee"]["expires_at"] == lapses.replace(tzinfo=None)  # untouched
+    assert store.revoked()[_in_acme("lee")]["expires_at"] == lapses.replace(tzinfo=None)
     after = mint_token("lee", "acme", ["ns"], ["writer"], issued_at=cut + 60)
     before = mint_token("lee", "acme", ["ns"], ["writer"], issued_at=t - 60)
     with pytest.raises(TokenError, match="revoked"):
         verify_token(after)  # refused while the suspension lasts
     for r in store.revocations:  # the day goes by: the suspension lapses
-        if r["jti"] == "lee":
+        if r["jti"] == _in_acme("lee"):
             r["expires_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
     revocation._recent.clear()  # by then this process has long let go of its own write
     asyncio.run(revocation.refresh())
@@ -839,8 +933,9 @@ def test_revoking_an_owner_writes_no_key_its_stored_address_spells(store: _Store
     store.accounts.append({"org": "team", "owner_email": "person", "contact_email": key})
     done = asyncio.run(subject_revocation.revoke_in_org("team", "person", by="admin:ops"))
     assert [subject for subject, _ in done] == ["person"]
-    assert sorted(store.revoked()) == ["person"]
-    assert revocation.is_revoked("person") and not revocation.is_revoked(key)
+    assert sorted(store.revoked()) == [revocation.in_org_key("team", "person")]
+    assert revocation.is_revoked("person", org="team")
+    assert not revocation.is_revoked(key, org="team")
     assert [a["subject"]["token_id"] for a in store.audits] == ["person"]
 
 
@@ -858,7 +953,7 @@ def test_marking_that_does_not_finish_leaves_the_revocation_and_its_audit(
     store.busy_names = {"child"}
     with pytest.raises(GrantBusyError):
         _client().post("/v1/admin/revoke_subject", json={"org": "acme", "subject": "lee"})
-    assert store.revoked()["lee"]["issued_before"] is None  # in force all the same
+    assert store.revoked()[_in_acme("lee")]["issued_before"] is None  # in force all the same
     (audit,) = store.audits
     assert audit["subject"]["token_id"] == "lee"
     store.busy_names = set()  # the retry finishes it
@@ -874,33 +969,223 @@ def test_the_list_narrows_to_one_subjects_rows(store: _Store) -> None:
         await revocation.cut_off("lee", issued_before=cutoff, reason="bot replaced", revoked_by="x")
         await revocation.scim_revoke("lee", reason="scim: deactivated", revoked_by="scim")
         await revocation.revoke("kim", reason="left", revoked_by="cli:root")
+        await revocation.revoke("lee", reason="left", revoked_by="cli:root", org="acme")
+        await revocation.record_cutoff(
+            "lee", org="globex", issued_before=cutoff, reason="left", revoked_by="x"
+        )
 
     asyncio.run(seed())
     c = _client()
     mine = c.get("/v1/admin/revocations", params={"subject": "lee"}).json()["revocations"]
-    assert sorted((row["jti"], row["kind"]) for row in mine) == [
-        ("lee", "cutoff"),
-        ("lee", "revocation"),
-        ("lee", "scim"),
+    assert sorted((row["jti"], row["kind"], row.get("org", "")) for row in mine) == [
+        ("lee", "cutoff", ""),
+        ("lee", "cutoff", "globex"),
+        ("lee", "revocation", ""),
+        ("lee", "revocation", "acme"),
+        ("lee", "scim", ""),
     ]
     every = c.get("/v1/admin/revocations").json()["revocations"]
-    assert sorted({row["jti"] for row in every}) == ["kim", "lee"] and len(every) == 4
+    assert sorted({row["jti"] for row in every}) == ["kim", "lee"] and len(every) == 6
 
 
 def test_the_cli_revokes_a_subject_for_good_as_the_route_does(
     store: _Store, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _lee_with_tokens_and_sessions(store)
-    assert cli.main(["revoke-token", "--subject", "lee", "--reason", "offboarded", "--json"]) == 0
+    argv = ["revoke-token", "--subject", "lee", "--org", "acme", "--reason", "offboarded"]
+    assert cli.main([*argv, "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert (out["matched_claim"], out["sessions"], out["tokens"]) == ("subject", 1, 2)
+    assert out["org"] == "acme" and _in_acme("lee") in store.revoked()
     assert {n for n, t in store.heads().items() if t["revoked_at"] is not None} == {
         "laptop",
         "child",
     }
     (audit,) = store.audits
-    assert audit["org"] == "-" and audit["actor"].startswith("cli:")  # every org's
+    assert audit["org"] == "acme" and audit["actor"].startswith("cli:")
     assert audit["subject"]["tokens"] == 2
+
+
+def test_the_cli_revokes_a_subject_in_the_org_it_names(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--subject` without `--org` revokes anything, or a revocation with
+    `--org` refuses the same name's tokens in another org."""
+    assert cli.main(["revoke-token", "--subject", "ida"]) == 2
+    assert "pass --org" in capsys.readouterr().err and store.revocations == []
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initech"]) == 0
+    assert "in org initech" in capsys.readouterr().out
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("ida", "initech", ["ns"], ["writer"]))
+    assert verify_token(mint_token("ida", "acme", ["ns"], ["writer"])).org == "acme"
+    for argv in (["--jti", "tok-1", "--org", "acme"], ["--list", "--org", "acme"]):
+        assert cli.main(["revoke-token", *argv]) == 2
+    assert cli.main(["revoke-token", "--subject", "acme/user:u-1", "--org", "globex"]) == 2
+    assert cli.main(["revoke-token", "--subject", "sa:ci-0a1b2c"]) == 0  # the deployment's
+    assert "sa:ci-0a1b2c" in store.revoked()
+
+
+@pytest.mark.parametrize(
+    ("org", "subject", "key"),
+    [
+        ("acme", "ida", "\x00in_org:acme/ida"),
+        ("Acme Corp", "ida", "\x00in_org:Acme Corp/ida"),  # a name from before the label rule
+        ("a/b%c", "ida", "\x00in_org:a%2Fb%25c/ida"),  # its first `/` still ends the org
+        ("acme", "b/c", "\x00in_org:acme/b/c"),
+        ("acme", "sa:ci-0a1b2c", "sa:ci-0a1b2c"),  # unique in the deployment
+        ("acme", "acme/user:u-1", "acme/user:u-1"),  # names its org
+        ("", "ida", "ida"),  # the cell's own, for every org
+        ("*", "ida", "ida"),
+    ],
+)
+def test_a_revocation_is_keyed_by_the_org_it_holds_in(org: str, subject: str, key: str) -> None:
+    """Fails when a subject's key names another org than the one it is revoked in, when
+    an `sa:` name, an end user's key or a revocation for every org is keyed by an org, or
+    when the org read back from the key or its cutoff's is not the org as it is spelt."""
+    assert revocation.subject_key(org, subject) == key
+    held_in = org if key != subject else ""
+    assert revocation.in_org_of(key) == held_in
+    assert revocation.in_org_of(revocation.CUTOFF_PREFIX + key) == held_in
+    if held_in:
+        assert revocation._listed({"jti": key}) == {
+            "jti": subject,
+            "kind": "revocation",
+            "org": org,
+        }
+        assert revocation._key_org(revocation.CUTOFF_PREFIX + key) == org
+
+
+def test_an_org_this_deployment_does_not_know_revokes_nothing(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A misspelt org would hold a revocation that refuses no token. Fails when the route
+    or the CLI writes one, answers it as done, or refuses an `sa:` name or an end user's
+    key, which hold whatever org is named."""
+    initech = mint_token("ida", "initech", ["ns"], ["writer"])
+    answer = _client().post("/v1/admin/revoke_subject", json={"org": "initec", "subject": "ida"})
+    assert answer.status_code == 422 and "knows no org 'initec'" in answer.text
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initec"]) == 2
+    assert "knows no org 'initec'" in capsys.readouterr().err
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "-"]) == 2
+    assert store.revocations == [] and store.audits == []
+    assert verify_token(initech).subject == "ida"
+    assert cli.main(["revoke-token", "--subject", "sa:ci-0a1b2c", "--org", "initec"]) == 0
+    body = {"org": "initec", "subject": "initec/user:u-1"}
+    assert _client().post("/v1/admin/revoke_subject", json=body).status_code == 200
+    assert sorted(store.revoked()) == ["initec/user:u-1", "sa:ci-0a1b2c"]
+
+
+def test_an_org_is_known_by_its_configuration_or_its_namespaces_alone(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org the configuration names but no namespace registers is refused, or
+    when `-` or an org a cell holds with no namespace counts as known, on a cell too: a
+    revocation in either would refuse no token."""
+    from server.auth import subject_revocation, tenancy
+
+    monkeypatch.setattr(settings, "code_org", "newco")
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "newco"]) == 0
+    assert list(store.revoked()) == [revocation.in_org_key("newco", "ida")]
+
+    async def held(org: str, **_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(settings, "cell", "cell-a")
+    monkeypatch.setattr(tenancy, "is_held", held)
+
+    def refusal(org: str, subject: str = "ida") -> str:
+        return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
+
+    assert refusal("-") == "org '-' names no tenant, so a revocation there would refuse no token"
+    assert "knows no org 'heldco'" in refusal("heldco")
+    assert refusal("newco") == refusal("-", "sa:ci-0a1b2c") == ""
+
+
+def test_an_org_that_cannot_be_looked_up_revokes_nothing(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a subject is revoked in an org whose namespaces cannot be read, when the
+    route answers anything but 503 `BACKEND_UNAVAILABLE`, or when the CLI says it is done."""
+    store.orgs_down = True
+    body = {"org": "initech", "subject": "ida"}
+    answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "BACKEND_UNAVAILABLE")
+    assert "ClickHouse is away" not in answer.text
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initech"]) == 1
+    assert "could not be looked up" in capsys.readouterr().err
+    assert store.revocations == [] and store.audits == []
+
+
+def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(
+    store: _Store,
+) -> None:
+    """An org name that is not a DNS label, which may hold `/`, still gets a revocation of
+    its own. Fails when its key holds in every org, when its org is listed under another
+    spelling, or when another org's account of that name is refused."""
+    legacy = "Acme Corp/eu"
+    store.orgs.add(legacy)
+    answer = _client().post("/v1/admin/revoke_subject", json={"org": legacy, "subject": "ida"})
+    assert answer.status_code == 200, answer.text
+    assert list(store.revoked()) == ["\x00in_org:Acme Corp%2Feu/ida"]
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("ida", legacy, ["ns"], ["writer"]))
+    assert verify_token(mint_token("ida", "acme", ["ns"], ["writer"])).org == "acme"
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("ida", "*", ["ns"], ["writer"]))
+    listed = asyncio.run(revocation.list_active(subject="ida"))
+    assert [(r["kind"], r["org"], r["jti"]) for r in listed] == [("revocation", legacy, "ida")]
+
+
+def test_an_org_spelt_with_other_capitals_keeps_its_revocation_to_itself(
+    store: _Store,
+) -> None:
+    """Org names are case-sensitive: an org named with capitals before the DNS-label rule
+    and a label org of the same letters are two orgs. Fails when a revocation in one refuses
+    the other's account of that name, in the token check or in the case-folded check a
+    trusted caller and a steward go through, or when it stops covering the subject's other
+    spellings in its own org."""
+    store.orgs.add("Acme")
+    answer = _client().post("/v1/admin/revoke_subject", json={"org": "Acme", "subject": "Ida"})
+    assert answer.status_code == 200, answer.text
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("Ida", "Acme", ["ns"], ["writer"]))
+    assert verify_token(mint_token("Ida", "acme", ["ns"], ["writer"])).org == "acme"
+    assert revocation.revoked_outright_any_case("ida", "Acme")
+    assert revocation.revoked_outright_any_case("ida", "*")
+    assert not revocation.revoked_outright_any_case("ida", "acme")
+    assert not revocation.revoked_outright_any_case("IDA", "ACME")
+
+
+def test_a_row_from_before_the_upgrade_is_narrowed_by_its_jti(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A subject's row that names no org locks the name out of every org. Revoking it in
+    the org meant and narrowing the old row lets another org's account of that name back
+    in. Fails when the narrowing is refused, restores a token issued before it, or lets
+    the revoked org's account back in."""
+    from server.auth.jwt import _check_not_revoked, _check_revoked_in_org
+    from server.cli.access import _revocation_floor
+    from server.core.datetimes import as_aware_utc
+
+    def refused(org: str, iat: int) -> bool:
+        try:
+            _check_not_revoked({"sub": "ida", "iat": iat})
+            _check_revoked_in_org({"sub": "ida", "iat": iat}, org)
+        except TokenError:
+            return True
+        return False
+
+    asyncio.run(revocation.revoke("ida", reason="left", revoked_by="cli:root"))
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initech"]) == 0
+    floor = as_aware_utc(_revocation_floor(store.revoked()["ida"]))
+    narrowing = ["revoke-token", "--jti", "ida", "--issued-before", floor.isoformat()]
+    assert cli.main(narrowing) == 0
+    assert "for tokens issued before" in capsys.readouterr().out
+    before, after = int(floor.timestamp()) - 1, int(floor.timestamp())
+    assert not refused("acme", after)
+    assert refused("acme", before) and refused("initech", before) and refused("initech", after)
+    scim = ["revoke-token", "--jti", "ida", "--scim", "--issued-before", floor.isoformat()]
+    assert cli.main(scim) == 2 and "pass --subject" in capsys.readouterr().err
 
 
 def test_a_cli_revocation_that_lapses_leaves_the_token_list_alone(
@@ -908,10 +1193,11 @@ def test_a_cli_revocation_that_lapses_leaves_the_token_list_alone(
 ) -> None:
     _lee_with_tokens_and_sessions(store)
     marked = len(store.tokens)
-    rc = cli.main(["revoke-token", "--subject", "lee", "--expires-at", "2099-01-01T00:00:00Z"])
+    lapses = ["--expires-at", "2099-01-01T00:00:00Z"]
+    rc = cli.main(["revoke-token", "--subject", "lee", "--org", "acme", *lapses])
     assert rc == 0 and "sign-in session" not in capsys.readouterr().out
     assert len(store.tokens) == marked  # they work again once it lapses
-    assert store.revoked()["lee"]["expires_at"] == datetime(2099, 1, 1)
+    assert store.revoked()[_in_acme("lee")]["expires_at"] == datetime(2099, 1, 1)
     assert "tokens" not in store.audits[0]["subject"]
 
 
@@ -920,11 +1206,11 @@ def test_a_cli_revocation_whose_marking_fails_says_run_it_again(
 ) -> None:
     _lee_with_tokens_and_sessions(store)
     store.busy_names = {"laptop"}
-    assert cli.main(["revoke-token", "--subject", "lee"]) == 1
+    assert cli.main(["revoke-token", "--subject", "lee", "--org", "acme"]) == 1
     err = capsys.readouterr().err
     assert "revoked 'lee', but marking the tokens it made revoked did not finish" in err
     assert "laptop" in err and "run it again" in err
-    assert "lee" in store.revoked()
+    assert _in_acme("lee") in store.revoked()
 
 
 def test_a_cli_revocation_the_lease_store_refuses_writes_nothing_and_says_so(
@@ -936,13 +1222,13 @@ def test_a_cli_revocation_the_lease_store_refuses_writes_nothing_and_says_so(
         raise leases.LeaseUnavailable("the lease store did not answer")
 
     monkeypatch.setattr(leases, "take", away)
-    assert cli.main(["revoke-token", "--subject", "lee"]) == 1
+    assert cli.main(["revoke-token", "--subject", "lee", "--org", "acme"]) == 1
     err = capsys.readouterr().err
     assert "revocation not recorded, nothing was written" in err and "did not answer" in err
     assert store.revocations == [] and store.audits == []
 
 
-@pytest.mark.parametrize("target", [["--subject", "lee"], ["--jti", "tok-1"]])
+@pytest.mark.parametrize("target", [["--subject", "lee", "--org", "acme"], ["--jti", "tok-1"]])
 def test_a_cli_revocation_whose_commit_answer_was_lost_says_it_may_be_recorded(
     store: _Store,
     capsys: pytest.CaptureFixture[str],
@@ -964,14 +1250,16 @@ def test_a_cli_revocation_whose_commit_answer_was_lost_says_it_may_be_recorded(
 def test_a_cli_repeat_says_already_revoked_and_keeps_the_first_reason(
     store: _Store, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli.main(["revoke-token", "--subject", "lee", "--reason", "offboarded"]) == 0
+    lee = ["revoke-token", "--subject", "lee", "--org", "acme"]
+    assert cli.main([*lee, "--reason", "offboarded"]) == 0
     written = len(store.revocations)
     capsys.readouterr()
-    assert cli.main(["revoke-token", "--subject", "lee", "--reason", "again"]) == 0
+    assert cli.main([*lee, "--reason", "again"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("already revoked subject 'lee' for good") and ": offboarded" in out
-    assert len(store.revocations) == written and store.revoked()["lee"]["reason"] == "offboarded"
-    assert cli.main(["revoke-token", "--subject", "lee", "--json"]) == 0
+    assert len(store.revocations) == written
+    assert store.revoked()[_in_acme("lee")]["reason"] == "offboarded"
+    assert cli.main([*lee, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["already_revoked"] is True
 
 
@@ -1000,7 +1288,7 @@ def test_recording_a_later_alias_failure_still_audits_earlier_revocations(store,
     insert = store.insert
 
     async def fail_login_subject(table, rows, **kwargs):
-        if table == "loom.revoked_tokens" and any(r["jti"] == "account-id" for r in rows):
+        if table == "loom.revoked_tokens" and any(r["jti"] == _in_acme("account-id") for r in rows):
             raise ConnectionError("revocation write unavailable")
         return await insert(table, rows, **kwargs)
 
@@ -1009,7 +1297,7 @@ def test_recording_a_later_alias_failure_still_audits_earlier_revocations(store,
         _client().post(
             "/v1/admin/revoke_subject", json={"org": "acme", "subject": "lee@example.com"}
         )
-    assert set(store.revoked()) == {"lee@example.com"}
+    assert set(store.revoked()) == {_in_acme("lee@example.com")}
     assert [row["subject"]["token_id"] for row in store.audits] == ["lee@example.com"]
 
 
@@ -1043,7 +1331,7 @@ def test_retaining_a_revocation_updates_the_local_snapshot(store, monkeypatch, c
     from server.auth import subject_revocation
 
     at = datetime.now(UTC) - timedelta(hours=1) if cutoff else None
-    asyncio.run(subject_revocation.record("lee", by="other-replica", at=at))
+    asyncio.run(subject_revocation.record("lee", org="acme", by="other-replica", at=at))
     monkeypatch.setattr(revocation, "_revoked_jtis", set())
     monkeypatch.setattr(revocation, "_revoked_before", {})
     monkeypatch.setattr(revocation, "_cut_off", {})
@@ -1051,47 +1339,53 @@ def test_retaining_a_revocation_updates_the_local_snapshot(store, monkeypatch, c
     done = asyncio.run(subject_revocation.revoke_in_org("acme", "lee", by="admin", at=at))
     assert done[0][1].kept
     assert revocation.is_revoked(
-        "lee", issued_at=int((datetime.now(UTC) - timedelta(days=1)).timestamp())
+        "lee", issued_at=int((datetime.now(UTC) - timedelta(days=1)).timestamp()), org="acme"
     )
 
 
-@pytest.mark.parametrize("claim_flag", ["--subject", "--jti"])
+@pytest.mark.parametrize("held_in", ["acme", ""])  # in its org, or a row from before orgs
 @pytest.mark.parametrize("narrowing", ["cutoff", "expiry"])
 @pytest.mark.parametrize("subject", ["lee", " lee "])
 def test_the_cli_cannot_restore_tokens_whose_names_were_freed(
-    store, capsys, claim_flag, narrowing, subject
+    store, capsys, held_in, narrowing, subject
 ):
-    from server.auth.jwt import _check_not_revoked
+    """A revocation for good in the org, and one that names no org (written before
+    revocations named their org), are not narrowed: the first by `--subject --org`, the
+    second by `--jti`, the only flag that reaches its key."""
+    from server.auth import subject_revocation
+    from server.auth.jwt import _check_not_revoked, _check_revoked_in_org
 
     now = datetime.now(UTC).replace(microsecond=0)
     issued = now - timedelta(hours=1)
     store.tokens.append(_token("laptop", "lee", created_at=issued.replace(tzinfo=None)))
     asyncio.run(revocation.refresh())
-    assert cli.main(["revoke-token", "--subject", "lee"]) == 0
-    capsys.readouterr()
-    before = dict(store.revoked()["lee"])
+    asyncio.run(subject_revocation.revoke_subject("lee", by="cli:root", org=held_in))
+    key = revocation.subject_key(held_in, "lee")
+    before = dict(store.revoked()[key])
     option = (
         ["--issued-before", (now - timedelta(hours=2)).isoformat()]
         if narrowing == "cutoff"
         else ["--expires-at", (now + timedelta(days=1)).isoformat()]
     )
-    rc = cli.main(["revoke-token", claim_flag, subject, *option])
+    target = ["--subject", subject, "--org", held_in] if held_in else ["--jti", subject]
+    rc = cli.main(["revoke-token", *target, *option])
     assert store.heads()["laptop"]["revoked_at"] is not None
+    made = {"sub": "sa:laptop-abc123", "creator": "lee", "iat": int(issued.timestamp())}
     with pytest.raises(TokenError, match="revoked"):
-        _check_not_revoked(
-            {"sub": "sa:laptop-abc123", "creator": "lee", "iat": int(issued.timestamp())}
-        )
+        _check_not_revoked(made)
+        _check_revoked_in_org(made, "acme")
     assert rc == 2
-    assert store.revoked()["lee"] == before
+    assert store.revoked()[key] == before
 
 
 def test_the_cli_allows_new_tokens_after_a_safe_cutoff(store, capsys):
     from server.cli.access import _revocation_floor
     from server.core.datetimes import as_aware_utc
 
-    assert cli.main(["revoke-token", "--subject", "lee"]) == 0
+    lee = ["revoke-token", "--subject", "lee", "--org", "acme"]
+    assert cli.main(lee) == 0
     capsys.readouterr()
-    floor = as_aware_utc(_revocation_floor(store.revoked()["lee"]))
-    assert cli.main(["revoke-token", "--subject", "lee", "--issued-before", floor.isoformat()]) == 0
-    assert revocation.is_revoked("lee", issued_at=int(floor.timestamp()) - 1)
-    assert not revocation.is_revoked("lee", issued_at=int(floor.timestamp()))
+    floor = as_aware_utc(_revocation_floor(store.revoked()[_in_acme("lee")]))
+    assert cli.main([*lee, "--issued-before", floor.isoformat()]) == 0
+    assert revocation.is_revoked("lee", issued_at=int(floor.timestamp()) - 1, org="acme")
+    assert not revocation.is_revoked("lee", issued_at=int(floor.timestamp()), org="acme")

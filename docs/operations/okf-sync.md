@@ -77,7 +77,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
   from the review queue. Rows anyone else wrote in the namespace stay. Give each bundle
   imported into the namespace its own `--agent` (`--prune` refuses without one). Pruning
-  tombstones the row and permanently refuses its removed content.
+  withdraws the copy (`withdraw_version`): the row is tombstoned, its version history
+  stays, and its text is not refused, so a concept that returns to the bundle is written
+  again by the next run. A text that must stay out of the public Loom is deleted there
+  with `memory.delete` while its copy is live, or erased.
 - **One `memory.link` with `tombstone` per retracted link.** `--prune` retracts the
   import's own row of a link it wrote, once the bundle no longer has the edge and both
   keys of the link are in the bundle or pruned by that run: a link removed at the source
@@ -124,15 +127,21 @@ names no org with no `--org`, or an agent's run without a token.
   it was read (a write while it paged, or a row deleted before its full read), and prints
   which; a bundle an older release wrote has no marker.
 - The export carries the source's superseded and duplicate rows as `status: deprecated`,
-  so a key the source folds into another stays in the copy instead of being pruned.
+  so a key the source folds into another stays in the copy instead of being pruned. It
+  carries no rejected row: a row rejected at the source leaves the bundle as a deleted row
+  does, and the next run prunes its copy. A later run writes the copy again once the
+  source serves that row again.
 - Export pages the source by offset, so a write to the source mid-listing can shift the
-  pages and skip a live row. After the pages it reads `memory.keys`, every live row's
-  identity and key in one statement (the namespace at one moment), and calls the listing
-  whole only when each of those rows was listed. A row written after that moment is a
-  later change, which the next run carries. It lists up to three times in all, and
-  otherwise leaves `loom.complete` off, so that run copies without pruning and a later,
-  quieter run prunes. A source too old to answer `memory.keys`, or one with more than
-  100,000 live rows, is never marked complete.
+  pages and skip a live row. After the pages it reads `memory.keys`, the identity and key
+  of every row that listing serves, in one statement (the namespace at one moment), and
+  calls the listing whole only when each of those rows was listed. A row written after
+  that moment is a later change, which the next run carries. It lists up to three times in
+  all, and otherwise leaves `loom.complete` off, so that run copies without pruning and a
+  later, quieter run prunes. A source too old to answer `memory.keys`, or one with more
+  than 100,000 such rows, is never marked complete. Neither is a source too old to leave
+  a rejected row out of `memory.keys`, while it holds one: the first complete export
+  after that source is upgraded carries every removal made while it held one, and the
+  import of that bundle prunes them.
 - Before each delete it reads the row under its own identity again, and goes on only if
   that row is under its `--agent`, was written by its own token (the agent name alone is
   the caller's choice), is still the version the import's listing saw with an `okf:`
@@ -142,9 +151,17 @@ names no org with no `--org`, or an agent's run without a token.
   never another agent's row. A `memory.set` or `memory.bulk_set` of the key that is in
   flight when the delete lands keeps its row; the exceptions are in the [memory
   architecture](../architecture/memory-architecture.md#lifecycle).
-- A target replica too old to know `memory.delete_version` answers 404 and deletes
-  nothing; the prune counts the failure and the import exits 1. A rolling upgrade of
-  either Loom needs no pause.
+- A public Loom whose `memory.delete_version` does not take `withdraw_version` answers
+  each delete 422 `UNKNOWN_ARGUMENT` and deletes nothing. A run with a copy to prune
+  prints, for each copy, that the target is older than the client, counts it as a failed
+  prune, sends its writes as usual and exits 1. The first run after the public Loom is
+  upgraded prunes the copies.
+- While the public Loom is in a rolling upgrade from such a release, a replica on the
+  release that takes the field answers each delete 503 `rollout_incomplete` until every
+  replica runs it, and a replica still on the release before answers the 422. Neither
+  deletes anything: a run with a copy to prune in that window exits 1 with its writes
+  sent, and the first run after the upgrade prunes the copies. The job needs no pause.
+  `--dry-run` sends no delete, so it shows neither answer.
 - Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
   target's listing returns one of its rows (a live row or a pending proposal, not a
   rejected copy), the import reads `files` of those rows with `memory.bulk_get`. A replica
@@ -180,8 +197,11 @@ Suspend the CronJob (`kubectl patch cronjob okf-sync -p '{"spec":{"suspend":true
 delete the copies on the public Loom with `memory.delete`, or through erasure when the
 content must go.
 
-Pruning is permanent content refusal. A later bundle or `memory.restore` cannot republish
-the removed value. Review the prune preview before applying it.
+Pruning tombstones each copy and keeps its version history. It refuses no text: a later
+bundle that holds the concept writes it again, and `memory.restore` brings a pruned copy
+back within its window. A text that must stay out of the public Loom is deleted there
+with `memory.delete` while its copy is live, which refuses it, or erased. Review the
+prune preview (`--dry-run`) before applying it.
 
 ## What a run costs
 
@@ -265,8 +285,9 @@ knows a `high` row by its `sensitivity`, which it reads through `memory.bulk_get
 the `sensitivity:high` tag `memory.set` and `memory.update` add. Against a private Loom
 whose `memory.bulk_get` does not return `sensitivity`, every row stays home (the export
 counts them under "no known sensitivity"), so the bundle has no concepts and `--prune`
-refuses it. Pruning retains version history and refuses later publication of the removed value. Content that must leave the public Loom goes through
-[erasure](../features/memory/retention-and-erasure.md).
+refuses it. Pruning retains version history and does not refuse the removed value: a
+later bundle that holds it is written again. Content that must leave the public Loom
+goes through [erasure](../features/memory/retention-and-erasure.md).
 
 ## Network
 

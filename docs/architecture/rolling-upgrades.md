@@ -2877,14 +2877,14 @@ in ClickHouse as before.
      and the live setting `knowledge_vector_index_min_chunks`; no migration): N-1 serves
      neither operation and reads no setting. A `method` row that says `hnsw` is the
      stored value N-1 cannot honour: it writes chunks with no index row and erases
-     without the partition drop. So `knowledge.vector_search_set` refuses `hnsw` while a
-     process below the state table's migration (`VECTOR_INDEX_MIGRATION`) is live in any
-     deployment on the store, and a fleet it cannot read refuses too: no index is chosen
-     while N-1 serves. An index chosen before an N-1 process appears is not verified,
-     and no search reads it, while that process is live; once it is gone the index is
-     built again from an empty partition ([the index
-     build](clickhouse.md#the-index-row-is-written-first)). `brute_force` is not gated:
-     it only stops reads of an index. Before a rollback, set
+     without the partition drop. So `knowledge.vector_search_set` writes no method while
+     a process below the method slots' migration (`METHOD_SLOTS_MIGRATION`, later than
+     the state table's) is live in any deployment on the store, and a fleet it cannot
+     read refuses too (503 `rollout_incomplete`): no index is chosen while N-1 serves. A
+     dry run writes nothing and is not gated. An index chosen before an N-1 process
+     appears is not verified, and no search reads it, while that process is live; once
+     it is gone the index is built again from an empty partition ([the index
+     build](clickhouse.md#the-index-row-is-written-first)). Before a rollback, set
      `vector_index_memory_budget_bytes` to `0` and wait for `loom.chunk_vectors` to hold
      no row ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not
      reach that table. The `method` rows stay, unread by N-1, and each index is built
@@ -5343,9 +5343,9 @@ in ClickHouse as before.
      chunk they find. N's keyed read leaves those chunks out again (`hidden = 0`), so
      they serve nothing, but each takes a candidate place a default search then drops,
      which costs a spare key or a fallback to the scan, and
-     `knowledge.vector_search_status` counts it in `chunks_indexed` and not in
-     `chunks_live`. They stay until their version retires and the build counts them
-     dead, or until the namespace's index is built again once N serves alone:
+     `knowledge.vector_search_status` counts it in the documents scope's `indexed_rows`
+     and not in its `rows`. They stay until their version retires and the build counts
+     them dead, or until the namespace's index is built again once N serves alone:
      `loom knowledge vector-search set --namespace <ns> brute_force --apply`, then the
      same with `hnsw`. N parses at `PARSE_VERSION` 3 and its reconcile parses every
      record written at 2 again; a document without spans parses to the same record (its
@@ -10125,18 +10125,19 @@ in ClickHouse as before.
      `108_chunk_vector_state_class.sql`; the live settings `vector_method_default_<class>`):
      N names a vector class (`documents`, `memory`, `code`, `conversations`, `entities`,
      `tracker` or `other`) for every vector column, and reads a method per class and
-     scope ([vector classes](clickhouse.md#vector-classes)). The namespace-wide scope of
-     documents and of memory keeps the slot names both builds read (`method`, `build`,
-     ...), and every other class or scope is `<kind>/<class>/<scope>`. N writes no such
-     slot and no method N-1 does not know: every row either build writes is a documents
-     row, which the column's default names, and both insert their rows by named columns.
-     The boot copy into Postgres carries the column. No search reads the class defaults:
-     both builds read a `method` row that says `hnsw` as the index and any other value as
-     brute force, `ivf`, a word neither knows and a row of another class's slot included,
-     so both rank the same rows. N's `knowledge.vector_search_status` adds
-     `class_defaults`, which N-1 answers without. N's `knowledge.vector_search_set`
-     compares a `brute_force` request with the stored value, so over a `method` row a
-     later release wrote (`ivf`, say) it writes `brute_force` where N-1 answers no change.
+     scope ([vector classes](vector-index-methods.md#vector-classes)). The
+     namespace-wide scope of documents and of memory keeps the slot names both builds
+     read (`method`, `build`, ...), and every other class or scope is
+     `<kind>/<class>/<scope>`. N writes no such slot and no method N-1 does not know:
+     every row either build writes is a documents row, which the column's default names,
+     and both insert their rows by named columns. The boot copy into Postgres carries
+     the column. No search reads the class defaults: both builds read a `method` row
+     that says `hnsw` as the index and any other value as brute force, `ivf`, a word
+     neither knows and a row of another class's slot included, so both rank the same
+     rows. N's `knowledge.vector_search_status` answers a block per class (rule 735),
+     which N-1 answers without. N's `knowledge.vector_search_set` compares the class's
+     scan a `brute_force` request stores with the stored value, so over a `method` row a
+     later release wrote (`ivf`, say) it writes the scan where N-1 answers no change.
      A later release that writes a slot of another class or scope, or a method other than
      `hnsw` and `brute_force`, waits for `machines.fleet_at(ch, METHOD_SLOTS_MIGRATION)`,
      so it serves only beside builds that read every slot and method as N does. A
@@ -15247,11 +15248,8 @@ in ClickHouse as before.
 667. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
-     remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
-     user info alone: a user name, or a user name and a token, that holds no `/`,
-     `?`, `#`, `@`, square bracket, backslash, white space or non-printing character,
-     written or percent-encoded. For any other network remote of an entry, a row of
-     the registry or an operator's, N starts no job and shows the fixed reason
+     remote is one `code.repo.add` takes. For any other network remote of an entry, a
+     row of the registry or an operator's, N starts no job and shows the fixed reason
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
      N reads the remote as the entry holds it, and one that holds a character that
      does not print (a tab, another control character, a separator other than the
@@ -15277,19 +15275,19 @@ in ClickHouse as before.
      no job for as a path on the server or as a remote `code.repo.add` takes,
      written with no character that does not print (percent-encoded where a URL's
      path holds one). N
-     starts no job for a network remote `code.repo.add` does not take, other than an
-     `https://` URL it refuses for its user info alone. Among them: `host:path` with
-     no login, a `login@host:path` whose login holds a character outside letters,
-     digits, `_`, `.` and `-`, a scheme other than `https` and `ssh` (`git+ssh://`
-     and `ssh+git://` included), a password under `ssh://`, a query or a fragment, a
+     starts no job for a network remote `code.repo.add` does not take. Among them:
+     `host:path` with no login, a `login@host:path` whose login holds a character
+     outside letters, digits, `_`, `.` and `-`, a scheme other than `https` and `ssh`
+     (`git+ssh://` and `ssh+git://` included), a user name under `https://`, a
+     password under `https://` or `ssh://`, a query or a fragment, a
      URL with no repository path, a dot segment in the path, a port that is no
      number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
      but around the address in the host position, written or percent-encoded, an
      SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
      reads as `local/<10 hex>/<name>`, the name of an entry added by path
      (rule 649). The token goes in
-     `github_token`: an `https://` URL that keeps its user name and token is shown
-     with them to the viewers of the entry's namespace. For an entry added with
+     `github_token`: an operator entry whose URL keeps a user name under `https://`,
+     or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
      where the repository has a remote `code.repo.add` takes, its admin removes the
      entry, which erases its namespace, and adds it by that remote; where it has
@@ -16560,7 +16558,11 @@ in ClickHouse as before.
      and answers the call with a 422 `UNKNOWN_ARGUMENT`, the key being a close match of
      `version`, and writes nothing; it would serve any other name as a refusing delete
      with the key in `ignored_args`. N reads a check without the choice, a row or a job
-     N-1 recorded, as a refusing delete's.
+     N-1 recorded, as a refusing delete's. N's `loom import --prune` sends the field for
+     every copy it removes: against N-1, or N before the gate opens, a run with a copy
+     to remove deletes nothing, counts each copy as a failed prune and exits 1 with its
+     writes sent, and the first run after the upgrade prunes the copies
+     ([copying a namespace](../operations/okf-sync.md#guards)).
 
      Under the Postgres authority a job is found and closed by its dedup key
      (`pg_delete_checks.dedup_key`). A refusing delete's key is the one N-1 computes, so
@@ -16598,11 +16600,12 @@ in ClickHouse as before.
      `tests/unit/test_delete_version_sql.py` checks the gate, the tombstone's insert and
      a write in flight above a withdrawal's tombstone,
      `tests/unit/test_delete_version_consent_races.py` the choice a recovery reads, the
-     other choice's tombstone and the field's name against `closest_field`, and
+     other choice's tombstone and the field's name against `closest_field`,
      `tests/unit/test_delete_version_jobs.py` the row, the job, a refusing delete's key
-     against the value N-1 computes and the constant against the file. The mixed-version
-     gate checks both refusals and the withdrawal once N-1 has stopped
-     (`delete_version_withdrawal_across`).
+     against the value N-1 computes and the constant against the file, and
+     `tests/unit/test_okf_cli_sync.py` the import against a target without the field and
+     one that holds the withdrawal back. The mixed-version gate checks both refusals and
+     the withdrawal once N-1 has stopped (`delete_version_withdrawal_across`).
 
 717. **A call's result count, exception class, bot and mark in the analyst's event views**
      (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
@@ -16961,6 +16964,237 @@ in ClickHouse as before.
      `tests/unit/test_ivf_maintenance.py` a split whose `generation` row N-1 emptied
      after its deletes began; the mixed-version gate does not check this rule.
 
+731. **An operator entry whose `git_remote` holds a credential is not read on N** (no
+     migration; no stored form differs): N skips an entry of `LOOM_CODE_REPOS_JSON`
+     whose `git_remote`, after the defaults, is a URL `code.repo.add` refuses for a
+     credential: a user name under `https://`, or a password under `https://` or
+     `ssh://`. The scalar entry is skipped the same way for `LOOM_CODE_GIT_REMOTE`, and
+     so is an entry that inherits it. N asks about the credential after every other
+     reason to skip an entry, so the entries N reads are the ones N-1 reads, less the
+     skipped ones: a skipped entry still claims its clone directory, so an entry N-1
+     skips for sharing that directory under another remote stays skipped, and the
+     scalar entry, which stands in for an array whose every entry is skipped for
+     another reason, does not stand in for an entry skipped for a credential. N logs
+     the reason once, naming the entry and the setting and no part of the URL, and
+     counts the entry in `loom.code.repos_config_errors`. The org of a skipped entry
+     stays among the configured orgs of N's cell fingerprint, so an unchanged
+     configuration gives N the fingerprint N-1 has and N matches the cell's row as N-1
+     does. A `loom code` command of N that reads the entry, run for the namespace of a
+     skipped entry, passed or the default, exits with the reason and runs no other
+     entry in its place; a command that takes only the namespace, as `loom code stats`
+     does, runs on the rows stored for it, as on N-1; and a command that selects among
+     the configured entries leaves the skipped entry out.
+     `loom code forget-tier` passed `--org` or `--namespace` runs over the entries N
+     reads that match them and exits 2, naming no configured entry, where none does,
+     as with the skipped entry's `--org` and `--namespace`, where N-1 drops the tier's
+     record; `forget-tier` with neither, `scip-delta` and `entries` run over the
+     entries N reads; and `vector-twin --all-namespaces` runs over the entries of the
+     org N reads, or over the addressed namespace alone where N reads none of the
+     org. N
+     starts no clone and no fetch for such a URL, whichever entry holds it (rule 667).
+     N-1 reads the entry. For an `https://` URL, its scheme in lower case, whose user
+     info is its one fault, a user name, or a user name and a token, that holds no
+     `/`, `?`, `#`, `@`, square bracket, backslash, white space or non-printing
+     character, written or percent-encoded, it starts the
+     entry's clone and its fetches and stores the URL as written in the `repo_remote`
+     state and the detail of the `cloning` stage, which `code.index_status` and
+     `code.repos` return and `loom code stats` prints. For any other URL N skips the
+     entry for, as a password under `ssh://`, an `https://` URL with user info and a
+     query, or one whose scheme is written in upper case, it starts no job, its
+     workers store no URL and it shows the fixed reason of rule 667; its
+     `loom code init` over a mirror directory that already exists stores the remote as
+     written. Where a maintainer sets
+     the entry's access or retires it on N-1, the entry's row of `loom.code_repos`
+     holds the URL as written too: no build starts a job from that row and no op
+     returns its remote, and `loom instance export` of either build lists the remote
+     of a row that sets an entry's access in its bundle. So while both
+     serve, a worker of N-1 indexes an entry of the first form and a worker of N
+     does not, a replica of
+     N-1 lists the entry in `code.repos`, and a replica of N leaves it out and answers
+     `code.index_status` for its namespace as for one no entry indexes, and
+     `code.repo.add_branch` for the namespace answers `REMOTE_REFUSED` on N-1 once
+     the entry has its first index, `REPO_NOT_INDEXED` before it, and `NOT_A_REPO` on
+     N. Both builds
+     read the same rows and neither rewrites or removes one: the index stays stored
+     while N does not read the entry, and N's mirror sweep removes nothing while the
+     configuration error holds. N returns and prints a stored `repo_remote`, and
+     returns the remote of the `cloning` stage, without the user info of a URL
+     (`without_user_info`), whichever build stored the row, so the login of an
+     `ssh://` URL is not shown either; N-1 shows them as stored. Before the upgrade an
+     operator takes the user info out of
+     the URL and puts the token in the entry's `github_token`
+     (`LOOM_CODE_GITHUB_TOKEN` for the scalar entry), which both builds send as a
+     header, then replaces the token
+     ([credentials in a repository remote](../operations/upgrades.md#credentials-in-a-repository-remote)).
+     No fleet gate. After a rollback N-1 reads the entry as written again.
+     `tests/unit/test_code_repos_config.py`, `tests/unit/test_code_status_ops.py`,
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_cell.py` and
+     `tests/unit/test_cli_guards.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+732. **A memory's search text holds each non-ASCII character as itself** (no migration, no
+     wire change; the stored value and its hashes are unchanged): N cuts a memory's
+     excerpt, and the text it embeds, from the stored JSON with each `\uXXXX` escape of a
+     non-ASCII character read back to the character (`excerpt.build_excerpt`), where N-1
+     cuts both from the escaped JSON. Both builds store the same value, `content_sha256`,
+     precondition and attestation hashes. While both serve, a memory's search document is
+     the one of the build that wrote or filled it last, so a search in Chinese, Thai or
+     Cyrillic finds the memories N embedded by their words and N-1's only by their
+     escapes, and the term views count both forms. N reads an N-1 excerpt's escapes back
+     wherever it prints one (`served_label.text`, `excerpt.readable_excerpt`), and its
+     past-time words legs, which score the stored JSON, look for each query word in its
+     escaped form too; N-1 prints N's excerpts as written. N's profile leg embeds a
+     section's readable text and N-1's its escaped JSON, and each takes the other's vector
+     as stale, so while both serve a profile section that holds such a character is
+     re-embedded on reads of either build in turn, one embedding a read at most. N fills a
+     shared stub whose excerpt is the promoted source's cut either way
+     (`shared.shared_embedding_source`) with its own cut; N-1 fills only one of its own
+     cut and leaves N's to N. N's `memory.restore` brings back a vector whose excerpt
+     holds such an escape as a stub of N's excerpt, for the embedding worker. N's
+     `memory.reindex` walks, after the memories it walks on N-1, the namespace's vectors
+     of the current model whose excerpt holds such an escape, the memories' and the shared
+     copies', in key order, the excerpts of 50,000 vectors at most a call (a page can be
+     short or empty before the walk ends). A cursor of that part carries an `at` below
+     every memory's creation (`sweeps.DOCUMENT_WALK`): N-1 reads no memory below it and
+     ends the walk, and N reads on any cursor N-1 issued. The walk writes search documents
+     only; it runs once no replica of N-1 serves writes, with `loom lexical-stats-rebuild`
+     after it ([upgrades](../operations/upgrades.md#memory-search-text-in-any-script)). A
+     rollback needs no step: N-1 serves N's documents, and its own writes cut escaped ones
+     again. `tests/unit/test_memory_excerpt_unicode.py`, `tests/unit/test_profile_leg.py`,
+     `tests/unit/test_restore_mirrors_all_types.py` and
+     `tests/integration/test_memory_unicode_excerpt.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+733. **A subject's revocation names its org**
+     (`pg_migrations/156_revocations_in_one_org.sql`, which adds the kinds `in_org` and
+     `in_org_cutoff` under the Postgres authority; no ClickHouse migration, as the key is a
+     `jti` string): N writes a subject's revocation and its cutoff in one org under
+     `revocation.in_org_key`, `\x00in_org:<org>/<subject>` with the org's `%` and `/`
+     percent-encoded, and refuses a token by the revocations of its own org. N-1 reads no
+     such key (a Postgres row of a kind it does not know reads as a bare key no token
+     carries), so a revocation N writes holds only on N's replicas: N ships in the first
+     release after 1.4, whose full stop covers it. The rows N-1 wrote name no org and keep
+     holding in every org on N, so the upgrade needs no step;
+     `loom revoke-token --jti <subject> --issued-before <now>` narrows one of them. A
+     rollback to N-1 stops enforcing the revocations in one org: before it, list them
+     (`loom revoke-token --list` shows each one's `org`) and block each subject at the
+     identity provider, or revoke it in every org with `loom revoke-token --jti <subject>`,
+     which also refuses the same name's account in every other org.
+     `tests/unit/test_admin_revoke_subject.py` and
+     `tests/integration/test_revocations_oauth_state_pg.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+734. **Receipts of the history, grep, live, code, decision, run, timeline, related and
+     inspect reads, of a write's conflict check and of a decision's resting documents**
+     (rows of `loom.read_receipts` and `loom.read_receipts_private`; migration 374 holds
+     no statement): N writes a `memory` receipt for each version `memory.history` lists,
+     each event, related row and listed row of `memory.timeline`, `memory.related` and
+     `memory.inspect`, each decision `decision.pr_block`, `code.why`, `code.catch_up`
+     and `code.review_brief` print and `run.get` lists, filing those of `run.get` and
+     `decision.pr_block` under the run the call is made in rather than the run their
+     `run_id` names, and each close row the conflict check of `memory.set`,
+     `memory.pin`, `memory.bulk_set` and `memory.set_from_messages` serves as `peers`; a
+     `document` receipt for each document a `knowledge.grep` line was served from and
+     each document `decision.record` names as resting on the decision it changed;
+     `live_op` and `live_item` receipts for the legs `live.query` served, counting every
+     row of a call whose rest a cut stored in a handle; and a `code_unit` receipt for
+     each unit of code `code.search`, `code.symbol`, `code.edit_context`, `code.trace`
+     and `code.ask` serve or cite ([read receipts](read-receipts.md#kinds)). N-1 writes
+     none of those rows. Over MCP both builds label `memory.history`, `memory.timeline`,
+     `memory.related` and `decision.pr_block` with the session's run and stamp it into
+     the writes, through their `run_id` field (`takes_run`); N also labels
+     `knowledge.grep`, `live.query`, `memory.inspect`, `run.get` and the eight code
+     reads by name, so on N the first of them in a session begins its run
+     (`mcp_runs.ensure` writes the run's row), and a session of code reads alone has a
+     run on N and none on N-1. While both serve, such a read has receipts or none by the
+     replica that answered, and a missing receipt means "not recorded". The `kind`
+     column is a string with no check on its value, so N-1 stores and reads a
+     `code_unit` row as any receipt: both builds erase it by namespace and by reader,
+     and neither build's `run.reliance` lists it (`RECALLED_KINDS`). Under
+     `audit_reads_required` `bots` or `all`, N-1 serves those reads with nothing
+     committed, so N commits their receipts before the reply, and answers 503
+     `read_receipts_unavailable` when it cannot, only once no live process is known to
+     run below migration 374 (`RECEIPT_COVERAGE_MIGRATION`, `required_from` on
+     `records_receipts`); until then N queues them while `read_receipts_enabled` is on,
+     and writes none while it is off, as N-1 serves none. N's write, and a
+     `code.catch_up` that has kept its position (`remembered`) when its receipts are
+     committed, queues its receipts while `read_receipts_enabled` is on and is never
+     refused for them, and a write's dry run commits them as a covered read does. No
+     gate holds the rollout, and a rollback has nothing to undo.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_read_receipts_required.py`,
+     `tests/unit/test_content_op_receipts.py`, `tests/unit/test_mcp_session_runs.py` and
+     `tests/unit/test_mcp_claimed_run.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+735. **The vector search status answers a block per class, and a set names a class, a
+     scope and one of four methods** (`knowledge.vector_search_status` and
+     `knowledge.vector_search_set`; no migration): N's status answers `classes`, one
+     block per vector class with its default, its embedding model and coded copy and a
+     block per scope (the method configured and serving, its phase, figures and a
+     `refused` sentence per method), beside `can_change_defaults` and `org_budget`.
+     N-1's flat fields are gone from the top of the answer: the method, state, reason
+     and sizes are read in the documents class's namespace-wide scope (`chunks_live` as
+     `rows`, `chunks_indexed` as `indexed_rows`, `index_bytes` as `storage_bytes`,
+     `checked_recall` as `recall`), `eligible` and `refusal` in its `refused`,
+     `estimate` in a set's `dry_run`, `class_defaults` in each block's `default`, `ivf`
+     in the scope and `vector_copy` in the class. A client written for N-1's answer
+     reads no method in N's, and N's CLI and dashboard read no class in N-1's (N's CLI
+     says the server answers an older release); neither fails. N's set takes
+     `vector_class`, `scope` and the methods `exact`, `codes_first` and `ivf`, and
+     stores a `brute_force` request as the class's scan. N-1 ignores the two fields and
+     names them in `ignored_args`, so a set it serves changes the documents method of
+     the whole namespace in place of the scope asked for. N's CLI sends a dry run before
+     every `--apply` and stops, exit 2, when the dry run's `ignored_args` names either
+     field. That narrows the window and does not close it: behind one load balancer the
+     apply can reach N-1 after N answered the dry run, so when the apply's
+     `ignored_args` names either field the CLI says which class's whole namespace the
+     server applied the method to instead and exits 1. The dashboard sets the documents
+     class's whole namespace alone, and the SDKs raise their not-applied error
+     (`server/operations/applied_fields.py`). Every applied set waits for
+     `METHOD_SLOTS_MIGRATION` (rule 480), so N writes no slot N-1 cannot read. N-1's
+     index builds drop a graph only for a `method` row that says `brute_force`, and N
+     stores `exact`, `codes_first` or `default` for a scan or a cleared override: the
+     graph of such a namespace is dropped, and its `build` row turned `off`, by N's
+     builds alone, and until then N-1's erasure reads the namespace as one whose drop is
+     still to come. So before a rollback, wait until no such namespace's `build` row
+     reads other than `off`; after one, write `brute_force` over the `method` row of any
+     namespace still listed ([rollback](../operations/upgrades.md#rollback) gives the
+     statements under either authority). A cleared override then reads as a
+     `brute_force` override until it is cleared again after the roll forward.
+     `tests/unit/test_vector_search_option.py` and
+     `tests/unit/test_cli_knowledge_vector_search.py` check N's side, and the
+     mixed-version gate checks the status and the set across both builds
+     (`vector_methods_across`).
+
+736. **A run again of an abandoned erasure reads the steps its ledger row records**
+     (`loom erasure-re-verify --resume`; no migration, no stored form): under the
+     Postgres authority N's run writes the erasure's record, reads the steps the
+     Postgres ledger row records, and runs each step with a Postgres side that the row
+     does not record, with the two that mark nothing (`idempotency.delete`,
+     `namespaces.forget_optout_adder`). The marks, the checkpoint and the record are the
+     forms both builds write, so the run needs no state from N-1, and a rollback needs
+     no step. N's `loom reconcile --restored postgres` lists the erasures abandoned
+     since the point. Operator step: after a Postgres restore, run again each listed
+     erasure with N's `loom`, once the deployment runs.
+     `tests/unit/test_erasure_resume_reopens_steps.py`,
+     `tests/unit/test_restore_reconcile.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+737. **An agent asks a person to change a memory it was refused on** (migration
+     `375_memory_change_requests.sql`; `server.memory.domain.change_requests`): N-1's
+     erasure has no step for `loom.memory_change_requests`. So until every live process
+     runs the migration (`CHANGE_REQUESTS_MIGRATION`), a refusal of N carries no `next`,
+     and `memory.suggest_change` and `memory.change_request_decide` answer 503
+     `rollout_incomplete`; `memory.change_requests` lists nothing. A `next` is therefore
+     never sent to a build that does not know the operation. N-1 answers the three
+     operations as unknown, 404, and names the `change_request` worklist kind in
+     `unknown_kinds`, which a client reads as nothing counted. After a rollback N-1 lists
+     and erases no stored request (rule 14), so run again on N an erasure N-1 completed.
+     `tests/unit/test_change_requests.py` checks N's gate and
+     `tests/unit/test_schema_baseline.py` the constant against the migration's file name;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -17190,9 +17424,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `put_dates` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
-  force is; each build answers its status, this build with a default method for every
-  vector class; and a `brute_force` set through this build writes its row over the
-  `ivf` one (`vector_methods_across`, rule 480; the base build's checks skipped where it
+  force is; each build answers its status, this build with a block for every vector
+  class and the documents namespace-wide scope configured `ivf`; and a `brute_force`
+  set through this build writes the class's scan over the `ivf` row
+  (`vector_methods_across`, rules 480 and 735; the base build's checks skipped where it
   has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the

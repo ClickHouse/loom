@@ -30,6 +30,7 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.ontology_notes import Note
 from server.identity.domain.read_scope import scope_and
 from server.llm import customer
 from server.memory.api.models_bulk import (
@@ -51,6 +52,7 @@ from server.memory.app import (
     scan_ceiling,
     suite_holds,
     webhooks,
+    write_notes,
 )
 from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
@@ -106,6 +108,7 @@ from server.memory.domain.conflicts import (
     kept_versions,
 )
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
@@ -162,24 +165,25 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
 async def _kept_scope_holders(
     ch: Any, writer: Identity, input: MemoryBulkSetInput, held: Iterable[MemoryRow]
 ) -> dict[tuple[str, str], PinnedHolder]:
-    """The pinned rows that hold the batch's keys in the scopes its repeats keep: an entry
-    that names no scope and repeats the text of a scoped row (one of `held`) lands in that
-    row's (`bulk_rows._scoped_tags`), which no entry's tags name."""
-    if input._states_scope:
-        return {}
+    """The pinned rows that hold the batch's keys in the scopes its entries take from the
+    rows they revise (`held`), which no entry's tags name: an entry over a private note keeps
+    the note's team (`bulk_rows._carried_tags`), and one that names no scope and repeats the
+    text of a scoped row lands in that row's (`bulk_rows._scoped_tags`)."""
     judged = protection_gate.judges()  # an agent's pinning entry asks too
-    keys = {
-        e.memory_key
-        for e in input.entries
-        if (judged or not e.pinned) and not fact_scope.is_scoped(e.tags)
-    }
-    kept = {
-        r.memory_key: fact_scope.scope_id(r.tags, r.session_id)
-        for r in held
-        if r.memory_key in keys and fact_scope.is_scoped(r.tags)
-    }
+    rows = {r.memory_key: r for r in held}
+    kept: set[tuple[str, str]] = set()
+    for e in input.entries:
+        row = rows.get(e.memory_key)
+        if row is None or (e.pinned and not judged):
+            continue
+        carried = fact_scope.scope_id(carry_state(e.tags, row.tags), input.session_id)
+        if carried != fact_scope.scope_id(e.tags, input.session_id):
+            kept.add((e.memory_key, carried))
+        states_scope = input._states_scope or fact_scope.is_scoped(e.tags)
+        if fact_scope.is_scoped(row.tags) and not states_scope:
+            kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(
-        ch, writer, kept.keys(), kept.values(), others=True
+        ch, writer, {key for key, _ in kept}, {scope for _, scope in kept}, others=True
     )
 
 
@@ -1463,6 +1467,8 @@ async def _bulk_run_projections(
     # An entry whose key landed superseded writes no current graph facts; the input and
     # its results are filtered together (the writers zip them), and so is the replay.
     p_input, p_results = _projected(input, state)
+    for result in p_results:
+        result._states_facts = True  # its ontology notes say what was stored
     # The edges leg also sees the high rows, with their declared entities only.
     e_input, e_results = _projected(input, state, declared_high=True)
     await _drop_undeclared_of_rows_made_high(input, state)
@@ -1721,12 +1727,16 @@ async def handle_memory_bulk_set(
 ) -> MemoryBulkSetOutput:
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
     as memory.set flags its write. `entity_types`: memory key -> {entity: an accepted
-    type}, the types an extraction gave the entries (`entity_type_rows`)."""
-    if any(e.stage or e.only_for for e in input.entries):
+    type}, the types an extraction gave the entries (`entity_type_rows`). Each entry's
+    ontology notes are read before the batch writes anything, or taken from the entry an
+    extraction noted, and answered and counted on its result once its row states its
+    facts. A dry run states none, so it reads none."""
+    if any(e.stage or e.only_for or any(map(is_reserved, e.tags)) for e in input.entries):
         said = [
             e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
         ]
         input = input.model_copy(update={"entries": said})
+    notes = [] if dry_run else await _entry_notes(input)
     out = await _write_batch(
         input,
         dry_run=dry_run,
@@ -1735,9 +1745,24 @@ async def handle_memory_bulk_set(
         strict_append=strict_append,
         entity_types=entity_types or {},
     )
+    if any(notes):
+        # One result per entry, in order (`_bulk_output`).
+        for result, entry_notes in zip(out.written, notes, strict=True):
+            if entry_notes and result._states_facts:
+                result.ontology_notes = write_notes.answered(entry_notes)
     if not dry_run and any(r.memory_id for r in out.written):
         scan_ceiling.flag_write(input.org, input.namespace)
     return out
+
+
+async def _entry_notes(input: MemoryBulkSetInput) -> Sequence[Sequence[Note]]:
+    """Each entry's ontology notes, in order: those an extraction gave every entry with
+    its types (`pipeline._fact_notes`), else read from the namespace's vocabulary."""
+    if all(e._notes is not None for e in input.entries):
+        return [e._notes or () for e in input.entries]
+    return await write_notes.for_writes(
+        input.org, input.namespace, [e.relations for e in input.entries]
+    )
 
 
 async def _write_batch(
@@ -1781,7 +1806,8 @@ async def _write_batch(
     while True:
         blacklist_guard.rewind_regex_work(spent)
         try:
-            return await once(input, embedder, retry)
+            with protection.unanswered():
+                return await once(input, embedder, retry)
         except (HeadMoved, protection.MemoryProtectedError) as e:
             if isinstance(e, protection.MemoryProtectedError):
                 # Protected since the pass read its head or the rule: the next one skips it.

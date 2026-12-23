@@ -51,17 +51,22 @@ before ClickHouse applies it; watch `system.mutations`.
   ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
   their stored values: those with no vector of the configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
-  one with `force:=true`. Each call reads up to `limit` memories, newest first; pass its
-  `next_cursor` back as `cursor` until it comes back null. A memory whose text the model
-  does not take (too long by Loom's own count, or refused by the provider with a 400,
-  403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
-  it. Any other failure, or a provider that refuses a short probe word too, fails the
-  call: run it again with the same `cursor` once the cause is fixed. A page that would
-  outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
-  ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
-  there. One that neither embedded nor left out a memory by then, or that would start with a
-  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
-  To check one memory after `loom reembed` or `memory.reindex`, read it with
+  one with `force:=true`, newest first; then, in key order, the memories and shared copies
+  whose vector of that model embeds an excerpt that holds a non-ASCII character as its
+  JSON escape (`\u00e9` where a write cuts `é`). It writes search documents only, never a
+  memory version. Each call reads up to `limit` rows, and in the second part the excerpts
+  of up to 50,000 vectors in key order, so a page can come back short or empty before the
+  walk ends; pass its `next_cursor` back as `cursor` until it comes back null. A memory
+  whose text the model does not take (too long by Loom's own count, or refused by the
+  provider with a 400, 403, 413 or 422) is left as it was and counted in `left_out`, and
+  the walk goes on past it. Any other failure, or a provider that refuses a short probe
+  word too, fails the call: run it again with the same `cursor` once the cause is fixed. A
+  page that would outlast the call's
+  [write deadline](../architecture/failure-and-recovery.md#the-write-deadline) ends early,
+  at the last memory it embedded or left out, and its `next_cursor` goes on from there.
+  One that neither embedded nor left out a memory by then, or that would start with a
+  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails
+  again. To check one memory after `loom reembed` or `memory.reindex`, read it with
   `loom call memory.get --org <org> --namespace <ns> memory_key=<key> include_embedding_models:=true`:
   `embedding_models` lists the models holding a vector of its current text, and vector
   search finds it only when the configured model is among them.
@@ -215,6 +220,9 @@ table the last census found rows in runs again even if the checkpoint lists it a
 and so do a user erasure's rewrite of the user's name on other writers' documents
 (`document_people.scrub`) and the record of the documents the steps skipped under a
 legal hold (`erasure_hold_waits.record`).
+Under the Postgres authority a run again of an abandoned saga also runs each Postgres
+step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
+user erasure's `namespaces.forget_optout_adder`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose

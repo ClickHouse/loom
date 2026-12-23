@@ -68,7 +68,10 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
     An explicitly addressed namespace that is not configured is an error,
     never a fallback to the first entry: when LOOM_CODE_REPOS_JSON fails to
     parse, configured_repos() degrades to the scalar entry, and falling back
-    would index one branch's tree under another branch's namespace."""
+    would index one branch's tree under another branch's namespace. So is a
+    namespace whose entry the configuration names and the loader skipped
+    (`config_errors_for`), passed or the default: the first entry is another
+    repository's."""
     from server.code.domain.index.repos import (
         config_errors_for,
         configured_repos,
@@ -87,6 +90,12 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
             "or list it under another namespace"
         )
     repos = configured_repos()
+    if skipped := config_errors_for(ns):
+        raise SystemExit(
+            f"namespace {org}/{ns} is not a configured code repo entry "
+            f"(configured: {', '.join(r.namespace for r in repos) or 'none'}). "
+            f"{'; '.join(skipped)}."
+        )
     if not repos:
         raise SystemExit(
             f"namespace {org}/{ns} is not a configured code repo entry and none is "
@@ -94,16 +103,11 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
             "LOOM_CODE_REPOS_JSON, or add the repository from the Repositories page."
         )
     if getattr(args, "namespace", None) and ns != repos[0].namespace:
-        errors = config_errors_for(ns)
-        why = (
-            "; ".join(errors) + "."
-            if errors
-            else "Check LOOM_CODE_REPOS_JSON — a JSON parse failure degrades it to the "
-            "scalar entry; quote the value with single quotes in .env."
-        )
         raise SystemExit(
             f"namespace {org}/{ns} is not a configured code repo entry "
-            f"(configured: {', '.join(r.namespace for r in repos)}). {why}"
+            f"(configured: {', '.join(r.namespace for r in repos)}). Check "
+            "LOOM_CODE_REPOS_JSON — a JSON parse failure degrades it to the scalar entry; "
+            "quote the value with single quotes in .env."
         )
     if repos[0].org != org:
         # The fallback entry is another org's: its checkout is never indexed under this

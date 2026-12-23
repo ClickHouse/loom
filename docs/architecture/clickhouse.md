@@ -955,55 +955,10 @@ placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 
 ### Vector classes
 
-Every vector column belongs to one vector class, the unit a vector search method is
-chosen for, or is excluded with the reason no method applies to it
-(`server/core/vectors/index/classes.py`; `tests/unit/test_vector_classes.py` fails on a
-float-array column of `schemas/schema.sql` the map does not name, the state of an
-aggregate function included):
-
-| Class           | Columns                                                                                                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `documents`     | `chunks.embedding`, `chunk_ivf.embedding` (its coded copy)                                                                                                                     |
-| `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
-| `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
-| `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
-| `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
-| `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
-| `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
-
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
-column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
-lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
-`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
-
-A method is `exact` (a full-precision scan), `codes_first` (a scan of the Quantized
-codes, rescored at full precision), `hnsw` (a graph index) or `ivf` (clustered codes).
-Each class has a default method, the live setting `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`:
-`hnsw` for documents and `codes_first` for every other class, which reads a table whose
-column carries no codec (`code_chunks_prefix`, `query_nodes`, `events`, or every table of
-an install without the codec) exactly. A setting admits only the methods this release
-serves for its class: `exact`, `codes_first` and, for documents, `hnsw`.
-`knowledge.vector_search_status` reports every class's default. No search reads them yet;
-the memory default sets the method of a write's conflict check candidate read in a
-namespace with no `method` row.
-
-A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
-Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
-documents in the first and of memory in the second keeps the bare names the builds
-already write (`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other
-class or scope is `<kind>/<class>/<scope>`, and a kind a class holds once is
-`<kind>/<class>`. A scope can hold `/` (a branch name), so a name is looked up whole and
-never parsed; the `vector_class` column (default `documents`) lets a read filter one class.
-`methods.method_for` resolves a scope's method from those rows: a scope with no row of
-its own takes the namespace-wide row, a stored `default` is the class default with no
-such fallback, a stored `brute_force` is the class's scan, and a method this release
-does not serve for the class (`ivf` outside documents) or a word it does not know is
-served as the scan. `hnsw` serves once its `build` row is `ready`, `ivf` serves as one
-cluster until its `generation` row names a generation, and an unreadable state serves
-the scan.
-A writer of a slot of another class or scope, or of a method other than `hnsw` and
-`brute_force`, waits until every live process runs the migration that adds
-`vector_class` (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
+Every vector column belongs to a vector class, and a vector search method is chosen per
+class and scope of a namespace, among `exact`, `codes_first`, `hnsw` and `ivf`. The
+classes, the methods each serves, their slots in the state tables and what the set and
+status ops read and write are in [vector index methods](vector-index-methods.md).
 
 ### Where there is a vector index, and why not elsewhere
 
@@ -1161,7 +1116,7 @@ index and two for the [postings](#postings):
 
 | Slot          | Says                                                                                                                                                                                                | Written by                                                                                                                 |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                                              |
+| `method`      | the namespace's documents method (`exact`, `codes_first`, `hnsw` or `ivf`), or `default`                                                                                                            | `knowledge.vector_search_set`                                                                                              |
 | `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication, `loom reconcile` |
 | `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                                                 |
 | `purge`       | the index must be built again at its next audit: a writer deleted chunks whose vector copies it holds                                                                                               | the document purge, when its caller asks for the copies to go now                                                          |
@@ -1218,33 +1173,34 @@ index's state, `memory_vector_state`, stays in ClickHouse in both modes.
 
 The state then sits in one store and the partitions it describes in the other, and a restore
 rewinds only one of them. So after a restore of either store, once the erasures ran again,
-`loom reconcile` resets every document index in one statement, with the reason `restore`: no
-restored `ready` row vouches for partitions that changed after the point, and searches scan
-until each index is built again. The reset is written over an erasure's `drop: pending`
-reset too, which a Postgres restore between a user erasure's two resets brings back while
-ClickHouse records the step as done. Every server and worker is stopped, and the build
-drops every partition of the namespace before it copies the chunks again, as that drop
-would ([backup and recovery](../operations/backup-and-recovery.md)).
+`loom reconcile` resets every document index, `hnsw` and `ivf`, in one statement, with the
+reason `restore`: no restored `ready` row vouches for partitions, or a generation of
+centroids, that changed after the point, and searches scan until each index is built again.
+The reset is written over an erasure's `drop: pending` reset too, which a Postgres restore
+between a user erasure's two resets brings back while ClickHouse records the step as done.
+Every server and worker is stopped. An `hnsw` build drops every partition of the namespace
+before it copies the chunks again, as that drop would, and an `ivf` build, which waits while
+that reset stands, trains again on the copy rows the erasure left
+([backup and recovery](../operations/backup-and-recovery.md)).
 
 **Setting the method.** `knowledge.vector_search_set`
 (`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a
-namespace admin. For `hnsw` it first checks that the deployment can serve the index and
-refuses with one sentence, writing nothing, when it cannot: the option is turned off, a
-process below the state table's migration is live, a ClickHouse replica runs a release
-older than 26.8.66.20 or its release cannot be read, the namespace is an access mirror
-or a code store, it holds fewer live chunks than
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000 by default), chunks expire by a
-deployment or a namespace retention, or the loaded bytes of the deployment's ready
-graphs and the model of this one pass the vector index memory budget, or the org's share
-of it ([the memory budget](#the-vector-index-memory-budget)). A build that would wait
-for a slot is no refusal. A fact that cannot be read refuses. It then writes a `reset`
-(reason `set`) and after it the `method` row, the order the stamp relies on, and the
-index build begins on its next pass. `hnsw` on a namespace whose build `failed` writes
-the reset alone, which starts the build again. `brute_force` is never refused and writes
-the `method` row alone. Two sets that run at once can each pass the budget; the build's
-own check still bounds what is served. `knowledge.vector_search_status` reads the same
-facts and asks the search's own plan whether a search that sets only its query reads the
-index now, for the rows that search asks its vector leg for ([document vector
+namespace admin ([vector index methods](vector-index-methods.md#setting-a-method)). For
+`hnsw` it first checks that the deployment can serve the index and refuses with one
+sentence, writing nothing, when it cannot: a ClickHouse replica runs a release older
+than 26.8.66.20 or its release cannot be read, the namespace is an access mirror or a
+code store, or chunks expire by a deployment or a namespace retention; and it refuses a
+graph whose loaded bytes, with the deployment's ready graphs, would pass the vector
+index memory budget or the org's share of it ([the memory
+budget](#the-vector-index-memory-budget)). A build that would wait for a slot is no
+refusal. A fact that cannot be read refuses. A row that newly names `hnsw`, a change of
+method and a set of `hnsw` over a `failed` build first write the `build` row `queued`,
+then the `method` row, and one that queues `hnsw` writes a `reset` (reason `set`) before
+both; the index build begins on its next pass. Two sets that run at once can each pass
+the budget; the build's own check still bounds what is served.
+`knowledge.vector_search_status` reads the same facts and asks the search's own plan
+whether a search that sets only its query reads the index now, for the rows that search
+asks its vector leg for ([document vector
 search](../features/document-vector-search.md)).
 
 **A reset, not a row delete, is how an erasure reaches the index.** The
@@ -1444,11 +1400,15 @@ partition, or waits while the reset is an erasure's with its drop to come. A `re
 row written after the method was turned off stands beside a method that is not `hnsw`
 until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
 row without reading the age of the `method` row, so the build relies on one rule of the
-method's writer, `knowledge.vector_search_set`: every `method` row that says `hnsw` is
-written after a `reset` of the namespace, never before its reset and never without one. The reset is then newer than
-the one any `ready` row names, and no pass between the two rows finds the method `hnsw`
-beside a row it would stamp. The rule covers two cases. A method set to `hnsw` again
-before the drop finds an index that lacks the chunks written while the method was off.
+method's writer, `knowledge.vector_search_set`: a `method` row that newly says `hnsw` is
+written after a `reset` and a `queued` `build` row of the namespace, never before them
+and never without them. The reset is then newer than the one any `ready` row names,
+that of a pass which read the index before the set and stamps it after included, and
+the queued row replaces any `ready` row written before it, so no pass after the two rows
+finds the method `hnsw` beside a row it would stamp, and the pass that reads them begins
+the build from an empty partition. The rule covers two cases. A method set to `hnsw`
+again before the drop finds an index that lacks the chunks written while the method was
+off.
 A namespace erasure that deletes the state rows while a pass is at its checks leaves
 that pass's `ready` row behind until the hourly sweep deletes it. With no `reset` row
 left the namespace's newest reset reads as none, which is what the row of a build begun
@@ -1602,10 +1562,11 @@ every new build is held until there is room.
 
 `budget.admit` weighs one build against the budget, its org's share and the builds in
 flight at once, for a caller that begins a build itself; it raises when the budget or
-the orgs that take work cannot be read. The set op asks `budget.refusal` alone: a build
-that waits for a slot is no refusal. It sends one statement for each index table,
-whose answer is three sums (of the deployment, the build's org and its namespace) and
-no namespace's row; computing them reads every row of the state table.
+the orgs that take work cannot be read. The set op asks `budget.weigh` alone, for the
+figures its dry run states and its refusal reads: a build that waits for a slot is no
+refusal. It sends one statement for each index table, whose answer is three sums (of
+the deployment, the build's org and its namespace) and no namespace's row; computing
+them reads every row of the state table.
 
 A status reports the loaded bytes a namespace's `build` row records as its own, and
 the block model of the namespace's parts otherwise: a row that a build of the release

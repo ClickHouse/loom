@@ -1677,6 +1677,8 @@ class CodeSettings(BaseModel):
     # derived from code_repo: `var/code_repos/<name>.git`.
     code_git_dir: str = ""
     # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`.
+    # A URL with a user name under `https://`, or a password under `https://` or
+    # `ssh://`, is refused: a token goes in `code_github_token`.
     code_git_remote: str = ""
     # The scalar entry's branch: the one the ingest worker fetches and indexes.
     code_git_branch: str = "main"
@@ -3360,8 +3362,8 @@ class KnowledgeSettings(BaseModel):
     # managed service, whose part limit counts every table, the service's active parts
     # within 4 times this. A clustered copy gets partitions of its own only within it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
-    # Live chunks a namespace must hold before knowledge.vector_search_set accepts
-    # `hnsw`: below it brute force is as fast.
+    # Live chunks from which a graph of a namespace's documents pays off: below it a scan
+    # is as fast, and a dry run of `hnsw` warns `below_min_size`.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
     # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
@@ -10120,6 +10122,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL scan filtered by array predicates;
     # it sits on the PreToolUse path, so the hook bounds it at 3 s anyway.
     "memory.for_file": 150,
+    # The head by id (two statements), the memory's open changes and their heads (three),
+    # the accepted text, then the revision as memory.update_by_id prices it, the decision
+    # row with its fence and policy reads (six) and two audit rows: fourteen statements
+    # beside the revision, at a 40 ms statement p99.
+    "memory.change_request_decide": 800,
+    # One grouped FINAL read of the open changes (at most 200 wait), their memories' heads
+    # (two statements), the versions three kinds of change are compared with, and the texts
+    # of one page.
+    "memory.change_requests": 300,
     # One aggregation over the versions of a page's keys, and one over the whole window
     # on the first page of a read (measured by tests/integration/test_memory_changes.py).
     "memory.changes": 1500,
@@ -10158,6 +10169,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One memory.set (its budget is 200) plus the redirect version, its mirror
     # restamp and the chunk tombstones.
     "memory.move": 400,
+    # One memory.set with its conflict check, the note's retirement in the same insert and
+    # its vectors' and chunks' tombstones; not measured.
+    "memory.move_to_team": 500,
     "memory.outcome": 200,
     "memory.outcome_run": 500,
     "memory.outline": 250,
@@ -10211,6 +10225,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each identity-scoped point-lookups.
     "memory.stack": 200,
     "memory.statuses": 80,
+    # The memory by id or by key (three statements), the version the agent read, the
+    # memory's own requests, the count of the open ones when it is over 10 s old (a grouped
+    # read and two for the heads), one insert with its fence and policy reads (six) and the
+    # audit row: fifteen statements at a 40 ms statement p99.
+    "memory.suggest_change": 600,
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
@@ -10921,10 +10940,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    # "kinds" of these five: as memory.bulk_set's. memory.move's "webhook_kinds": its
+    # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
     "memory.move": {"kinds": 3100, "webhook_kinds": 3150},
+    "memory.move_to_team": {"webhook": 550, "kinds": 3200, "webhook_kinds": 3250},
     "memory.set": {"kinds": 2950},
     "memory.clear": {"kinds": 3300},
     "namespace.rollback": {"kinds": 12700},

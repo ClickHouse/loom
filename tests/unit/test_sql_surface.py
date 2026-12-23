@@ -243,7 +243,10 @@ def test_a_scope_names_something_to_read(scope: surface.Scope, refused: bool) ->
         ("1acme", True),
         ("acme`; DROP USER loom; --", True),
         ("acme-bi", True),
+        # `$` alone matches before a final newline.
+        ("acme_bi\n", True),
         ("loom", True),
+        ("loom\n", True),
         # The SQL surface's probe user under the Postgres authority, of any deployment.
         ("loom_sql_surface_probe_0123456789abcdef", True),
     ],

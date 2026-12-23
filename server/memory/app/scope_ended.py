@@ -349,5 +349,5 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
 
 def _branch_pair(tags: Sequence[str]) -> tuple[str, str]:
     """(repo tag, branch tag) of a branch row."""
-    _, repo, branch = fact_scope.scope_key(tags, "")
+    _, repo, branch, *_ = fact_scope.scope_key(tags, "")
     return fact_scope.REPO_PREFIX + repo, fact_scope.BRANCH_PREFIX + branch

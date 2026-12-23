@@ -15360,43 +15360,20 @@ export interface KnowledgeUpsertOutput {
 export interface KnowledgeVectorSearchSetInput {
   org: string;
   namespace: string;
-  method: "brute_force" | "hnsw";
+  vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
+  scope?: string;
+  method: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default";
   dry_run?: boolean;
 }
 
-export interface VectorSearchEstimate {
-  storage_bytes: number;
-  memory_bytes: number;
-  build_seconds: number;
-}
-
-export interface VectorSearchReference {
-  chunks: number;
-  dims: number;
-  recall_hnsw: number;
-  recall_brute_force: number;
-  p95_hnsw_ms: number;
-  p95_brute_force_ms: number;
-}
-
-export interface VectorClassDefault {
+export interface ClassStatus {
   vector_class: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
-  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  default: "exact" | "codes_first" | "hnsw" | "ivf";
   exact_tables?: string[];
-}
-
-export interface VectorIvfStatus {
-  generation?: number;
-  clusters?: number | null;
-  clusters_capped_by?: string;
-  probes?: number;
-  codes_multiplier?: number;
-  fresh_rows?: number;
-  recentre_due?: boolean;
-  checked_recall?: number | null;
-  checked_recall_strict?: number | null;
-  phase?: string;
-  detail?: string;
+  embedding_model: string;
+  embedding_dim: number;
+  vector_copy?: VectorCopyStatus | null;
+  scopes?: ScopeStatus[];
 }
 
 export interface VectorCopyStatus {
@@ -15409,33 +15386,89 @@ export interface VectorCopyStatus {
   reason?: string;
 }
 
-export interface KnowledgeVectorSearchSetOutput {
-  method: "brute_force" | "hnsw";
-  state: "off" | "building" | "ready" | "failed";
-  serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "queued" | "held" | "disabled";
+export interface ScopeStatus {
+  scope: string;
+  label?: string;
+  configured: "exact" | "codes_first" | "hnsw" | "ivf";
+  serving: "exact" | "codes_first" | "hnsw" | "ivf";
+  phase: "ready" | "queued" | "building" | "verifying" | "held" | "failed" | "backfilling" | "clustering" | "warming" | "below_minimum";
+  source: "default" | "override" | "upgrade";
+  reason?: string;
   detail?: string;
-  embedding_model: string;
-  embedding_dim: number;
-  chunks_live: number;
-  chunks_indexed?: number;
-  dead_share?: number;
-  parts?: number;
-  checked_recall?: number | null;
+  progress?: number | null;
+  recall?: number | null;
+  clusters?: number | null;
+  generation?: number | null;
+  fresh_rows?: number | null;
+  recentre_due?: boolean;
+  rows?: number | null;
+  indexed_rows?: number | null;
+  dead_share?: number | null;
+  parts?: number | null;
+  partitions?: number | null;
+  memory_bytes?: number | null;
+  memory_counted_by?: "observed" | "block_capacity" | null;
+  storage_bytes?: number | null;
+  budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
-  index_bytes?: number;
-  memory_bytes?: number;
-  memory_counted_by?: "observed" | "block_capacity";
-  budget_limit?: string;
-  estimate: VectorSearchEstimate;
-  reference?: VectorSearchReference | null;
-  eligible: boolean;
-  refusal?: string;
-  class_defaults?: VectorClassDefault[];
   ivf?: VectorIvfStatus | null;
-  vector_copy?: VectorCopyStatus | null;
+  refused?: Record<string, string>;
+  warnings?: ScopeWarning[];
+}
+
+export interface VectorIvfStatus {
+  clusters_capped_by?: string;
+  probes?: number;
+  codes_multiplier?: number;
+  checked_recall_strict?: number | null;
+  band?: number;
+  band_held_by?: string;
+}
+
+export interface ScopeWarning {
+  code: string;
+  text: string;
+}
+
+export interface OrgBudget {
+  memory_share?: number | null;
+  parts_share?: number | null;
+}
+
+export interface DryRun {
+  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  partitions: number;
+  parts: number;
+  table_parts: number;
+  part_budget: number;
+  memory_bytes: number;
+  storage_bytes: number;
+  build_seconds: number;
+  rebuild_seconds: number;
+  cold_load_seconds: number;
+  dead_row_rebuild_seconds?: number | null;
+  p95_ms?: number | null;
+  cpu_ms_per_search?: number | null;
+  org_share?: number | null;
+  deployment_share?: number | null;
+  clusters?: number | null;
+  warnings?: DryRunWarning[];
+}
+
+export interface DryRunWarning {
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built";
+  setting?: string | null;
+  text: string;
+}
+
+export interface KnowledgeVectorSearchSetOutput {
+  classes?: ClassStatus[];
+  can_change_defaults?: boolean;
+  org_budget?: OrgBudget | null;
+  dry_run: DryRun;
   changed?: boolean;
+  applied?: Applied[];
 }
 
 export interface KnowledgeVectorSearchStatusInput {
@@ -15445,34 +15478,13 @@ export interface KnowledgeVectorSearchStatusInput {
   reply_set?: string | null;
   org: string;
   namespace: string;
+  vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other" | null;
 }
 
 export interface KnowledgeVectorSearchStatusOutput {
-  method: "brute_force" | "hnsw";
-  state: "off" | "building" | "ready" | "failed";
-  serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "queued" | "held" | "disabled";
-  detail?: string;
-  embedding_model: string;
-  embedding_dim: number;
-  chunks_live: number;
-  chunks_indexed?: number;
-  dead_share?: number;
-  parts?: number;
-  checked_recall?: number | null;
-  built_at?: string | null;
-  verified_at?: string | null;
-  index_bytes?: number;
-  memory_bytes?: number;
-  memory_counted_by?: "observed" | "block_capacity";
-  budget_limit?: string;
-  estimate: VectorSearchEstimate;
-  reference?: VectorSearchReference | null;
-  eligible: boolean;
-  refusal?: string;
-  class_defaults?: VectorClassDefault[];
-  ivf?: VectorIvfStatus | null;
-  vector_copy?: VectorCopyStatus | null;
+  classes?: ClassStatus[];
+  can_change_defaults?: boolean;
+  org_budget?: OrgBudget | null;
 }
 
 export interface LearningsListInput {
@@ -16097,6 +16109,7 @@ export interface BulkSetResult {
   peers?: MemorySetPeer[];
   next?: string;
   pinned_blocker_id?: string;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemorySetPeer {
@@ -16105,6 +16118,15 @@ export interface MemorySetPeer {
   excerpt?: string;
   valid_at?: string | null;
   similarity?: number;
+}
+
+export interface OntologyNote {
+  kind: "relation_verb" | "entity_type";
+  name: string;
+  reason: "alias" | "unregistered" | "pending" | "retired" | "type_unregistered" | "type_pending" | "type_ambiguous" | "entity_not_named" | "endpoint_type";
+  stored_as?: string;
+  text: string;
+  suggest?: string;
 }
 
 export interface ChecksHeld {
@@ -17016,6 +17038,65 @@ export interface MemoryChainOutput {
   suggested?: ChainSuggestion[];
   not_shown?: number;
   cut?: boolean;
+}
+
+export interface MemoryChangeRequestDecideInput {
+  org: string;
+  namespace: string;
+  memory_id: string;
+  fingerprint: string;
+  decision: "accept" | "reject";
+  if_version: number | string;
+}
+
+export interface MemoryChangeRequestDecideOutput {
+  decided: boolean;
+  state?: string;
+}
+
+export interface MemoryChangeRequestsInput {
+  org: string;
+  namespace: string;
+  fresh?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface ChangeRequestCard {
+  memory_id: string;
+  memory_key: string;
+  current: CurrentMemory;
+  suggestions: ChangeSuggestion[];
+  more_suggestions?: number;
+  may_decide?: boolean;
+}
+
+export interface CurrentMemory {
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  withheld?: boolean;
+  version: number;
+  version_text: string;
+  changed_by?: string;
+  changed_at?: string | null;
+}
+
+export interface ChangeSuggestion {
+  fingerprint: string;
+  action: string;
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  reason?: string;
+  asked: number;
+  agents: number;
+  asked_agent?: string;
+  asked_at: string; // date-time
+  changed_by?: string;
+  changed_at?: string | null;
+}
+
+export interface MemoryChangeRequestsOutput {
+  cards?: ChangeRequestCard[];
+  total?: number;
+  next_cursor?: string;
 }
 
 export interface MemoryChangesInput {
@@ -19039,6 +19120,20 @@ export interface MemoryMoveOutput {
   rows_sharing_edges?: number;
 }
 
+export interface MemoryMoveToTeamInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  new_key?: string;
+}
+
+export interface MemoryMoveToTeamOutput {
+  moved: boolean;
+  already_there?: boolean;
+  version: number;
+  memory_key: string;
+}
+
 export interface MemoryOutcomeInput {
   org: string;
   namespace: string;
@@ -19185,6 +19280,7 @@ export interface MemorySetInput {
   stage?: "" | "decided" | "undecided";
   /** Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. Default everywhere. */
   only_for?: "" | "session" | "branch";
+  private?: boolean;
   entities?: string[];
   relations?: Array<[string, string, string]>;
   files?: string[] | null;
@@ -19233,6 +19329,10 @@ export interface MemorySetOutput {
   dry_run?: boolean;
   advisories?: string[];
   chunks_written?: number;
+  ontology_notes?: OntologyNote[];
+  private?: boolean;
+  private_to?: string;
+  recorded_conversation_note?: string;
 }
 
 export interface MemoryPromoteInput {
@@ -20195,6 +20295,7 @@ export interface MemorySetFromMessagesOutput {
   ignored_args?: string[];
   segmenter?: string;
   cached_tokens_in?: number;
+  ontology_notes?: OntologyNote[];
   ontology_warnings?: string[];
   evidence_ids?: string[];
   belief_source_links?: number;
@@ -20280,6 +20381,27 @@ export interface MemoryStatus {
 
 export interface MemoryStatusesOutput {
   rows?: MemoryStatus[];
+}
+
+export interface MemorySuggestChangeInput {
+  org: string;
+  namespace: string;
+  memory_id?: string;
+  memory_key?: string;
+  action?: "text" | "delete" | "retire" | "move" | "unpin" | "unverify" | "lower" | "reject" | "expire";
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  reason?: string;
+  if_version?: number | string | null;
+  agent?: string;
+  session_id?: string;
+  run_id?: string;
+}
+
+export interface MemorySuggestChangeOutput {
+  recorded: boolean;
+  asked?: number;
+  agents?: number;
+  rejected_on?: string | null;
 }
 
 export interface MemorySuggestionDecideInput {
@@ -20537,6 +20659,7 @@ export interface MemoryUpdateOutput {
   conflict_peers?: number;
   duplicate_of?: string;
   idempotent_replay?: string;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemoryUpdateByIdInput {
@@ -20561,6 +20684,7 @@ export interface MemoryUpdateByIdOutput {
   conflict_peers?: number;
   duplicate_of?: string;
   idempotent_replay?: string;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemoryUserCorrectionsAcceptInput {
@@ -21609,7 +21733,7 @@ export interface NamespaceRegisterInput {
   org: string;
   /** Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it */
   namespace: string;
-  /** The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. */
+  /** Your own subject, "" for none, or a person of the org (a verified email becomes their handle); send a login account's stored owner back to update its settings. */
   owner_email: string;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
@@ -27176,6 +27300,8 @@ export type OpName =
   | "memory.bulk_get"
   | "memory.bulk_set"
   | "memory.chain"
+  | "memory.change_request_decide"
+  | "memory.change_requests"
   | "memory.changes"
   | "memory.clean_up"
   | "memory.clear"
@@ -27220,6 +27346,7 @@ export type OpName =
   | "memory.list"
   | "memory.lock"
   | "memory.move"
+  | "memory.move_to_team"
   | "memory.outcome"
   | "memory.outcome_run"
   | "memory.outline"
@@ -27248,6 +27375,7 @@ export type OpName =
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
+  | "memory.suggest_change"
   | "memory.suggestion_decide"
   | "memory.suggestions"
   | "memory.sweep_expired"
@@ -27767,6 +27895,8 @@ export interface OpMap {
   "memory.bulk_get": { input: MemoryBulkGetInput; output: MemoryBulkGetOutput };
   "memory.bulk_set": { input: MemoryBulkSetInput; output: MemoryBulkSetOutput };
   "memory.chain": { input: MemoryChainInput; output: MemoryChainOutput };
+  "memory.change_request_decide": { input: MemoryChangeRequestDecideInput; output: MemoryChangeRequestDecideOutput };
+  "memory.change_requests": { input: MemoryChangeRequestsInput; output: MemoryChangeRequestsOutput };
   "memory.changes": { input: MemoryChangesInput; output: MemoryChangesOutput };
   "memory.clean_up": { input: MemoryCleanUpInput; output: MemoryCleanUpOutput };
   "memory.clear": { input: MemoryClearInput; output: MemoryClearOutput };
@@ -27811,6 +27941,7 @@ export interface OpMap {
   "memory.list": { input: MemoryListInput; output: MemoryListOutput };
   "memory.lock": { input: MemoryLockInput; output: MemoryLockOutput };
   "memory.move": { input: MemoryMoveInput; output: MemoryMoveOutput };
+  "memory.move_to_team": { input: MemoryMoveToTeamInput; output: MemoryMoveToTeamOutput };
   "memory.outcome": { input: MemoryOutcomeInput; output: MemoryOutcomeOutput };
   "memory.outcome_run": { input: MemoryOutcomeRunInput; output: MemoryOutcomeRunOutput };
   "memory.outline": { input: MemoryOutlineInput; output: MemoryOutlineOutput };
@@ -27839,6 +27970,7 @@ export interface OpMap {
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
+  "memory.suggest_change": { input: MemorySuggestChangeInput; output: MemorySuggestChangeOutput };
   "memory.suggestion_decide": { input: MemorySuggestionDecideInput; output: MemorySuggestionDecideOutput };
   "memory.suggestions": { input: MemorySuggestionsInput; output: MemorySuggestionsOutput };
   "memory.sweep_expired": { input: MemorySweepExpiredInput; output: MemorySweepExpiredOutput };
@@ -28331,8 +28463,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
-  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": "", "audience": "audience"} },
+  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": "", "audience": "audience"} },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -28358,6 +28490,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
@@ -28402,6 +28536,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.move_to_team", group: "memory", method: "moveToTeam", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.outcome", group: "memory", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.outcome_run", group: "memory", method: "outcomeRun", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.outline", group: "memory", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -28430,6 +28565,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "memory.suggest_change", group: "memory", method: "suggestChange", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.suggestion_decide", group: "memory", method: "suggestionDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "memory.suggestions", group: "memory", method: "suggestions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.sweep_expired", group: "memory", method: "sweepExpired", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
@@ -28874,6 +29010,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_backlinks": "memory.backlinks",
   "loom_memory_brief": "memory.brief",
   "loom_memory_chain": "memory.chain",
+  "loom_memory_change_requests": "memory.change_requests",
   "loom_memory_changes": "memory.changes",
   "loom_memory_clean_up": "memory.clean_up",
   "loom_memory_clear": "memory.clear",
@@ -28910,6 +29047,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_list": "memory.list",
   "loom_memory_lock": "memory.lock",
   "loom_memory_move": "memory.move",
+  "loom_memory_move_to_team": "memory.move_to_team",
   "loom_memory_outcome_run": "memory.outcome_run",
   "loom_memory_outline": "memory.outline",
   "loom_memory_owner_report": "memory.owner_report",
@@ -28938,6 +29076,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_set_from_messages": "memory.set_from_messages",
   "loom_memory_stack": "memory.stack",
   "loom_memory_statuses": "memory.statuses",
+  "loom_memory_suggest_change": "memory.suggest_change",
   "loom_memory_suggestion_decide": "memory.suggestion_decide",
   "loom_memory_suggestions": "memory.suggestions",
   "loom_memory_timeline": "memory.timeline",
@@ -29216,15 +29355,21 @@ export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
   ["AUTH_INVALID", 401],
   ["BACKEND_TIMEOUT", 504],
   ["BACKEND_UNAVAILABLE", 503],
+  ["CHANGE_REQUEST_LIMIT", 429],
   ["CODED_WIDTH_MISMATCH", 503],
   ["DRAFT_LIMIT", 409],
   ["DRAFT_OUTDATED", 409],
   ["IDEMPOTENT_CONFLICT", 409],
   ["IDEMPOTENT_IN_PROGRESS", 503],
+  ["KEY_IN_USE", 409],
+  ["KEY_TAKEN", 409],
   ["LOCKED", 423],
+  ["MEMORY_MOVED", 409],
+  ["NOT_PROTECTED", 409],
   ["OVERLOADED", 503],
   ["OVERRIDE_NOT_STORED", 409],
   ["PRECONDITION_FAILED", 409],
+  ["PRIVATE_UNAVAILABLE", 403],
   ["RATE_LIMITED", 429],
   ["RESOURCE_NOT_FOUND", 404],
   ["SCHEMA_PENDING", 503],
