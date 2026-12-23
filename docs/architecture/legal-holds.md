@@ -480,8 +480,8 @@ a text written up to it. It reads them in an org whose record of the holds has a
 placed up to that second, of any state and any namespace, and reads none in an org with
 no such hold. Each such head is a held document of the replay, whose restored rows and
 originals stay. The record writes its `waiting` row with the holds that cover it, none
-when no hold does, and the release leg erases the document on its next pass. A head
-whose text was written after that second is none of them.
+when no hold does, and the release leg erases the document on its first pass that finds
+no active hold on it. A head whose text was written after that second is none of them.
 After a ClickHouse restore it runs the step `erasure_hold_waits.record` last, and its
 completed row names the step. Every head committed since the restore point is owed to
 ClickHouse again by then, so of the held heads a delivery still owes the step takes

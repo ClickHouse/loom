@@ -105,8 +105,9 @@ holds are active, in an org whose record of the holds has a hold placed before t
 bound, and none in an org with no such hold. Each is a held document of the replay:
 its restored rows and the originals it names stay, the record writes its `waiting` row
 with the active holds that cover it, none when no hold does, and the release leg
-erases the document on its next pass over the namespace. A head that cannot be read
-fails the step before any statement, as unreadable holds do.
+erases the document on its first pass over the namespace that finds no active hold on
+it. A head that cannot be read fails the step before any statement, as unreadable
+holds do.
 
 After a Postgres restore the two Postgres document steps leave out, by address, the
 held documents of the scope that a `waiting` row of the erasure names, and no other
