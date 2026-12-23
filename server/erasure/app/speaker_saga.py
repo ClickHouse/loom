@@ -1514,6 +1514,8 @@ async def _rewrite_retrying(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: LoadedDoc, p: Plan
 ) -> Rewritten:
     """The rewrite, and once more over a fresh head when the head moved since the load.
+    Once it has loaded the fresh head, the second try reads the holds and that head's
+    source tags again, and lists and leaves a head a hold covers as `_rewrite_page` does.
     When the fresh head has nothing to change, the planned head is recorded again with no
     turn removed: a turn of it the fresh head still holds is kept by its own match (a name
     alone, say), not one the saga removed that came back. The record keeps the planned
@@ -1535,6 +1537,13 @@ async def _rewrite_retrying(
     again = plan_document(run, ns, fresh, sel)
     if again is None or not again.writes():
         await run.record([("document", ns, d.source_uri, _kept_value(d.row.revision, p.new))])
+        return Rewritten(False, False, fresh.row.revision, 0, 0, False)
+    uri = d.source_uri
+    # Read after the load: a head committed since then fails the write's version check.
+    if hold_ids := (await legal_holds.held_documents(run.org, ns, [uri])).get(uri):
+        await _hold_waits(
+            run, ns, {uri: hold_ids}, {uri: len(again.m.turn_ids)}, {uri: fresh.source_name}
+        )
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     await run.record([("document", ns, fresh.source_uri, again.value(fresh))])
     r = await speaker_documents.rewrite_document(
@@ -2753,11 +2762,15 @@ async def _release_again(
     (`_release_plan`): what it wrote, and the keys of the turns it removed (none when the
     fresh head holds nothing of the person, so a passage the first head held by a stronger
     key is not residue in a head that names them by a name alone). A conflict when no live
-    head is left: a deleted one, or none, is the next try's to judge."""
+    head is left (a deleted one, or none, is the next try's to judge), and when a hold
+    covers the fresh head, read again after the load and before the head is judged."""
     fresh = (await speaker_documents.load_current(org, namespace, [uri])).get(uri)
     if fresh is None:
         # Deleted since the load, or purged whole: the next try judges what is there.
         return Rewritten(False, True, 0, 0, 0, False), frozenset()
+    if (await legal_holds.held_documents(org, namespace, [uri])).get(uri):
+        # A hold covers the head written since: the row waits, as a held one of the page.
+        return Rewritten(False, True, fresh.row.revision, 0, 0, False), frozenset()
     m, retitle_at = _release_plan(se, fresh, mirror=mirror)
     if not (m.turn_ids or m.participants or retitle_at is not None):
         return Rewritten(False, False, fresh.row.revision, 0, 0, False), frozenset()

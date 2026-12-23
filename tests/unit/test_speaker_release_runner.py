@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import pytest
@@ -29,9 +29,10 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import key_text
-from server.knowledge.app import removal_requests, speaker_documents
+from server.knowledge.app import legal_holds, removal_requests, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.document_purge import PurgeResult
 from tests.unit import speaker_world as sw
@@ -214,6 +215,78 @@ async def test_a_second_conflict_leaves_that_document_and_erases_the_other(
     world.conflicts[PLANNING] = 2
     assert await _release(world, PLANNING, STANDUP) == [PLANNING]
     assert world.rewritten == [STANDUP]
+
+
+def _written_as_the_rewrite_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch, read: Any, written: Any
+) -> None:
+    """The first rewrite of `read` answers a conflict: its source writes `written` at the
+    address as that rewrite runs."""
+    rewrite = speaker_documents.rewrite_document
+
+    async def written_since(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        if d == read:
+            world.below_head(world.live.pop((NS, PLANNING)))
+            world.add(written)
+            return Rewritten(False, True, d.row.revision, 0, 0, False)
+        return await rewrite(org, ns, d, *args, **kw)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", written_since)
+
+
+async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try reads the holds after it loads the head written since: one under a
+    held source is left waiting, unwritten, with every row below it kept."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    first = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(first, sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    loads_at_each_read: list[int] = []
+
+    async def held_documents(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        if PLANNING in uris:
+            loads_at_each_read.append(world.loads.count(("current", PLANNING)))
+        heads = {u: world.live.get((ns, u)) for u in uris}
+        return {u: (7,) for u, d in heads.items() if d is not None and "plans" in d.source_names}
+
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    written = sw.meeting(
+        PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=3, source="plans"
+    )
+    _written_as_the_rewrite_runs(world, monkeypatch, first, written)
+    assert await _release(world, PLANNING, STANDUP) == [PLANNING]
+    assert world.rewritten == [STANDUP]
+    assert SHIP in world.head(PLANNING).text
+    assert world.below[(NS, PLANNING)] == 1
+    assert not [c for c in world.calls if c.startswith("purge_below:") and PLANNING in c]
+    # Each hold read follows the load of the head it covers.
+    assert loads_at_each_read == [1, 2]
+
+
+async def test_holds_that_cannot_be_read_at_the_second_try_leave_the_page_unfinished(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    first = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(first)
+    written = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=3)
+    _written_as_the_rewrite_runs(world, monkeypatch, first, written)
+
+    async def held_documents(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        if world.loads.count(("current", PLANNING)) > 1:  # the second try's read
+            raise HoldsUnreadable("ConnectionError")
+        return {}
+
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    with pytest.raises(HoldsUnreadable):
+        await _release(world, PLANNING)
+    assert world.rewritten == []
+    assert not [c for c in world.calls if c.startswith("purge_below:")]
 
 
 async def test_a_silent_attendee_is_taken_off_and_the_row_is_done(

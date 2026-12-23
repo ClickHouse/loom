@@ -36,7 +36,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
 from server.knowledge.domain.discussion import Participant
-from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import BEN, DEMO, NS, SHIP, World
@@ -450,6 +450,105 @@ async def test_two_conflicts_store_nothing_and_leave_the_document_to_the_census(
     assert world.rewritten == []
     residue = await speaker_saga.speaker_residue(run)
     assert residue["loom.discussion_turns"] == 2  # the turn and the participant
+
+
+def _written_as_the_rewrite_runs(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    read: Any,
+    written: Any,
+    hold: tuple[int, ...] = (),
+) -> None:
+    """The first rewrite of `read` answers a conflict: its source writes `written` at the
+    address as that rewrite runs, and with `hold` a hold of those numbers is placed on the
+    address then."""
+    rewrite = speaker_documents.rewrite_document
+
+    async def written_since(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        if d == read:
+            world.below_head(world.live.pop((NS, PLANNING)))
+            world.add(written)
+            if hold:
+                world.holds[(NS, PLANNING)] = hold
+            return Rewritten(False, True, d.row.revision, 0, 0, False)
+        return await rewrite(org, ns, d, *args, **kw)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", written_since)
+
+
+async def test_a_head_written_during_the_rewrite_that_a_hold_covers_is_listed_and_left(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try reads the holds and the head's tags after it loads the head written
+    since: one under a held source gets the `held` record and the wait row of a page's
+    held document, and the planned head's record stays."""
+    first = _planning()
+    world.add(first)
+    _hold_on_plans(world, monkeypatch)
+    committed = legal_holds.store.committed_names_of
+    loads_at_each_read: list[int] = []
+
+    async def counted(org: str, ns: str, uris: Sequence[str]) -> dict[str, frozenset[str]]:
+        loads_at_each_read.append(world.loads.count(("current", PLANNING)))
+        return await committed(org, ns, uris)
+
+    monkeypatch.setattr(legal_holds.store, "committed_names_of", counted)
+    _written_as_the_rewrite_runs(world, monkeypatch, first, _planning(revision=3, source="plans"))
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 0
+    # Each hold read follows the load of the head it covers.
+    assert loads_at_each_read == [1, 2]
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    [wait] = world.waits
+    assert wait["docs"] == {PLANNING: (7,)}
+    assert wait["turns"] == {PLANNING: 1}
+    assert wait["source_names"] == {PLANNING: "plans"}
+    assert world.recorded("document", NS)[PLANNING]["rev"] == first.row.revision
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 1
+    assert run.counts["documents_rewritten"] == 0
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_a_head_written_during_the_rewrite_under_a_hold_placed_since_is_listed_and_left(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try asks for the holds as they are once it has loaded the head: a hold
+    placed after the page's read is in the answer."""
+    first = _planning()
+    world.add(first)
+    _written_as_the_rewrite_runs(world, monkeypatch, first, _planning(revision=3), hold=(7,))
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.rewritten == []
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    [wait] = world.waits
+    assert wait["docs"] == {PLANNING: (7,)}
+    assert wait["source_names"] == {PLANNING: "zoom"}
+
+
+async def test_holds_that_cannot_be_read_at_the_second_try_fail_the_rewrite_step(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _planning()
+    world.add(first)
+    _written_as_the_rewrite_runs(world, monkeypatch, first, _planning(revision=3))
+
+    async def held_documents(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        if world.loads.count(("current", PLANNING)) > 1:  # the second try's read
+            raise HoldsUnreadable("ConnectionError")
+        return {}
+
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    run = _run(world, selection=_selected(PLANNING))
+    with pytest.raises(HoldsUnreadable):
+        await speaker_saga.step_rewrite(run)
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
 
 
 async def test_a_title_naming_the_person_is_retitled_or_kept_as_chosen(world: World) -> None:

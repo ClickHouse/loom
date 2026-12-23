@@ -573,7 +573,9 @@ The renderer (`speaker_text.remove_turns`) replaces each removed turn with a pla
 paragraph, drops the person from the participants and the turn map, and gives a title
 that names them `Meeting · <start> UTC`. A Slack channel's name is never rewritten: Slack
 owns it. A held document is listed and left: its wait row has the hold's release erase it
-([legal holds and release](#legal-holds-and-release)).
+([legal holds and release](#legal-holds-and-release)). The rewrite's second try reads the
+holds and the head's source tags again once it has loaded the head written since, and
+lists and leaves a head a hold covers the same way.
 
 ### One run at a time
 
@@ -848,7 +850,8 @@ is removed for good with every version. Below any other deleted head every row i
 and the head stays, as below a live one: a document written at the address during the
 hold is not the one held. A live head the release is rewriting that is deleted or
 purged after it loaded the page waits for the next try, which judges what is there, and
-one written over after the load is judged at once by the rewrite's second try. A deleted
+one written over after the load is judged at once by the rewrite's second try, which
+first reads the holds again: a head a hold covers waits for the next try. A deleted
 head written after the load waits for the next try only where the release was removing
 the deleted head it loaded (`remove_deleted` answers the address `moved`). Where it
 purges below a deleted head that stays, at the revision it loaded, or below a loaded
