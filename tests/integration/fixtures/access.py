@@ -317,8 +317,9 @@ def registered(op: str) -> bool:
 
 
 def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
-    """The integer leaves of an answer by path, but for times, versions and the
-    assistant's model usage, which differ between two orgs whatever they hold."""
+    """The integer leaves of an answer by path, but for times and versions, which differ
+    between two orgs whatever they hold, and the assistant's model input, which
+    `assert_invisible` compares within `MODEL_INPUT_SLACK`."""
     if path in _UNCOUNTED_PATHS:
         return
     if isinstance(value, dict):
@@ -337,8 +338,19 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 # The tokens the assistant's model was sent: the offline provider counts the bytes of its
 # messages, whose search results carry each stage's timings, so two asks of one
-# namespace differ by a byte or two.
-_UNCOUNTED_PATHS = frozenset({".completion.usage"})
+# namespace differ by a byte or two. It is the one count of what reached the prompt (the
+# offline answer is one fixed sentence), so it is compared within a slack below the
+# shortest hidden value (the probe's word, 14 bytes), not left out.
+_UNCOUNTED_PATHS = frozenset({".completion.usage.input"})
+MODEL_INPUT_SLACK = 8
+
+
+def _model_input(answer: Any) -> int:
+    """`completion.usage.input` of an answer, 0 for one without it."""
+    completion = answer.get("completion") if isinstance(answer, dict) else None
+    usage = completion.get("usage") if isinstance(completion, dict) else None
+    value = usage.get("input") if isinstance(usage, dict) else 0
+    return value if isinstance(value, int) else 0
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
@@ -387,6 +399,8 @@ def assert_invisible(
                 continue
             ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
+            sent = _model_input(seen.json()), _model_input(held.json())
+            assert abs(sent[0] - sent[1]) <= MODEL_INPUT_SLACK, (principal.name, op, sent)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:

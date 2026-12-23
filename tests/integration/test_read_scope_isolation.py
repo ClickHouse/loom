@@ -760,11 +760,13 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
             },
         ).result_rows
     ]
+    said = f"{seed.entity} saved the vault code {seed.nonce_v}"
     if pg.enabled():
         # Under Postgres the saved state is the message's Postgres head; ClickHouse keeps
-        # the message's text.
+        # the message under its writer.
         from server.knowledge.store import pg_conversation_states
 
+        assert [(user, content) for user, content, _saved, _live in rows] == [(V, said)], rows
         key = (seed.org, seed.ns, (seed.conversation_id, "a", msg["message_id"]))
         heads = _in_process.run(lambda: pg_conversation_states.read_by_keys([key]))
         rows = [
@@ -772,7 +774,7 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
             for _user, content, _saved, _live in rows
             if key in heads
         ]
-    assert rows == [(V, f"{seed.entity} saved the vault code {seed.nonce_v}", True, True)], rows
+    assert rows == [(V, said, True, True)], rows
 
 
 @pytest.mark.parametrize("other_user", ["*", V])

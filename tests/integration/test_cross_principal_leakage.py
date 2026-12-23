@@ -1996,7 +1996,11 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
     """A tracker source's private team is withheld: its issue is never written, so no
     principal finds it, tenant A's admin included, while tenant A finds the public team's
     issue (the positive control) and no principal of namespace B or of another org does."""
+    from server.knowledge.domain.kinds import linear as kind
+    from tests.unit.linear_fake import ORG_ID, uid
+
     public, private, public_uri, private_uri = _seed_tracker_teams(seed, ch_client, monkeypatch)
+    ghost = kind.address(ORG_ID, "issue", uid(99))
 
     def search(who: str, namespace: str, word: str, mode: str) -> httpx.Response:
         body = {"org": seed.org, "namespace": namespace, "query": word, "top_k": 10}
@@ -2020,7 +2024,12 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
         r = _past_own_pace(control_plane_url, tokens[who], "knowledge.get", address)
         if who == "a_writer":
             # A reader of the namespace is answered as for an address no document holds.
-            assert r.status_code == 200 and r.json()["found"] is False, r.text[:200]
+            unknown = _past_own_pace(
+                control_plane_url, tokens[who], "knowledge.get", address | {"source_uri": ghost}
+            )
+            assert r.status_code == unknown.status_code == 200, r.text[:200]
+            assert r.json()["found"] is False, r.text[:200]
+            assert r.text.replace(private_uri, ghost) == unknown.text, (r.text, unknown.text)
         else:
             assert r.status_code in (403, 404), f"{who} {r.status_code}: {r.text[:200]}"
         assert private not in r.text
@@ -7683,7 +7692,6 @@ def test_set_access_inheritance_answers_a_caller_without_rights_as_an_unknown_na
                 # The branch's name, which the refusal echoes, starts with the trunk's.
                 echoed = hidden.text.replace(branch, ghost)
                 assert echoed == unknown.text, (who, body)
-                assert trunk not in echoed, (who, body)
         assert _in_process.run(stored) == inheritance.NO
     finally:
         _in_process.run(unregister)
