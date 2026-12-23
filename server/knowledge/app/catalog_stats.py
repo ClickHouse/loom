@@ -67,6 +67,7 @@ from server.knowledge.domain.sources import (
     item_key,
     json_object,
     private_slack,
+    propose_item,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
@@ -145,7 +146,34 @@ def items_of(
         confirmed = detail.get("follow_confirmed")
         for item in followed_items(channels, follow, confirmed, notice_sha256):
             out.setdefault(item.key, item)
+    offer = propose_item(src.items) if src.kind == CHAT_KIND else None
+    if offer is not None and isinstance(channels, Mapping):
+        for item in offered_read(channels, offer):
+            out.setdefault(item.key, item)
     return list(out.values())
+
+
+def offered_read(channels: Mapping[str, Any], offer: Mapping[str, Any]) -> list[Item]:
+    """The channels a propose item offered that its source reads, or that the follow limit
+    left out after they were read, by id, while its patterns still match: an offer no turn
+    reads yet is an admin's to confirm, never an item of the catalogue."""
+    rule = slack_follow.FollowItem.of(offer)
+    out: list[Item] = []
+    for cid, raw in sorted(channels.items()):
+        if not isinstance(raw, Mapping) or raw.get("origin") != slack_follow.PROPOSE:
+            continue
+        entry = slack.channel_entry(dict(raw))
+        state = entry["follow"]
+        if state in ("reading", "follow_capped") and slack_follow.still_matches(entry, rule):
+            out.append(
+                Item(
+                    catalog_card.CHANNEL_ITEM + cid,
+                    entry["name"] or cid,
+                    follow_state=state if state == "follow_capped" else entry["status"],
+                    content_at=slack.parse_ts(entry["since"]),
+                )
+            )
+    return out
 
 
 def followed_items(
@@ -158,12 +186,15 @@ def followed_items(
     confirmed one is read from the next sync turn on, so it waits no longer here; one the
     patterns no longer match is dropped by the next resolution, nothing of it read. Only
     a read one, one the limit left out after it was read, and one confirmed for the
-    current notice, which is read from its confirmation, keep their copies (`held`)."""
+    current notice, which is read from its confirmation, keep their copies (`held`). A
+    channel a propose item offered is its own (`offered_read`)."""
     rule = slack_follow.FollowItem.of(follow)
     given = slack_follow.confirmations(confirmed)
     out: list[Item] = []
     for cid, raw in sorted(channels.items()):
         if not isinstance(raw, Mapping) or raw.get("follow") not in slack_follow.FOLLOWED:
+            continue
+        if raw.get("origin") == slack_follow.PROPOSE:
             continue
         entry = slack.channel_entry(dict(raw))
         state = entry["follow"]
