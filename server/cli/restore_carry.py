@@ -834,9 +834,11 @@ def _add_restore_carry_parser(sub: Any) -> None:
         required=True,
         help="the time the restored backup finished, from the same record (ISO 8601, UTC "
         "when no offset); when it gives no exact end, a time no earlier: a session "
-        "erasure whose census fell while the backup ran, from the clocks' skew before "
-        "--point to that after this time, is not carried when the copy holds a row of its "
-        "session, which may be a turn written since, and a copy that holds a later "
+        "erasure whose last run overlapped the time the backup may have run, from the "
+        "clocks' skew before --point to that after this time, is not carried when the copy "
+        "holds a row of its session, which may be a turn written since, nor is another "
+        "erasure that first completed before this time and the skew when the copy holds a "
+        "row of its scope, and a copy that holds a later "
         "checkpoint of a carried erasure is refused. A Lite copy of a stopped directory "
         "ends at --point: pass the same time",
     )
@@ -864,7 +866,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         action="store_true",
         help="run again from the steps done more than the clocks' skew before the point (a "
         "session's saga from its "
-        "first, or from none when the copy is later than its last census) each carried "
+        "first, or from none when the copy is later than its last census by more than the "
+        "clocks' skew) each carried "
         "erasure the copy holds a later checkpoint of, which is "
         "refused otherwise: for a backup that copied "
         "the erasure ledger after a saga's later steps, which a checkpoint at or before "
@@ -4528,10 +4531,11 @@ def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
 
 def _census_before_point(run: _Apply, e: dict[str, Any]) -> datetime | None:
     """The latest time a census of session erasure `e` found the session empty, when it
-    is before the point: the copy then holds what its runs deleted, and no step of it need
-    run there, unless its ledger says otherwise (`_ledger_unproven`); else None. The census
-    saw its deletes land, so no write bound applies, only the clocks' skew: its time is the
-    server's, the point the backup's, read to the second as `trusted_row` reads it."""
+    is before the point less the clocks' skew: the copy then holds what its runs deleted,
+    and no step of it need run there, unless its ledger says otherwise
+    (`_ledger_unproven`); else None. The census saw its deletes land, so no write bound
+    applies, only the clocks' skew: its time is on its process's clock, the point on the
+    backup's, read to the second as `trusted_row` reads it."""
     if e["scope_type"] != "session" or not e.get("verified_at"):
         return None
     verified_at = datetime.fromisoformat(e["verified_at"])
@@ -4658,7 +4662,7 @@ async def _session_rows(run: _Apply, e: dict[str, Any]) -> int:
 
 
 def _before_point(run: _Apply, at: datetime) -> bool:
-    """Whether `at`, a time on the store's server, is before the point less the clocks'
+    """Whether `at`, a time on a process's clock, is before the point less the clocks'
     skew, the point read to the second as `trusted_row` reads it."""
     return at < run.point.replace(microsecond=0) - clock_skew()
 

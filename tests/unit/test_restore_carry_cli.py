@@ -4117,7 +4117,7 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     assert f"checkpoint of erasure {entry['id']} at {_iso(POINT + timedelta(minutes=3))}" in (
         captured.out
     )
-    assert "at or before the backup's end time" in captured.err
+    assert "at or before the backup's end time and the clocks' skew after it" in captured.err
     (read, *_) = copy.ch.statements("max(last_checkpoint_at)")
     assert read.params["ids"] == [entry["id"]] and read.params["point"] == POINT.replace(
         tzinfo=None

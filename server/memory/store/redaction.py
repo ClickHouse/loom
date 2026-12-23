@@ -1285,7 +1285,7 @@ def next_shared_after(versions: Sequence[int], version: int) -> int:
 
 
 async def shared_key_versions(
-    org: str, keys: Iterable[tuple[str, str]], *, ch: Any = None
+    org: str, keys: Iterable[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[int]]:
     """The shared versions from any source of each (namespace, key) of `keys`, ascending,
     from loom.shared and its history, as `shared_copies` reads them, a slice of keys at a

@@ -72,7 +72,8 @@ async def store(control_plane_url: str) -> AsyncIterator[Any]:
 
 @pytest.fixture(autouse=True)
 def _cut_skew(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The apply's bound on the clocks' skew, cut to `_SKEW_S`, which each drill waits out."""
+    """The apply's bound on the clocks' skew, cut to `_SKEW_S`, which the erasure drills
+    wait out."""
     from server.cli import restore_carry
 
     monkeypatch.setattr(restore_carry, "clock_skew", lambda: timedelta(seconds=_SKEW_S))
