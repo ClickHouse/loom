@@ -1243,7 +1243,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   key, names the line of the file that holds the entry, and exits 3; delete the key if its
   writer did. When the copy holds no live row of the key, and rows a backup copied before
   the delete hold its value, it leaves them, names the line and exits 3 too, unless a
-  delete of the key the file proves is as late; write the key again and delete it if its
+  delete of the key the file proves is as late and retires every row it removed, by its
+  types, chunk rule and time; write the key again and delete it if its
   writer did, which retires them. Under a later head of the key it leaves those of the
   value it removed beside that head, names the line and exits 3 too. It counts only what
   its own delete removed past the file's proven deletes of the key, which their carry
@@ -1412,7 +1413,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   after `--backup-end`'s whole second (the backup's own time may follow it by up to a
   second) may leave a table the backup copied after it holding what its scope wrote since,
   which the store kept, and no time in every table tells those rows from the ones it
-  deleted. The file's `first_at` is the erasure's earliest receipt: the ledger keeps a
+  deleted. The file's `first_at` is the erasure's earliest receipt, or its ledger row's
+  completion when that is earlier: the ledger keeps a
   saga's latest row, and a later run of it, as below, may have run only some steps again.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`

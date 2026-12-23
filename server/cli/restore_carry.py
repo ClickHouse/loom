@@ -2789,8 +2789,9 @@ class _Apply:
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
     # And the memory id and type of the row it removed, and its sweep's marker.
     newest_rows: dict[tuple[str, ...], tuple[str, str, str]] = field(default_factory=dict)
-    # The time of each key's last delete the record proves, and the types of the rows its
-    # deletes removed, each with the last that removed one of it (`_deletes_of_keys`).
+    # The time of each key's last delete the record proves, a clear's only when every one
+    # is, and the types of the rows its deletes removed, each with the last that removed
+    # one of it (`_deletes_of_keys`).
     deleted: dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]] = field(
         default_factory=dict
     )
@@ -2811,9 +2812,12 @@ class _Apply:
     # The keys whose delete this run carried under a later head without keeping its
     # tombstone, which an export of the copy then lacks (`_later_head`).
     unkept: set[tuple[str, ...]] = field(default_factory=set)
-    # The version of each of a key's deletes the record proves, ascending, with whether a
-    # clear's, which removed no type (`_removals_of_keys`).
+    # The newest version each of a key's deletes the record proves removed, ascending, with
+    # whether a clear's, which removed no type (`_removals_of_keys`).
     removals: dict[tuple[str, ...], list[tuple[int, bool]]] = field(default_factory=dict)
+    # Whether the copy's history can hold the tombstone a key's newest delete keeps below
+    # a later head, read once a key and head (`_later_head`).
+    keepable: dict[tuple[tuple[str, ...], int], bool] = field(default_factory=dict)
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -2865,18 +2869,16 @@ def _removing(run: _Apply, e: dict[str, Any]) -> AbstractAsyncContextManager[Any
     A backup from before the removal holds none of it. It names what the carry removes,
     the record's newest proven delete of the key, whose tombstone it writes
     (`_newest_deletes`): its memory id, under memory.delete_version with the version it
-    checked, else under memory.delete, a clear's too, whose tables that path's hold; an
-    unproven entry's own, for a key the record proves no delete of. The dry run writes
-    nothing, and no record."""
+    checked, else under memory.delete, a clear's too, whose tables that path's hold. Only
+    a proven entry's carry writes. The dry run writes nothing, and no record."""
     from server.core import governance_journal
     from server.memory.app.provenance import writer_actor
     from server.memory.store.rows import identity_key
 
     if not run.apply:
         return nullcontext()
-    memory_id, checked = str(e["memory_id"]), e.get("checked")
-    if (key := identity_key(e)) in run.newest:
-        memory_id, checked = run.newest_rows[key][0], run.newest[key][1]
+    key = identity_key(e)
+    memory_id, checked = run.newest_rows[key][0], run.newest[key][1]
     body: dict[str, Any] = {"ids": [memory_id]}
     path = "memory.delete"
     if checked is not None:
@@ -3240,10 +3242,11 @@ def _newest_deletes(
 
 
 def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]]:
-    """The time of the record's last delete of each key it proves, as naive UTC, and the
-    types of the rows its deletes removed, each with the last of them that removed one of
-    it: what a delete of a key the copy holds no live row of retires is bounded by them
-    (`_bound`), the chunks a carried delete retires of a value the copy lacks by the time
+    """The time of the record's last delete of each key it proves, as naive UTC, a clear's
+    only when every one of them is (a clear retired no chunk), and the types of the rows
+    its deletes removed, each with the last of them that removed one of it: what a delete
+    of a key the copy holds no live row of retires is bounded by them (`_bound`), the
+    chunks a carried delete retires of a value the copy lacks by the time
     (`_carried`), and a type's records and runs by its own last delete: another writer's
     procedure may record a run at the key after a delete of one and before a later delete
     of another type, which left it."""
@@ -3279,7 +3282,13 @@ def _removals_of_keys(path: Path) -> dict[tuple[str, ...], list[tuple[int, bool]
         if e.get("unproven"):
             continue
         held = removals.setdefault(identity_key(e), [])
-        held.append((_removed(e), not _removed_types(e)))
+        types = _removed_types(e)
+        if "removed_types" in e and types:
+            # An apply's tombstone stands for the key's deletes, the newest a clear's maybe:
+            # the last delete of a type it names removed what came before its version.
+            held.append((max(d.version for d in types.values()) - 1, False))
+        else:
+            held.append((_removed(e), not types))
         if e.get("head_cleared"):
             held.append((int(e["head_cleared"]), True))
     return {key: sorted(v, key=lambda r: (r[0], not r[1])) for key, v in removals.items()}
@@ -3589,7 +3598,11 @@ async def _later_head(
     removes_head = _removed(_as_entry(run.newest[key])) >= int(head.version)
     found = 0
     if derived is None:
-        kept = removes_head or await _keep_delete(run, e, below=int(head.version), write=False)
+        # Read once a key: every entry of it keeps the same newest delete's tombstone.
+        if not removes_head and (key, int(head.version)) not in run.keepable:
+            below = int(head.version)
+            run.keepable[(key, below)] = await _keep_delete(run, e, below=below, write=False)
+        kept = removes_head or run.keepable[(key, int(head.version))]
     else:
         async with _removing(run, e):
             # Below the later head; the dry run reads whether a version is free there.
@@ -3632,10 +3645,16 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     before, types = run.deleted[identity_key(e)]
     cleared = _cleared_only(run, identity_key(e))
     # The copy's head, which an earlier apply's tombstone names: when a clear removed it
-    # first, its own type's records and the summaries built from it stay.
-    copied = restore_carry_copied(head.source_trace) if finish else int(head.version)
-    own_type = copied is None or not _head_cleared(run, identity_key(e), copied)
-    own = {"cleared": cleared, "own_type": own_type}
+    # first, its own type's records stay, and the summaries built from the key stay unless
+    # a delete but a clear's removed it or a later row, which downgraded them by the key.
+    copied = int(restore_carry_copied(head.source_trace) or 0) if finish else int(head.version)
+    key = identity_key(e)
+    typed = any(not clear for removed, clear in run.removals.get(key, []) if removed >= copied)
+    own = {
+        "cleared": cleared,
+        "own_type": not _head_cleared(run, key, copied),
+        "summaries": typed,
+    }
     async with _removing(run, e):
         if finish:
             await handlers.retire_tombstoned(head, before=before, types=types, **own)

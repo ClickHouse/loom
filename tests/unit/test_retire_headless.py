@@ -445,15 +445,16 @@ def test_the_live_heads_of_a_key_are_read_whether_or_not_search_serves_them(
     assert served == ['"the value of s1"']
 
 
-@pytest.mark.parametrize("own_type", [True, False])
+@pytest.mark.parametrize(("own_type", "summaries"), [(True, True), (False, False), (False, True)])
 async def test_a_carried_tombstone_a_clear_alone_wrote_leaves_its_own_type_s_records(
-    monkeypatch: pytest.MonkeyPatch, own_type: bool
+    monkeypatch: pytest.MonkeyPatch, own_type: bool, summaries: bool
 ) -> None:
     """`loom restore-carry` carries a tombstone of a copy's head, a decision, for deletes of
     the key that removed a note: the search rows go below the delete, and the note's type
     bounds what else goes. When a delete of a type removed the head too, its own records
-    close and the summaries built from it are downgraded, as that delete did; when a clear
-    alone removed it, both stay, as the store keeps them."""
+    close, as that delete did; when a clear removed it first, they stay, as the store keeps
+    them. The summaries built from the key go when a delete but a clear's removed it or a
+    later row, which downgraded them by the key, and stay when only clears did."""
     from types import SimpleNamespace
 
     asked: list[Any] = []
@@ -494,6 +495,7 @@ async def test_a_carried_tombstone_a_clear_alone_wrote_leaves_its_own_type_s_rec
         carried=(8, BEFORE),
         types={"semantic": Removed(6, BEFORE)},
         own_type=own_type,
+        summaries=summaries,
     )
-    own = [("records", "decision"), "summaries"] if own_type else []
-    assert asked == [("vectors", 8), "chunks", *own]
+    own = [("records", "decision")] if own_type else []
+    assert asked == [("vectors", 8), "chunks", *own, *(["summaries"] if summaries else [])]

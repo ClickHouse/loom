@@ -2117,7 +2117,7 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     marked = {"expire_reason": "blacklist.sweep:p-1", "trace": TRACE}
     semantic = {"semantic": Removed(10, AFTER.replace(tzinfo=None))}
     bound = {"before": AFTER.replace(tzinfo=None), "types": semantic, "cleared": False}
-    assert calls == [marked | bound | {"own_type": True}] * 2
+    assert calls == [marked | bound | {"own_type": True, "summaries": True}] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
@@ -2426,18 +2426,28 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
 
 
 @pytest.mark.parametrize(
-    ("order", "head", "own_type"),
-    [("cleared last", 7, False), ("cleared last", 5, True), ("cleared first", 5, False)],
+    ("order", "head", "own_type", "summaries"),
+    [
+        ("cleared last", 7, False, False),
+        ("cleared last", 5, True, True),
+        ("cleared first", 5, False, True),
+    ],
 )
 def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_another_delete(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: str, head: int, own_type: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    order: str,
+    head: int,
+    own_type: bool,
+    summaries: bool,
 ) -> None:
     """The store deleted k1's note at v6, wrote a decision at v7 and cleared it at v8. A
     copy whose head is the decision lost it to the clear alone, which closed no record and
     downgraded no summary: the carry retires by the note's delete and leaves the head's own
-    type. A copy whose head is older than v6 lost it to the note's delete, which did. So
-    too, in the other order, a head a clear at v6 removed before a note's delete at v8
-    keeps its own type: the first removal above the head decides."""
+    type and the key's summaries. A copy whose head is older than v6 lost it to the note's
+    delete, which did both. In the other order, a head a clear at v6 removed before a
+    note's delete at v8 keeps its own type, the first removal above the head deciding, and
+    its summaries go: that delete downgraded them by the key."""
     from server.memory.app import handlers
 
     asked: list[dict[str, Any]] = []
@@ -2455,7 +2465,11 @@ def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_another
     cleared = _delete(AFTER + timedelta(seconds=2), "k1", version=clear_at) | clear
     assert _run(_record(tmp_path, note, cleared), apply=True, ch=copy.ch) == 0
     ((kwargs),) = asked
-    assert (kwargs["own_type"], kwargs["cleared"]) == (own_type, False)
+    assert (kwargs["own_type"], kwargs["summaries"], kwargs["cleared"]) == (
+        own_type,
+        summaries,
+        False,
+    )
     assert kwargs["types"] == {"semantic": Removed(note_at, AFTER.replace(tzinfo=None))}
     # The tombstone's trace names a head a clear removed first, and an export of the copy
     # carries it, so an apply of that record to another restore of the backup keeps the
@@ -2473,7 +2487,7 @@ def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_another
     other.heads = {"k1": _head(head)}
     assert _run(_record(tmp_path, again | {"at": _iso(AFTER)}), apply=True, ch=other.ch) == 0
     ((kwargs),) = asked
-    assert kwargs["own_type"] is own_type
+    assert (kwargs["own_type"], kwargs["summaries"]) == (own_type, summaries)
 
 
 def test_a_head_between_a_delete_version_s_check_and_its_tombstone_is_removed_by_a_later_clear(

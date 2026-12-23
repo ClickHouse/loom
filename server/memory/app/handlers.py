@@ -1150,6 +1150,7 @@ async def carry_tombstone(
     types: Mapping[str, Removed],
     cleared: bool = False,
     own_type: bool = True,
+    summaries: bool = True,
 ) -> None:
     """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
     delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
@@ -1158,7 +1159,8 @@ async def carry_tombstone(
     the copy lacks, and `types`, those of the rows its deletes removed, each with its last
     delete, the records and runs; with `cleared`, a clear's, its search rows alone, and
     without `own_type`, when a clear was the first of them to remove `existing`, those but
-    its own type's records and the summaries built from it), and no announcement:
+    its own type's records, and without `summaries`, when only clears removed it or a
+    later row, those but the summaries built from the key), and no announcement:
     receivers heard of the delete when it was made. The refusal is the apply's to write."""
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
@@ -1170,6 +1172,7 @@ async def carry_tombstone(
         types=types,
         cleared=cleared,
         own_type=own_type,
+        summaries=summaries,
     )
 
 
@@ -1180,6 +1183,7 @@ async def retire_tombstoned(
     types: Mapping[str, Removed],
     cleared: bool = False,
     own_type: bool = True,
+    summaries: bool = True,
 ) -> None:
     """Retire what was derived from the row `tombstone` removed, the tombstone holding its
     columns, strictly and as its trace's delete retired it (`_carried_retire`, where the
@@ -1195,6 +1199,7 @@ async def retire_tombstoned(
         types=types,
         cleared=cleared,
         own_type=own_type,
+        summaries=summaries,
     )
 
 
@@ -1350,6 +1355,7 @@ async def _carried_retire(
     types: Mapping[str, Removed],
     cleared: bool = False,
     own_type: bool = True,
+    summaries: bool = True,
 ) -> None:
     """`_retire_derived` of a delete `loom restore-carry` carries, strict, bounded as the
     delete was by its version, which its trace names, and its time `before`: a backup that
@@ -1390,6 +1396,7 @@ async def _carried_retire(
         carried=None if carried is None else (carried[0], before),
         types=types,
         own_type=own_type,
+        summaries=summaries,
     )
     copied = restore_carry_copied(trace)
     if copied is not None and (checked is None or copied < checked):
@@ -2071,6 +2078,7 @@ async def _retire_derived(
     types: Mapping[str, Removed] | None = None,
     keep_runs: bool = False,
     own_type: bool = True,
+    summaries: bool = True,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
     its chunks, a procedure's run ledger at its key (unless `keep_runs`: a caller that may
@@ -2089,9 +2097,10 @@ async def _retire_derived(
     them, go only when a delete removed a procedure, by the time of the last that did:
     another writer's procedure may record a run at the key after a delete of one and
     before a later delete of another type, and a copy's head of a procedure the deletes
-    did not remove left them. Without `own_type` the row's own type and the summaries
-    built from it are left: a carried clear's tombstone of it removed no type, and its
-    records and summaries stay as the store keeps them, while what `types` names goes."""
+    did not remove left them. Without `own_type` the row's own type's records are left: a
+    carried clear's tombstone of it removed no type, and they stay as the store keeps
+    them, while what `types` names goes. Without `summaries` the summaries built from the
+    key are left too: no delete but a clear's removed the row or a later one."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -2194,7 +2203,7 @@ async def _retire_derived(
     # it is downgraded to `conflicted` (review queue) with a
     # `stale-source:<key>` tag. Best effort unless strict — the delete never fails on it.
     dep_tomb = dep_down = 0
-    if not own_type:
+    if not summaries:
         return dep_tomb, dep_down
     try:
         dep_tomb, dep_down = await memory_repo.downgrade_consolidated_dependents(
