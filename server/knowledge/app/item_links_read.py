@@ -291,11 +291,16 @@ def _at(ref: SeedRef) -> Address:
 
 
 def stored_pairs(
-    ix: RelationIndex, names: Sequence[str] | None, direction: Literal["out", "in", "both"]
+    ix: RelationIndex,
+    names: Sequence[str] | None,
+    direction: Literal["out", "in", "both"],
+    *,
+    field: str = "links.relations",
 ) -> list[tuple[str, str]]:
     """The stored `(relation, direction)` pairs the requested relation spellings read in
     `direction`: an inverse spelling reads its relation the other way. [] for every
-    relation. A name the namespace does not register is refused."""
+    relation. A name the namespace does not register is refused, naming the request
+    `field` that sent it."""
     if names is None:
         return []
     flip = {"out": "in", "in": "out"}
@@ -305,9 +310,9 @@ def stored_pairs(
         hit = ix.spellings.get(relations.fold(name))
         if hit is None:
             raise ValidationError(
-                "links.relations: " + relations.unknown_text(name, ix),
+                f"{field}: " + relations.unknown_text(name, ix),
                 reason="relation_unknown",
-                field="links.relations",
+                field=field,
             )
         stored, inverse = hit
         pairs |= {(stored, flip[d] if inverse else d) for d in wanted}
@@ -326,7 +331,7 @@ def _seed_candidates(scope: LinkScope, item: Address) -> list[Address]:
     return [item, *copies]
 
 
-async def _seeds(
+async def seed_refs(
     scope: LinkScope, items: Sequence[Address]
 ) -> tuple[list[SeedRef], tuple[Admitted, ...]]:
     """The seeds of the items `(namespace, source_uri)` of `items` that the reader may
@@ -336,7 +341,7 @@ async def _seeds(
     absent. One node, one seed: of the items at one address, or at one address key
     (spellings that differ by a web fragment or the case of a host), the first named."""
     candidates = {item: _seed_candidates(scope, item) for item in dict.fromkeys(items)}
-    heads = await _heads(scope.org, {a for found in candidates.values() for a in found})
+    heads = await head_rows(scope.org, {a for found in candidates.values() for a in found})
     seen = await visible(scope.org, scope, heads.values())
     found: dict[str, SeedRef] = {}  # by the address its node shows
     for item, where in candidates.items():
@@ -480,7 +485,7 @@ def _forms(
     ]
 
 
-async def _heads(org: str, wanted: Iterable[Address]) -> dict[Address, HeadRow]:
+async def head_rows(org: str, wanted: Iterable[Address]) -> dict[Address, HeadRow]:
     """The newest head of each of `wanted`, deleted ones too: a read per namespace and per
     form field's worth of its addresses, `_HEAD_READS_AT_ONCE` at a time."""
     reads = [
@@ -627,7 +632,7 @@ async def resolve[K: Hashable](
             wanted.update(_named(scope, alias))
             if (owner := _alias_owner(alias)) is not None:
                 wanted.add(owner)
-    heads = await _heads(org, wanted)
+    heads = await head_rows(org, wanted)
     seen = await visible(org, scope, (), heads.values())
     live = {a for a in seen if _live(heads[a])}
     asserting = {*readable, *(a for a in owners if a in live)}
@@ -1426,7 +1431,7 @@ class _Walk:
         and an item at an address no link can name are not walked through, nor is an item
         at the address key of a node read before (`walked`) or earlier in the hop, whose
         links that node reads: one node per address key, the first reached, as for the
-        items a read starts from (`_seeds`)."""
+        items a read starts from (`seed_refs`)."""
         reached = [
             SeedRef(e.namespace, e.source_uri, address, e.shown_namespace, ())
             for address, e in ends.items()
@@ -1488,7 +1493,7 @@ class _Walk:
         frontier in walk order, each node reached listed with the link that reaches it
         first. Before a hop's links are planned, the nodes the hop before reached are read,
         which decides which are hubs; a page stops when one more node would pass the node
-        cap, cut with reason `nodes`. `seeds` hold one item a node (`_seeds`). A point
+        cap, cut with reason `nodes`. `seeds` hold one item a node (`seed_refs`). A point
         past the links an item read serves before its `limit` cut serves that item's own
         page (`own_page`)."""
         ahead = await self.items_read(seeds)
@@ -1717,7 +1722,7 @@ async def read_links(
     """The links of the live item `knowledge.get` reads for `input`, as `input.links`
     asks (`_neighbours`): of `seed`, the row it served, else, for a read that asks for the
     graph alone and reads no document, of the item at its address the reader may read
-    live, found as an item of a read of several is (`_seeds`). Each `next` repeats
+    live, found as an item of a read of several is (`seed_refs`). Each `next` repeats
     `call`, the arguments of the call that select its text and its reply budget; that of
     a node other than the item read leaves out its span. The relations and the cursor
     are checked before anything else, so every build refuses the same requests. Before
@@ -1737,7 +1742,7 @@ async def read_links(
             return LinkWalk(seeds=[])
         scope = await scope_for(input.org, input.namespace)
         if seed is None:
-            seeds, proofs = await _seeds(scope, [(input.namespace, input.source_uri)])
+            seeds, proofs = await seed_refs(scope, [(input.namespace, input.source_uri)])
             if not seeds:  # nothing at the address the reader may read live
                 return LinkWalk(seeds=[])
         else:
@@ -1752,7 +1757,7 @@ async def read_item_links(
 ) -> LinkWalk:
     """One walk from every item of `items`, the `(namespace, source_uri)` of the items a
     `knowledge.get` of several names whose namespaces the caller reads, as `input.links`
-    asks: an item missing, deleted or unreadable is absent from the graph (`_seeds`).
+    asks: an item missing, deleted or unreadable is absent from the graph (`seed_refs`).
     Each `next` repeats `call`, the arguments every continuation of the call sends
     again."""
     req = input.links
@@ -1774,7 +1779,7 @@ async def read_item_links(
         if not await fleet_at_cached(LINK_STORE_MIGRATION):
             return LinkWalk(seeds=[])
         scope = await scope_for(input.org, input.namespace, also={ns for ns, _ in items})
-        seeds, proofs = await _seeds(scope, items)
+        seeds, proofs = await seed_refs(scope, items)
         walk = _walk(scope, input, pairs, ix, target, cursor, repeated=call, item=None)
         page = await _neighbours(walk, seeds, cursor, proofs)
     return _timed(page, scope, started)
@@ -1846,12 +1851,12 @@ async def _placed(
     read is never one, whatever item the search served at its address. None for a hit
     placed nowhere."""
     candidates = [_hit_candidates(scope, hit) for hit in hits]
-    heads = await _heads(scope.org, {at for found in candidates for at in found})
+    heads = await head_rows(scope.org, {at for found in candidates for at in found})
     seen = await visible(scope.org, scope, heads.values())
     return [next((at for at in found if at in seen), None) for found in candidates], seen
 
 
-def _disjoint(seeds: Iterable[SeedRef]) -> list[list[SeedRef]]:
+def disjoint(seeds: Iterable[SeedRef]) -> list[list[SeedRef]]:
     """`seeds` in batches in which no two share a key, each seed in the first batch it
     fits: a read gives each row to the one seed of its key, and items of one address in
     two namespaces share their keys."""
@@ -1947,7 +1952,7 @@ async def expand(
     terms = authority_terms(scope, req.authority)
     read: dict[SeedRef, NodeLinks] = {}
     for pairs, group in by_pairs.items():
-        for batch in _disjoint(group):
+        for batch in disjoint(group):
             read |= await node_links(scope, batch, pairs, terms, want, hub_degree=hub_degree)
     ends = [nl.resolved[link.link] for nl in read.values() for link in nl.links[:limit]]
     kinds = await _kinds(

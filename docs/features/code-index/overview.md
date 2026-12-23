@@ -534,10 +534,11 @@ Clients:
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
 - Any other MCP client is bound to a repository by `X-Loom-Code-Scope: <org>/<namespace>`
-  in the project's own MCP config. Without it a code read that names no namespace runs
-  on the deployment's default repository, else on the only one the token reads, and the
-  answer starts by saying so; with several it is refused
-  ([the order](../../reference/mcp.md#sessions-and-identity)).
+  in the project's own MCP config
+  ([per client](../integrations/mcp-clients.md#bind-a-client-to-a-repository)). Without it
+  a code read that names no namespace runs on the deployment's default repository, else on
+  the only one the token reads, and the answer starts by saying so; with several it is
+  refused ([the order](../../reference/mcp.md#sessions-and-identity)).
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each
@@ -650,7 +651,8 @@ generated from the same schemas.
   without it, in a namespace a group holds beside another repository, they end with
   `cross_repo_not_searched:<group>`
   ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
-  History answers are always `lower_bound`. No static index sees dispatch through
+  History answers are always `lower_bound`. With `pr_number`, the compiler tier covers no
+  file that is read at the pull request's head. No static index sees dispatch through
   function pointers.
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
@@ -667,9 +669,13 @@ generated from the same schemas.
 - The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
-- Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
-  overlays one open PR's post-image when the mirror holds its head
-  (`git_fetch_pr_heads`); those edges carry tier `overlay`.
+- Open pull requests are not indexed. `pr_number` on `code.callers`, `code.callees` and
+  `code.impact` overlays one open PR's post-image when the mirror holds its head
+  (`git_fetch_pr_heads`) or the request sends it (`pr_files`). The calls of a file the PR
+  changes are then those of its text at the head, with tier `overlay`. An edge of
+  `code.callers` or `code.callees` to a definition the PR removes or renames carries
+  `resolved: false`
+  ([how](../../architecture/code-index-architecture.md#an-open-pull-requests-files)).
 - Renames are planned, never applied on the server: `code.rename_plan` answers a diff
   that you apply to your checkout ([rename a symbol](../../guides/rename-a-symbol.md)).
   Moving a definition or changing its signature is out of its scope.

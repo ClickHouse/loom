@@ -263,8 +263,6 @@ def source(spec: dict) -> None:
             if name == "entrypoint"
             else root / ".github/workflows/cell-nightly.yml"
             if name == "workflow"
-            else root / "dev/ci_pg_repack.sh"
-            if name == "repack"
             else HERE / name
         )
         need(sha(path) == expected, "private source bytes")
@@ -432,8 +430,7 @@ def validate(spec: dict) -> None:
         "full source identity",
     )
     need(
-        set(spec["source_hashes"])
-        == set(FILES) | {"driver", "entrypoint", "workflow", "repack", PROTOCOL},
+        set(spec["source_hashes"]) == set(FILES) | {"driver", "entrypoint", "workflow", PROTOCOL},
         "source hash set",
     )
     need(spec["source_hashes"][PROTOCOL] == PROTOCOL_SHA, "fixed capture protocol")

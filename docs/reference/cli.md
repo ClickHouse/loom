@@ -23,7 +23,10 @@ checkout, `loom` first loads the `.env` in the working directory (or the file
 matters for provider keys: an embedding command run from a checkout without the
 key its embedder needs stops with an error that names the key, and writes nothing.
 A file it cannot read or decode, or with a value the environment refuses (a NUL
-byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`.
+byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`. `loom lite`
+and the Python SDK's commands skip that load: an SDK command reads its session, and Lite
+reads `loom.env` in its data directory (or the file `LOOM_ENV_FILE` names), which stops
+it the same way when it cannot be read or decoded.
 
 Commands fall into three kinds:
 
@@ -804,6 +807,7 @@ python scripts/codegen/docs_reference.py
 | `loom memory health` | print a namespace's memory health report, or with --out-of-date its out-of-date memories | `--namespace`, `--window-days`, `--out-of-date`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.health` |
 | `loom memory consolidations` | list a namespace's consolidation runs, newest first | `--namespace`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |
+| `loom memory prune` | list the memories to consider removing and why; with --apply, expire one group or lower its confidence | `--namespace`, `--group`, `--demote`, `--apply`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory copy` | write a live copy of a memory into another namespace now, with no review | `<KEY>`, `--namespace`, `--to`, `--as`, `--reason`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory apply` | preview one change over a set of memories to a plan file, or apply a plan file | `--namespace`, `--agent`, `--action`, `--reason`, `--key`, `--query`, `--min-score`, `--tag`, `--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`, `--confidence-lte`, `--source-trace`, `--pinned`, `--verified`, `--has-files`, `--limit`, `--expire-ttl-seconds`, `--expire-until`, `--spec`, `--user-id`, `--session-id`, `--out`, `--from`, `--json`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, take a namespace up, join one and decide join requests (`loom namespace --help`). |  |
@@ -1082,7 +1086,7 @@ python scripts/codegen/docs_reference.py
 | `loom drops` | Print the memory ingest drop ledger (loom.memory_drops) for a namespace, by stage/reason — what the pipeline discarded, truncated or gave up on. | `--namespace`, `--org`, `--hours` |
 | `loom namespaces-gc` | List (default) or erase throwaway namespaces — finished bench runs under the bench prefixes that nobody registered and nobody has written to for --idle-hours — in one list-scoped erasure saga per… | `--org`, `--prefix`, `--namespace`, `--exclude-prefix`, `--idle-hours`, `--include-registered`, `--erase`, `--skip-external`, `--batch`, `--show`, `--requester`, `--worker-pass` |
 | `loom erasure-re-verify` | Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's… | `--org`, `--id`, `--resume`, `--skip-external`, `--completed-since`, `--purge`, `--orphan-graph`, `--erase`, `--batch`, `--show`, `--requester` |
-| `loom reconcile` | After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk… | `--restored`, `--point`, `--allow-live`, `--json`, `--apply`, `--dry-run` |
+| `loom reconcile` | After a restore, make again in the restored store the restrictive changes the governance journal holds past each table group's point, listing those it cannot, and the erasures and redactions the… | `--restored`, `--point`, `--report`, `--journal-read-only`, `--allow-live`, `--json`, `--apply`, `--dry-run` |
 | `loom restore-cleanup` | After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. | `--apply`, `--dry-run` |
 | `loom governance-journal` | Read the governance journal: the signed, append-only record of every governance change, on the document bucket or in Postgres. |  |
 | `loom governance-journal export` | Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard… | `--out` |
@@ -1134,6 +1138,8 @@ python scripts/codegen/docs_reference.py
 | `loom version` | Print installed Loom version. |  |
 | `loom install` | Wire Loom into a local AI client's config. | `--client`, `--hook`, `--remove`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
 | `loom demo` | The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. | `--file`, `--question`, `--tags`, `--base-url`, `--token`, `--org`, `--namespace`, `--root`, `--search-only` |
+| `loom evaluate` | Run a walkthrough against a Loom server and check each step's claim. |  |
+| `loom evaluate memory` | Team memory: two agents share, change and protect one decision, in a throwaway namespace removed at the end. | `--server`, `--token`, `--profile`, `--org`, `--part-two`, `--keep`, `--json` |
 | `loom init` | Create an identity on a Loom server. | `--agent`, `--server-url`, `--org`, `--purpose`, `--ttl-days`, `--token-path`, `--config-path`, `--no-files`, `--json` |
 | `loom ingest-transcript` | Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--thread-id`, `--file`, `--discover`, `--project`, `--client`, `--extract`, `--undo`, `--newest`, `--retention-days`, `--list`, `--title`, `--since`, `--until`, `--select`, `--apply`, `--dry-run` |
 | `loom memory-search` | Print one line per memory.search hit, with filter flags; --json-agent emits a `{command, results}` JSON envelope for agent pipelines. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--since`, `--until`, `--tag`, `--type`, `--explain`, `--json`, `--json-agent` |

@@ -28,7 +28,7 @@ from server.memory.store import pg_shared
 from server.memory.store.rows import SHARED_PERSISTED_COLS, version_over
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration._stored_memory import seal_as_boot
+from tests.integration._stored_memory import seal_as_boot, store_content_key
 
 pytestmark = pytest.mark.asyncio
 
@@ -91,12 +91,7 @@ async def _head(
     its memory id."""
     mid = uuid4()
     row = seal_row(pg_shared.encode_row(_row(ns, key, version, list(sources), **over)), KEY)
-    await pg.execute(
-        "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', $1, $2, $3)",
-        ns,
-        mid,
-        KEY,
-    )
+    await store_content_key(pg, "o", ns, mid, KEY)
     await pg.execute(
         "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
         "content_sha256, row, actor, source_class, updated_at) "

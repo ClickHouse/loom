@@ -1,7 +1,8 @@
 """Row builders and statements for `loom.item_links`, `loom.address_aliases` and
-`loom.item_derivations` (docs/architecture/links.md#tables-and-keys), and the reads of a
-links read (docs/architecture/links.md#reading-links). `loom.item_link_ends` and
-`loom.address_alias_owners` are written by their materialized views only. The table
+`loom.item_derivations` (docs/architecture/links.md#tables-and-keys), the reads of a
+links read (docs/architecture/links.md#reading-links) and the candidate read of a
+search's `not_linked` filter (docs/architecture/links.md#filters). `loom.item_link_ends`
+and `loom.address_alias_owners` are written by their materialized views only. The table
 names are `server.knowledge.domain.item_links`', which the erasure shares.
 
 A builder takes the owner (`ItemRef`) and the writer's identity (`Writer`) apart, and
@@ -13,17 +14,21 @@ path's reads are keyed by owner and read no FINAL: the newest version of each ke
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.key_range import after_named_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.core.tag_sql import TagFilter, tag_where
+from server.knowledge.domain import source_fields
 from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.item_links import (
     ALIAS_OWNERS_TABLE,
     ALIAS_TABLE,
@@ -48,6 +53,7 @@ from server.knowledge.domain.item_links import (
     first_page,
     next_page,
 )
+from server.knowledge.store import documents
 
 # Every column of each table, in schema order.
 LINK_COLUMNS: Final = (
@@ -896,3 +902,93 @@ async def owned_alias_addresses(
             str(r["alias_address"])
         )
     return out
+
+
+# --- The candidates of a `not_linked` filter ---------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateFilter:
+    """The documents a `not_linked` filter reads as candidates: the live documents of
+    `namespaces` that pass each search filter a document row answers as its chunks do. A
+    filter left out here, or one a row answers more widely, keeps more candidates, never
+    fewer than the search's legs read."""
+
+    namespaces: tuple[str, ...]
+    # Where the sources a source filter selected keep their documents, `(namespace,
+    # tag)` each (`SourceSelection.homes`); empty = no such filter.
+    source_homes: tuple[tuple[str, str], ...] = ()
+    tags: TagFilter | None = None
+    uri_prefixes: tuple[str, ...] = ()
+    # The document's date (`dated_at`) and its creation time at its source.
+    dated: DateRange | None = None
+    created: DateRange | None = None
+    # The kinds `dated` compares by their creation time when they record one.
+    created_kinds: tuple[str, ...] = ()
+
+
+# A document's creation time as its source recorded it, NULL when it records none: the
+# chunks carry the same metadata.
+_CREATED: Final = source_fields.created_sql("metadata")
+
+
+def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
+    """The terms of `f` beside its namespaces, each value bound in `params`."""
+    where: list[str] = []
+    if homes := documents.source_homes_term(params, f.source_homes):
+        where.append(homes)
+    if f.tags is not None:
+        where.append(tag_where(f.tags, params))
+    if prefixes := documents.prefix_term(params, f.uri_prefixes):
+        where.append(prefixes)
+    for side, op in (("since", ">="), ("until", "<=")):
+        if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
+            # A document whose source records no date is dated by its write time, which
+            # its chunks' differs from by moments: it passes. So does one of
+            # `created_kinds` whose creation time passes, the date its chunks compare.
+            arms = [f"dated_at {op} {{w_dated_{side}:DateTime}}", "dated_at = ingested_at"]
+            if f.created_kinds:
+                arms.append(
+                    "(JSONExtractString(metadata, 'source_kind') IN {w_kinds:Array(String)} "
+                    f"AND {_CREATED} {op} {{w_dated_{side}:DateTime}})"
+                )
+                params["w_kinds"] = list(f.created_kinds)
+            where.append(f"({' OR '.join(arms)})")
+            params[f"w_dated_{side}"] = bound
+        if f.created is not None and (bound := getattr(f.created, side)) is not None:
+            where.append(f"({_CREATED} IS NULL OR {_CREATED} {op} {{w_created_{side}:DateTime}})")
+            params[f"w_created_{side}"] = bound
+    return where
+
+
+async def witness_candidates(
+    org: str,
+    f: CandidateFilter,
+    *,
+    after: tuple[str, str],
+    n: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The next `n` candidates of `f` in key order after `after`, `(namespace,
+    source_uri)`, with the columns a reader's check reads: one key range of
+    `loom.documents` under the request's label scope over `f.namespaces`, less the
+    copies `exclude` leaves out (`copy_freshness.Withheld.sql`)."""
+    if not f.namespaces:
+        return []
+    params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}
+    where = [
+        "org = {org:String}",
+        await label_scope.where(params, org=org, targets=f.namespaces, prefix="wl"),
+        "superseded_at IS NULL",
+        after_named_sql(("namespace", "source_uri"), ("w_ns", "w_uri"), ("String", "String")),
+        *_candidate_terms(f, params),
+    ]
+    if exclude is not None and (withheld := exclude(params)):
+        where.append(withheld)
+    return await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, tags, label_set_id, reach_removed "
+        f"FROM loom.documents FINAL WHERE {' AND '.join(where)} "
+        "ORDER BY namespace, source_uri LIMIT {n:UInt32}",
+        params=params,
+    )

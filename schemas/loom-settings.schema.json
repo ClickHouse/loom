@@ -2129,7 +2129,7 @@
         "code_registration_facts": {
           "default": true,
           "type": "boolean",
-          "description": "Store the functions C and C++ tables hold and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row."
+          "description": "Store where the code puts functions in tables, event emitters and lists, and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row."
         },
         "code_repo": {
           "default": "",
@@ -4277,6 +4277,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
+        },
+        "knowledge_extractor_matches_per_item_max": {
+          "default": 500,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "The distinct extractor matches one item keeps across its extractors, in profile order, 10 to 10,000; the rest are counted per item and extractor (`capped`)."
+        },
+        "knowledge_extractors_per_source_max": {
+          "default": 64,
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`."
         },
         "knowledge_fetch_fresh_max_items": {
           "default": 10,
@@ -8168,7 +8182,25 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for its namespace's lock before it leaves the head to a later read."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for each lock it takes (its namespace's, its org's rows) before it leaves the head to a later read."
+        },
+        "pg_content_key_retire_interval_s": {
+          "default": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds after an org's content key retirement was claimed before its next one is, so the key deletes of an interval share one re-wrap of the org's keys; an org's first deletes after a quiet interval are claimed at once."
+        },
+        "pg_content_key_rewrap_read_bytes_per_second": {
+          "default": 33554432,
+          "minimum": 65536,
+          "type": "integer",
+          "description": "Bytes a second a content key retirement's statements read from outside shared buffers at most, measured from their own plans."
+        },
+        "pg_content_key_rewrap_wal_bytes_per_second": {
+          "default": 8388608,
+          "minimum": 65536,
+          "type": "integer",
+          "description": "Bytes of WAL a second a content key retirement's statements write at most, measured from their own plans (the standbys absorb it under synchronous replication)."
         },
         "pg_dedicated_long_max_sessions": {
           "default": 1,

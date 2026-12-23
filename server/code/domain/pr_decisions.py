@@ -63,8 +63,8 @@ OFFERS_PASTE: Final = (
 READ_BACK: Final = (
     "Reads the description of each PR merged from now on with the namespace's model ({limits}) "
     "and writes the decisions it finds as undecided decisions on {repo}, citing the PR; coding "
-    "agents are shown them before editing the PR's files, labelled undecided until a maintainer "
-    "decides them; deleting one stops it; nothing is written to the forge."
+    "agents are shown one before editing the PR's files only once a maintainer decides it; "
+    "deleting one stops it; nothing is written to the forge."
 )
 LIMITS_CAPPED: Final = "at most {n} PRs a day, within {repo}'s daily cost cap"
 LIMITS_UNCAPPED: Final = "at most {n} PRs a day; {repo} has no daily cost cap"

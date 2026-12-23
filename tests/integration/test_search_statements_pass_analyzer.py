@@ -1457,12 +1457,15 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
         _VIEW_REFRESH_SQL,
         STORAGE_TABLES,
     )
+    from server.observability.store import request_health
 
     for sql, params in (
         (_STORAGE_PARTS_SQL, {**database_parameters(), "tables": list(STORAGE_TABLES)}),
         (_VIEW_REFRESH_SQL, database_parameters()),
         (_SLI_LAG_SQL, {}),
         (_SLI_MISSED_SQL, {}),
+        (request_health.FLEET_SQL, {}),
+        (request_health.org_sql(""), {"org": "test"}),
         (_SLACK_FOLLOW_SQL, {}),
     ):
         try:

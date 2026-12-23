@@ -586,6 +586,28 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     assert body["delegated"] is ("creator" in claims)
 
 
+def test_whoami_counts_a_call_acting_for_a_subject_as_the_checks_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami reads the bearer's own token for `wielded_roles` and `reads_org`
+    rather than the identity a call sent with the header runs as: acting for a subject, a
+    platform admin's token counts as writer and has no reach past its claim."""
+    from server.auth import sharing
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "sa:ops")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
+    token = mint_token(subject="sa:ops", org="o", namespaces=["n"], roles=["platform_admin"])
+    own = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert own["wielded_roles"] == ["PLATFORM_ADMIN"] and own["reads_org"] is True
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice"}
+    body = _client().get("/v1/whoami", headers=headers).json()
+    assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "sa:ops")
+    assert body["roles"] == ["PLATFORM_ADMIN"]
+    assert body["wielded_roles"] == ["WRITER"]
+    assert body["reads_org"] is False
+
+
 def test_whoami_lists_a_scoped_tokens_namespace_roles_and_where_it_saves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -22,11 +22,12 @@ ROWS = json.loads(
 
 
 def _shape(subject: dict[str, Any], *, without: frozenset[str] = frozenset()) -> dict[str, Any]:
-    """A subject's keys, and the keys of its nested `before` and `after` entries but
-    `without`."""
+    """A subject's keys, and the keys of its nested `before` and `after` entries, but
+    `without` at either level."""
     return {
         k: sorted(set(v) - without) if k in ("before", "after") and isinstance(v, dict) else None
         for k, v in subject.items()
+        if k not in without
     }
 
 
@@ -35,7 +36,7 @@ def test_register_rows_carry_the_writers_keys() -> None:
         org="acme", namespace="billing", kind="entity_type", name="x"
     )
     entry = {"status": "accepted"}
-    written = register_audit_subject(inp, {"previous": entry, "entry": entry})
+    emitted = register_audit_subject(inp, {"previous": entry, "entry": entry})
     rows = [r for r in ROWS if r["event_type"] == "namespace.register_ontology"]
     assert rows
     for row in rows:
@@ -43,9 +44,10 @@ def test_register_rows_carry_the_writers_keys() -> None:
         # A new term has no entry before the write: null, as the writer leaves it.
         if subject["before"] is None:
             subject["before"] = subject["after"]
-        # A row an earlier build wrote has no verdict; every other key is the writer's.
-        older = frozenset({"rejected"}) if row.get("older_build") else frozenset()
-        assert _shape(subject) == _shape(written, without=older), row["case"]
+        # A row an earlier build wrote has no verdict and no `written`; every other key is
+        # the writer's.
+        older = frozenset({"rejected", "written"}) if row.get("older_build") else frozenset()
+        assert _shape(subject) == _shape(emitted, without=older), row["case"]
 
 
 def test_confirm_rows_carry_the_writers_keys() -> None:

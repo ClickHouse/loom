@@ -106,9 +106,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server a release behind stores the entry without its vocabulary fields and names
-    # them in `ignored_args`.
-    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    # A server a release behind stores the entry without its vocabulary fields, or over
+    # whatever is stored without checking a digest, and names them in `ignored_args`.
+    "namespace.register_ontology": {
+        "code_refs": "",
+        "if_match_sha256": "",
+        "transitive": "",
+        "usage_notes": "",
+    },
     # A server a release behind answers every entry, unfiltered, and names `names` in
     # `ignored_args`.
     "namespace.list_ontology": {"names": ""},
@@ -267,7 +272,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # no rewrite, the answer a deployment with the rewrite leg off gives. One a release
     # behind serves its hits as last synced, unrechecked, and names `recheck_permissions`.
     # One a release behind names `expand` in `ignored_args`, and its hits carry no
-    # `linked`, which a hit with no readable link lacks too.
+    # `linked`, which a hit with no readable link lacks too. One a release behind serves
+    # documents without the link filters, and names `linked_to` and `not_linked`.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -279,7 +285,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "linked_to": "",
         "machine_authored": "",
+        "not_linked": "",
         "page": "",
         "recheck_permissions": "",
         "reply_chars": "",
@@ -380,8 +388,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind searches its default scope for `namespaces`, and serves the
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked. `recheck_permissions` and `expand` as for
-    # knowledge.search.
+    # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
+    # as for knowledge.search.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -395,9 +403,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "linked_to": "",
         "live_deadline_ms": "",
         "match": "",
         "namespaces": "",
+        "not_linked": "",
         "order": "",
         "recheck_permissions": "",
         "reply_chars": "",

@@ -338,11 +338,12 @@ export function blockId(text, key = recallKey === undefined ? (recallKey = loadR
  *  tags carry an id derived from the text under a secret (blockId), and the note
  *  says only the close tag with that id ends the block: stored text cannot know
  *  it, so it cannot write the block's end. The tag name inside the text is also
- *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace. */
-export function recalledDataBlock(text, { shared = true } = {}) {
+ *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace;
+ *  `note`: this line of guard in place of the default one. */
+export function recalledDataBlock(text, { shared = true, note = recalledNote(shared) } = {}) {
   const body = neutraliseTagName(text);
   const id = blockId(body);
-  return `<${RECALLED_TAG} id="${id}">\n${recalledNote(shared)}\n${body}\n</${RECALLED_TAG} id="${id}">`;
+  return `<${RECALLED_TAG} id="${id}">\n${note}\n${body}\n</${RECALLED_TAG} id="${id}">`;
 }
 
 /** The sections of a pack the prompt gets, each with text. The memory planes follow
@@ -477,7 +478,7 @@ export function blockItems(b) {
  *  whose commit the checkout holds is the pack's `fixed` text for it in one
  *  line, under the line's own labels. `later`: the record states code before
  *  a change the checkout is not known to hold, so it follows the rest. */
-function promptRecord(item, change, holds) {
+export function promptRecord(item, change, holds) {
   const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
   if (!commit || !holds(commit)) return { ...item, later: Boolean(change) };
   const fixed = String(change.fixed || "")
@@ -527,6 +528,9 @@ const EXPLAINED = {
   "offset=": / offset=/,
   // A kept decision whose document was removed: a bracket label.
   "source_gone=": / source_gone=true\b/,
+  // The sentence that names a replaced decision before the text: words that a record's own
+  // text can hold too, so it is read only where the server prints it.
+  "a decision about": { test: namesReplaced },
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
 const WHOLE_LINE_WORDS = new Set([
@@ -539,9 +543,10 @@ const WHOLE_LINE_WORDS = new Set([
   "set aside",
   "unconfirmed",
   "unverified PR author",
+  "a decision about",
 ]);
 const EXPLAINED_WORDS =
-  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed|unverified PR author)\b|\b(?:speaker|at|offset|source_gone)=/g;
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed|unverified PR author|a decision about)\b|\b(?:speaker|at|offset|source_gone)=/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -556,7 +561,7 @@ const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
  *  node) is no label. Every block that prints a label opens with its own legend,
  *  so a part already in `printed` (the parts the reply's earlier blocks printed)
  *  is left out, and the parts kept here are added to it. */
-function leadFor(lead, lines, printed) {
+export function leadFor(lead, lines, printed) {
   const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
   const carries = (w) => (WHOLE_LINE_WORDS.has(w) ? lines : labels).some((text) => EXPLAINED[w].test(text));
   const applies = (part) => {
@@ -583,7 +588,7 @@ const OWN_WRITE = "A memory shown with no by= is your own write.";
 /** Whether `line`, a record's line, names no writer among its labels. The server
  *  escapes `=` and brackets in a key and a name, so the record's own text cannot
  *  write the label. */
-const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
+export const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
 
 /** The key a cut record or a pointer is read whole by: its citation, else its label's. */
 const keyOf = ({ cite, text }) => cite || text.slice(3).split(/[\s\]]/, 1)[0];
@@ -645,15 +650,16 @@ function serverRest(text, key) {
  *  cut: its text up to the end of the last sentence, step or line that fits
  *  (the last word when it holds no such end), then a mark that says it is cut
  *  and names `key`, under which the whole record is read, or the call the
- *  server's own mark on the line names (serverRest). null when `max` leaves no
- *  room for the line's labels and some of its text: a citation cut short names
- *  no record. */
-function cutRecord(text, max, key) {
+ *  server's own mark on the line names (serverRest). What the server says
+ *  before the text (textAt) is never cut. null when `max` leaves no room for it
+ *  and some of the text: a citation cut short names no record. */
+export function cutRecord(text, max, key) {
   const [line, call] = serverRest(text, key) || [text, ""];
   const mark = ` ...[cut here: ${call ? `${call} reads the whole record` : `the whole record is under ${key}`}]`;
-  const labels = line.indexOf("] ") + 2;
+  const labels = textAt(line);
   const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
-  if (labels < 2 || !body) return null;
+  // What opens a JSON value is no text yet.
+  if (!labels || /^[[{]*"?$/.test(body)) return null;
   let end = 0;
   for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
   const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
@@ -670,15 +676,24 @@ function cutRecord(text, max, key) {
 const LABEL_LEAD =
   /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended)[^()]*\) /;
 
+// What the server says before the text of a record that names something a replaced decision was
+// about, behind the served label: "names `REDIS_URL`; a decision about Redis was replaced on
+// 3 December (acme/session-store). ". The key in it is a label's text, with no parenthesis.
+const REPLACED_LEAD =
+  /^names `[^`]{1,60}`; a decision about [\w@./:+ -]{1,60} was (?:replaced|set aside) on \d{1,2} [A-Z][a-z]+(?: \d{4})? \([^()]*\)\. /;
+
 /** Whether a record's line holds its stored text to the end: what follows its
- *  labels and the label that opens its text, without the key a line ends with
- *  (a key its label escapes, and every key from a server that repeats it),
- *  reads as one JSON string.
+ *  labels, the label that opens its text and the replaced decision it names,
+ *  without the key a line ends with (a key its label escapes, and every key
+ *  from a server that repeats it), reads as one JSON string.
  *  The server cuts a longer value without a mark (build_excerpt), and a value
  *  that is no string, or one behind a note, is not read here. */
 function givenToEnd({ text, cite }) {
   const key = ` (#${cite.slice(cite.indexOf("/") + 1)})`;
-  const body = text.slice(text.indexOf("] ") + 2).replace(LABEL_LEAD, "");
+  const body = text
+    .slice(text.indexOf("] ") + 2)
+    .replace(LABEL_LEAD, "")
+    .replace(REPLACED_LEAD, "");
   try {
     return typeof JSON.parse(body.endsWith(key) ? body.slice(0, -key.length) : body) === "string";
   } catch {
@@ -701,6 +716,25 @@ const READ_ONE = "Read one in full with loom_memory_get (namespace and key are i
 // `(code moved: …) `. The names and paths it quotes can hold parentheses.
 const CODE_NOTE = /^\((?:its code |the code it |code moved:)(?:[^()]|\([^()]*\))*\) /;
 
+/** Where the record's own text starts in its `line`: behind its labels (LABELS), the label
+ *  that opens the text (LABEL_LEAD), the replaced decision it names (REPLACED_LEAD) and what
+ *  is said of its code; 0 for a line with no labels. */
+export function textAt(line) {
+  const labels = LABELS.exec(line);
+  if (!labels) return 0;
+  let at = labels[0].length + 1;
+  for (const lead of [CODE_NOTE, LABEL_LEAD, REPLACED_LEAD, CODE_NOTE])
+    at += lead.exec(line.slice(at))?.[0].length ?? 0;
+  return at;
+}
+
+/** Whether the server says before the text of the record in `line` that it names something a
+ *  replaced decision was about (REPLACED_LEAD). */
+function namesReplaced(line) {
+  const said = line.replace(LABELS, "").trimStart().replace(CODE_NOTE, "").replace(LABEL_LEAD, "");
+  return REPLACED_LEAD.test(said);
+}
+
 // What the server ends a record's line with after its text and the mark serverRest reads: a
 // cut that names no call, the call that lists every claim of a disputed definition, and the
 // label of a dispute whose claims are not all printed, which alone is captured.
@@ -712,7 +746,7 @@ const JSON_STRING = /^"((?:[^"\\]|\\u[\da-fA-F]{4}|\\[^u])*)(?:"|\\(?:u[\da-fA-F
 
 /** The text of a record as its writer stored it: the string `text` opens as JSON, else
  *  `text` itself (an object, a decision's words). */
-function storedText(text) {
+export function storedText(text) {
   const found = text.match(JSON_STRING);
   try {
     return found ? JSON.parse(`"${found[1]}"`) : text;
@@ -782,13 +816,14 @@ function cutSentence(sentence, room) {
 
 /** `line`, a record's or a turn's, as its pointer: its labels and the first sentence of
  *  its text, in POINTER_LINE characters. No label is cut or left out, the dispute that ends
- *  a definition's line among them: labels that leave the text no room stand alone, however
- *  long. The note on the record's code goes: its `code_state` label and the record itself
- *  say it. So do the lines after the record's first, such as a meeting decision's words to
- *  check, which the full record has. `key` is the record's citation. No sentence explains
- *  the labels here, so the reader's own write says `by=you`, and a procedure's line, which
- *  names it by its title, takes the citation it is read by. "" for a line the server cut
- *  inside its brackets: a citation cut short names no record. */
+ *  a definition's line and the replaced decision the record names among them: labels that
+ *  leave the text no room stand alone, however long. The note on the record's code goes:
+ *  its `code_state` label and the record itself say it. So do the lines after the record's
+ *  first, such as a meeting decision's words to check, which the full record has. `key` is
+ *  the record's citation. No sentence explains the labels here, so the reader's own write
+ *  says `by=you`, and a procedure's line, which names it by its title, takes the citation
+ *  it is read by. "" for a line the server cut inside its brackets: a citation cut short
+ *  names no record. */
 function pointerLine(line, key) {
   const decision = key.startsWith("decision:");
   // A decision's scenario can hold line breaks: the server indents what follows one.
@@ -800,13 +835,15 @@ function pointerLine(line, key) {
   if (!labels) return "";
   const rest = first.slice(labels.length).trimStart().replace(CODE_NOTE, "");
   const [served] = rest.match(LABEL_LEAD) || [""];
+  const [replaced] = rest.slice(served.length).match(REPLACED_LEAD) || [""];
   const mine = key.startsWith("memory:") && namesNoWriter(first);
   const cited = labels.replace(/^- \[[^\]\s]+/, (cite) => {
     if (key.startsWith("procedure:")) return `- [${key}`;
     return mine ? `${cite} by=you` : cite;
   });
-  const [text, named] = splitKey(rest.slice(served.length).replace(CODE_NOTE, ""), storedKey(line, key), cited);
-  const head = `${cited} ${served}${disputed ? `${disputed} ` : ""}`;
+  const own = rest.slice(served.length + replaced.length).replace(CODE_NOTE, "");
+  const [text, named] = splitKey(own, storedKey(line, key), cited);
+  const head = `${cited} ${served}${disputed ? `${disputed} ` : ""}${replaced}`;
   const room = POINTER_LINE - head.length - named.length;
   const said = room < POINTER_TEXT_MIN ? "" : cutSentence(firstSentence(storedText(text).trim(), decision), room);
   return `${`${head}${said}`.trimEnd()}${named}`;
@@ -988,7 +1025,8 @@ export function renderRecall(
  * cue's phrases). With `historyCue` the server needs one rare word of it in a turn
  * instead of two. `includeVocabulary` asks for the server's team vocabulary decision
  * (lib/vocabulary.mjs), less the terms `vocabularySeen` holds, matched over
- * `vocabularyQuery` when the search text is not the prompt. */
+ * `vocabularyQuery` when the search text is not the prompt. `takenUp: false`: the home
+ * namespace alone. */
 export function recallBody(
   scope,
   payload,
@@ -1004,6 +1042,7 @@ export function recallBody(
     includeVocabulary = false,
     vocabularySeen = [],
     vocabularyQuery,
+    takenUp = true,
   } = {},
 ) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
@@ -1018,7 +1057,7 @@ export function recallBody(
     top_k: topK,
     only_sections: sections,
   };
-  if (sections.includes("memories")) body.namespace_scope = "taken_up";
+  if (takenUp && sections.includes("memories")) body.namespace_scope = "taken_up";
   if (sections.includes("conversations")) {
     body.include_conversations = true;
     body.history_cue = historyCue;

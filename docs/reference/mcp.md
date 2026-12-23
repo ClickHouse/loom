@@ -464,7 +464,9 @@ What a client gets with and without a plugin is in
   names no configured, readable repository adds no tag, and an explicit `repo:` tag
   always stays. On a `coding` connection whose URL carries `schema_profile=compact`
   the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
-  startup instructions to the code tools ([Endpoint](#endpoint)).
+  startup instructions to the code tools ([Endpoint](#endpoint)). The entry that sends it,
+  per client, is in
+  [Bind a client to a repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository).
 - **The repository of an unnamed code read.** A `code.*` read that names no namespace
   takes the code scope, else the repository `X-Loom-Repo` names, when it is a
   repository the caller may be told of, else the deployment's default, else, on a
@@ -877,6 +879,8 @@ does.
 | `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
 | `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
 | `live`                | yes    | Also search the asker's connected sources.                                                        |
+| `linked_to`           | yes    | Only documents with a visible link to one item, `direction` read from the item's side.            |
+| `not_linked`          | yes    | Only documents with no visible link of these relations, `direction` read from the document's.     |
 | `uri_prefix`          | hidden | Documents whose address starts with one of these prefixes.                                        |
 | `literal`             | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
 | `min_similarity`      | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
@@ -948,7 +952,11 @@ does.
 and `limit`, since listing each nested option's schema would cost the tool more than the
 sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `derived`
 included, is served when sent, and a value past a bound is refused by name. A read serves
-strong links unless `authority` is `all`.
+strong links unless `authority` is `all`. `loom_search` lists its `linked_to` and
+`not_linked` the same way: the sentence of `linked_to` names `address`, `namespace`,
+`relations` and `direction`, and that of `not_linked` names `relations` and `direction`,
+which it requires. `authority` is served on both when sent
+([link filters](../features/knowledge.md#link-filters)).
 
 #### `loom_query` on `context`
 

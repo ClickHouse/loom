@@ -1,10 +1,11 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg,
 the exact-key leg, the literal leg and the rewrite leg, each under the same filters
 (tags required and excluded, recency, the document's date, URI prefix, session, class,
-format, block type, every word of the query, a literal string), and their weighted
-reciprocal-rank fusion, the literal leg's matches first. A search ordered by date runs
-the lexical leg alone, newest document first. The vector leg of an unfiltered request
-reads a namespace's verified vector index where it has one (`vector_index_read`).
+format, block type, every word of the query, a literal string, the documents a link
+filter keeps or leaves out), and their weighted reciprocal-rank fusion, the literal
+leg's matches first. A search ordered by date runs the lexical leg alone, newest
+document first. The vector leg of an unfiltered request reads a namespace's verified
+vector index where it has one (`vector_index_read`).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from server.knowledge.domain.docset import DocSetFilter, docset_sql, literal_any
 from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
 from server.knowledge.domain.search_order import newest_first
-from server.knowledge.store import lexical, source_candidates
+from server.knowledge.store import documents, lexical, source_candidates
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -102,6 +103,14 @@ class HybridSearchQuery:
     # Only chunks the document-set filter keeps by their text (a literal string, in any
     # case or as a whole identifier), in every leg; the default keeps every chunk.
     docset: DocSetFilter = DocSetFilter()
+    # Only chunks of these documents, `(namespace, source_uri)` as stored: those a
+    # `linked_to` filter reaches (`link_filters`); () keeps none; None = no such filter.
+    # Not on `docset`: a list of documents is bound across several parameters
+    # (`ch_params`), which the pure document-set filter cannot import.
+    linked_docs: tuple[tuple[str, str], ...] | None = None
+    # No chunk of these documents: those a `not_linked` filter found holding a link;
+    # empty = no such filter.
+    unlinked_docs: tuple[tuple[str, str], ...] = ()
     # The literal leg's terms, each matched as a whole identifier (`literal_terms`); set
     # in process by a fused search under `literal: "auto"`, no operation carries it.
     # Empty = no literal leg.
@@ -778,24 +787,19 @@ async def _common_where(
 def filtered(q: HybridSearchQuery) -> bool:
     """Whether the request narrows its namespaces' chunks by any filter, or reads them
     as they were live at a past time: a vector index holds the chunks live now."""
-    return q.record_ns is not None or bool(_filters(q)[0])
+    return q.record_ns is not None or _link_filtered(q) or bool(_filters(q)[0])
 
 
 # A document's creation time as its source recorded it, from the metadata every chunk
 # carries; NULL when it records none or one that is no time.
-_CREATED = (
-    "parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, "
-    f"'{source_fields.CREATED_KEY}'), 0, 'UTC')"
-)
+_CREATED = source_fields.created_sql("doc_metadata")
 
 
 def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     """The creation range and the source filter's homes of `q`, with their parameters. A
     document with no creation time passes on purpose: the render leaves it out after the
     access check and counts it, so the count holds only what the caller may read. The
-    source term names the tags alone first, which the tags bloom index skips granules
-    by, then binds each to its namespace: a source name is unique only there. Each list
-    binds in as many parameters as one form field each carries (`ch_params.has_one_of`),
+    source term (`documents.source_homes_term`) binds in as many parameters as it takes,
     however many sources are selected."""
     where: list[str] = []
     params: dict[str, Any] = {}
@@ -804,17 +808,8 @@ def _source_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         if bound is not None:
             where.append(f"({_CREATED} IS NULL OR {_CREATED} {op} {{created_{side}:DateTime}})")
             params[f"created_{side}"] = bound
-    if q.source_homes:
-        tags = sorted({tag for _, tag in q.source_homes})
-        any_tag, by_tag = ch_params.has_one_of("tags", tags, "src_tags")
-        any_home, by_home = ch_params.has_one_of(
-            "arrayMap(t -> (namespace, t), tags)",
-            list(q.source_homes),
-            "src_homes",
-            of="Tuple(String, String)",
-        )
-        where.append(f"{any_tag} AND {any_home}")
-        params |= by_tag | by_home
+    if homes := documents.source_homes_term(params, q.source_homes):
+        where.append(homes)
     return where, params
 
 
@@ -845,6 +840,42 @@ def _dated_filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         where.append(f"{dated} {op} {{dated_{side}:DateTime}}")
         params[f"dated_{side}"] = bound
     return where, params
+
+
+# A chunk's document, as a link filter names it.
+_DOCUMENT = "(namespace, source_uri)"
+_DOCUMENT_TYPE = "Tuple(String, String)"
+
+
+def _link_filtered(q: HybridSearchQuery) -> bool:
+    return q.linked_docs is not None or bool(q.unlinked_docs)
+
+
+def _link_terms(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+    """The documents `q`'s link filters keep and leave out, as terms on the chunks'
+    `(namespace, source_uri)`, each list bound in as many parameters as it takes."""
+    if not _link_filtered(q):
+        return [], {}
+    where, params = _document_terms(q.linked_docs, q.unlinked_docs)
+    return list(where), dict(params)
+
+
+# Every statement of a request binds the same lists, of up to
+# `knowledge_links_traverse_max_nodes` addresses each: rendered once and kept for the
+# last few requests.
+@functools.lru_cache(maxsize=4)
+def _document_terms(
+    linked: tuple[tuple[str, str], ...] | None, unlinked: tuple[tuple[str, str], ...]
+) -> tuple[tuple[str, ...], Mapping[str, Any]]:
+    where: list[str] = []
+    params: dict[str, Any] = {}
+    if linked is not None:
+        clause, bound = ch_params.one_of(_DOCUMENT, linked, "lt_docs", of=_DOCUMENT_TYPE)
+        where, params = [*where, clause], params | bound
+    if unlinked:
+        clause, bound = ch_params.none_of(_DOCUMENT, unlinked, "nl_docs", of=_DOCUMENT_TYPE)
+        where, params = [*where, clause], params | bound
+    return tuple(where), params
 
 
 def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
@@ -880,20 +911,17 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         # Each chunk records the format its document was written as.
         where.append("JSONExtractString(chunk_metadata, 'format') IN {formats:Array(String)}")
         params["formats"] = list(q.formats)
-    prefixes = [p for p in (q.uri_prefixes or []) if p]
-    if prefixes:
-        # One startsWith per prefix, OR-ed: the analyzer turns each into a
-        # range over the (…, embedding_model, source_uri) sort key.
-        clauses = []
-        for i, p in enumerate(prefixes):
-            clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
-            params[f"pfx{i}"] = p
-        where.append("(" + " OR ".join(clauses) + ")")
+    # One startsWith per prefix, OR-ed: the analyzer turns each into a range over the
+    # (…, embedding_model, source_uri) sort key.
+    if prefixes := documents.prefix_term(params, q.uri_prefixes or ()):
+        where.append(prefixes)
     if q.every_token:
         terms, bound = lexical.every_token(q.every_token)
         where += terms
         params |= bound
     terms, bound = docset_sql(q.docset)
+    where, params = where + terms, params | bound
+    terms, bound = _link_terms(q)
     where, params = where + terms, params | bound
     if q.literal_leg and q.literals:
         clause, bound = literal_any(q.literals)

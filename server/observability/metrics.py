@@ -81,6 +81,7 @@ _links_deferred: Any = None
 _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
+_extractor_matches: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -99,6 +100,7 @@ _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
 _ontology_refs_owed: Any = None
+_ontology_lease_wait: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -191,6 +193,8 @@ _upstream_headers_unparsed: Any = None
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# The buckets of `loom.ontology.lease_wait`, from 10 ms to the register's 5 s wait.
+_LEASE_WAIT_BOUNDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0)
 # A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
 # a few days.
 _CLOCK_LAG_BOUNDS = (
@@ -255,7 +259,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
-        _init_ontology_refs_instruments(meter)
+        _init_ontology_instruments(meter)
         _init_lineage_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -402,6 +406,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
+    global _extractor_matches
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -419,7 +424,7 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Memory write outcomes (created/updated/merged/duplicate/"
             "conflicted/rejected/blacklisted/too_large/precondition_failed/"
-            "error/unchanged)"
+            "protected/error/unchanged)"
         ),
         unit="1",
     )
@@ -484,6 +489,14 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_deferred = meter.create_counter(
         name="loom.links.derive_deferred",
         description="Documents and copies whose links, aliases and record were deferred",
+        unit="1",
+    )
+    # Reference extractor matches in a derive, by `origin` (`default`, `deployment`) and
+    # `outcome`, closed enums: `matched`, the reason a match or output was not asserted,
+    # or `extractor_unloadable` for a stored extractor this build cannot load.
+    _extractor_matches = meter.create_counter(
+        name="loom.extractor.matches",
+        description="Reference extractor matches in derives, by origin and outcome",
         unit="1",
     )
 
@@ -744,16 +757,23 @@ def _init_rolling_instruments(meter: Any) -> None:
     )
 
 
-def _init_ontology_refs_instruments(meter: Any) -> None:
-    """The instrument of the code-ref rows a register could not write under the refs
-    lease and left to the follow."""
-    global _ontology_refs_owed
+def _init_ontology_instruments(meter: Any) -> None:
+    """The instruments of a vocabulary register: the code-ref rows it could not write under
+    the refs lease and left to the follow, and its wait for the namespace's claim."""
+    global _ontology_refs_owed, _ontology_lease_wait
     _ontology_refs_owed = meter.create_counter(
         name="loom.ontology_refs.owed",
         description="Vocabulary entries whose code-ref rows a register left owed, by result: "
         "written (its owed item stored), failed (not stored: the hourly reconcile writes "
         "the rows), settled (a follow pass wrote the rows)",
         unit="1",
+    )
+    _ontology_lease_wait = meter.create_histogram(
+        name="loom.ontology.lease_wait",
+        description="Seconds a vocabulary register waited for its namespace's claim, by "
+        "outcome: held (it went on) or busy (it answered 503 after the wait)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
     )
 
 
@@ -2682,6 +2702,22 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
 
 
 @public_only
+def record_extractor_matches(counts: Mapping[tuple[str, str], int]) -> None:
+    """Count reference extractor matches by (origin, outcome), both bounded enums. Never
+    raises."""
+    if _extractor_matches is None:
+        return
+    try:
+        for (origin, outcome), n in counts.items():
+            if n:
+                _extractor_matches.add(
+                    int(n), attributes={"origin": str(origin)[:16], "outcome": str(outcome)[:32]}
+                )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_vocabulary_read(read: str, result: str) -> None:
     """Count one team vocabulary read: `read` "presence" or "build", `result` "hit",
     "miss", "failed" or "stale". Never raises."""
@@ -3026,6 +3062,18 @@ def record_ontology_refs_owed(result: str, n: int = 1) -> None:
         return
     try:
         _ontology_refs_owed.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
+    """Record a register's wait for its namespace's claim, by whether it got it. Never
+    raises."""
+    if _ontology_lease_wait is None:
+        return
+    try:
+        outcome = "held" if held else "busy"
+        _ontology_lease_wait.record(float(seconds), attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

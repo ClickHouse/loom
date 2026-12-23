@@ -27,7 +27,7 @@ from server.memory.app import after_write
 from server.memory.app import verify as mv
 from server.memory.app.code_state import CodeStateOut
 from server.memory.domain import trust
-from server.memory.domain.code_change import STALE, STATE_RANK
+from server.memory.domain.code_change import STALE, STATE_RANK, DependencyChange
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.operations.base import Role
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -486,30 +486,38 @@ async def test_a_projection_keeps_the_confirmation_while_somebody_stands_behind_
     ch = _wire(monkeypatch, row)
     _record_mirrors(monkeypatch)
     at = _NOW if actor else None
-    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha)
+    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha, via="")
     ((_, (new,)),) = ch.inserted
     assert (new["verified_by"], new["confirmed_at"]) == (actor, at)
 
 
+_CHANGED_CALLEE = DependencyChange(path="a.py", symbol="a::f", changed_since="c" * 40)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revoke", [False, True], ids=["attest", "revoke"])
-@pytest.mark.parametrize("state", ["", *STATE_RANK])
+@pytest.mark.parametrize(
+    ("state", "deps"),
+    [*((s, []) for s in ("", *STATE_RANK)), ("fresh", [_CHANGED_CALLEE])],
+    ids=["no-link", *STATE_RANK, "dependency"],
+)
 async def test_the_answer_says_whether_a_code_mark_stood(
-    monkeypatch: pytest.MonkeyPatch, state: str, revoke: bool
+    monkeypatch: pytest.MonkeyPatch, state: str, deps: list[DependencyChange], revoke: bool
 ) -> None:
     row = _by_a_person()
     _wire(monkeypatch, row)
 
     async def page_states(org: str, rows: list[MemoryRow], **_: Any) -> dict[str, Any]:
         assert rows == [row]
-        return {row.memory_id: CodeStateOut(state, "", ())} if state else {}
+        return {row.memory_id: CodeStateOut(state, "", (), deps, 0)} if state else {}
 
     monkeypatch.setattr(mv.code_state, "page_states", page_states)
     set_current_auth(_token("alice"))
     out = await mv.handle_memory_verify(
         MemoryVerifyInput(org="o", memory_id=row.memory_id, revoke=revoke)
     )
-    assert out.changed and out.marks_cleared is (state in STALE and not revoke)
+    marked = state in STALE or bool(deps)
+    assert out.changed and out.marks_cleared is (marked and not revoke)
 
 
 # ---------------- the hash the caller read ----------------

@@ -55,7 +55,15 @@ from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
-from server.core import backup_points, ch, control_state, grant_cache, idempotency, lease_writes
+from server.core import (
+    backup_points,
+    ch,
+    control_state,
+    governance_replay,
+    grant_cache,
+    idempotency,
+    lease_writes,
+)
 from server.core.ch_params import chunks
 from server.core.store import governance_outbox
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -1444,6 +1452,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
         730,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # A journal replay writes a restrictive change again by the restored head it reads.
+    "journal replay head": lambda c: governance_replay.heads(
+        "loom.service_accounts",
+        [{"org": "acme", "name": "ci"}],
+        ch=c,
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
