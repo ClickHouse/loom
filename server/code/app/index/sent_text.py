@@ -32,7 +32,7 @@ class SentFile:
     lines: tuple[str, ...]  # as the ingest counts them: a final newline starts one more
     code: tuple[str, ...]  # `lines` without their strings, comments and imports
     symbols: tuple[Any, ...]  # every kind, as the ingest parses them
-    registrations: tuple[Registration, ...] = ()
+    registrations: tuple[Registration, ...] | None = ()  # None: they could not be read
 
     def row(self, s: Any) -> dict[str, Any]:
         """One of `symbols` in the shape `CodeRepo.symbols_by_name` returns, tier
@@ -143,18 +143,23 @@ class SentTree:
         return path in self.files or path in self.deleted
 
     def registrations(self) -> dict[str, tuple[Registration, ...]]:
-        """What each path that `replaces` holds for registers now."""
-        return dict.fromkeys(self.deleted, ()) | {p: f.registrations for p, f in self.files.items()}
+        """What each path that `replaces` holds for registers now, but for a file of which
+        that could not be read: its index rows stay."""
+        stated = {p: f.registrations for p, f in self.files.items() if f.registrations is not None}
+        return dict.fromkeys(self.deleted, ()) | stated
 
     def compared(self, path: str) -> bool:
         """Whether an answer about `path` says what the edits did to it: not when they changed
         it and the index still answers for it."""
         return path not in self.unused and path not in self.moved
 
+    def symbols(self) -> list[Any]:
+        """What the sent files define."""
+        return [s for f in self.files.values() for s in f.symbols]
+
     def named(self, name: str) -> list[dict[str, Any]]:
         """The rows of the definitions `name` names in the sent text (`po.symbols_named`)."""
-        found = po.symbols_named([s for f in self.files.values() for s in f.symbols], name)
-        return [self.files[s.path].row(s) for s in found]
+        return [self.files[s.path].row(s) for s in po.symbols_named(self.symbols(), name)]
 
     def holding(self, literal: str, dirs: Sequence[str]) -> list[str]:
         """The sent files under `dirs` with a line that holds `literal`."""

@@ -923,9 +923,11 @@ and `causes` on the answer ([overview.md](overview.md#reading-an-answer)).
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
 handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:
 "registered in `redisCommandTable` (field `proc` of `struct redisCommand`) at
-`server.c:210`". Such a function can be called although no caller is indexed. At most 20 are
-listed and `registrations_more` counts the rest. They are in no count: `code.impact`,
-`code.test_gate` and fan-in do not know them.
+`server.c:210`". Such a function can be called although no caller is indexed. When the
+place can mean several functions, the text says so ("one of 3 functions named `init`"). At
+most 20 are listed and `registrations_more` counts the rest, a floor when more than 200
+places have the name. They are in no count: `code.impact`, `code.test_gate` and fan-in do
+not know them.
 
 `code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
 sites in the group's other repositories that reach the target through an HTTP route it

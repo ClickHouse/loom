@@ -6,6 +6,7 @@ it is registered, and the calls that send the event are candidates too."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import patch
 
@@ -131,7 +132,7 @@ class _Repo:
     async def live_call_misses_for_path(self, org, ns, path):
         return list(self.path_misses.get(path, []))
 
-    async def registrations_of(self, org, ns, symbols, roles):
+    async def registrations_of(self, org, ns, symbols, roles, first):
         return [r for r in self.registrations if r["symbol"] in symbols and r["role"] in roles]
 
     async def registrations_at(self, org, ns, keys):
@@ -438,6 +439,22 @@ async def test_a_function_only_an_event_reaches_says_where_it_is_registered(inte
     ]
     off = await _callers(intel, _event_repo(), name="app.jobs::on_paid", include_ambiguous=False)
     assert off.registrations == out.registrations and off.candidate_sites is None
+
+
+async def test_the_registrations_are_read_beside_the_walk(intel) -> None:
+    repo, asked = _event_repo(), asyncio.Event()
+    edges_for_symbols, registrations_of = repo.edges_for_symbols, repo.registrations_of
+
+    async def edges(*args, **options):
+        await asyncio.wait_for(asked.wait(), 5)
+        return await edges_for_symbols(*args, **options)
+
+    async def registered(*args):
+        asked.set()
+        return await registrations_of(*args)
+
+    repo.edges_for_symbols, repo.registrations_of = edges, registered  # type: ignore[method-assign]
+    assert (await _callers(intel, repo, name="app.jobs::on_paid")).registrations
 
 
 async def test_a_call_that_shares_the_event_is_listed_once_and_not_beside_its_edge(intel) -> None:

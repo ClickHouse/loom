@@ -1918,7 +1918,7 @@ def test_the_overlay_adds_its_own_reads_once_and_none_without_a_pull_request(
     answer = _hop(monkeypatch, index, "callees", "pkg.app::run")
     assert [e[1] for e in _ends(answer)] == ["pkg.util::load", "pkg.util::store"]
     hop = ["symbols_by_name", "edges_for_symbols", "scip_covered_paths", "scip_stale_paths"]
-    hop.append("live_call_misses_for_paths")
+    hop += ["live_call_misses_for_paths", "registrations_of"]  # the last: the events it sends
     assert Counter(index.reads) == Counter([*hop, "live_call_misses_for_path"])
 
     with_pr = _index()
@@ -2693,6 +2693,20 @@ deleted file mode 100644
 @@ -1,6 +0,0 @@
 -def load():
 """
+
+
+def test_a_file_whose_registrations_cannot_be_read_keeps_those_of_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def read(pf: Any, path: str) -> list[Any]:
+        if path == APP:
+            raise RecursionError
+        return []
+
+    monkeypatch.setattr(po, "registrations", read)
+    ov = _overlay_of(_index(), {APP: APP_WAS, OTHER: OTHER_WAS}, GONE_DIFF)
+    assert ov.replaced == {APP, OTHER, UTIL}, "its calls are those of its text"
+    assert ov.registrations == {OTHER: (), UTIL: ()}
 
 
 def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:

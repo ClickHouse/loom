@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,6 +64,7 @@ from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.domain.index.overlay_merge import OVERLAY_TIER, OverlayChange
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN
+from server.core.background import gather_or_cancel
 from server.settings import settings
 
 # of an answer without an edge
@@ -75,12 +76,12 @@ _REGISTERED_NOTE = (
 
 @reads_post_image
 async def handle_code_callers(
-    input: CodeCallersInput, *, check_unsearched: bool = True
+    input: CodeCallersInput, *, compact: bool = False
 ) -> CodeCallersOutput:
-    """code.callers. `check_unsearched=False` (code.symbol's lead block, whose compact entry
-    carries no cause) runs no check for the groups not searched, and reads no registrations,
-    which code.symbol gives beside the lead."""
-    return await _graph_hop(input, direction="callers", check_unsearched=check_unsearched)
+    """code.callers. `compact` is for code.symbol's lead block, whose entry carries no cause
+    and stands beside the registrations: it runs no check for the groups not searched and
+    reads no registrations."""
+    return await _graph_hop(input, direction="callers", compact=compact)
 
 
 @reads_post_image
@@ -95,18 +96,18 @@ def _hop_started() -> float:
 
 
 async def _graph_hop(
-    input: CodeCallersInput, *, direction: str, check_unsearched: bool = True
+    input: CodeCallersInput, *, direction: str, compact: bool = False
 ) -> CodeCallersOutput:
     require_code_intel()
     started = _hop_started()  # code.callers records its stages too
 
     org, ns = resolve_code_identity(input.org, input.namespace)
     side = await cross_repo.side_for(
-        input.repo_group, org, ns, op=f"code.{direction}", check_unsearched=check_unsearched
+        input.repo_group, org, ns, op=f"code.{direction}", check_unsearched=not compact
     )
     try:
         return await _hop(
-            input, org, ns, side, started, direction=direction, registered=check_unsearched
+            input, org, ns, side, started, direction=direction, registered=not compact
         )
     finally:
         side.cancel()
@@ -169,28 +170,31 @@ async def _hop(
     if distinct := ambiguous_seeds(seeds):
         return _ambiguous_refusal(input, route, distinct, _trace)
     side.start(repo, org, ns, seeds)
-    walk = await graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay)
+    widen, min_conf = _widening(input)
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay),
+        seed_registrations(
+            repo,
+            org,
+            ns,
+            seeds if registered else (),
+            asked=input.name,
+            up=direction == "callers",
+            sent=overlay.registrations if overlay is not None else {},
+            defined=overlay.symbols if overlay is not None else (),
+            linked=LINKED if widen else (),
+        ),
+    )
+    walk: GraphWalk
+    found: SeedRegistrations
+    walk, found = await gather_or_cancel(*reads)
     edges_out, env = walk.edges, walk.env
     walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
-    widen, min_conf = _widening(input)
-
-    async def indirect() -> tuple[SeedRegistrations, Any]:
-        """Where the seeds are registered, and the candidate sites of a widened walk."""
-        found = SeedRegistrations()
-        if registered:
-            found = await seed_registrations(
-                repo,
-                org,
-                ns,
-                seeds,
-                asked=input.name,
-                up=direction == "callers",
-                sent=overlay.registrations if overlay is not None else {},
-                linked=LINKED if widen else (),
-            )
-        if not widen:
-            return found, None
-        return found, await _spanned_candidates(
+    # the candidate sites never read `env`: they run while the leg finishes
+    cross, candidate_block = await asyncio.gather(
+        side.merge(env),
+        _spanned_candidates(
             repo,
             org,
             ns,
@@ -203,9 +207,9 @@ async def _hop(
             min_confidence=min_conf,
             linked=found.sites,
         )
-
-    # `indirect` never reads `env`: it runs while the leg finishes
-    cross, (found, candidate_block) = await asyncio.gather(side.merge(env), indirect())
+        if widen
+        else _no_candidates(),
+    )
     note = _joined_note(walk.note, found.note)
     if found.sure and not (edges_out or input.edge_kinds or input.min_confidence):
         note = _joined_note(note, _REGISTERED_NOTE)
@@ -524,6 +528,11 @@ async def _spanned_candidates(
         )
         span_attrs(sp, results=block.returned)
     return block
+
+
+async def _no_candidates() -> None:
+    """The candidate-sites block of a walk that is not widened: none."""
+    return None
 
 
 async def _floor_reads(

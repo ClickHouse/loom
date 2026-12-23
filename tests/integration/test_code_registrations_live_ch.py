@@ -31,7 +31,7 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 FIRST, SECOND = "a" * 40, "b" * 40
-CMD = "src/commands.c"
+CMD, OTHER = "src/commands.c", "src/other.c"
 SOURCE = b"""struct command { const char *name; int (*proc)(void); };
 static int get_command(void) { return 0; }
 static struct command commands[] = {
@@ -101,7 +101,7 @@ async def _count(org: str, ns: str, where: str = "1") -> int:
     return int(row["n"])
 
 
-def _expected(source: bytes, sha: str, *, call_line: int) -> list[tuple[Any, ...]]:
+def _expected(source: bytes, sha: str, *, call_line: int, path: str = CMD) -> list[tuple[Any, ...]]:
     def fact(role: str, key: str, line: int, symbol: str, container: str = "") -> tuple[Any, ...]:
         return (role, key, line, 0, symbol, container, "", "cpp", FACTS_VERSION, sha)
 
@@ -110,8 +110,13 @@ def _expected(source: bytes, sha: str, *, call_line: int) -> list[tuple[Any, ...
         fact("field", "command#1", 1, "proc", "command"),
         fact("field_call", "command.proc", call_line, "call"),
         fact("file", "", 0, blob_sha(source)),
-        fact("table", "command#1", 4, "get_command", "commands"),
+        fact("table", "command#1", 4, f"{path}::get_command", "commands"),
     ]
+
+
+def _second(sha: str) -> tuple[Any, ...]:
+    """The entry of `SOURCE` whose function another file defines."""
+    return ("table", "command#1", 5, 0, "set_command", "commands", "", "cpp", FACTS_VERSION, sha)
 
 
 async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: Any) -> None:
@@ -120,10 +125,11 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
     repo = CodeRepo()
 
     await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
-    second = ("table", "command#1", 5, 0, "set_command", "commands", "", "cpp", FACTS_VERSION)
-    first = sorted([*_expected(SOURCE, FIRST, call_line=7), (*second, FIRST)])
+    first = sorted([*_expected(SOURCE, FIRST, call_line=7), _second(FIRST)])
     assert await _facts(repo, org, ns, CMD) == first
-    await _ingest(repo, org, ns, "src/other.c", SOURCE, FIRST)
+    await _ingest(repo, org, ns, OTHER, SOURCE, FIRST)
+    other = await _facts(repo, org, ns, OTHER)
+    assert other == sorted([*_expected(SOURCE, FIRST, call_line=7, path=OTHER), _second(FIRST)])
 
     written = await _count(org, ns)
     await _ingest(repo, org, ns, CMD, SOURCE, SECOND)
@@ -137,7 +143,7 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
 
     await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
     assert await _facts(repo, org, ns, CMD) == []
-    assert await _facts(repo, org, ns, "src/other.c") == first, "another file's rows stay"
+    assert await _facts(repo, org, ns, OTHER) == other, "another file's rows stay"
 
 
 async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_it(
@@ -165,6 +171,11 @@ async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_
         assert (await ask(handle_code_symbol, CodeSymbolInput, "get_command"))[0] == table
         texts, out = await ask(handle_code_callers, CodeCallersInput, "get_command")
         assert texts == table and out.edges == [] and out.candidate_sites.total == 0
+        # a second file with a function of the same name and parameters takes its one row
+        await _ingest(repo, org, ns, OTHER, SOURCE, FIRST)
+        others = [t.replace(CMD, OTHER) for t in table]
+        assert (await ask(handle_code_symbol, CodeSymbolInput, "get_command"))[0] == others
+        assert (await ask(handle_code_callers, CodeCallersInput, "get_command"))[0] == others
 
         texts, out = await ask(handle_code_callers, CodeCallersInput, "handle")
         assert texts == ["handles `'k'` on `bus` at `tools/b.py:4`"]
@@ -233,11 +244,12 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     await registration_fill.fill_registrations(repo, cfg, result)
     assert result.errors == []
     assert result.registration_files == 5, "the C, C++ and Python files, and the lost one"
-    second = ("table", "command#1", 5, 0, "set_command", "commands", "", "cpp", FACTS_VERSION)
     assert await _facts(repo, org, ns, CMD) == sorted(
-        [*_expected(SOURCE, head, call_line=7), (*second, head)]
+        [*_expected(SOURCE, head, call_line=7), _second(head)]
     )
-    assert await _facts(repo, org, ns, "src/z.cpp") == _expected(EDITED, head, call_line=6)
+    assert await _facts(repo, org, ns, "src/z.cpp") == _expected(
+        EDITED, head, call_line=6, path="src/z.cpp"
+    )
     for path, source, version in (
         ("src/big.c", big, FACTS_VERSION),
         ("src/lost.c", b"int lost;\n", UNREAD),

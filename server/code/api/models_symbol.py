@@ -382,12 +382,13 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
     # edge.
     hierarchy: Annotated[dict[str, list[dict[str, Any]]], CONTENT] = Field(default_factory=dict)
-    # Where the first definition, a function, is put in a table, an event emitter or a list, at
-    # most 20: what calls through those can call it, so it is not dead code when it has no
-    # caller. In no count and no verdict. Absent when it is registered nowhere the index
-    # knows of.
+    # code.symbol only (code.edit_context never reads it): where the first definition, a
+    # function, is put in a table, an event emitter or a list, at most 20: what calls through
+    # those can call it, so it is not dead code when it has no caller. In no count and no
+    # verdict. Absent when it is registered nowhere the index knows of.
     registrations: list[RegistrationWire] = Field(default_factory=list)
-    # How many registrations are not listed; off the wire when 0.
+    # code.symbol only: how many registrations were read and not listed, a floor when more
+    # than 200 rows have the name; off the wire when 0.
     registrations_more: int = 0
     # Source pointers when nothing resolved, or other hits outside a file-clue target. With
     # `working_files`, first the definition that stands where the edits removed the one asked.
@@ -747,7 +748,8 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # In no count and no verdict. Absent when no seed is registered anywhere the index
     # knows of.
     registrations: list[RegistrationWire] = Field(default_factory=list)
-    # How many registrations are not listed; off the wire when 0.
+    # code.callers: how many registrations were read and not listed, a floor when more than
+    # 200 rows have the name; off the wire when 0.
     registrations_more: int = 0
     # With `repo_group`: callers in the group's other members through HTTP routes, IDL and
     # published packages. Without it, when a group holds the namespace beside another

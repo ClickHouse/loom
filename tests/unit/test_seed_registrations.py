@@ -1,6 +1,6 @@
-"""Where a function is registered and which calls may reach it through that: each way two
-facts of one key are linked, in both directions, and what is never linked. The facts are
-those the parser reads from the sources below; the store is a list of them."""
+"""Where a function is registered and which calls may reach it through that: which function
+a fact names, each way two facts of one key are linked, and what is never linked. The facts
+are those the parser reads from the sources below; the store is a list of them."""
 
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ from typing import Any
 import pytest
 
 from server.code.app import registrations as served
+from server.code.app.index import pr_overlay
 from server.code.app.index.ingest_parse import parse_file
-from server.code.app.registrations import SeedRegistrations, seed_registrations
+from server.code.app.index.sent_text import SentFile, SentTree
+from server.code.app.registrations import FACTS_MAX, SeedRegistrations, seed_registrations
 from server.code.domain.extract.registrations import Registration, registrations
+from server.core import ch
 from server.settings import settings
 
 EVERY_PAIR = {(f, r) for f in ("c", "js", "py") for r in ("same_field", "same_event", "same_list")}
@@ -37,28 +40,34 @@ class _Repo:
     def __init__(self, files: dict[str, str]) -> None:
         parsed = _parsed(files)
         self.rows = [{**asdict(f), "path": p} for p, (facts, _) in parsed.items() for f in facts]
-        self.symbols = [
-            {"name": s.name, "qualified_name": s.qualified_name, "kind": s.kind, "path": p}
-            for p, (_, symbols) in parsed.items()
-            for s in symbols
-        ]
+        # as the table: one row of a qualified name and parameters, of the file ingested last
+        self.symbols = list(
+            {
+                s.id: {
+                    "name": s.name,
+                    "qualified_name": s.qualified_name,
+                    "kind": s.kind,
+                    "path": p,
+                }
+                for p, (_, symbols) in parsed.items()
+                for s in symbols
+            }.values()
+        )
         self.reads: list[str] = []
+        self.first: list[str] = []
+        self.stop_when_cut: list[bool] = []
 
     async def registrations_of(
-        self, org: str, ns: str, symbols: list[str], roles: Collection[str]
+        self, org: str, ns: str, symbols: list[str], roles: Collection[str], first: list[str]
     ) -> list[dict[str, Any]]:
         self.reads.append("of")
+        self.first = first
+        self.stop_when_cut.append(ch._stops_when_cut_var.get())
         return [r for r in self.rows if r["symbol"] in symbols and r["role"] in roles]
 
     async def registrations_at(self, org: str, ns: str, keys: list[str]) -> list[dict[str, Any]]:
         self.reads.append("at")
         return [r for r in self.rows if r["key"] in keys]
-
-    async def live_registrations_for_paths(
-        self, org: str, ns: str, paths: list[str]
-    ) -> dict[str, list[dict[str, Any]]]:
-        self.reads.append("paths")
-        return {p: [r for r in self.rows if r["path"] == p] for p in paths}
 
     async def symbols_by_name(
         self, org: str, ns: str, name: str, *, limit: int
@@ -79,6 +88,10 @@ def _own_index(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _of(repo: _Repo, name: str, **options: Any) -> SeedRegistrations:
     options = {"asked": "", "linked": EVERY_PAIR, **options}
     return await seed_registrations(repo, "o", "n", [repo.seed(name)], **options)  # type: ignore[arg-type]
+
+
+def _texts(found: SeedRegistrations) -> list[str]:
+    return [f.text for f in found.facts]
 
 
 async def test_a_function_only_a_table_names_shows_its_table() -> None:
@@ -179,7 +192,7 @@ LINKS = {
 
 
 @pytest.mark.parametrize("case", LINKS)
-async def test_a_call_that_shares_the_key_is_a_site_in_both_directions(case: str) -> None:
+async def test_a_call_that_shares_the_key_is_a_site(case: str) -> None:
     files, (function, caller, line, reason, key) = LINKS[case]
     repo = _Repo(files)
     up = await _of(repo, function)
@@ -191,12 +204,13 @@ async def test_a_call_that_shares_the_key_is_a_site_in_both_directions(case: str
     assert (site["confidence"], site["disposition"]) == (0.5, "registration")
     assert len(repo.reads) <= 4
 
-    down = await _of(repo, caller, up=False)
-    qualified = repo.seed(function)["qualified_name"]
-    assert [(s["path"], s["line"], s["callee_text"], s["reason"]) for s in down.sites] == [
-        (site["path"], line, qualified, reason)
-    ]
-    assert not down.facts, "a call is not a registration of its caller"
+    if reason == "same_event":  # from the call to the handler too
+        down = await _of(repo, caller, up=False)
+        qualified = repo.seed(function)["qualified_name"]
+        assert [(s["path"], s["line"], s["callee_text"], s["reason"]) for s in down.sites] == [
+            (site["path"], line, qualified, reason)
+        ]
+        assert not down.facts, "a call is not a registration of its caller"
 
 
 async def test_a_pair_that_is_not_released_gives_facts_alone() -> None:
@@ -232,7 +246,6 @@ async def test_a_member_name_of_two_structs_does_not_link_a_call_of_an_unknown_t
     files, _ = LINKS["table T.f, a call of an unknown type"]
     files = {**files, "c.c": "struct other {\n  int (*proc)(int n);\n};\n"}
     assert not (await _of(_Repo(files), "getCommand")).sites
-    assert not (await _of(_Repo(files), "call", up=False)).sites
 
 
 async def test_a_macro_and_a_registration_of_a_test_link_nothing() -> None:
@@ -244,10 +257,10 @@ async def test_a_macro_and_a_registration_of_a_test_link_nothing() -> None:
     assert not (await _of(_Repo({"tests/a.c": files["a.c"]}), function)).sites
 
 
-async def test_a_function_without_facts_costs_one_read() -> None:
+async def test_a_function_without_facts_costs_one_read_that_stops_when_cut() -> None:
     repo = _Repo({"a.c": GET})
     assert await _of(repo, "getCommand") == SeedRegistrations()
-    assert repo.reads == ["of"]
+    assert repo.reads == ["of"] and repo.stop_when_cut == [True]
 
 
 async def test_no_read_for_a_class_with_the_setting_off_or_for_a_shipped_entry(
@@ -291,17 +304,17 @@ async def test_an_edited_table_hides_its_old_rows() -> None:
 
 async def test_a_name_of_several_functions_says_so_and_links_nothing() -> None:
     files = {
-        "a.h": f"{COMMAND}int init(client *c);\n",
+        "a.h": COMMAND,
         "x.c": "int init(client *c) { return 1; }\n",
-        "y.c": "int init(client *c) { return 2; }\n",
+        "y.c": "int init(client *c, int n) { return 2; }\n",
         "t.c": "struct command one = { .proc = init };\n",
         "b.c": "int call(struct command *cmd) { return cmd->proc(0); }\n",
-        "z.c": "int init(client *c) { return 3; }\nstruct command own = { .proc = init };\n",
+        "z.c": "int init(void) { return 3; }\nstruct command own = { .proc = init };\n",
     }
     repo = _Repo(files)
-    seeds = [s for s in repo.symbols if s["name"] == "init" and s["path"] != "a.h"]
+    seeds = [s for s in repo.symbols if s["name"] == "init"]
     found = await seed_registrations(repo, "o", "n", seeds[:1], asked="", linked=EVERY_PAIR)  # type: ignore[arg-type]
-    assert [f.text for f in found.facts] == [
+    assert _texts(found) == [
         "registered in `one` (field `proc` of `struct command`) at `t.c:1` "
         "(one of 3 functions named `init`)"
     ], "`z.c` registers its own function"
@@ -309,7 +322,114 @@ async def test_a_name_of_several_functions_says_so_and_links_nothing() -> None:
     repo.reads.clear()
     again = await seed_registrations(repo, "o", "n", seeds, asked="init", linked=EVERY_PAIR)  # type: ignore[arg-type]
     assert "names" not in repo.reads, "a lookup by the name counted its functions"
-    assert len(again.facts) == 2
+    assert [f.path for f in again.facts] == ["z.c", "t.c"], "what is certain comes first"
+
+    repo.symbols += [{**seeds[0], "path": f"more/{i}.c"} for i in range(20)]
+    found = await _of(repo, "init")
+    assert _texts(found)[0].endswith("(one of several functions named `init`)")
+
+
+async def test_a_static_function_is_not_registered_where_another_file_registers_its_own() -> None:
+    own = f"static {GET}static struct command table_%s = {{ .proc = getCommand }};\n"
+    repo = _Repo({"a.h": COMMAND, "x.c": own % "x", "y.c": own % "y"})
+    seed = repo.seed("getCommand")
+    assert seed["path"] == "y.c", "the index has one row for both"
+    for asked in ("", "getCommand"):
+        found = await _of(repo, "getCommand", asked=asked, linked=())
+        assert _texts(found) == [
+            "registered in `table_y` (field `proc` of `struct command`) at `y.c:2`"
+        ]
+    assert repo.first == ["y.c"], "the read starts with the function's own file"
+
+
+async def test_a_name_belongs_to_the_functions_of_its_language() -> None:
+    table = "struct x { void (*destroy)(void *p); };\nstruct x ops = { .destroy = free };\n"
+    python = "def free(p):\n    pass\n"
+    repo = _Repo({"foo.c": table, "pool.py": python})
+    assert await _of(repo, "free") == SeedRegistrations()
+
+    files = {
+        "src/bus.js": BUS,
+        "src/notify.js": "export function notify(e) {}\n",
+        "src/on.js": 'import { bus } from "./bus";\nimport { notify } from "./notify";\n'
+        'bus.on("paid", notify);\n',
+        "src/pay.js": 'import { bus } from "./bus";\nexport function pay() { bus.emit("paid"); }\n',
+        "app/mail.py": "def notify(e):\n    pass\n",
+    }
+    repo = _Repo(files)
+    found = await _of(repo, "src.notify::notify")
+    assert _texts(found) == ["handles `'paid'` on `bus` at `src/on.js:3`"]
+    assert [s["path"] for s in found.sites] == ["src/pay.js"]
+    assert await _of(repo, "app.mail::notify") == SeedRegistrations()
+
+
+ROUTER = """import { bus } from "./bus";
+import { handle } from "./handlers";
+export class Router { handle(e) {} }
+bus.on("order.created", handle);
+"""
+
+
+async def test_an_imported_function_is_not_taken_for_a_method_of_the_file() -> None:
+    files = {"src/bus.js": BUS, "src/checkout.js": CHECKOUT, "src/a.js": ROUTER}
+    repo = _Repo({**files, "src/handlers.js": "export function handle(e) {}\n"})
+    text = "handles `'order.created'` on `bus` at `src/a.js:4`"
+    found = await _of(repo, "Router::handle")
+    assert _texts(found) == [f"{text} (one of 2 functions named `handle`)"]
+    assert not found.sure and not found.sites
+    found = await _of(repo, "src.handlers::handle")
+    assert _texts(found) == [text] and found.sure and found.sites
+
+    inherited = """import { bus } from "./bus";
+class Base { handle(e) {} }
+class Orders extends Base { start() { bus.on("order.created", this.handle); } }
+"""
+    found = await _of(_Repo({**files, "src/a.js": inherited}), "Base::handle")
+    assert found.sure and found.sites, "no other file has a function of the name"
+
+
+async def test_a_handler_of_a_component_script_is_registered() -> None:
+    component = "<script>\nfunction refresh() {}\nbus.on('saved', refresh);\n</script>\n"
+    found = await _of(_Repo({"src/List.vue": component}), "refresh")
+    assert _texts(found) == ["handles `'saved'` on `bus` at `src/List.vue:3`"]
+
+
+async def test_what_is_certain_and_of_the_functions_own_file_is_listed_first() -> None:
+    own = 'import { bus } from "./bus";\nfunction h(e) {}\nbus.on("mine", h);\n'
+    other = 'import { bus } from "./bus";\nimport { h } from "./z";\nbus.on("k%d", h);\n'
+    repo = _Repo({**{f"src/a{i}.js": other % i for i in range(FACTS_MAX)}, "src/z.js": own})
+    found = await _of(repo, "h")
+    assert found.facts[0].path == "src/z.js"
+    assert len(found.facts) == FACTS_MAX and found.more == 1
+
+
+async def test_the_functions_of_the_sent_text_are_counted() -> None:
+    files = {
+        "src/on.js": 'import { h } from "./h";\nbus.on("k", h);\n',
+        "src/h.js": "export function h() {}\n",
+        "src/other.js": "export function g() {}\n",
+    }
+    repo = _Repo(files)
+    assert (await _of(repo, "h")).sure
+    facts, symbols = _parsed({"src/other.js": "export function h() {}\n"})["src/other.js"]
+    found = await _of(repo, "h", sent={"src/other.js": facts}, defined=symbols)
+    assert _texts(found) == [
+        "handles `'k'` on `bus` at `src/on.js:2` (one of 2 functions named `h`)"
+    ]
+
+
+def test_a_sent_file_whose_registrations_cannot_be_read_keeps_its_index_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(pf: Any, path: str) -> list[Registration]:
+        raise RecursionError
+
+    monkeypatch.setattr(pr_overlay, "registrations", fails)
+    assert pr_overlay._registrations(None, "a.c", 1) is None
+    assert pr_overlay._registrations(None, "a.c", 1 << 30) == (), "the ingest stores none either"
+    files = {p: SentFile(p, "cpp", (), (), (), r) for p, r in (("a.c", None), ("b.c", ()))}
+    tree = SentTree("", files, frozenset({"gone.c"}), {}, frozenset())
+    assert tree.registrations() == {"b.c": (), "gone.c": ()}
 
 
 @pytest.mark.parametrize(

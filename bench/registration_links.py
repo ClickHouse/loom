@@ -37,7 +37,8 @@ from typing import Any
 from server.code.app import registrations as served
 from server.code.app.index.ingest_parse import parse_with_outcome
 from server.code.domain.extract.registrations import MAX_SOURCE_BYTES, registrations
-from server.code.store.index.registrations import ROWS_PER_KEY
+from server.code.domain.index.repos import set_registry_repos
+from server.code.store.index.registrations import ROWS_PER_KEY, ROWS_PER_NAME
 
 # what a pair needs to be served: 0.8 is the share asked for, 30 the rows that make it mean
 # something
@@ -54,13 +55,15 @@ class Checkout:
         self.name = root.resolve().name
         self.commit = _git(root, "rev-parse", "HEAD").strip()
         self._facts: list[Json] = []
-        self._functions: dict[str, list[Json]] = defaultdict(list)
+        # name -> symbol id -> the row: the index has one for the functions of several files
+        # that share a qualified name and parameters
+        self._functions: dict[str, dict[str, Json]] = defaultdict(dict)
         for path in _git(root, "ls-files").splitlines():
-            if served._family(path) == family and not (root / path).is_symlink():
+            if served.family(path) == family and not (root / path).is_symlink():
                 self._read(root, path)
         self._facts.sort(key=lambda r: (r["key"], r["role"], r["path"], r["line"]))
         self._by: dict[str, dict[str, list[Json]]] = {}
-        for field in ("key", "symbol", "path"):
+        for field in ("key", "symbol"):
             self._by[field] = defaultdict(list)
             for row in self._facts:
                 self._by[field][row[field]].append(row)
@@ -74,15 +77,19 @@ class Checkout:
             return
         self._facts += [{**asdict(f), "path": path} for f in registrations(parsed, path)]
         for s in parsed.symbols:
-            if s.kind in served._FUNCTIONS:
-                self._functions[s.name].append(
-                    {"qualified_name": s.qualified_name, "path": path, "start_line": s.start_line}
-                )
+            if s.kind in served.SEED_KINDS:
+                self._functions[s.name][s.id] = {
+                    "qualified_name": s.qualified_name,
+                    "path": path,
+                    "start_line": s.start_line,
+                }
 
     async def registrations_of(
-        self, _org: str, _ns: str, symbols: list[str], roles: Collection[str]
+        self, _org: str, _ns: str, symbols: list[str], roles: Collection[str], first: list[str]
     ) -> list[Json]:
-        return [r for s in symbols for r in self._by["symbol"][s] if r["role"] in roles]
+        rows = [r for s in symbols for r in self._by["symbol"][s] if r["role"] in roles]
+        rows.sort(key=lambda r: (r["path"] not in first, r["path"], r["line"]))
+        return rows[:ROWS_PER_NAME]
 
     async def registrations_at(self, _org: str, _ns: str, keys: list[str]) -> list[Json]:
         read: Counter[tuple[str, str]] = Counter()
@@ -93,21 +100,16 @@ class Checkout:
                 rows.append(r)
         return rows
 
-    async def live_registrations_for_paths(
-        self, _org: str, _ns: str, paths: list[str]
-    ) -> dict[str, list[Json]]:
-        return {p: self._by["path"][p] for p in paths}
-
     async def symbols_by_name(self, _org: str, _ns: str, name: str, *, limit: int) -> list[Json]:
-        return self._functions[name][:limit]
+        return list(self._functions[name].values())[:limit]
 
     def registered(self) -> Iterator[Json]:
         """The functions whose name some registration has."""
         named = {r["symbol"].rpartition("::")[2] for r in self._facts}
-        return (f for name in sorted(named - {""}) for f in self._functions[name])
+        return (f for name in sorted(named - {""}) for f in self._functions[name].values())
 
     async def candidates(self) -> list[Json]:
-        pairs = {(f, r) for f in served.FAMILIES.values() for r in served._COMMON_NOTE}
+        pairs = {(f, r) for f in served.FAMILIES.values() for r in served.REASONS}
         rows = []
         for f in self.registered():
             found = await served.seed_registrations(self, "-", "-", [f], asked="", linked=pairs)  # type: ignore[arg-type]
@@ -162,8 +164,7 @@ def score(samples: Iterable[Json]) -> dict[str, Json]:
 
 async def _sample(args: argparse.Namespace) -> Json:
     """The drawn rows, with the commit of each checkout."""
-    # an offline run has no repository registry and no ClickHouse pool to wait for
-    setattr(served, "repo_for_namespace", lambda _org, _ns: None)  # noqa: B010
+    set_registry_repos([], frozenset())  # an offline run reads no repository registry
     served.BOUND_S = 60.0
     commits, found = {}, []
     for path in args.checkouts:

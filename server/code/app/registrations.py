@@ -20,18 +20,24 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.api.models_symbol import RegistrationWire
 from server.code.domain.anchor import language
 from server.code.domain.extract.registrations import Registration
-from server.code.domain.index.overlay_merge import bare, norm, one_target
+from server.code.domain.index.overlay_merge import bare, norm
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
-from server.core.ch import pool_has_room
+from server.code.store.index.symbols import FUNCTION_KINDS, NAME_ROWS
+from server.core.ch import pool_has_room, stops_when_cut
 from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
 
-SAME_FIELD, SAME_EVENT, SAME_LIST = "same_field", "same_event", "same_list"
-FAMILIES = {"cpp": "c", "javascript": "js", "typescript": "js", "python": "py"}
+SAME_FIELD, SAME_EVENT, SAME_LIST = REASONS = ("same_field", "same_event", "same_list")
+FAMILIES = {
+    "cpp": "c",
+    **dict.fromkeys(("javascript", "typescript", "vue", "svelte", "astro"), "js"),
+    "python": "py",
+}
+SEED_KINDS = frozenset({*FUNCTION_KINDS, "constructor", "test"})
 # (family, reason) of the candidate sites that are served: those a labelled sample found
 # right often enough (`tests/fixtures/registrations/gate.json`). A function of another pair,
 # such as one in a C table, has its registrations alone.
@@ -45,12 +51,9 @@ COMMON = 20
 # not a setting: above the floor of the default answer, below every call the parser bound
 LINK_CONFIDENCE = 0.5
 BOUND_S = 0.25  # not a setting: what the reads may add to an answer that does without them
-_NAMED = 21  # not a setting: the definitions of one name that are counted
+_NAMED = 21  # not a setting: the rows of one name that are read to count its functions
 
 _REGISTERED = ("table", "on", "list_add")
-_CALLED = ("field_call", "emit", "list_call")
-_FUNCTIONS = frozenset({"function", "method", "constructor", "fixture", "test"})
-_COMMON_NOTE = {SAME_FIELD: "field", SAME_EVENT: "event", SAME_LIST: "list"}
 
 type Row = Mapping[str, Any]
 # path -> the facts of the text a request sent for it, in place of the index's rows
@@ -61,7 +64,7 @@ type Sent = Mapping[str, Sequence[Registration]]
 class SeedRegistrations:
     facts: tuple[RegistrationWire, ...] = ()
     sure: bool = False  # one of `facts` can be of no other function of the name
-    more: int = 0  # the registrations past `FACTS_MAX`
+    more: int = 0  # the registrations read past `FACTS_MAX`
     sites: tuple[dict[str, Any], ...] = ()  # in the shape of `candidates._site`
     note: str = ""
 
@@ -84,12 +87,14 @@ class _Facts:
         self._loaded: set[str] = set()
         self._at: defaultdict[tuple[str, str], list[Row]] = defaultdict(list)
 
-    async def of(self, symbols: Collection[str], roles: Collection[str]) -> list[Row]:
-        """The rows of `roles` that name one of `symbols`."""
-        if not symbols:
-            return []
-        rows = await self._repo.registrations_of(*self._scope, sorted(symbols), sorted(roles))
-        return self._now(rows, lambda f: f.symbol in symbols and f.role in roles)
+    async def of(
+        self, names: Collection[str], roles: Collection[str], paths: Collection[str]
+    ) -> list[Row]:
+        """The rows of `roles` that name one of `names`; those of `paths` are read first."""
+        rows = await self._repo.registrations_of(
+            *self._scope, sorted(names), sorted(roles), sorted(paths)
+        )
+        return self._now(rows, lambda f: f.symbol in names and f.role in roles)
 
     async def load(self, keys: Iterable[str]) -> None:
         """Read what `at` gives for `keys`."""
@@ -103,14 +108,6 @@ class _Facts:
         """The rows of `role` at `key`, of one `receiver` when given."""
         rows = self._at.get((key, role), [])
         return rows if receiver is None else [r for r in rows if r["receiver"] == receiver]
-
-    async def adders(self, paths: Collection[str], lists: Collection[str]) -> list[Row]:
-        """The methods written in `paths` that add their argument to one of `lists`."""
-        if not lists:
-            return []
-        index = await self._repo.live_registrations_for_paths(*self._scope, sorted(paths))
-        rows = self._now([r for rs in index.values() for r in rs], lambda f: f.role == "list_add")
-        return [r for r in rows if r["role"] == "list_add" and r["container"] in lists]
 
     def member(self, row: Row) -> str:
         """The `T.f` that the entry `row` of a table fills; '' when its position is of a
@@ -141,7 +138,7 @@ def _reason(row: Row) -> str:
     which does not say what it does with the function."""
     if _is_macro(row):
         return ""
-    if _in_struct(row) or row["role"] == "field_call":
+    if _in_struct(row):
         return SAME_FIELD
     if row["role"] == "emit" or (row["role"] == "on" and not row["key"].endswith("()")):
         return SAME_EVENT
@@ -202,51 +199,10 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
         yield _Door(row, reason, key, calls, entries)
 
 
-async def _reached_from(rows: list[Row], facts: _Facts) -> list[_Door]:
-    """The functions registered at the keys the calls of `rows` are made through."""
-    members = {r["key"].rpartition(".")[2] for r in rows if r["role"] == "field_call"}
-    lists = [r for r in rows if r["role"] == "list_call" and not r["key"].endswith("[]")]
-    fields, adders = await asyncio.gather(
-        facts.of(members, ("field",)),
-        facts.adders({r["path"] for r in lists}, {r["key"] for r in lists}),
-    )
-    tables = {r["key"]: _tables(r["key"], fields) for r in rows if r["role"] == "field_call"}
-    await facts.load([
-        *(k for keys in tables.values() for k in keys),
-        *(r["key"] for r in rows if r["role"] != "field_call"),
-        *(a["key"] for a in adders),
-    ])  # fmt: skip
-    doors = []
-    for r in rows:
-        key, reason = r["key"], _reason(r)
-        if reason == SAME_EVENT:
-            doors.append(_event(r, facts))
-        elif reason == SAME_FIELD:
-            if keys := tables[key]:
-                entries = [e for k in keys for e in facts.at(k, "table")]
-                doors.append(_Door(r, reason, keys[0], [r], entries))
-        else:
-            role = "table" if key.endswith("[]") else "list_add"
-            entries = facts.at(key, role, r["receiver"])
-            for a in adders:
-                if (a["container"], a["receiver"]) == (key, r["receiver"]):
-                    entries = [*entries, *_same_object(facts.at(a["key"], "on"), a)]
-            doors.append(_Door(r, reason, key, [r], entries))
-    return doors
-
-
-def _tables(key: str, fields: list[Row]) -> list[str]:
-    """The keys of the table entries a call through `key` can reach, `T.f` first; none when
-    the type is not known and `fields` has the member in several structs."""
-    struct, _, name = key.rpartition(".")
-    named = [f for f in fields if f["symbol"] == name]
-    if struct == "*":
-        structs = {f["container"] for f in named}
-        if len(structs) != 1:
-            return []
-        (struct,) = structs
-    at = {f["key"] for f in named if f["key"].startswith(f"{struct}#")}
-    return [f"{struct}.{name}", *sorted(at)]
+async def _handlers(rows: list[Row], facts: _Facts) -> list[_Door]:
+    """The functions registered at the events that `rows` send."""
+    await facts.load(r["key"] for r in rows)
+    return [_event(r, facts) for r in rows]
 
 
 def _links(doors: list[_Door], *, up: bool) -> tuple[list[dict[str, Any]], set[str]]:
@@ -284,7 +240,7 @@ def _links(doors: list[_Door], *, up: bool) -> tuple[list[dict[str, Any]], set[s
 # ---- the seeds' own rows -------------------------------------------------------
 
 
-def _family(path: str) -> str:
+def family(path: str) -> str:
     """The language family of a file whose registrations are read, else ''."""
     return FAMILIES.get(language(path), "")
 
@@ -293,42 +249,59 @@ class _Seed(NamedTuple):
     name: str  # qualified, as the parser writes it
     path: str
 
+    @property
+    def stated(self) -> str:
+        """What a row of its own file calls it. The name of a C or C++ function does not say
+        which file defines it, so there the path stands before it."""
+        return f"{self.path}::{self.name}" if family(self.path) == "c" else self.name
 
-def _names(row: Row, seed: _Seed) -> bool:
-    """Whether `row`, of the file of `seed`, names it. A script names its own functions in
-    full, so a bare name there is another file's."""
-    if row["path"] != seed.path:
-        return False
-    if _family(seed.path) == "c":
-        return one_target(row["symbol"], seed.name)
-    return bool(row["symbol"] == seed.name)
+
+def _meant(row: Row, functions: set[_Seed], seeds: set[_Seed]) -> set[_Seed]:
+    """Those of `functions`, which all have the bare name in `row`, that it may register."""
+    here = {f for f in functions if f.path == row["path"]}
+    if family(row["path"]) == "c":
+        # the only function of the name in a file is `stated` there: this is another file's
+        return functions - here if len(here) == 1 else functions
+    # In a script it is an imported function, or a method that a class of the file inherits.
+    # So a seed of the file itself is not certain while another file has the name.
+    return functions if all(s.path == row["path"] for s in seeds) else functions - here
 
 
 async def _registered(
-    facts: _Facts, seeds: list[_Seed], namesakes: Callable[[str], Awaitable[set[_Seed]]]
-) -> tuple[list[Row], list[tuple[Row, int]]]:
+    facts: _Facts,
+    seeds: list[_Seed],
+    namesakes: Callable[[str, str], Awaitable[set[_Seed] | None]],
+) -> tuple[list[Row], list[tuple[Row, str]]]:
     """(the rows that register one of `seeds`; those that register one of several functions
-    of its name, each with their number). A name that the file of a row does not define is
-    written without its scope there."""
+    of its name, each with how many). A row names a function of its file as `_Seed.stated`,
+    any other by its bare name, which only the functions of its language family share."""
     own: list[Row] = []
-    unsure: list[tuple[Row, int]] = []
-    bares = {bare(s.name) for s in seeds}
-    defined: dict[str, set[_Seed]] = {}
-    for row in await facts.of({*bares, *(s.name for s in seeds)}, _REGISTERED):
-        if any(_names(row, s) for s in seeds):
+    unsure: list[tuple[Row, str]] = []
+    stated = {(s.path, s.stated) for s in seeds}
+    by_name: defaultdict[tuple[str, str], set[_Seed]] = defaultdict(set)
+    for s in seeds:
+        by_name[bare(s.name), family(s.path)].add(s)
+    functions: dict[tuple[str, str], set[_Seed] | None] = {}
+    names = {name for _, name in stated} | {name for name, _ in by_name}
+    for row in await facts.of(names, _REGISTERED, {s.path for s in seeds}):
+        if (row["path"], row["symbol"]) in stated:
             own.append(row)
-        elif (name := row["symbol"]) in bares:
-            if name not in defined:
-                defined[name] = await namesakes(name)
-            others = defined[name]
-            here = {s for s in others if s.path == row["path"]}
-            if here and _family(row["path"]) == "c":
-                continue  # the file's own function of that name
-            n = len(others - here)
-            if n > 1:
-                unsure.append((row, n))
-            else:
-                own.append(row)
+            continue
+        at = (row["symbol"], family(row["path"]))
+        if at not in by_name:
+            continue
+        if at not in functions:
+            functions[at] = await namesakes(*at)
+        if (known := functions[at]) is None:
+            unsure.append((row, "several"))
+            continue
+        meant = _meant(row, known | by_name[at], by_name[at])
+        if meant.isdisjoint(by_name[at]):
+            continue
+        if len(meant) > 1:
+            unsure.append((row, str(len(meant))))
+        else:
+            own.append(row)
     return own, unsure
 
 
@@ -354,11 +327,10 @@ def _where(row: Row, facts: _Facts) -> str:
     return f"registered in `{container}` (position {position} of `struct {struct}`)"
 
 
-def _wire(row: Row, facts: _Facts, namesakes: int) -> RegistrationWire:
+def _wire(row: Row, facts: _Facts, namesakes: str) -> RegistrationWire:
     text = f"{_where(row, facts)} at `{row['path']}:{row['line']}`"
     if namesakes:
-        n = "more than 20" if namesakes > 20 else namesakes
-        text += f" (one of {n} functions named `{bare(row['symbol'])}`)"
+        text += f" (one of {namesakes} functions named `{row['symbol']}`)"
     return RegistrationWire(
         text=text,
         role=row["role"],
@@ -378,51 +350,68 @@ async def seed_registrations(
     asked: str,
     up: bool = True,
     sent: Sent = MappingProxyType({}),
+    defined: Iterable[Any] = (),
     linked: Collection[tuple[str, str]] = LINKED,
 ) -> SeedRegistrations:
     """Where the functions among the first `SEEDS` of `seeds` are registered, and the
-    candidate sites of the `linked` pairs: the calls that may reach them (`up`), or what
-    their own calls may reach, which gives no registrations. `asked` is the name the
-    request looked `seeds` up by, '' for an id. Without a registration it costs one
-    statement; a failed or slow read leaves the block out of the answer."""
+    candidate sites of the `linked` pairs: the calls that may reach them, or with `up` off
+    what handles the events they send, which gives no registrations. `asked` is the name the
+    request looked `seeds` up by, '' for an id; `defined` are the symbols of the files in
+    `sent`. Without a registration it costs one statement; a failed or slow read leaves the
+    block out of the answer."""
     from server.code.app.symbol.resolve import definition_key
 
     def functions(rows: Iterable[Row]) -> list[_Seed]:
-        kinds = [r for r in rows if str(r.get("kind") or "function") in _FUNCTIONS]
+        kinds = [r for r in rows if str(r.get("kind") or "function") in SEED_KINDS]
         return [_Seed(norm(definition_key(dict(r))), str(r["path"])) for r in kinds]
 
-    known = functions(seeds)
-    wanted = [s for s in known[:SEEDS] if _family(s.path)]
-    linked = {(f, reason) for f, reason in linked if f in {_family(s.path) for s in wanted}}
+    wanted = [s for s in functions(seeds)[:SEEDS] if family(s.path)]
+    paths = {s.path for s in wanted}
+    families = {family(p) for p in paths}
+    linked = {(f, reason) for f, reason in linked if f in families}
     if not wanted or not (up or linked) or not settings.code_registration_facts:
         return SeedRegistrations()
 
-    async def namesakes(name: str) -> set[_Seed]:
-        if asked == name:
-            return set(known)
-        return set(functions(await repo.symbols_by_name(org, ns, name, limit=_NAMED)))
+    async def namesakes(name: str, of: str) -> set[_Seed] | None:
+        """The functions of the family `of` with this bare name; None when the read stopped
+        before it had them all."""
+        rows, limit = seeds, NAME_ROWS
+        if asked != name:
+            limit = _NAMED
+            rows = await repo.symbols_by_name(org, ns, name, limit=limit)
+        if len(rows) >= limit:
+            return None
+        indexed = [s for s in functions(rows) if s.path not in sent]
+        edited = [
+            _Seed(norm(s.qualified_name), s.path)
+            for s in defined
+            if s.name == name and s.kind in SEED_KINDS and s.path in sent
+        ]
+        return {s for s in (*indexed, *edited) if family(s.path) == of}
 
     try:
         if externally_indexed(repo_for_namespace(org, ns)):
             return SeedRegistrations()  # its shipments bring no facts
         if not pool_has_room(1):
             raise RuntimeError("no free ClickHouse pool slot")
-        async with asyncio.timeout(BOUND_S):
-            facts = _Facts(repo, org, ns, sent)
-            unsure: list[tuple[Row, int]] = []
-            if up:
-                own, unsure = await _registered(facts, wanted, namesakes)
-            else:
-                rows = await facts.of({s.name for s in wanted}, _CALLED)
-                own = [r for r in rows if any(_names(r, s) for s in wanted)]
-            listed = [*((r, 0) for r in own), *unsure] if up else []
-            await facts.load(r["key"] for r, _ in listed if "#" in r["key"] and _in_struct(r))
-            links = [r for r in own if (_family(r["path"]), _reason(r)) in linked]
-            doors = await (_calls_of if up else _reached_from)(links, facts) if links else []
+        with stops_when_cut():
+            async with asyncio.timeout(BOUND_S):
+                facts = _Facts(repo, org, ns, sent)
+                unsure: list[tuple[Row, str]] = []
+                if up:
+                    own, unsure = await _registered(facts, wanted, namesakes)
+                else:
+                    calls = await facts.of({s.name for s in wanted}, ("emit",), paths)
+                    own = [r for r in calls if (r["symbol"], r["path"]) in wanted]
+                listed = [*((r, "") for r in own), *unsure] if up else []
+                await facts.load(r["key"] for r, _ in listed if "#" in r["key"] and _in_struct(r))
+                links = [r for r in own if (family(r["path"]), _reason(r)) in linked]
+                doors = await (_calls_of if up else _handlers)(links, facts)
     except Exception as e:  # noqa: BLE001 — a side read never fails the answer
         degradations.partial("code_index", "registrations_unread", e)
         return SeedRegistrations()
-    listed.sort(key=lambda t: (t[0]["path"], t[0]["line"]))
+    # what is certain first, then what the seeds' own files say
+    listed.sort(key=lambda t: (bool(t[1]), t[0]["path"] not in paths, t[0]["path"], t[0]["line"]))
     texts = {w.text: w for w in (_wire(r, facts, n) for r, n in listed)}
     sites, common = _links(doors, up=up)
     return SeedRegistrations(
@@ -430,5 +419,5 @@ async def seed_registrations(
         sure=up and bool(own),
         more=max(0, len(texts) - FACTS_MAX),
         sites=tuple(sites),
-        note="; ".join(f"common {_COMMON_NOTE[reason]}, not linked" for reason in sorted(common)),
+        note="; ".join(f"common {r.removeprefix('same_')}, not linked" for r in sorted(common)),
     )

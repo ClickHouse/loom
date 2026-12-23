@@ -357,6 +357,7 @@ class _SymbolLegs:
                         served[:1],
                         asked="",
                         sent=sent.tree.registrations() if sent is not None else {},
+                        defined=sent.tree.symbols() if sent is not None else (),
                         linked=(),
                     ),
                 )

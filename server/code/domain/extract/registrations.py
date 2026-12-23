@@ -51,7 +51,7 @@ logger = logging.getLogger("loom.code_index.registrations")
 # `registrations_events.py`, of the symbols or the grammar of a language in `FACT_LANGS`,
 # of `cpp_receivers.py`, `ts_receivers.py`, `py_receivers.py` or `package_keys.py`, or of
 # `_fallback_caller` in `edges_treesitter.py`.
-FACTS_VERSION = 2
+FACTS_VERSION = 3
 UNREAD = 0  # the `facts_version` of a `file` row whose facts could not be read
 FACT_LANGS = frozenset({"cpp", "javascript", "typescript", "python"})  # "cpp" is C too
 FILE_ROLE = "file"
@@ -66,7 +66,9 @@ class Registration:
     role: str
     key: str
     line: int
-    symbol: str = ""  # the function registered, or the one that holds the call
+    # the function registered, in full when the file defines it (a C or C++ one under the
+    # file's path) and else by its bare name, or the function that holds the call
+    symbol: str = ""
     # the table's variable, the struct of a `field`, the emitter as written, or the list a
     # method adds its argument to
     container: str = ""

@@ -911,10 +911,12 @@ JavaScript, TypeScript and Python:
 In every language a `file` row, whose key is empty, says that the file was read.
 
 `symbol` is the function (for a call, the one that makes it), by its qualified name when the
-file has a symbol for it and by its bare name otherwise. `container` is the table's
-variable, the struct of a member, or the emitter as written. On a `file` row `symbol` is the
-blob the facts were read from and `facts_version` the rules they were read under; its empty
-key puts the markers of a namespace in one key range.
+file has a symbol for it and by its bare name otherwise. The qualified name of a C or C++
+function does not say which file defines it, so a `table` row writes the file's path before
+it: `src/a.c::init` is the `init` of that file, and `init` one that another file defines.
+`container` is the table's variable, the struct of a member, or the emitter as written. On a
+`file` row `symbol` is the blob the facts were read from and `facts_version` the rules they
+were read under; its empty key puts the markers of a namespace in one key range.
 
 In C and C++ a struct has its `field` rows under its own name and under each typedef of it
 in the file, since another file writes the type by any of them; one without a tag is named
@@ -1010,13 +1012,19 @@ builds that serve side by side do not rewrite each other's rows
 `code.symbol`, for the first definition it serves, and `code.callers`, for its first five
 seeds, list the `table`, `on` and `list_add` rows that name the function as
 `registrations`, each with a sentence and its place. A row of a file that does not define
-the function names it without its scope: when several functions have that name, the
-sentence says how many and the row is used for nothing else. Registrations are in no
+the function names it without its scope. The functions of the row's language family with
+that name are counted (`.vue`, `.svelte` and `.astro` files count as JavaScript): when the
+row can be of several, the sentence says how many and the row is used for nothing else. A
+file's own method is not certain either while another file has a function of the name, which
+the file may import. C and C++ functions of several files that share a qualified name and
+parameters are one row of `code_symbols`, so they count as one. The certain registrations
+come first, and before the others those in the function's own file. Registrations are in no
 count, so fan-in, impact, test selection and risk are what they are without them
 (`tests/unit/test_registrations_count_nowhere.py`).
 
 `server/code/app/registrations.py` also has the rules that lead from a registration to the
-calls that can reach the function through it, and back from a call for `code.callees`:
+calls that can reach the function through it, and, for an event, back from the call that
+sends it for `code.callees`:
 
 | The function's row    | The calls                                                                                        | `reason`     |
 | --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
@@ -1050,11 +1058,13 @@ A function of a pair that is not served has its registrations alone. A change of
 these rules needs a new sample.
 
 A function without a registration costs one statement, by the bloom filter on `symbol`; one
-with registrations two or three: the rows at its keys, and the definitions of its name when
-another file registers it. All of them have 0.25 s together, and a read that fails or takes
-longer leaves the block out of the answer (`registrations_unread`). In a file whose text the request sends, the facts are those of
-that text. An entry whose index is shipped has no facts: none are read for it, nor with
-`code_registration_facts` off.
+with registrations two to four: the rows at its keys, and the two of a lookup by name when
+another file registers it. `code.callers` sends them beside its walk. All of them have
+0.25 s together, and a read that fails or takes longer leaves the block out of the answer
+(`registrations_unread`). In a file whose text the request sends, the facts are those of
+that text, unless they cannot be read from it: then the rows of the index stay. An entry
+whose index is shipped has no facts: none are read for it, nor with `code_registration_facts`
+off.
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not
 carry them, and this deployment has no mirror to read them from.

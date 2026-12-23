@@ -18,7 +18,7 @@ from server.code.store.index.sql import EXACT_OFF, _batched
 _COLUMNS = ", ".join(CODE_REGISTRATIONS_COLS)
 _FACT_COLUMNS = "key, role, path, line, container, receiver, symbol"
 # not a setting: the rows one read by function returns, ten times those an answer lists
-_ROWS_PER_NAME = 201
+ROWS_PER_NAME = 201
 # not a setting: rows of one key and role a read returns; a key with fewer is whole, and one
 # with a tenth of them is already too common to link
 ROWS_PER_KEY = 200
@@ -57,11 +57,11 @@ class RegistrationsMixin(CodeRepoBase):
         return out
 
     async def registrations_of(
-        self, org: str, ns: str, symbols: list[str], roles: Collection[str]
+        self, org: str, ns: str, symbols: list[str], roles: Collection[str], first: list[str]
     ) -> list[dict[str, Any]]:
-        """The live rows of `roles` that name one of `symbols`, by path and line, at most
-        `_ROWS_PER_NAME`. Found by the bloom index on `symbol`, which is no sort-key column,
-        so exact mode stays on."""
+        """The live rows of `roles` that name one of `symbols`, at most `ROWS_PER_NAME`: by
+        path and line, those of the paths `first` before the others. Found by the bloom index
+        on `symbol`, which is no sort-key column, so exact mode stays on."""
         return await self._ch.query_all(
             f"""
             SELECT {_FACT_COLUMNS}
@@ -69,10 +69,10 @@ class RegistrationsMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND symbol IN {{symbols:Array(String)}} AND role IN {{roles:Array(String)}}
               AND tombstoned_at IS NULL
-            ORDER BY path, line, key, role, ordinal
-            LIMIT {_ROWS_PER_NAME}
+            ORDER BY path IN {{first:Array(String)}} DESC, path, line, key, role, ordinal
+            LIMIT {ROWS_PER_NAME}
             """,
-            {"org": org, "ns": ns, "symbols": symbols, "roles": sorted(roles)},
+            {"org": org, "ns": ns, "symbols": symbols, "roles": sorted(roles), "first": first},
         )
 
     async def registrations_at(self, org: str, ns: str, keys: list[str]) -> list[dict[str, Any]]:
