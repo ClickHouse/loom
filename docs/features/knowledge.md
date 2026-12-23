@@ -3081,11 +3081,12 @@ grant such an address again once the alias is verified.
   A grant stored under the address stops admitting them as a revoked grant does: at once
   on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s)
   on every other, as when the person's account is deactivated or another account comes to
-  hold the address. A namespace that a first write registers with the address as its
-  owner, or that `loom namespaces-adopt` adopts for it, ends the alias's admission at the
-  gate within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead, as that registration moves no
-  grants watermark. A grant made to the address while the alias was verified was written
-  under the person's login name, as one made to their verified email is, and stays theirs.
+  hold the address. A registry row whose write moves no grants watermark (a first write's
+  registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) ends the alias's admission at the gate within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address. A grant
+  made to the address while the alias was verified was written under the person's login
+  name, as one made to their verified email is, and stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with

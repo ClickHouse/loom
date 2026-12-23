@@ -183,17 +183,20 @@ guessed address only by making the server hash it in that org and namespace, whi
 `grants.resolve` call there, so the admin role on the namespace. That admin can reproduce a
 value of its rows: by calling `grants.resolve` with guesses and matching the values in
 their own row, they tell which of the addresses they guess were asked about there, by whom
-and when, and each call that tests guesses writes a row of its own, which names them and
-counts the guesses in `asked`. An admin of another namespace, who reads these rows as a
-viewer, gets other values from their own calls, and the same address asked on two
-namespaces gives two values. Rows written before and after a rotation of the root secret
-no longer match. The row holds nothing of the answer: any viewer of the namespace reads
-it, and a count of the spellings answered would tell, for a call of one spelling, whether
-that address is a member's. The ledger row of the same call (`loom.agent_events`) is not
-keyed: it keeps an unkeyed digest of the call's arguments (`args._sha256`), which leaves
-out the org and the namespace, so one call gives one digest on every namespace and in
-every org. A reader with a ClickHouse grant on that table can test a guessed call against
-it, such as a call of one guessed address, with no call of their own and no audit row.
+and when, and each call that tests guesses writes a row of its own, which names that admin
+as its actor and counts the guesses in `asked`. An admin of another namespace, who reads
+these rows as a viewer, gets other values from their own calls, and the same address asked
+on two namespaces gives two values. Rows written before and after a rotation of the root
+secret no longer match. The row holds nothing of the answer: any viewer of the namespace
+reads it, and a count of the spellings answered would tell, for a call of one spelling,
+whether that address is a member's. The ledger row of the same call (`loom.agent_events`)
+is not keyed: it keeps an unkeyed digest of the call's arguments (`args._sha256`), which
+leaves out the org and the namespace, so one call gives one digest on every namespace and
+in every org. `erasure.export` returns those ledger rows with their `args`, the digest
+included, to an admin of the namespace (scope `namespace`) and to an org admin (scopes
+`user_id` and `namespace_list`), as a ClickHouse grant on the table does. Such a reader can
+test a guessed call against it offline, such as a call of one guessed address, with no
+`grants.resolve` call and no audit row but the export's own.
 
 ## The row
 
