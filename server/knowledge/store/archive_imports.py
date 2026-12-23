@@ -218,11 +218,12 @@ async def cancel_requested(
     org: str, namespace: str, source: str, job_id: str, *, ch: _CHClient | None = None
 ) -> bool:
     """Whether a person cancelled the job: its cancel row alone, by its full key, read as
-    the job reads are, since the leg stops on it."""
+    the job reads are, since the leg stops on it. Any version answers, with no FINAL:
+    nothing takes a cancel back."""
     client = ch or _default_client()
     with sequential_reads():
         rows = await client.query_all(
-            f"SELECT 1 AS found FROM {TABLE} FINAL "
+            f"SELECT 1 AS found FROM {TABLE} "
             f"PREWHERE {_SOURCE} AND job_id = {{job:String}} AND row_kind = 'cancel' LIMIT 1",
             params={"org": org, "ns": namespace, "src": source, "job": job_id},
             settings=decision_settings(),

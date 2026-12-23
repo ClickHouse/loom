@@ -506,8 +506,8 @@ class _Walk:
     parsed: _Parsed = field(default_factory=_Parsed)
     requested: frozenset[str] = frozenset()
     members: int = 0  # day files read this leg, for its log line
-    saved_at: float = 0.0  # when the job row was last saved, and a cancel last read
-    cancel_at: float = 0.0
+    saved_at: float = 0.0  # when the job row was last saved
+    cancel_at: float = 0.0  # when a cancel was last read
 
     def __post_init__(self) -> None:
         self.saved_at = self.cancel_at = _monotonic()

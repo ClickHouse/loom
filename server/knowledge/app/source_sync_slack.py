@@ -72,6 +72,7 @@ channels").
 
 from __future__ import annotations
 
+import asyncio
 import bisect
 import functools
 import logging
@@ -260,7 +261,8 @@ class _Users:
     one paced `users.info` each. Without users:read nothing is asked and a member is
     their id; without users:read.email no email is answered, even from the cache. An
     archive import seeds the names its export lists (`seed`), which stand in for a
-    lookup this turn only and never without the email a token with its scope reads."""
+    lookup in this turn only, and only for a token without users:read.email (whose
+    lookup also reads the email)."""
 
     def __init__(self, team_id: str, scopes: frozenset[str], token: str) -> None:
         self.team_id = team_id
@@ -3847,15 +3849,14 @@ class _ArchiveSide:
     """An archive import's view of one turn (`archive_leg.ArchiveTurn`): the statuses the
     turn probed, the copies it read at its start, and live sync's rules with no side
     effect. It asks the upstream nothing but the author names a rule compares. What it
-    builds or reads for a job (the copies by address, the secret policy, the org's room)
-    waits for the leg to take one on, so a turn with no job pays for none."""
+    builds or reads for a job (the copies by address, the org's room) waits for the leg
+    to take one on, so a turn with no job pays for none."""
 
     t: _Turn
     src: KnowledgeSource
     team_id: str
     copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
-    policy: screening.ScreenPolicy | None = None  # the source's, as this turn's writes'
-    budget: PassBudget | None = None  # set by start_leg, under the leg slot
+    budget: PassBudget = field(init=False)  # set by start_leg, under the leg slot
 
     def admission(self, channel_id: str) -> SkipReason | None:
         """From this turn's probe alone: a channel it could not settle is unreadable; one
@@ -3893,7 +3894,8 @@ class _ArchiveSide:
         if not isinstance(room, int) or room - planned <= 0:
             return False
         # The org's limit, read at most once a turn (`TurnResult.org_room`).
-        return not await sync._org_full(self.src.org, self.t.result)
+        org_room = await sync._org_room(self.src.org, self.t.result)
+        return org_room is None or org_room - planned > 0
 
     def start_leg(self) -> bool:
         left = self.t.run.leg_s  # what the pass's earlier legs left: read under the slot
@@ -3904,12 +3906,11 @@ class _ArchiveSide:
         return True
 
     def end_leg(self) -> None:
-        if self.budget is not None:
-            self.t.run.leg_s -= self.budget.elapsed()
+        self.t.run.leg_s -= self.budget.elapsed()
 
     def stopping(self) -> bool:
         """The pass's leg time or its own end; the pass's document bound is the live legs'."""
-        return self.budget is None or self.budget.exhausted()
+        return self.budget.exhausted()
 
     def seed_users(self, users: Mapping[str, ArchiveUser]) -> None:
         """The export's names, in the order and bound a member lookup shows them."""
@@ -3943,7 +3944,7 @@ class _ArchiveSide:
             judged = self._thread(channel_id, item, people)
         else:
             judged = self._day(channel_id, item, people)
-        if judged.reason is None and self._refused(channel_id, item, judged.kept):
+        if judged.reason is None and await self._refused(channel_id, item, judged.kept):
             return Judged("secret_refused", dropped=judged.dropped)
         return judged
 
@@ -4002,13 +4003,26 @@ class _ArchiveSide:
             return Judged(_first(drops.counts), dropped=drops.counts)
         return Judged(None, kept=kept, dropped=drops.counts)
 
-    def _refused(self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]) -> bool:
-        """Whether a refuse policy keeps the render out. Members are shown by id: no name
-        holds a credential, so the verdict is the one the write reaches."""
-        if self.policy is None:
-            self.policy = screening.policy_for(self.t.gate.controls, source_name=self.src.name)
-        if self.policy.policy != "refuse":
+    async def _refused(
+        self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]
+    ) -> bool:
+        """Whether the policy this turn's writes screen under refuses the render, rendered
+        and scanned off the event loop as a write's screen is."""
+        policy = screening.turn_policy() or screening.policy_for(None)
+        if policy.policy != "refuse":
             return False  # a masked or held value is still written
+        return await asyncio.to_thread(self._render_refused, policy, cid, item, kept)
+
+    def _render_refused(
+        self,
+        policy: screening.ScreenPolicy,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+    ) -> bool:
+        """Whether `policy` refuses the render of `kept`, in a worker thread. Members are
+        shown by id: no name holds a credential, so the verdict is the one the write
+        reaches."""
         rendered = slack_domain.render(
             kept,
             item_type="slack_thread" if item.kind == "thread" else "slack_channel_day",
@@ -4023,8 +4037,8 @@ class _ArchiveSide:
             return False
         found = screen.scan(
             rendered.text,
-            policy=self.policy.policy,
-            allow=self.policy.allow,
+            policy=policy.policy,
+            allow=policy.allow,
             hidden_reasons=False,
             hold_key=None,
         )

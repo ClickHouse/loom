@@ -240,7 +240,7 @@ def test_a_cancel_is_read_from_its_row_alone_sequentially_consistent() -> None:
     client = _Client([{"found": 1}])
     assert asyncio.run(store.cancel_requested("acme", "eng", "eng-chat", JOB, ch=client))  # type: ignore[arg-type]
     ((sql, params, sent),) = client.reads
-    assert f"FROM {store.TABLE} FINAL PREWHERE" in sql and "row_kind = 'cancel'" in sql
+    assert f"FROM {store.TABLE} PREWHERE" in sql and "row_kind = 'cancel'" in sql
     assert "LIMIT 1" in sql and "counts" not in sql
     assert params == {"org": "acme", "ns": "eng", "src": "eng-chat", "job": JOB}
     assert sent["select_sequential_consistency"] == 1

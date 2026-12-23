@@ -535,7 +535,7 @@ class TurnResult:
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
-    # (`_org_full`); None: no limit to hold back for.
+    # (`_org_room`); None: no limit to hold back for.
     org_room: int | None | _Unread = _Unread.UNREAD
     # What legal holds cover where the source's documents live, read once a turn when a
     # retirement first asks (`turn_holds`); None: they could not be read.
@@ -2957,13 +2957,19 @@ def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
     return entry
 
 
-async def _org_full(org: str, turn: TurnResult) -> bool:
-    """Whether the org holds its documents limit, so a new item is held back unfetched:
-    from at most one read a turn, taken only for an org this process saw at its limit
-    (`org_quota.room`); never on a ClickHouse-only deployment."""
+async def _org_room(org: str, turn: TurnResult) -> int | None:
+    """The org's documents room, from at most one read a turn, taken only for an org this
+    process saw at its limit (`org_quota.room`); None when nothing holds it back, as on a
+    ClickHouse-only deployment."""
     if turn.org_room is _Unread.UNREAD:
         turn.org_room = await org_quota.room(org, org_quota.DOCUMENTS)
-    return turn.org_room is not None and turn.org_room <= 0
+    return turn.org_room
+
+
+async def _org_full(org: str, turn: TurnResult) -> bool:
+    """Whether the org holds its documents limit, so a new item is held back unfetched."""
+    room = await _org_room(org, turn)
+    return room is not None and room <= 0
 
 
 def unchanged_copy(

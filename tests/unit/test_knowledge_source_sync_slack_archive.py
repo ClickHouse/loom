@@ -23,7 +23,7 @@ import pytest
 from server.clients import slack as slack_client
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import leases, org_quota
 from server.knowledge.app import (
     archive_leg,
     screening,
@@ -404,12 +404,14 @@ def test_the_source_s_secret_policy_judges_an_old_day_holding_a_credential(
     skipped: dict[str, int],
     documents: int,
 ) -> None:
-    # A masked value is still written; only a refusal keeps the day out.
+    # A masked value is still written; only a refusal keeps the day out. The policy is
+    # the one the turn's writes screen under (`_kind_turn` binds it).
     src = _added(world, links=LINKS)
     world.set_controls(src)
     world.controls[src.name]["secret_policy"] = policy
     world.slack.messages[DESIGN] = [_msg(OLD, f"the key is {CLOUD}")]
-    row, counts = _preview(world, leg, src, monkeypatch)
+    with screening.sync_turn(screening.policy_for(world.controls_of(src), source_name=src.name)):
+        row, counts = _preview(world, leg, src, monkeypatch)
 
     assert row.state == "previewed"
     assert (counts.skipped, counts.documents, counts.messages) == (skipped, documents, 1)
@@ -537,10 +539,10 @@ def test_a_turn_reads_the_org_s_room_only_for_a_job_and_inside_the_leg(
     src = _added(world, links=LINKS)
     world.slack.messages[DESIGN] = [_msg(OLD, "kickoff")]
 
-    async def unreadable(org: str, turn: Any) -> bool:
+    async def unreadable(org: str, turn: Any) -> int | None:
         raise ConnectionError("the org's limit is not readable")
 
-    monkeypatch.setattr(source_sync, "_org_full", unreadable)
+    monkeypatch.setattr(source_sync, "_org_room", unreadable)
     # No job: nothing of the leg's is read, and the live turn ends as it would.
     assert _turn(world, src, monkeypatch).status == "ok"
     # A job: the failed read is one failed turn of the job, never of the live turn.
@@ -550,6 +552,26 @@ def test_a_turn_reads_the_org_s_room_only_for_a_job_and_inside_the_leg(
     row = leg.row(job)
     assert result.status == "ok" and row.state == "previewing"
     assert json.loads(row.checkpoint)["failures"] == 1
+
+
+def test_a_preview_plans_no_more_documents_than_the_org_s_room_takes(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Three old days to plan and room for two in the org: the third is held back as the
+    # run would hold it, and the org's room is read once.
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD + timedelta(days=d), f"day {d}") for d in range(3)]
+    reads: list[str] = []
+
+    async def room(org: str, unit: str) -> int:
+        reads.append(org)
+        return 2
+
+    monkeypatch.setattr(org_quota, "room", room)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and reads == [ORG]
+    assert (counts.documents, counts.skipped, counts.messages) == (2, {"source_full": 1}, 3)
 
 
 # ---- a request worker pass ------------------------------------------------------------
