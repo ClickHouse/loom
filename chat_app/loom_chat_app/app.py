@@ -11,6 +11,7 @@ from typing import Final
 
 from loom_chat_app import adapters, config, intake, logs, metrics, store
 from loom_chat_app.adapters.base import Adapter
+from loom_chat_app.callback import CallbackServer
 from loom_chat_app.config import ChatAppConfig, ConfigError
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient, LoomFailure
@@ -62,10 +63,12 @@ async def main(cfg: ChatAppConfig) -> None:
     4. on the embedded store the replica waits until it holds the file's owner lock,
        reporting `embedded_store_taken` at each readiness interval;
     5. a readiness pass, then one every `readiness.check_interval_s`;
-    6. the platform's event connection and the scheduler.
+    6. with `delegation.enabled`, the consent callback on its own port; then the
+       platform's event connection and the scheduler.
 
-    The drain takes no new event or turn, gives the turns in flight `shutdown_grace_s`
-    to end, and returns the rest to the store. An error that ends intake, the end of the
+    The drain stops the callback, takes no new event or turn, gives the turns in flight,
+    and the callback's requests, `shutdown_grace_s` to end, and returns the rest to the
+    store. An error that ends intake, the end of the
     adapter's events included (`intake.IntakeEnded`), drains the same way and is then
     raised, so a crash is not taken for a stop."""
     cfg.readiness.status_file.unlink(missing_ok=True)
@@ -116,6 +119,8 @@ async def _serve(
     runner = Runner(cfg, turns, adapter, loom, readiness.current, holder=holder)
     scheduler = Scheduler(turns, runner, cfg, holder=holder)
     automations = frozenset(cfg.identity.automations)
+    callback = CallbackServer(cfg, turns, loom.bot_agent) if cfg.delegation.enabled else None
+    callback_served = asyncio.create_task(callback.run()) if callback is not None else None
     checking = asyncio.create_task(readiness.run(stop))
     events = asyncio.create_task(
         intake.run(adapter, turns, scheduler.wake, automations=automations)
@@ -131,5 +136,9 @@ async def _serve(
         for task in (stopped, events, checking):
             task.cancel()
         await asyncio.gather(stopped, events, checking, return_exceptions=True)
+        if callback is not None:
+            callback.stop()
         await scheduler.drain()
         await scheduling
+        if callback_served is not None:
+            await callback_served

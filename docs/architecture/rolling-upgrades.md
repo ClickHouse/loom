@@ -15608,6 +15608,53 @@ in ClickHouse as before.
      `tests/unit/test_source_recheck.py` checks the gate; the mixed-version gate does
      not check this rule.
 
+683. **A consent binds its delegation tokens to the audiences it names once every process
+     enforces the binding** (`357_consent_audiences.sql`, a new column;
+     `consent.CONSENT_AUDIENCES_MIGRATION`). N's `delegation.consent_link` takes
+     `audiences` (groups of the org, `everyone`, `public`) and signs them into the link,
+     and the approval stores them in the `audiences` column the migration adds to
+     `loom.delegation_consents`, which N-1 neither reads nor writes: a version of a consent
+     N-1 writes, a renewal's included, stores none. N mints each token of such a consent
+     with the `aud_principal` claim of one of them, the one the bot names in the
+     exchange's `aud_principal` field when the consent names several, and refuses any other
+     audience on it 403 `audience_bound` (rule 660). N-1 mints the tokens of every consent
+     without the claim, reading as the person for any audience. So N answers a consent link
+     that asks for audiences with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30), and a code redemption or a token exchange that would bind a token
+     with 503 `temporarily_unavailable` and `Retry-After: 30`, leaving the code unspent,
+     until `machines.fleet_at` says every live process runs migration 357; a link and a
+     consent that name no audience are served as before. N-1 ignores the exchange's
+     `aud_principal` field, which N refuses with `invalid_target` for a consent that names
+     no audience. N's reply to a consented bot's own read for a person under that person's
+     audience carries `coverage.delegation: "absent"`, a key N-1 does not send and clients
+     read as unknown. A rollback turns `auth_delegation_enabled` off first and keeps it off
+     until N-1 serves alone and an hour has passed, the longest a consent link lives
+     (`auth_delegation_link_ttl_s` is at most 3600 seconds): N signs links that ask for
+     audiences until the setting is off, and N-1 approves such a link as a consent that
+     names none. Then the consents that name audiences are revoked before the setting is
+     turned on again, as `docs/operations/upgrades.md` says.
+     `tests/unit/test_consent_audiences.py`, `tests/unit/test_consent_exchange.py` and
+     `tests/unit/test_delegation_page.py` check N's side; the mixed-version gate checks N's
+     503 for a link with audiences while N-1 serves, the link without them, which N-1
+     approves with no audience stored, the link with them once N-1 stops, and N-1's 403
+     `audience_bound` for another audience on a token N bound, as after a rollback that
+     starts N-1 again while such a token lives.
+
+684. **Over MCP no call starts an erasure wider than a session** (no migration, no stored
+     form; wire change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for
+     an `erasure.request` whose `scope_type` is `user_id`, `namespace`, `namespace_list` or
+     `speaker`, after the op's role check and before the handler runs; it serves
+     `scope_type` `session` as N-1 does. N neither lists nor calls `collection.delete` and
+     `code.repo.remove` over MCP, each of which erases the namespace it removes, and
+     answers `OP_NOT_ON_MCP` for them too. N-1 serves the four scopes and the two ops over
+     MCP until it is replaced, so a call is answered by the replica that takes it, and one
+     N refused is admitted when its retry lands on N-1. HTTP serves every scope and both
+     ops on both builds, and the SDKs, the CLI and the dashboard send what they send on
+     N-1. Nothing is stored and no fleet gate holds the refusal, so a rollback leaves
+     nothing behind. `tests/unit/test_erasure_request_over_mcp.py` and
+     `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -15793,6 +15840,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   repository under that group, which it serves the caller alone
   (`repo_audience_across`, rule 679; skipped where the base build declares the field,
   and the search where it carries no audience gate);
+- while a base build without the consent audience column serves, this build refuses a
+  consented bot's `delegation.consent_link` that asks for audiences with a 503
+  `rollout_incomplete` and a 30-second retry and serves one that asks for none, which the
+  base build approves with no audience stored; once the base build stops, this build
+  serves the link with its audiences and binds the approved consent's token to its one
+  audience, and the base build, started again, refuses another audience on that token 403
+  `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
+  base build has the column or serves no delegation, and the refusal where it reads no
+  audience);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

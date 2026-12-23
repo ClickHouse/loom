@@ -62,8 +62,8 @@ _holder_of = operator.attrgetter("org", "holder", "pinned_user")
 # over MCP and the facts its hooks captured under the same identity. The SDKs'
 # generated op tables carry it as `MCP_AGENT_ALIASES`.
 CLIENT_AGENT_ALIASES = {"codex-mcp-client": "codex"}
-# The longest agent id an MCP client name is cut to; the SDKs' generated op tables carry
-# it as `MCP_AGENT_MAX_CHARS`.
+# not a setting: the longest agent id an MCP client name is cut to, which the SDKs'
+# generated op tables carry as `MCP_AGENT_MAX_CHARS`.
 AGENT_MAX_CHARS = 64
 
 

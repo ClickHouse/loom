@@ -2835,8 +2835,8 @@ has a gold question set; it is never run in CI, whose embedder is fake
   confirmation names that the maintainer administers, and lists any it could not, or
   retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
-  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  `code.repo.remove` and `code.repo.remove_all` are still served, over HTTP or an
+  SDK; the other replicas then sweep their copy of the mirror
   only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service

@@ -352,6 +352,58 @@ def test_a_hold_target_added_restricts() -> None:
     assert found.restrictive == {"targets": {"added": ["doc:b"]}}
 
 
+def _consent(audiences: list[str], version: int = 1) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "bot_id": "helpdesk",
+        "person_id": "ada@example.com",
+        "consent_id": "c" * 32,
+        "ns_roles": [("support", "viewer")],
+        "audiences": audiences,
+        "granted_at": NOW,
+        "expires_at": NOW,
+        "revoked": 0,
+        "revoked_by": "",
+        "revoked_at": None,
+        "version": version,
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "effect", "fragment"),
+    [
+        # None binds nothing: the first audience restricts, the last one removed widens.
+        ([], ["group:g"], "restrictive", {"added": ["group:g"]}),
+        (["group:g"], [], "widening", {"removed": ["group:g"]}),
+        (["group:g"], ["group:g", "group:h"], "widening", {"added": ["group:h"]}),
+        (["group:g", "group:h"], ["group:g"], "restrictive", {"removed": ["group:h"]}),
+    ],
+)
+def test_a_consents_first_audience_restricts_and_its_last_one_removed_widens(
+    old: list[str], new: list[str], effect: str, fragment: dict[str, list[str]]
+) -> None:
+    found = classify("loom.delegation_consents", _consent(old), _consent(new, version=2))
+    assert getattr(found, effect) == {"audiences": fragment}
+    assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+    assert found.filed_on == {effect: "org"}
+
+
+def test_a_new_consent_that_names_audiences_restricts_nothing_that_existed() -> None:
+    """A new row records only what it widens: its first audience narrows no token issued
+    before it, since none was."""
+    found = classify("loom.delegation_consents", None, _consent(["group:g"]))
+    assert found.restrictive == {}
+    assert "kind" in found.widening and "audiences" not in found.widening
+
+
+def test_a_consents_audiences_changed_both_ways_record_each_side() -> None:
+    found = classify(
+        "loom.delegation_consents", _consent(["group:g"]), _consent(["group:h"], version=2)
+    )
+    assert found.widening == {"audiences": {"added": ["group:h"]}}
+    assert found.restrictive == {"audiences": {"removed": ["group:g"]}}
+
+
 def test_a_revocation_row_restricts_and_files_on_the_deployment() -> None:
     row = {"jti": "sa:acme", "revoked_at": NOW, "expires_at": NOW, "reason": "", "revoked_by": ""}
     found = classify("loom.revoked_tokens", None, {**row, "issued_before": None})

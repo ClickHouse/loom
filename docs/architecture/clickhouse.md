@@ -1676,18 +1676,18 @@ token's org and the namespaces the gate admitted, both partition-key columns, an
 keyed read applies the leg's scope again on `chunks`: only its rows are returned. A
 wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
-| The namespace's method is `hnsw` and                              | Ranked by   | `vector_index_skipped` | `degraded` |
-| ----------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
-| the build is not `ready`, or is of another reset, model or width  | brute force | `building`             | no         |
-| the indexes' rescoring estimates reach the bound                  | brute force | `merging`              | no         |
-| the request is filtered, or a source of the namespace is withheld | brute force | `filtered`             | no         |
-| the vector statement's `LIMIT` is over 125                        | brute force | `page_size`            | no         |
-| the request sent `brute_force`                                    | brute force | `requested`            | no         |
-| the stamp is stale or older than a beat below the migration       | brute force | `unverified`           | note       |
-| the search's read of the state or of the fleet fails              | brute force | `unverified`           | note       |
-| a statement failed or passed its limit, or the page is not whole  | brute force | `failed`               | note       |
-| this process saw such a failure in the last 30 s                  | brute force | `failed`               | note       |
-| both statements returned a whole page                             | the index   | none                   | no         |
+| The namespace's method is `hnsw` and                                                                       | Ranked by   | `vector_index_skipped` | `degraded` |
+| ---------------------------------------------------------------------------------------------------------- | ----------- | ---------------------- | ---------- |
+| the build is not `ready`, or is of another reset, model or width                                           | brute force | `building`             | no         |
+| the indexes' rescoring estimates reach the bound                                                           | brute force | `merging`              | no         |
+| the request is filtered, a source of the namespace is withheld, or the caller's reads leave rows of it out | brute force | `filtered`             | no         |
+| the vector statement's `LIMIT` is over 125                                                                 | brute force | `page_size`            | no         |
+| the request sent `brute_force`                                                                             | brute force | `requested`            | no         |
+| the stamp is stale or older than a beat below the migration                                                | brute force | `unverified`           | note       |
+| the search's read of the state or of the fleet fails                                                       | brute force | `unverified`           | note       |
+| a statement failed or passed its limit, or the page is not whole                                           | brute force | `failed`               | note       |
+| this process saw such a failure in the last 30 s                                                           | brute force | `failed`               | note       |
+| both statements returned a whole page                                                                      | the index   | none                   | no         |
 
 When the state read a write shares (`state.indexed_namespaces`) fails, no
 namespace is known to have an index: the search scans and names none in
