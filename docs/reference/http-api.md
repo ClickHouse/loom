@@ -211,6 +211,7 @@ SDK has one method per route, `agent.deployment.routes.<name>(body)`
 | `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
 | `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override, or a bot's own quota. |
+| `POST /v1/admin/requests.alerts` | `org_admin` | Current request alerts for a signed-in administrator's own organization. |
 | `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |

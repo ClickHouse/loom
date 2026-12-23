@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from server.auth import authz, machines
 from server.auth.authz import unwielded_note
@@ -63,6 +63,9 @@ from server.insights.app.admin_models import (
     PromptsEvaluateOutput,
     RatelimitSetInput,
     RatelimitSetOutput,
+    RequestAlert,
+    RequestAlertsInput,
+    RequestAlertsOutput,
     SchemaStatusOutput,
     SettingChange,
     SettingRow,
@@ -1768,6 +1771,50 @@ async def _audit_mint(
             "ns_roles": granted.ns_roles,
             "consumer": input.consumer,
         },
+    )
+
+
+@org_admin_router.post("/v1/admin/requests.alerts")
+async def admin_request_alerts(
+    request: Request, response: Response, input: RequestAlertsInput
+) -> RequestAlertsOutput:
+    """Current request alerts for a signed-in administrator's own organization.
+
+    The body confirms the dashboard's org. Even a platform administrator opening
+    a second org must never receive another tenant's notifications here.
+    """
+    from server.auth.context import process_caller, resolve_org_scope, set_current_auth
+    from server.identity.domain.read_scope import request_read_narrowed
+    from server.observability.store import request_health
+
+    response.headers["Cache-Control"] = "private, no-store"
+    info = await require_org_admin(request)
+    if (
+        info is None
+        or not info.subject
+        or info.org != input.org
+        or process_caller(info)
+        or not authz.org_reach(info, input.org)
+        or request_read_narrowed(info)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "Request alerts require an administrator of the signed-in organization.",
+            },
+        )
+    set_current_auth(info)
+    set_query_tag("admin.requests.alerts")
+    await admit_org(info, info.org, "read request alerts for")
+    scope = await resolve_org_scope(info.org)
+    if not scope.accessible:
+        raise HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
+    rows = await request_health.org_alerts(info.org, scope.where, scope.params)
+    return RequestAlertsOutput(
+        org=info.org,
+        alerts=[RequestAlert.model_validate(row) for row in rows[:20]],
+        truncated=len(rows) > 20,
     )
 
 

@@ -470,6 +470,52 @@ tests:
               description: The last 15 minutes show over 10% server faults or over 10% slow successes. Find the affected namespaces in the request ledger.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomnamespacesdegraded
 
+  - name: an organization crosses the floor with no individual namespace alert
+    interval: 1m
+    input_series:
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="old"}
+        values: 0+60x12 720x18
+      - series: loom_sli_degraded_orgs{job="loom/loom.loom",instance="old",reason="server"}
+        values: 2x30
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="worker"}
+        values: _x12 780+60x17
+      - series: loom_sli_degraded_orgs{job="loom/loom.loom",instance="worker",reason="server"}
+        values: _x12 0x17
+      - series: loom_sli_degraded_orgs{job="loom/loom.loom",instance="worker",reason="latency"}
+        values: _x12 2x17
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: LoomNamespacesDegraded
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: LoomOrganizationsDegraded
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: LoomOrganizationsDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              reason: server
+            exp_annotations:
+              summary: Organization degradation (server) affects 2 organizations
+              description: Across namespaces in the last 15 minutes, over 10% of requests failed on the server or over 10% of successes exceeded budget. Check the private operator dashboard.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomorganizationsdegraded
+      - eval_time: 15m
+        alertname: LoomOrganizationsDegraded
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomOrganizationsDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              reason: latency
+            exp_annotations:
+              summary: Organization degradation (latency) affects 2 organizations
+              description: Across namespaces in the last 15 minutes, over 10% of requests failed on the server or over 10% of successes exceeded budget. Check the private operator dashboard.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomorganizationsdegraded
+
   - name: a frozen check expires even if the bridge still exports it
     interval: 1m
     input_series:

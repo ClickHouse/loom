@@ -13,6 +13,7 @@ import { NamespacePicker as RichNamespacePicker } from "../components/NamespaceP
 // chunk, evaluated on every page's boot (the dialogs are also mounted only while open).
 // They load when first opened; the search body is fetched on idle after first paint, or
 // on the first focus.
+const RequestAlerts = lazy(() => import("../components/RequestAlerts").then((m) => ({ default: m.RequestAlerts })));
 const AddMemoryDialog = lazy(() => import("../flows/AddMemoryDialog").then((m) => ({ default: m.AddMemoryDialog })));
 const AddDocumentDialog = lazy(() =>
   import("../flows/AddDocumentDialog").then((m) => ({ default: m.AddDocumentDialog })),
@@ -205,6 +206,11 @@ export function Header() {
         {/* Pending-approvals bell: surfaces grant requests on
             namespaces the user is admin of. Counts updated every 30s. */}
         <PendingApprovalsBell />
+        {adminRole && whoami && !opened && identity?.org && (
+          <Suspense fallback={null}>
+            <RequestAlerts whoami={whoami} org={identity.org} />
+          </Suspense>
+        )}
         {/* Task inbox bell: review items and blocked tasks in
             this namespace's inboxes. One task.counts call per two minutes. */}
         <TaskInboxBell />
