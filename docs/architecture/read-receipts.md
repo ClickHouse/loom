@@ -520,7 +520,14 @@ The run is the one every ledger files the request under (`ledger_run_for` in
 `server/observability/run_context.py`): the `run_id` of the op's input when the request
 names one there, else the run bound to the request: the `X-Loom-Run-Id` header, or over
 MCP the session's run, which labels every receipted op
-([reading the table](#reading-the-table) names the calls it does not reach). A receipt,
+([reading the table](#reading-the-table) names the calls it does not reach). Over MCP the
+header is only a claim. A connection that declares `x-loom-caller-type: sdk`, as the SDKs'
+toolset helper (`agent.tools(toolset=...)`) does, has a call that names no run filed under
+the claimed run when that run is an active run of the caller in the connection's default
+namespace (`_held_claim` in `server/transport/mcp_call.py`); any other claim
+leaves the session's run. Every other MCP client keeps the session's run as the label, the
+coding-agent plugins among them, whose connections claim their run on every call
+([runs](../features/runs.md#mcp-sessions)). A receipt,
 the op ledger row and the exposure row of one request therefore name one run. A `run_id`
 named on an op whose input has no such field names no run on any of the three, over
 either transport: the request is filed under the run bound to it. A read's `run_id` also

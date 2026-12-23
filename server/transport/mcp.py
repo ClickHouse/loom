@@ -157,6 +157,7 @@ from server.transport.reply_budget import (
     CONNECTION_REFUSAL,
     InvalidConnectionParam,
     bind_connection,
+    connection_chars,
     connection_reply_chars,
 )
 
@@ -181,10 +182,11 @@ def answer_run_of(request: Any, toolset: str | None, auth: Any) -> str:
 
 
 def claimed_run_of(request: Any, toolset: str | None) -> str:
-    """The run the `X-Loom-Run-Id` header claims, which an op that takes its run from it
-    resolves (`resolve_run`) and a `decision.record` naming no run takes
-    (`mcp_call._input_with_claimed_run`); '' on the assistant toolset, where the header
-    is an answer's id, never a run."""
+    """The run the `X-Loom-Run-Id` header claims; '' on the assistant toolset, where the
+    header is an answer's id, never a run. An op that takes its run from the header resolves
+    it (`resolve_run`). A `decision.record` that names no run, and a call of an `sdk` caller
+    that names no run or names the claimed one, run under it when it is an active run of
+    the caller (`mcp_call._held_claim`)."""
     if assistant_connection(toolset):
         return ""
     return request.headers.get("X-Loom-Run-Id") or ""
@@ -348,6 +350,8 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
+        from server.settings import settings
+
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.
@@ -358,6 +362,15 @@ async def _dispatch_request(
             # channel, `_initialize_instructions`), the `loom://primer`
             # resource, the `loom` prompt, and the `loom_activate` tool.
             "capabilities": _capabilities(params, toolset, schema_profile),
+            # The listing the connection's URL resolved to (an unknown `?toolset=` gets the
+            # deployment's) and the reply ceiling it read, so a client learns what was
+            # applied instead of trusting its URL.
+            "_meta": {
+                "loom": {
+                    "toolset": resolve_toolset(toolset, settings.mcp_toolset),
+                    "reply_chars": connection_chars(),
+                }
+            },
         }
         try:
             instructions = await _initialize_instructions(
@@ -412,7 +425,9 @@ async def _dispatch_request(
         op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
         agent = _client_name_to_agent(client_name)
         answer = classify_tool_errors(_with_op_detail(called, op))
-        return single_channel(fence_structured(answer, agent), agent)
+        return single_channel(
+            fence_structured(answer, agent), agent, caller_type=invocation.declared("caller_type")
+        )
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
@@ -802,6 +817,8 @@ async def _with_startup_recall(
     toolset: str | None,
     client_name: str | None,
     call: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]],
+    *,
+    caller_type: str = "",
 ) -> dict[str, Any] | None:
     """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
     default workspace's pinned and newest memories after its instructions, so a connection
@@ -809,18 +826,23 @@ async def _with_startup_recall(
     ``call`` runs `_startup_recall_call()` through the charge and gates of the
     client's own `tools/call`, in a copy of this context so nothing it binds outlives it:
     the token reads only what it may. A refusal, an error or a recall still running after
-    `_RECALL_WAIT_S` leaves the instructions as they were."""
+    `_RECALL_WAIT_S` leaves the instructions as they were. ``caller_type`` is the
+    `x-loom-caller-type` the connection declares."""
     from server.memory.domain.request_repo import current_request_client
     from server.settings import settings
 
     result = (answer or {}).get("result")
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
     # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
-    # so a bot that must name one would be refused it, and counted, on every handshake.
+    # so a bot that must name one would be refused it, and counted, on every handshake,
+    # and an SDK's model would read memories its Agent's audience may not: the SDKs'
+    # toolset helper reads memory through its own calls, which carry the Agent's audience,
+    # namespace and user.
     if (
         method != "initialize"
         or auth is None
         or current_request_client()
+        or caller_type == invocation.SDK_CALLER
         or must_name_audience(auth)
     ):
         return answer
@@ -1009,6 +1031,7 @@ def attach(app: FastAPI) -> None:
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
                     ),
+                    caller_type=invocation.from_headers(request.headers).get("caller_type", ""),
                 )
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
 

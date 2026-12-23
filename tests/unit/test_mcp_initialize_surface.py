@@ -631,6 +631,7 @@ def _recall(
     defaults: dict[str, Any] | None = DEFAULTS,
     client: str = "",
     client_name: str = "bot",
+    caller_type: str = "",
     call: Any = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`_with_startup_recall` over an `initialize` answer whose recall call answers
@@ -658,7 +659,7 @@ def _recall(
         set_current_auth(auth)
         set_request_client(client)
         out = await mcp._with_startup_recall(
-            method, answer, auth, toolset, client_name, call or answering
+            method, answer, auth, toolset, client_name, call or answering, caller_type=caller_type
         )
         assert current_auth() is auth
         return out
@@ -670,7 +671,7 @@ def _recall(
 def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
     """The memories come from the caller's own `loom_context_pack` call: a query-free
     startup pack of the memories section, bounded and tagged as the recall's."""
-    for toolset in ("core", "atomic", "readonly", "all", None):
+    for toolset in ("core", "atomic", "readonly", "all", "core+context", None):
         mcp._RECALLED.pop_where(lambda _k, _v: True)
         answer, (call,) = _recall(toolset)
         text = answer["result"]["instructions"]
@@ -697,6 +698,8 @@ def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
         ("core", {"instructions": ""}),
         ("core", {"method": "server/discover"}),
         ("all", {"client": "claude-code"}),
+        ("core+context", {"caller_type": "sdk"}),
+        ("core", {"caller_type": "sdk"}),
         ("core", {"defaults": {"org": "acme", "namespace": ""}}),
         ("core", {"defaults": None}),
     ],
@@ -704,7 +707,9 @@ def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
 def test_no_recall_runs_where_it_does_not_belong(toolset: str, case: dict[str, Any]) -> None:
     """A coding, tracker or task-inbox connection, an anonymous caller, an answer with
     no instructions, a method other than `initialize`, a plugin's connection (it names
-    its client) and a caller with no default namespace run no recall call."""
+    its client), an SDK's toolset helper (it reads memory through its own calls, which
+    carry its Agent's audience) and a caller with no default namespace run no recall
+    call."""
     answer, calls = _recall(toolset, **case)
     assert calls == [] and "Recalled" not in str(answer)
 
@@ -894,7 +899,7 @@ def test_a_repeated_handshake_runs_one_recall(_recall_world: dict[str, Any]) -> 
     assert "Recalled" in _initialize(_recall_world, "sa:other")
 
 
-def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
+def test_a_refused_recall_a_plugin_or_an_sdk_connection_gets_no_section(
     _recall_world: dict[str, Any],
 ) -> None:
     seen = _recall_world["seen"]
@@ -903,6 +908,10 @@ def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
     assert seen["ran"] == [] and seen["rows"] == []
     assert _initialize(_recall_world, "sa:bot", **{"X-Loom-Client": "claude-code"}) == "RULES"
     assert seen["ran"] == [] and seen["rows"] == []
+    # The SDKs' toolset helper reads memory through its own calls, read for its audience.
+    assert _initialize(_recall_world, "sa:bot", **{"x-loom-caller-type": "sdk"}) == "RULES"
+    assert seen["ran"] == [] and seen["rows"] == []
+    assert "Recalled" in _initialize(_recall_world, "sa:bot"), "the control"
 
 
 def test_a_bot_that_must_name_an_audience_gets_no_recall(

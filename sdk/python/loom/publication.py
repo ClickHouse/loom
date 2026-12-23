@@ -35,6 +35,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 
 from loom._address import op_path
+from loom._canonical_json import canonical_json
 from loom._logging import logger
 from loom.errors import LoomError
 from loom.run import stamps_run
@@ -90,8 +91,7 @@ def body_sha256(body: Mapping[str, Any]) -> str:
     as UTF-8, without the identity fields. A non-integer number may be spelled otherwise
     by another SDK's JSON, so compare digests made by one SDK."""
     kept = {k: v for k, v in body.items() if k not in _IDENTITY}
-    encoded = json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical_json(kept).encode("utf-8")).hexdigest()
 
 
 def default_marker_uri(publication_id: str) -> str:
