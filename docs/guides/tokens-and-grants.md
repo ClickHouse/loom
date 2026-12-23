@@ -467,10 +467,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 email tied to it and an address the person holds as a
 [verified alias](../features/knowledge.md#a-persons-email-aliases) fold into one row, the
 other spellings in `also`. A person with an active grant reads `active` at their highest
-active role, with any request of theirs in `pending_role`. A page holds up to `limit` rows
-(default 100, at most 500). When more people follow, the answer carries `truncated: true`
-and a `next_cursor`; send it back as `cursor`, with the same `org` and `namespace`, until
-`next_cursor` is null. A person is folded before the page is cut, so no page splits one.
+active role, with any request of theirs in `pending_role`. The gate admits nobody by a row
+stored under an alias's address before the person proved it, since it ties accounts alone:
+such a row sets no role and stays in `also`, and a person with no other row is listed by
+it, under the address. A page holds up to `limit` rows (default 100, at most 500). When
+more people follow, the answer carries `truncated: true` and a `next_cursor`; send it back
+as `cursor`, with the same `org` and `namespace`, until `next_cursor` is null. A person is folded before the page is cut, so no page splits one.
 The cursor names the namespace it was issued for under a MAC keyed by `LOOM_JWT_SECRET`: on
 another namespace, edited, or after the secret is rotated, it is refused with 422.
 `agent.grants.list` in the Python SDK walks every page, up to `max_pages`.
@@ -484,14 +486,16 @@ another namespace, edited, or after the secret is rotated, it is refused with 42
   joins, not even listed in `also`, and a tie removed can list them twice. Everyone else
   comes back exactly once; a walk started after the change sees it.
 - **A failed read fails the call.** The answer is 503 `BACKEND_UNAVAILABLE` when ClickHouse
-  is unreachable and 504 `BACKEND_TIMEOUT` past the read deadline, never a list with people
-  unfolded. Retry with the same cursor: it holds only a position.
+  is unreachable, 503 `OVERLOADED` with a `Retry-After` header when it is short of memory
+  or every pooled connection is busy, and 504 `BACKEND_TIMEOUT` past the read deadline,
+  never a list with people unfolded. Retry with the same cursor: it holds only a position.
 - **A server without paging cannot say the list is whole.** An answer without `truncated`,
   or one that names `cursor` in `ignored_args`, comes from a server that does not page
   `grants.list`; a client walking the pages stops there with an error, as the SDK does.
-- **Every page reads the whole namespace.** A page groups all of the namespace's live grants
-  and scans the org's account directory for their ties, so a late page costs what the first
-  does.
+- **Every page reads the whole namespace.** A page groups all of the namespace's live grants,
+  scans the org's account directory for their ties and reads the verified aliases at every
+  address ever granted there, so a late page costs what the first does: two statements, and
+  a third when an alias is found.
 
 `grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
 way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
@@ -536,29 +540,35 @@ curl -s "$LOOM_BASE_URL/v1/grants.resolve" -H "Authorization: Bearer $ADMIN_TOKE
 }
 ```
 
-The program then grants `bob@example.com` with `grants.create` and leaves `alice` alone, so
-it neither writes her grant again nor meets 409 `GRANT_WOULD_DOWNGRADE` for an admin it
-meant to add as a viewer. `agent.grants.resolve([...])` in the Python SDK sends the same
-call.
+The program grants a person whose entry has `subject: null`, `status: "pending"`, or a
+`role` ranked below the one it wants (`viewer` ranks below `writer`, `writer` below
+`admin`), and leaves the rest. Here it grants `bob@example.com` with `grants.create` and leaves `alice` alone, so it
+neither writes her grant again nor meets 409 `GRANT_WOULD_DOWNGRADE` for an admin it meant
+to add as a viewer. `agent.grants.resolve([...])` in the Python SDK sends the same call.
 
-- **A spelling folds as `grants.list` folds a person's rows.** A login handle, a verified
-  email of an active account and a person's verified alias fold onto that person, the one
-  `grants.create` writes a grant to the spelling for and `grants.revoke` of the spelling
-  reaches; anything else folds onto itself in any case. An unverified email or an alias not
-  yet proved ties nothing: it is covered only by a row stored under it. A row stored under
-  an address before the person proved it as an alias lists, and is answered, as the
-  person's, though the gate admits nobody by it: grant the address again once the alias is
-  verified, which writes the grant under the login handle.
+- **A spelling folds as `grants.list` folds a person's rows, and is answered as the gate
+  reads them.** A login handle, a verified email of an active account and a person's
+  verified alias fold onto that person, the one `grants.create` writes a grant to the
+  spelling for and `grants.revoke` of the spelling reaches; anything else folds onto itself
+  in any case. An unverified email or an alias not yet proved ties nothing: it is covered
+  only by a row stored under it. An email two active accounts verify names neither, so it
+  is answered `null`. Only the rows the gate reads answer for a person: a row stored under
+  an address before the person proved it as an alias admits nobody, so it covers no
+  spelling of theirs, the address included, and the grant the program then makes to the
+  address is written under the login handle.
 - **One entry per spelling sent**, in the order sent, a repeat answered each time.
   `subject` names the person's row as `grants.list` lists them; `role` is their highest
   active role there, or, with `status: "pending"`, the role a request not yet approved
   asks for. `subject: null`, with every other field but `asked` null, means no live row on
-  the namespace covers the spelling.
-- **1 to 500 spellings a call**, each at most 320 characters, read in at most four
-  statements that see a grant or an alias written a moment before through any server: the
-  addresses granted on the namespace, the aliases among them and the emails sent, the
-  admission of an alias found, and the namespace's grants folded. Send a longer list in
-  batches.
+  the namespace that the gate reads covers the spelling.
+- **The namespace's own grants.** The call reads the rows on the namespace named, as
+  `grants.list` lists them, not a grant on a parent collection that reaches it.
+- **1 to 500 spellings a call**, each at most 320 characters, read in statements that see a
+  grant or an alias written a moment before through any server: under ClickHouse at most
+  three (the verified aliases at the emails sent and at the addresses ever granted on the
+  namespace, the admission of an alias found, and the namespace's grants folded), under
+  the Postgres authority at most five (those, with the granted subjects and their
+  accounts read apart). Send a longer list in batches.
 - **It reaches no further than writing does.** The call needs the admin role on the
   namespace, as `grants.create` does, and a caller without it gets the refusal
   `grants.create` gets. A bot registered `--grants-only` may call it, as it calls
@@ -570,8 +580,11 @@ call.
   namespace.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
-  and `retryable: true`, never a `null` for a person whose grants went unread. Resend the
-  call.
+  and `retryable: true`. A ClickHouse that is unreachable answers 503
+  `BACKEND_UNAVAILABLE` without that reason, one short of memory or of free connections
+  503 `OVERLOADED` with a `Retry-After` header, and a read past its deadline 504
+  `BACKEND_TIMEOUT`. None of them is a `null` for a person whose grants went unread:
+  resend the call.
 
 ## One token for every use
 

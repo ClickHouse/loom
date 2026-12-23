@@ -24,8 +24,9 @@ _GET_CLIENT = ("server.tasks.app.run",)
 
 def _ch(*first: tuple[str, Any]) -> RecordingCH:
     """Routes for every inventory read; `first` routes are tried before them."""
-    # The grant addresses whose verified aliases the member count folds: none.
-    ch = RecordingCH().on("position(subject, '@')", [])
+    # The verified aliases at the addresses granted on the lineage, which the member count
+    # folds: none.
+    ch = RecordingCH().on("FROM loom.person_aliases FINAL", [])
     for needle, answer in first:
         ch.on(needle, answer)
     return (

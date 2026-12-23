@@ -1,19 +1,22 @@
 """`grants.resolve` answers, for each spelling a namespace admin sends, the person's live
-grant on the namespace it folds onto, as `grants.list` lists that person, or none.
+grant on the namespace it folds onto, as the gate reads it, or none.
 
 A spelling folds as a grant row's subject does in the `grants.list` fold, by the one map
 every grant fold reads: onto the person whose login handle or verified email it is, or who
 holds it as a verified alias that ties them (`aliases.alias_holders`), the person
-`grants.create` writes a grant to it for, else onto itself in any case. The statements run
-on clickhouse-local against the production table definitions (those tests skip without the
-binary); the answer's order, the statements sent, the bounds, the gate and the refusal of a
-failed read are checked without it.
+`grants.create` writes a grant to it for, else onto itself in any case. Only the rows the
+gate's grant map reads answer for the person: it ties accounts alone, so a row stored under
+an address only a verified alias ties admits nobody. The statements run on clickhouse-local
+against the production table definitions (those tests skip without the binary); the
+answer's order, the statements sent, the bounds, the gate and the refusal of a failed read
+are checked without it.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,15 +28,21 @@ from server.auth.jwt import AuthInfo
 from server.code.app import member_writes
 from server.core import grant_cache, mode_steps, pg
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    LoomServerError,
+    OverloadedError,
+)
 from server.identity.api.models_grants import (
     RESOLVE_MAX_SUBJECTS,
     GrantsListInput,
     GrantsResolveInput,
 )
-from server.identity.app.grants import handle_grants_list, handle_grants_resolve, held_aliases
+from server.identity.app import namespace_inventory
+from server.identity.app.grants import handle_grants_list, handle_grants_resolve
 from server.identity.store import grants as grants_repo
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -72,21 +81,23 @@ def test_the_op_is_a_namespace_admins_read_that_keeps_no_answer() -> None:
     assert not RESOLVE.deployment_scoped
 
 
-async def test_every_spelling_is_answered_in_order_from_three_statements(
+async def test_every_spelling_is_answered_in_order_from_two_statements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     covered = {**_answer("bob@example.com", "writer"), "asks": ["Bob", "bob"]}
     sequential: list[bool] = []
 
-    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        sequential.append(sequential_reads_active())
-        return [covered]
+    def recorded(rows: list[dict[str, Any]]) -> Any:
+        def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sequential.append(sequential_reads_active())
+            return rows
+
+        return answer
 
     ch = (
         RecordingCH()
-        .on("position(subject, '@')", [{"subject": "Bob@Example.com"}, {"subject": "x@y.z"}])
-        .on("SELECT DISTINCT tie_key", [])
-        .on("FROM loom.namespace_grants FINAL", answer)
+        .on("FROM loom.person_aliases FINAL", recorded([]))
+        .on("FROM loom.namespace_grants FINAL", recorded([covered]))
         .install(monkeypatch)
     )
 
@@ -106,34 +117,38 @@ async def test_every_spelling_is_answered_in_order_from_three_statements(
         "granted_at": None,
         "granted_by": None,
     }
-    # The namespace's granted addresses, the aliases among them and the emails sent, then
-    # the grants once for every spelling.
-    granted, directory, statement = ch.statements()
-    assert (granted.params["org"], granted.params["nss"]) == (ORG, [NS])
-    assert "SELECT DISTINCT tie_key" in directory.sql
-    assert ["bob@example.com", "nobody@example.com", "x@y.z"] in directory.params.values()
+    # The aliases at the emails sent and at the addresses granted on the namespace, which
+    # the statement reads itself (no account is asked for), then the grants once for every
+    # spelling; no alias found, so no admission read between them.
+    directory, statement = ch.statements()
+    assert "SELECT DISTINCT tie_key" not in directory.sql
+    assert "position(subject, '@')" in directory.sql
+    assert (directory.params["org"], directory.params["granted_on"]) == (ORG, [NS])
+    assert ["nobody@example.com"] in directory.params.values()
     # Each spelling is read once, however often it is sent.
     assert statement.params["asked0"] == [("Bob",), ("nobody@example.com",), ("bob",)]
     assert (statement.params["org"], statement.params["ns"]) == (ORG, NS)
-    # Read past a grant another replica just wrote: the caller's next write follows it.
-    assert sequential == [True]
+    # Read past a grant or an alias another replica just wrote: the caller's next write
+    # follows the answer.
+    assert sequential == [True, True]
 
 
 @pytest.mark.parametrize(
-    "failing",
-    ["position(subject, '@')", "SELECT DISTINCT tie_key", "FROM loom.namespace_grants FINAL"],
+    "failing", ["FROM loom.person_aliases FINAL", "FROM loom.namespace_grants FINAL"]
 )
 async def test_a_failed_read_refuses_the_call_and_answers_no_one_as_ungranted(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
+    """A server error the client passes through as it is (a table a replica lacks) is
+    answered with the op's own 503, never as no grant."""
+
     def fails(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        raise server_error("Memory limit (total) exceeded", 241)
+        raise server_error("Unknown table expression identifier 'loom.x'", 60)
 
     ch = (
         RecordingCH()
         .on(failing, fails)
-        .on("position(subject, '@')", [])
-        .on("SELECT DISTINCT tie_key", [])
+        .on("FROM loom.person_aliases FINAL", [])
         .install(monkeypatch)
     )
 
@@ -150,18 +165,24 @@ async def test_a_failed_read_refuses_the_call_and_answers_no_one_as_ungranted(
     assert ch.statements()[-1].sql.count(failing)
 
 
+@pytest.mark.parametrize(
+    ("refusal", "status"),
+    [
+        (BackendTimeoutError("the read ran past its deadline"), 504),
+        (OverloadedError("ClickHouse is short of memory; retry shortly", retry_after_s=5), 503),
+    ],
+)
 async def test_a_store_refusal_of_its_own_is_answered_as_raised(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, refusal: LoomServerError, status: int
 ) -> None:
-    async def slow(*_: Any, **__: Any) -> dict[str, Any]:
-        raise BackendTimeoutError("the read ran past its deadline")
+    async def refuses(*_: Any, **__: Any) -> dict[str, Any]:
+        raise refusal
 
-    RecordingCH().on("position(subject, '@')", []).on("SELECT DISTINCT tie_key", []).install(
-        monkeypatch
-    )
-    monkeypatch.setattr(grants_repo, "covering", slow)
-    with pytest.raises(BackendTimeoutError):
+    RecordingCH().on("FROM loom.person_aliases FINAL", []).install(monkeypatch)
+    monkeypatch.setattr(grants_repo, "covering", refuses)
+    with pytest.raises(type(refusal)) as raised:
         await handle_grants_resolve(_resolve("alice@example.com"))
+    assert raised.value is refusal and refusal.status_code == status
 
 
 async def test_a_spelling_postgres_cannot_store_leaves_the_others_answered(
@@ -176,16 +197,13 @@ async def test_a_spelling_postgres_cannot_store_leaves_the_others_answered(
         sent.append(args)
         if pg.unstorable(args):
             return []
-        if "k.tie_key" in sql:  # the directory read of the emails sent
-            row = ("alice@example.com", "alice", "alice@example.com", False)
-            return [
-                dict(zip(("tie_key", "owner_email", "contact_email", "alias"), row, strict=True))
-            ]
+        if "loom.person_aliases" in sql:  # the aliases at the emails sent and granted
+            return []
         if "SELECT DISTINCT subject" in sql:
             return [{"subject": "alice"}]
         if "FROM loom.namespaces" in sql:
             return [{"owner_email": "alice", "contact_email": "alice@example.com"}]
-        return [{**_answer("alice", "admin"), "person": "alice"}]
+        return [{**_answer("alice", "admin"), "person": "alice", "gate_reads": True}]
 
     async def ready(step: str) -> None:
         return None
@@ -204,8 +222,76 @@ async def test_a_spelling_postgres_cannot_store_leaves_the_others_answered(
         ("alice@example.com", "alice", "admin"),
     ]
     assert not any(pg.unstorable(args) for args in sent)
-    # The fold is asked for the one person the spellings name.
-    assert sent[-1][-1] == ["alice"]
+    # The aliases at the storable email sent and at the addresses granted on the namespace.
+    assert sent[0] == (ORG, ["alice@example.com"], [NS])
+    # The fold is asked for the one person the spellings name, each subject with its person
+    # and whether only an alias ties it.
+    assert sent[-1][2:] == (["alice"], ["alice"], [False], ["alice"])
+
+
+async def test_the_postgres_fold_reads_the_gates_rows_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_pg_covering` marks each granted subject only a verified alias ties, asks for no
+    person by a spelling two accounts hold, and answers only a person whose row the gate
+    reads (`gate_reads`)."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    subjects = ["kim@old.example.com", "pia", "pia@old.example.com", "desk@example.com"]
+    accounts = [
+        {"owner_email": "kim", "contact_email": "kim@example.com"},
+        {"owner_email": "pia", "contact_email": "pia@example.com"},
+        {"owner_email": "sam", "contact_email": "desk@example.com"},
+        {"owner_email": "sue", "contact_email": "desk@example.com"},
+    ]
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        if "SELECT DISTINCT subject" in sql:
+            return [{"subject": s} for s in subjects]
+        if "FROM loom.namespaces" in sql:
+            return accounts
+        return [{**_answer("pia", "viewer"), "person": "pia", "gate_reads": True}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    held = {"kim@old.example.com": "kim", "pia@old.example.com": "pia"}
+
+    covers = await grants_repo.covering(
+        ORG, NS, ["kim", "pia@old.example.com", "desk@example.com"], held=held
+    )
+
+    assert {s: (c.subject, c.role) for s, c in covers.items()} == {
+        "pia@old.example.com": ("pia", "viewer")
+    }
+    sql, args = sent[-1]
+    assert "WHERE gate_reads AND person = ANY($6::text[])" in sql
+    assert args[2:] == (
+        subjects,
+        ["kim", "pia", "pia", "sam"],
+        [True, False, True, False],
+        ["kim", "pia"],
+    )
+
+
+async def test_a_list_and_its_count_read_without_waiting_for_other_replicas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only grants.resolve, whose answer the caller's next grant write follows, reads past
+    another replica's write; grants.list and the member count do not wait for one."""
+    sequential: list[bool] = []
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        return []
+
+    RecordingCH().on("FROM loom.person_aliases FINAL", answer).on(
+        "loom.namespace_grants", answer
+    ).install(monkeypatch)
+
+    await handle_grants_list(GrantsListInput(org=ORG, namespace=NS))
+    await namespace_inventory._member_count(ORG, [NS])
+
+    assert sequential == [False] * 4
 
 
 def test_one_to_five_hundred_spellings_of_at_most_320_characters() -> None:
@@ -222,6 +308,42 @@ def test_a_refused_body_repeats_no_address() -> None:
         GrantsResolveInput(org=ORG, namespace=NS, subjects=["alice@example.com", "x" * 321])
     assert "alice@example.com" not in str(refused.value)
     assert "xxxx" not in str(refused.value)
+
+
+def test_a_spelling_with_a_lone_surrogate_is_refused_before_either_store_reads_it() -> None:
+    """Fails when such a spelling reaches a handler: ClickHouse's client refuses the call
+    (422) while Postgres leaves it out and answers it null."""
+    with pytest.raises(ValidationError) as refused:
+        GrantsResolveInput(org=ORG, namespace=NS, subjects=["alice@example.com", "bad\ud800@x.io"])
+    assert [e["loc"] for e in refused.value.errors()] == [("subjects", 1)]
+    assert "bad" not in str(refused.value)
+
+
+class _Posted:
+    """A transport answering grants.resolve, recording each body."""
+
+    def __init__(self) -> None:
+        self.bodies: list[dict[str, Any]] = []
+
+    async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        self.bodies.append(body)
+        return {"rows": [{"asked": s, "subject": None} for s in body["subjects"]]}
+
+
+async def test_the_sdk_sends_each_spelling_and_refuses_one_string() -> None:
+    from loom.grants import GrantsClient
+
+    transport = _Posted()
+    client = GrantsClient(SimpleNamespace(org=ORG, namespace=NS, transport=transport))
+
+    rows = await client.resolve(("alice@example.com", "bob"))
+    with pytest.raises(TypeError):
+        await client.resolve("alice@example.com")
+
+    assert [r["asked"] for r in rows] == ["alice@example.com", "bob"]
+    assert transport.bodies == [
+        {"org": ORG, "namespace": NS, "subjects": ["alice@example.com", "bob"]}
+    ]
 
 
 @pytest.fixture
@@ -418,8 +540,12 @@ def _world() -> _LocalCH:
             _Grant("sa:bot", "viewer", 12),
             # A row under the handle of a person who proved an alias.
             _Grant("lee", "viewer", 13),
-            # A row stored under an address before its person proved it as an alias.
+            # A row stored under an address before its person proved it as an alias: the
+            # gate's grant map reads no alias, so it admits nobody.
             _Grant("kim@old.example.com", "viewer", 14),
+            # A person's row under the handle beside a newer, higher such row.
+            _Grant("pia", "viewer", 15),
+            _Grant("pia@old.example.com", "admin", 16),
         ],
         [
             _Account("alice", "alice@example.com"),
@@ -435,6 +561,7 @@ def _world() -> _LocalCH:
             _Account("lee", "lee@example.com"),
             _Account("kim", "kim@example.com"),
             _Account("ivy", "ivy@example.com"),
+            _Account("pia", "pia@example.com"),
         ],
         [
             _Alias("lee", "lee@old.example.com"),
@@ -443,6 +570,7 @@ def _world() -> _LocalCH:
             _Alias("lee", "bob@example.com"),
             _Alias("kim", "kim@old.example.com"),
             _Alias("ivy", "ivy@old.example.com"),
+            _Alias("pia", "pia@old.example.com"),
         ],
     )
 
@@ -475,12 +603,19 @@ _FOLDS: dict[str, tuple[str, str, str] | None] = {
     "LEE@Old.Example.com": ("lee", "viewer", "active"),
     "lee@example.com": ("lee", "viewer", "active"),
     "lee@pending.example.com": None,  # an alias not yet proved ties nothing
-    # A row stored under an address its person proved later is the person's.
-    "kim@old.example.com": ("kim@old.example.com", "viewer", "active"),
-    "kim": ("kim@old.example.com", "viewer", "active"),
-    "kim@example.com": ("kim@old.example.com", "viewer", "active"),
+    # A row stored under an address its person proved later admits nobody, so it covers no
+    # spelling of the person, the address itself included.
+    "kim@old.example.com": None,
+    "kim": None,
+    "kim@example.com": None,
+    # Beside a row the gate reads, such a row sets nothing: the person's access is viewer.
+    "pia": ("pia", "viewer", "active"),
+    "pia@old.example.com": ("pia", "viewer", "active"),
+    "pia@example.com": ("pia", "viewer", "active"),
     "ivy@old.example.com": None,  # no grant yet
 }
+# Listed though the gate admits nobody by it, so no spelling is answered with it.
+_UNREAD = "kim@old.example.com"
 
 
 @_needs_ch
@@ -496,11 +631,11 @@ async def test_each_spelling_folds_onto_the_persons_live_grant(
         r.asked: None if r.subject is None else (r.subject, r.role, r.status) for r in out.rows
     }
     assert answered == _FOLDS
-    # The namespace's granted addresses, the aliases among them and the emails sent, the
+    # The aliases at the emails sent and at the addresses granted on the namespace, the
     # admission of those found, the grants folded.
-    granted, tie, admission, grants = ch.statements
-    assert "position(subject, '@')" in granted
-    assert "SELECT DISTINCT tie_key" in tie and "loom.person_aliases" in tie
+    tie, admission, grants = ch.statements
+    assert "loom.person_aliases" in tie and "position(subject, '@')" in tie
+    assert "SELECT DISTINCT tie_key" not in tie
     assert "SELECT DISTINCT owner_email, contact_email" in admission
     assert "FROM loom.namespace_grants FINAL" in grants
 
@@ -529,9 +664,10 @@ async def test_a_grant_made_to_an_alias_address_is_found_by_that_address(
 async def test_a_row_under_an_address_proved_later_lists_as_its_person(
     monkeypatch: pytest.MonkeyPatch, state: str, people: int
 ) -> None:
-    """A row stored under an address before its person proved it as an alias lists, counts
-    and resolves as that person once the alias ties them, as grants.revoke of the person
-    reaches it; while the alias is unproved the address is a person of its own."""
+    """A row stored under an address before its person proved it as an alias lists and
+    counts as that person once the alias ties them, as grants.revoke of the person reaches
+    it, and the address resolves to the person's row the gate reads; while the alias is
+    unproved the address is a person of its own."""
     ch = _LocalCH(
         [_Grant("kim@old.example.com", "viewer", 1), _Grant("kim", "writer", 2)],
         [_Account("kim", "kim@example.com")],
@@ -540,7 +676,8 @@ async def test_a_row_under_an_address_proved_later_lists_as_its_person(
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
     listed = (await handle_grants_list(GrantsListInput(org=ORG, namespace=NS))).rows
-    counted = await grants_repo.member_count(ORG, [NS], held=await held_aliases(ORG, [NS]))
+    held = await aliases.alias_holders(ORG, (), granted_on=[NS], fresh=False)
+    counted = await grants_repo.member_count(ORG, [NS], held=held)
     (answer,) = (await handle_grants_resolve(_resolve("kim@old.example.com"))).rows
 
     if state == "verified":
@@ -580,8 +717,8 @@ async def test_a_covered_spelling_is_answered_the_row_grants_list_lists(
             row.granted_at,
             row.granted_by,
         ), r.asked
-    # Every listed person is covered by one of its spellings.
-    assert {r.subject for r in out.rows if r.subject} == set(listed)
+    # Every listed person the gate admits by a row is covered by one of its spellings.
+    assert {r.subject for r in out.rows if r.subject} == set(listed) - {_UNREAD}
     by_bot = {r.asked: r.granted_by for r in out.rows if r.subject == "bob@example.com"}
     assert by_bot == {"bob": "sa:grants-bot", "BOB@example.com": "sa:grants-bot"}
     assert listed["bob@example.com"].granted_by == "sa:grants-bot"
@@ -607,14 +744,103 @@ async def test_order_and_repeats_hold_over_the_real_statement(
 
 
 @_needs_ch
-async def test_five_hundred_spellings_are_four_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_five_hundred_spellings_are_three_statements(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _world()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     asked = [f"p{i:03d}-{'x' * 300}@example.com" for i in range(RESOLVE_MAX_SUBJECTS - 1)]
 
     out = await handle_grants_resolve(_resolve(*asked, "alice@example.com"))
 
-    # The granted addresses, the aliases, their admission and the grants, once each.
-    assert len(out.rows) == 500 and len(ch.statements) == 4
+    # The aliases, their admission and the grants, once each.
+    assert len(out.rows) == 500 and len(ch.statements) == 3
     assert [r.subject for r in out.rows].count(None) == 499
     assert out.rows[-1].subject == "alice"
+
+
+@_needs_ch
+async def test_a_row_the_gate_does_not_read_sets_no_role_beside_one_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A viewer grant under the handle beside a newer admin row stored under a verified
+    alias's address: the gate admits the person as viewer, so resolve answers viewer and
+    grants.list lists viewer, the address in `also`."""
+    ch = _LocalCH(
+        [_Grant("pia", "viewer", 1), _Grant("pia@old.example.com", "admin", 2)],
+        [_Account("pia", "pia@example.com")],
+        [_Alias("pia", "pia@old.example.com")],
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    asked = ["pia", "pia@old.example.com", "pia@example.com"]
+
+    out = await handle_grants_resolve(_resolve(*asked))
+    listed = (await handle_grants_list(GrantsListInput(org=ORG, namespace=NS))).rows
+    held = await aliases.alias_holders(ORG, (), granted_on=[NS], fresh=False)
+
+    assert [(r.asked, r.subject, r.role, r.status) for r in out.rows] == [
+        (a, "pia", "viewer", "active") for a in asked
+    ]
+    assert [(r.subject, r.role, r.status, r.also) for r in listed] == [
+        ("pia", "viewer", "active", ["pia@old.example.com"])
+    ]
+    assert out.rows[0].granted_at == listed[0].granted_at == _T0 + timedelta(seconds=1)
+    assert await grants_repo.member_count(ORG, [NS], held=held) == (1, 0)
+
+
+@_needs_ch
+@pytest.mark.claim_cap  # the gate's grant map reads the rows
+async def test_a_row_only_an_alias_ties_answers_no_one_and_lists_as_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _LocalCH(
+        [_Grant("kim@old.example.com", "viewer", 1)],
+        [_Account("kim", "kim@example.com")],
+        [_Alias("kim", "kim@old.example.com")],
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    asked = ["kim", "kim@old.example.com", "kim@example.com"]
+
+    out = await handle_grants_resolve(_resolve(*asked))
+    listed = (await handle_grants_list(GrantsListInput(org=ORG, namespace=NS))).rows
+
+    assert [(r.asked, r.subject) for r in out.rows] == [(a, None) for a in asked]
+    assert [(r.subject, r.role, r.also) for r in listed] == [("kim@old.example.com", "viewer", [])]
+    assert (await grant_cache._read(ORG, "kim")).rank(NS) in (None, 0)
+
+
+@_needs_ch
+async def test_an_email_two_accounts_verify_names_neither(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As `aliases.verified_ties` leaves such a spelling out: the person may be either."""
+    ch = _LocalCH(
+        [_Grant("desk@example.com", "writer", 1)],
+        [_Account("sam", "desk@example.com"), _Account("sue", "desk@example.com")],
+        [],
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    out = await handle_grants_resolve(_resolve("desk@example.com", "DESK@example.com"))
+
+    assert [(r.asked, r.subject) for r in out.rows] == [
+        ("desk@example.com", None),
+        ("DESK@example.com", None),
+    ]
+    assert await aliases.verified_ties(ORG, ["desk@example.com"]) == {}
+
+
+@_needs_ch
+@pytest.mark.claim_cap  # the gate's grant map reads the rows
+async def test_each_persons_answer_ranks_as_the_gate_ranks_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when resolve answers a person active at a role the gate's grant map does not
+    give them on the namespace, or answers no grant where it admits them."""
+    ch = _world()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    people = [a.handle for a in ch.accounts] + ["sa:bot"]
+
+    out = await handle_grants_resolve(_resolve(*people))
+
+    for person, r in zip(people, out.rows, strict=True):
+        answered = grant_rank(r.role) if r.status == "active" else 0
+        assert answered == ((await grant_cache._read(ORG, person)).rank(NS) or 0), person

@@ -114,13 +114,14 @@ class _ResolvedGrant(BaseModel):
     # The spelling as the request sent it.
     asked: str
     # The person's live grant row on the namespace that covers the spelling, named as
-    # grants.list names the person; None when no live row there covers it.
+    # grants.list names the person; None when no live row there that the gate reads covers
+    # it (a row stored under an address only a verified alias ties admits nobody).
     subject: str | None = None
     # The person's highest active role there, or the role a pending request asks for.
     role: GrantRoleStr | None = None
     # `active`, or `pending` while the person holds only a request.
     status: GrantStatusStr | None = None
-    # When the person's newest grant row there was written (UTC).
+    # When the person's newest grant row there that the gate reads was written (UTC).
     granted_at: datetime | None = None
     # Who wrote that row.
     granted_by: str | None = None

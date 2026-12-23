@@ -16,7 +16,7 @@ from collections.abc import Awaitable
 from datetime import datetime
 from typing import cast, get_args
 
-from server.auth import sharing
+from server.auth import aliases, sharing
 from server.auth.authz import check_authorized, is_org_readable_code_namespace
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
@@ -36,7 +36,6 @@ from server.identity.api.models_inventory import (
     Population,
     ReadScope,
 )
-from server.identity.app.grants import held_aliases
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.identity.store import grants as grants_repo
@@ -152,8 +151,8 @@ def _missing(plane: InventoryPlane, reason: str) -> InventorySection:
 
 
 async def _member_count(org: str, lineage: list[str]) -> tuple[int, int]:
-    """`lineage`'s members, folded as `grants.list` folds them (`held_aliases`)."""
-    held = await held_aliases(org, lineage)
+    """`lineage`'s members, folded as `grants.list` folds them (`aliases.alias_holders`)."""
+    held = await aliases.alias_holders(org, (), granted_on=lineage, fresh=False)
     return await grants_repo.member_count(org, lineage, held=held)
 
 

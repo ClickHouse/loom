@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -371,16 +371,6 @@ async def _write_grant(
     return now
 
 
-async def held_aliases(org: str, namespaces: list[str], also: Sequence[str] = ()) -> dict[str, str]:
-    """The addresses ever granted on `namespaces`, and those of `also`, that are verified
-    aliases tying their person, each mapped to the person's login handle
-    (`aliases.alias_holders`): the map every grant fold reads (`grants_repo.people_page`,
-    `member_count`, `covering`), so a row stored under such an address lists, counts and
-    resolves as its person, as grants.revoke of the person reaches it."""
-    addresses = await grants_repo.granted_addresses(org, namespaces)
-    return await aliases.alias_holders(org, [*addresses, *also])
-
-
 async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     """Page through live grants after folding each person's spellings."""
     scope = ("grants.list", input.org, input.namespace)
@@ -390,7 +380,8 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
         input.namespace,
         after=after,
         limit=input.limit + 1,
-        held=await held_aliases(input.org, [input.namespace]),
+        # A listing waits for no other replica's write: it decides no grant.
+        held=await aliases.alias_holders(input.org, (), granted_on=[input.namespace], fresh=False),
     )
     page, truncated = people[: input.limit], len(people) > input.limit
     entries = [
@@ -416,14 +407,18 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
 async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutput:
     """Each spelling sent, in order, with the person's live grant on the namespace, as
     grants.list lists the person, or none. A spelling folds as grants.list folds a stored
-    subject, by the one map every grant fold reads (`held_aliases`): onto the person whose
-    login handle, verified email or verified alias it is, the person grants.create writes a
-    grant to it for, else onto itself. The answer names no spelling but those sent and the
-    stored subjects grants.list names, and none for a person with no live row there. A
-    read that fails refuses the call (503), never answering a spelling as ungranted."""
+    subject, by the one map every grant fold reads (`aliases.alias_holders`): onto the
+    person whose login handle, verified email or verified alias it is, the person
+    grants.create writes a grant to it for, else onto itself. Only the rows the gate reads
+    answer for the person: a row stored under an address only a verified alias ties admits
+    nobody, so it covers no one. The answer names no spelling but those sent and the stored
+    subjects grants.list names, and none for a person with no such row there. Every read
+    sees a grant or an alias another replica just wrote, as the caller's next grant write
+    follows the answer. A read that fails refuses the call (503), never answering a
+    spelling as ungranted."""
     spellings = list(dict.fromkeys(input.subjects))
     try:
-        held = await held_aliases(input.org, [input.namespace], spellings)
+        held = await aliases.alias_holders(input.org, spellings, granted_on=[input.namespace])
         covers = await grants_repo.covering(input.org, input.namespace, spellings, held=held)
     except LoomServerError:
         raise

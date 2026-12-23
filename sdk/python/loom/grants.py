@@ -85,9 +85,12 @@ class GrantsClient:
 
     async def resolve(self, subjects: Sequence[str]) -> builtins.list[dict[str, Any]]:
         """For each of `subjects` (login handles, emails or service-account subjects, 1 to
-        500), the live grant on this namespace that covers the person, named as `list`
-        names them, in the order given. An entry whose `subject` is None has no live grant
-        there: a sync script grants those and leaves the rest."""
+        500), the live grant on this namespace that admits the person, named as `list`
+        names them, in the order given. A sync script grants a person whose entry has
+        `subject` None, `status` "pending", or a `role` ranked below the one it wants,
+        and leaves the rest. Raise `TypeError` when `subjects` is one string."""
+        if isinstance(subjects, str):
+            raise TypeError("subjects is a list of spellings, not one string")
         page = await self._agent.transport.post(
             "/v1/grants.resolve",
             {

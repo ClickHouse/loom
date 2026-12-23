@@ -63,8 +63,9 @@ def _person(subject: str, seconds: int, *, role: str = "viewer", also: tuple[str
 
 # --------------------------------------------------------------------------- no binary
 
-# The addresses granted on the namespace, whose verified aliases the fold reads: none here.
-_ADDRESSES = "position(subject, '@')"
+# The verified aliases at the addresses granted on the namespace, which the fold reads:
+# none here.
+_ADDRESSES = "FROM loom.person_aliases FINAL"
 
 
 async def test_the_default_call_keeps_its_shape(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -280,8 +280,9 @@ def refuses(auth: AuthorizationClaims) -> bool:
 def refuses_op(auth: AuthorizationClaims, op: Operation) -> bool:
     """Whether the op gate refuses `auth` calling `op` whatever the call names
     (`refusal` words it): a grants-only bot's call of any op but the grant ops
-    (`GRANT_OPS`), which check the subject and the role themselves
-    (`check_grant_change`)."""
+    (`GRANT_OPS`). `grants.list` and `grants.resolve` read a namespace's grants under the
+    op's own role there; `grants.create` and `grants.revoke` also check the subject and the
+    role themselves (`check_grant_change`)."""
     return refuses(auth) and op.name not in GRANT_OPS
 
 

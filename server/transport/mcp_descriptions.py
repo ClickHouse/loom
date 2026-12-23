@@ -784,7 +784,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "grants.resolve": (
         "For each login handle, email or service account given, the live grant on a "
-        "namespace that covers that person, named as grants.list names them, or null. Call "
+        "namespace that admits that person, named as grants.list names them, or null. Call "
         "before grants.create when keeping a namespace's grants in step with a list of "
         "people, so a person granted under another spelling is not granted again. Caller "
         "must be admin on the namespace."

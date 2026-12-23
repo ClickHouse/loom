@@ -463,9 +463,10 @@ async def _list_ties(client: _SettingsRecorder) -> None:
 
 
 async def _alias_holders(client: _SettingsRecorder) -> None:
-    """The persons a list of addresses names as verified aliases, which fold the grants a
-    reconciler reads before it grants again (`grants.resolve`): the verified aliases at
-    the addresses, then the admission of an alias found."""
+    """The persons a list of addresses, and the addresses granted on a namespace, name as
+    verified aliases, which fold the grants a reconciler reads before it grants again
+    (`grants.resolve`): the verified aliases at the addresses, then the admission of an
+    alias found."""
     record = client.query_all
     keys = ("tie_key", "owner_email", "contact_email", "alias")
     found = iter([[dict(zip(keys, ("bo@chat.example", "bob", "bo@chat.example", 1), strict=True))]])
@@ -478,7 +479,9 @@ async def _alias_holders(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
-        await aliases.alias_holders("acme", ["ada@example.com", "bo@chat.example"], ch=client)
+        await aliases.alias_holders(
+            "acme", ["ada@example.com", "bo@chat.example"], granted_on=["docs"], ch=client
+        )
     assert len(client.sent) == 2
 
 
@@ -816,11 +819,6 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         ["ada@example.com"],
         held={"ada2@example.com": "ada"},
-        ch=c,  # type: ignore[arg-type]
-    ),
-    "addresses granted on a namespace": lambda c: grants_store.granted_addresses(
-        "acme",
-        ["docs"],
         ch=c,  # type: ignore[arg-type]
     ),
     # The reads of the legal holds an erasure works beside (`steps_held._read`), whose

@@ -3268,7 +3268,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "admin",
         "experimental",
-        150,
+        200,
         False,
         False,
         replays=False,
