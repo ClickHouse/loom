@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from collections.abc import Iterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -18,11 +19,12 @@ from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
 from server.core import ch, request_work
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.app import read_receipts, run_reads
-from server.observability import run_context
+from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -1114,34 +1116,86 @@ async def test_a_write_whose_record_fails_is_served_once_and_its_run_marked(
     assert written == ["k1", "k2"] and said == [] and len(store.inserts) == 1
 
 
+# The run instruments `_init_run_instruments` sets, restored after a test that makes its own.
+_RUN_INSTRUMENTS = (
+    "_run_progress_parts",
+    "_run_active_rows",
+    "_run_intent_overlaps",
+    "_run_links_resolved",
+    "_code_why_verdicts",
+    "_question_events",
+    "_run_label_refusals",
+    "_run_reads_incomplete",
+    "_run_reads_recorded",
+)
+
+
+def _incomplete(memory: Any) -> dict[tuple[str, str], int]:
+    """(reason, outcome) -> value of each `loom.run.reads_incomplete` point, zeros included;
+    empty before any point."""
+    data = memory.get_metrics_data()
+    return {
+        (str(p.attributes["reason"]), str(p.attributes["outcome"])): p.value
+        for rm in (data.resource_metrics if data is not None else ())
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+        if metric.name == "loom.run.reads_incomplete"
+        for p in metric.data.data_points
+    }
+
+
 @pytest.mark.usefixtures("transport")
-async def test_each_call_served_without_its_record_is_counted_by_cause_and_marker(
+async def test_each_call_served_after_its_record_failed_is_counted_by_cause_and_outcome(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A write whose marker fails too is served with its run's record short of its reads
-    and nothing saying so: only the count shows it, apart from a call whose run was
-    marked. A read refused for want of a marker is a refusal, not counted here."""
-    counted: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        run_reads.metrics, "count_run_reads_incomplete", lambda **kw: counted.append(kw)
-    )
+    and no marker saying so: only `outcome="unmarked"` shows it, a series that starts at
+    zero, so a process's first such write moves increase(). A read refused for want of a
+    marker is a refusal, not counted here."""
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    memory = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[memory])
+    for name in _RUN_INSTRUMENTS:
+        monkeypatch.setattr(metrics, name, None)
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
     op = _writer([])
     body = SimpleNamespace(org=ORG, namespace="team", key="k")
-    await _record(_person(), _served("a", unknown=True))
-    store.fail_records = True
-    await _handled(op, _bot(), body)
-    store.fail_markers = True
-    await _handled(op, _bot(), body)
-    await _handled(op, _person(), body)
-    with pytest.raises(RunLabelUnavailableError):
-        await _record(_person(), _served("a"))
-    assert counted == [
-        {"reason": "served_unknown", "marked": True},
-        {"reason": "store_unavailable", "marked": True},
-        {"reason": "store_unavailable", "marked": False},
-        {"reason": "store_unavailable", "marked": False},
-    ]
+    try:
+        metrics._init_run_instruments(provider.get_meter("test"))
+        causes = ("store_unavailable", "label_state", "served_unknown", "answer_too_large")
+        zeros = {(c, o): 0 for c in causes for o in ("marked", "unmarked")}
+        assert _incomplete(memory) == zeros
+        await _record(_person(), _served("a", unknown=True))
+        store.fail_records = True
+        await _handled(op, _bot(), body)
+        store.fail_markers = True
+        await _handled(op, _bot(), body)
+        await _handled(op, _person(), body)
+        with pytest.raises(RunLabelUnavailableError):
+            await _record(_person(), _served("a"))
+        assert _incomplete(memory) == {
+            **zeros,
+            ("served_unknown", "marked"): 1,
+            ("store_unavailable", "marked"): 1,
+            ("store_unavailable", "unmarked"): 2,
+        }
+    finally:
+        provider.shutdown()
+
+
+def test_a_line_dropped_where_diagnostics_are_not_public_keeps_no_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under private work, or later in a request a mirror marked, the line is dropped: a
+    key kept then would silence the next public call's line for a minute."""
+    monkeypatch.setattr(run_reads, "_logged", {})
+    caplog.set_level(logging.WARNING, logger=run_reads.log.name)
+    with private_work():
+        run_reads._log_once("unmarked:store_unavailable", "written %s", "privately")
+    run_reads._log_once("unmarked:store_unavailable", "written %s", "publicly")
+    assert [r.getMessage() for r in caplog.records] == ["written publicly"]
 
 
 @pytest.mark.usefixtures("transport")

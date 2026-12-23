@@ -48,6 +48,7 @@ from server.auth import bot_flags, machines, namespace_labels, own_namespace, re
 from server.core import grant_cache, instances, naming, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import (
     RUN_LABEL_UNAVAILABLE_TEXT,
     RunLabelUnavailableError,
@@ -654,7 +655,10 @@ def _row(
 
 
 async def _failed(
-    rec: Recording, op: Operation, cause: str, error: BaseException | None = None
+    rec: Recording,
+    op: Operation,
+    cause: metrics.RunReadsIncompleteReason,
+    error: BaseException | None = None,
 ) -> None:
     """A reply whose record was not stored: a bot's read is refused; any other reply is
     served once each run key is marked incomplete. A read whose marker does not land
@@ -690,7 +694,11 @@ async def _mark_incomplete(rec: Recording) -> None:
 
 
 def _log_once(key: str, message: str, *args: object) -> None:
-    """Log a warning at most once a minute per `key`."""
+    """Log a warning at most once a minute per `key`. Where diagnostics are not public
+    (a request a mirror marked) the line is dropped (`public_log`), so the key is not kept
+    either: it would silence the next public call's line."""
+    if not public_diagnostics():
+        return
     now = time.monotonic()
     if now - _logged.get(key, -_LOG_EVERY_S) >= _LOG_EVERY_S:
         _logged[key] = now
