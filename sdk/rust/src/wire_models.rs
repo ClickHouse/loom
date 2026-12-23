@@ -80376,8 +80376,6 @@ pub enum DryRunWarningCode {
     ColdLoad,
     #[serde(rename = "no_reference")]
     NoReference,
-    #[serde(rename = "rarely_served")]
-    RarelyServed,
     #[serde(rename = "one_cluster")]
     OneCluster,
     #[serde(rename = "default_not_built")]

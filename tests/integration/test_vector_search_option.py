@@ -168,7 +168,7 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     held = _whole(before)
     assert (held["configured"], held["source"]) == ("hnsw", "default"), before
     assert held["serving"] in ("exact", "codes_first") and held["refused"] == {}, before
-    assert held["rows"] == chunks and held["reason"] == "not_built", before
+    assert held["rows"] == chunks and held["reason"] == "default_not_built", before
     (documents,) = [c for c in before["classes"] if c["vector_class"] == "documents"]
     assert documents["embedding_model"] == added["embedding_model"]
     scan = held["serving"]
@@ -181,7 +181,7 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert _whole(await ns.op("knowledge.vector_search_status"))["source"] == "default"
 
     switched = await ns.op("knowledge.vector_search_set", method="hnsw")
-    assert switched["changed"] is True and switched["dry_run"] is None, switched
+    assert switched["changed"] is True and switched["dry_run"]["method"] == "hnsw", switched
     assert (_whole(switched)["configured"], _whole(switched)["source"]) == ("hnsw", "override")
     assert _whole(switched)["serving"] == scan, switched
     again = await ns.op("knowledge.vector_search_set", method="hnsw")

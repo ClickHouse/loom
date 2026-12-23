@@ -45,7 +45,6 @@ WarningCode = Literal[
     "scoped_graph",
     "cold_load",
     "no_reference",
-    "rarely_served",
     "one_cluster",
     "default_not_built",
 ]
@@ -104,12 +103,20 @@ RETENTION: Final = (
     "vector would outlive its chunk."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
+# The namespace's state that refuses clusters (`not_eligible`): the in-place graph's
+# partitions, which nothing drops once the method row names `ivf`.
+GRAPH_IN_PLACE: Final = (
+    "This namespace's HNSW graph is still in place, and IVF would not drop it. Set a scan "
+    "method first: IVF can be set once the index worker has dropped the graph, a few "
+    "minutes later."
+)
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
 REASON_FLEET: Final = "fleet_upgrading"
 REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
+REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 
 # One sentence for each reason a scope's status carries. Placeholders: `{serving}`,
 # `{configured}` (methods, through METHOD_WORDS), `{limit}` (the setting that queues or
@@ -164,6 +171,10 @@ DETAIL: Final[Mapping[str, str]] = {
     ),
     REASON_ONE_CLUSTER: (
         "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
+    ),
+    REASON_DEFAULT_NOT_BUILT: (
+        "No build begins for a scope that follows the class default, {configured}; "
+        "{serving} serves until {configured} is set for it."
     ),
     "not_built": "The graph is not built; {serving} serves until it is.",
     "failed": "The build failed; {serving} keeps serving.",
@@ -307,12 +318,13 @@ class Facts(NamedTuple):
     budget_read: bool
 
 
-def refusal(facts: Facts, method: Method) -> str:
+def refusal(facts: Facts, method: Method, *, graph_in_place: bool = False) -> str:
     """Why `method` may not be set for a documents namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
     a reserved name, a retention, an unread budget, in that order. `ivf`: a reserved
-    name, an unread budget. A budget or share the change would pass depends on the
-    change, so it is no refusal here: the set answers it."""
+    name, an unread budget, then a graph still in place (`graph_in_place`). A budget or
+    share the change would pass depends on the change, so it is no refusal here: the
+    set answers it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -325,6 +337,8 @@ def refusal(facts: Facts, method: Method) -> str:
             return RETENTION
         if not facts.budget_read:
             return BUDGET_UNREAD
+    if method == vi.IVF and graph_in_place:
+        return GRAPH_IN_PLACE
     return ""
 
 

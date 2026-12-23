@@ -873,10 +873,11 @@ with one line on what it does. Picking a method sends a dry run and shows what t
 would cost, one figure a line (the parts, loaded memory and storage, build, rebuild and
 cold-load times, the dead-row rebuild cadence, the org's share of loaded memory) and
 each warning with its setting; **Confirm** applies it and **Cancel** changes nothing.
-Confirm is disabled when the server did not take a field of the call. A method the
-server refuses now is disabled, and its sentence is under the control. Below it the
-block says the scope's phase with its progress (read again every ten seconds while
-something is under way) and the server's sentence, and for a ready graph the recall
+Confirm is disabled when the server did not take a field of the call. A namespace that
+follows the class default picks the default's own method like any other: no build
+begins until it is set. A method the server refuses now is disabled, and its sentence
+is under the control. Below it the block says the scope's phase with its progress (read
+again every ten seconds while something set is under way) and the server's sentence, and for a ready graph the recall
 checked on the namespace's own chunks and its size on disk and in memory. Under a ready
 graph one line adds the embedding model and its dimensions, when the index was built
 and last verified, its parts and the share of its rows that are dead. Then each warning

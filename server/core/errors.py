@@ -946,9 +946,10 @@ class PreconditionFailedError(LoomServerError):
     stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
     a request on a restricted namespace with no admin, which nobody could approve: ask
     again once the namespace has an admin. `knowledge.vector_search_set` answers it with
-    `reason: "not_eligible"` when the deployment cannot serve `hnsw` or `ivf` for the
-    namespace: the message is the sentence a namespace admin's
-    `knowledge.vector_search_status` answers for the method in the scope's `refused`.
+    `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
+    deployment state, or for `ivf` a graph still in place): the message is the sentence
+    a namespace admin's `knowledge.vector_search_status` answers for the method in the
+    scope's `refused`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.

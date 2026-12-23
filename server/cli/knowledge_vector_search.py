@@ -207,7 +207,7 @@ def dry_run_lines(dry: dict[str, Any]) -> list[str]:
     lines = []
     if dry["parts"]:
         lines.append(
-            f"{dry['partitions']:,} partitions, {dry['parts']:,} parts; the index table "
+            f"Partitions: {dry['partitions']:,}; parts: {dry['parts']:,}; the index table "
             f"will hold {dry['table_parts']:,} of {dry['part_budget']:,}"
         )
     lines.append(

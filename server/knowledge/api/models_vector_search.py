@@ -213,8 +213,8 @@ class ScopeStatus(BaseModel):
     verified_at: datetime | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
-    # Method -> the sentence a set to it is refused with whatever the scope's size.
-    # Admin only.
+    # Method -> the sentence a set to it is refused with now, whatever the scope's
+    # size: a deployment state, or clusters over a graph still in place. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
 
@@ -250,7 +250,7 @@ class OrgBudget(BaseModel):
 
 class VectorSearchStatusOutput(BaseModel):
     # Every vector class, in the order documents, memory, code, conversations, entities,
-    # tracker, other; a dry run answers its own class alone.
+    # tracker, other.
     classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
     # Whether the caller may change the class defaults: a platform admin.
     can_change_defaults: bool = False
@@ -260,7 +260,10 @@ class VectorSearchStatusOutput(BaseModel):
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):
-    # What the change costs; null from a call refused before it was weighed.
+    # The status after the call: every vector class, as the status answers it; a dry
+    # run answers its own class alone.
+    classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
+    # What the change costs, answered by every call: a dry run and an apply alike.
     dry_run: DryRun | None = None
     # Whether the call wrote a state row; always false on a dry run.
     changed: bool = False

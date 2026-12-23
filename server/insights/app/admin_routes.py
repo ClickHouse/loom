@@ -174,17 +174,14 @@ def _admin_actor(info: AuthInfo | None) -> str:
     return info.subject if info is not None else (single_user_subject() or "dev-admin")
 
 
-# The route that changes a deployment-wide setting, whose refusal names the setting.
-_SETTINGS_SET_PATH = "/v1/admin/settings.set"
-
-
 async def _platform_setting_refusal(request: Request, needed: Role) -> str:
-    """The refusal of a settings change that names a setting of this build: that
-    setting, a platform setting; '' for any other request, and for a body that names
-    none. The body read here is the one the handler reads: Starlette keeps it."""
+    """The refusal of a settings change (`admin_settings_set`, the endpoint the request
+    was routed to) that names a setting of this build: that setting, a platform
+    setting; '' for any other request, and for a body that names none. The body read
+    here is the one the handler reads: Starlette keeps it."""
     from server.settings import Settings
 
-    if needed is not Role.PLATFORM_ADMIN or request.url.path != _SETTINGS_SET_PATH:
+    if needed is not Role.PLATFORM_ADMIN or request.scope.get("endpoint") is not admin_settings_set:
         return ""
     try:
         name = (await request.json()).get("name")

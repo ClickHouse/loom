@@ -172,7 +172,7 @@ export function dryRunLines(dry: VectorDryRun): string[] {
   const lines: string[] = [];
   if (dry.parts) {
     lines.push(
-      `${fmtInt(dry.partitions)} partitions, ${fmtInt(dry.parts)} parts; the index table will hold ${fmtInt(dry.table_parts)} of ${fmtInt(dry.part_budget)}`,
+      `Partitions: ${fmtInt(dry.partitions)}; parts: ${fmtInt(dry.parts)}; the index table will hold ${fmtInt(dry.table_parts)} of ${fmtInt(dry.part_budget)}`,
     );
   }
   lines.push(`Loaded memory: ${size(dry.memory_bytes)}; storage: ${size(dry.storage_bytes)}`);
@@ -275,6 +275,10 @@ export function NamespaceVectorSearchControl({
   const status = read === "failed" || read === "absent" ? null : read;
   const docs = status?.classes.find((c) => c.vector_class === "documents");
   const scope = docs?.scopes.find((s) => s.scope === "");
+  // The method the namespace set, or null where it follows the class default, which no
+  // build reads: a pick of the default's own method is a change then, and the scope
+  // moves on only once one is set.
+  const stored = scope?.source === "override" ? scope.configured : null;
   useVisiblePoll(
     () => {
       const call = ++calls.current;
@@ -285,7 +289,9 @@ export function NamespaceVectorSearchControl({
     },
     POLL_MS,
     // Not while a call is out or a dry run waits: their answers are the newer state.
-    (MOVING.has(scope?.phase ?? "") || docs?.vector_copy?.state === "backfilling") && !busy && !dry,
+    ((stored !== null && MOVING.has(scope?.phase ?? "")) || docs?.vector_copy?.state === "backfilling") &&
+      !busy &&
+      !dry,
   );
 
   if (read === "failed") {
@@ -299,10 +305,10 @@ export function NamespaceVectorSearchControl({
   const canSet = setReason === null;
   const refused = scope.refused ?? {};
   // Why the control, or one of its entries, cannot be used: the role first, then the
-  // refusals of the methods the namespace does not hold.
+  // refusals of the methods the namespace has not set.
   const reason =
     setReason ??
-    METHODS.filter((m) => m !== scope.configured && refused[m])
+    METHODS.filter((m) => m !== stored && refused[m])
       .map((m) => `${METHOD_LABEL[m]}: ${refused[m]}`)
       .join(" ");
 
@@ -338,7 +344,7 @@ export function NamespaceVectorSearchControl({
 
   // A server a release behind ignores a field it does not know: nothing is applied then.
   const ignored = dry?.answer.ignored_args ?? [];
-  const retry = !dry && scope.phase === "failed";
+  const retry = !dry && stored !== null && scope.phase === "failed";
 
   return (
     <fieldset className="min-w-0 space-y-2">
@@ -351,14 +357,14 @@ export function NamespaceVectorSearchControl({
         onSelect={(v) => {
           const next = oneOf(METHODS, v);
           if (!next) return;
-          if (next === scope.configured) setDry(null);
+          if (next === stored) setDry(null);
           else void weigh(next);
         }}
-        // A refused method stays listed; the one the namespace holds is never disabled.
+        // A refused method stays listed; the one the namespace set is never disabled.
         options={METHODS.map((m) => ({
           value: m,
           label: METHOD_LABEL[m],
-          disabled: m !== scope.configured && Boolean(refused[m]),
+          disabled: m !== stored && Boolean(refused[m]),
         }))}
       />
       {reason && (

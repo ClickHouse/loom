@@ -62,6 +62,9 @@ for the erasure's second reset.
 A namespace whose method row holds a scan (`brute_force`, `exact` or `codes_first`) or
 a cleared override (`default`, which no build reads as asking for a graph) is taken to
 `off`: its partitions are dropped once every writer and every search has read the row.
+An `ivf` row is not turned off: its build owns the `build` row, and a set names `ivf`
+only for a namespace with no `method` row or one turned `off` (`domain.graph_in_place`),
+so it holds no graph.
 
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose method is `hnsw` is

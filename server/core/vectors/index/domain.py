@@ -512,14 +512,24 @@ def rescored_by(estimate: int, candidates: int) -> float:
     return estimate * max(1.0, candidates / CANDIDATE_COUNT)
 
 
+def graph_in_place(method: str | None, build: str | None) -> bool:
+    """Whether a namespace's partitions of the index table may hold a graph's rows, from
+    the values of its `method` and `build` rows (None for no row): its method is `hnsw`,
+    or another method that the build has still to drop the graph for and write `off`.
+    An `ivf` namespace holds none: a set names `ivf` only once no graph is in place, and
+    no writer copies a row into the index of a namespace that is not `hnsw`."""
+    return method not in (None, IVF) and build != OFF
+
+
 def drop_to_come(rows: Iterable[Mapping[str, Any]], namespace: str) -> bool:
     """Whether the index build has still to drop the partitions of a namespace whose
-    method was turned off, from an org's state rows: a `method` row that is not `hnsw`
-    and no `build` row that says `off`. A search may read such an index for
-    `SEARCH_HOLD_SECONDS` after the method row, and the build drops it later than
-    that."""
+    method was turned off, from an org's state rows: a `method` row that is neither
+    `hnsw` nor `ivf` and no `build` row that says `off` (`graph_in_place`). A search may
+    read such an index for `SEARCH_HOLD_SECONDS` after the method row, and the build
+    drops it later than that."""
     held = {r.get("slot"): r.get("value") for r in rows if r.get("namespace") == namespace}
-    return held.get(METHOD) not in (None, HNSW) and held.get(BUILD) != OFF
+    method = held.get(METHOD)
+    return method != HNSW and graph_in_place(method, held.get(BUILD))
 
 
 def recall(hits: int, wanted: int) -> float:

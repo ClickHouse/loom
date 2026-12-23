@@ -12,9 +12,11 @@ served as another method than the class's scan or default, or not named in `appl
 memory set that writes the documents row; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget
-refusal answered as a deployment state, or one of a router of no bytes; a dry run that
-prices a build no change starts, or another table's parts; a status field left outside
-its one home; a
+refusal answered as a deployment state, or one of a router of no bytes; `ivf` set over a
+graph nothing would drop; a dry run that prices a build no change starts, or another
+table's parts; a set that reads the budget again for its answer, or a failed write that
+leaves the cached state; a graph that follows the class default reported as coming; a
+status field left outside its one home; a
 reason without its sentence, or a sentence that names a method by its id; a status whose
 `serving` disagrees with what a search does; and a copy whose progress is another figure
 than the one the CLI and the dashboard print.
@@ -338,6 +340,63 @@ async def test_an_access_mirror_is_not_eligible(
         assert refused.message == rules.RESERVED
 
 
+@pytest.mark.parametrize(
+    ("method", "build"),
+    [
+        (vi.HNSW, vi.READY),
+        (vi.HNSW, vi.BUILDING),
+        ("codes_first", vi.READY),
+        (rules.DEFAULT, vi.FAILED),
+        ("exact", ""),
+    ],
+)
+async def test_clusters_over_a_graph_in_place_are_not_eligible(
+    world: World, method: str, build: str
+) -> None:
+    """Nothing drops a graph's partitions once the method row names `ivf`, and an erasure
+    leaves a raced write's index row to a drop still to come: `ivf` is refused while a
+    graph is set, or turned off and not yet dropped (no `off` build row), and the status
+    names the refusal."""
+    world.row.update(method=method, build=build, build_detail="{}")
+    refused = await _refused(world, PreconditionFailedError, "not_eligible", method=vi.IVF)
+    assert refused.message == rules.GRAPH_IN_PLACE
+    assert _scope(await _status()).refused == {"ivf": rules.GRAPH_IN_PLACE}
+
+
+@pytest.mark.parametrize(
+    ("method", "build"),
+    [("", ""), ("codes_first", vi.OFF), (vi.BRUTE_FORCE, vi.OFF), (vi.IVF, vi.FAILED)],
+)
+async def test_clusters_are_set_where_no_graph_is_in_place(
+    world: World, method: str, build: str
+) -> None:
+    world.row.update(method=method, build=build, build_detail="{}")
+    answer = await _set(vi.IVF)
+    assert answer.changed and (NS, vi.BUILD, vi.QUEUED) in world.wrote()
+    assert _scope(answer).refused == {}
+
+
+@pytest.mark.parametrize(
+    ("method", "build", "held"),
+    [
+        (None, None, False),
+        (None, vi.READY, False),
+        (vi.HNSW, vi.OFF, False),
+        (vi.HNSW, None, True),
+        (vi.HNSW, vi.READY, True),
+        (vi.BRUTE_FORCE, vi.READY, True),
+        (rules.DEFAULT, None, True),
+        (vi.BRUTE_FORCE, vi.OFF, False),
+        (vi.IVF, vi.READY, False),
+        (vi.IVF, None, False),
+    ],
+)
+def test_a_graph_is_in_place_until_its_build_is_off(
+    method: str | None, build: str | None, held: bool
+) -> None:
+    assert vi.graph_in_place(method, build) is held
+
+
 async def test_a_scan_is_never_refused_by_a_deployment_state(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -475,17 +534,71 @@ async def test_a_router_of_no_bytes_is_refused_by_a_budget_of_zero_alone(
 async def test_a_change_to_clusters_counts_the_copy_tables_parts_alone(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A graph's parts are in another table than the coded copy's: a change from a graph
-    to clusters adds the clusters' parts to the copy table's, and a graph built again
-    replaces its own parts in its table."""
+    """A graph's parts are in another table than the coded copy's: a change to clusters
+    adds the clusters' parts to the copy table's, whatever the graph table holds, and a
+    graph built again replaces its own parts in its table."""
     monkeypatch.setattr(settings, "vector_method_threshold_documents", 100_000)
-    world.indexed(vi.READY)
+    world.row.update(method="codes_first", build=vi.OFF, build_detail="{}")
     world.parts = {**world.parts, "parts": 30}
     dry = (await _set(vi.IVF, dry_run=True)).dry_run
     assert dry is not None and dry.table_parts == world.table_parts + 8
     world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED)
     dry = (await _set(vi.HNSW, dry_run=True)).dry_run
     assert dry is not None and dry.table_parts == world.table_parts - 30 + 1
+
+
+async def test_a_set_reads_the_budget_and_the_deployment_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer of a set reuses the budget and the deployment states the set read, which
+    no write changes, and a dry run, which answers its own class alone, reads no other
+    class's presence."""
+    calls: list[str] = []
+    weigh, present, retention = (
+        budget.weigh,
+        methods.classes_present,
+        option.namespace_retention_days,
+    )
+
+    def counted(name: str, read: Any) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            calls.append(name)
+            return await read(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(budget, "weigh", counted("weigh", weigh))
+    monkeypatch.setattr(methods, "classes_present", counted("present", present))
+    monkeypatch.setattr(option, "namespace_retention_days", counted("retention", retention))
+    world.row["method"] = "codes_first"
+
+    await _set(dry_run=True)
+    assert calls == ["weigh", "retention"]
+    calls.clear()
+    await _set()
+    assert calls == ["weigh", "retention", "present"]
+
+
+async def test_a_write_that_fails_part_way_drops_the_cached_state(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each row is live once written: a set whose `method` write fails after its build
+    row was written drops the process's cached state all the same, so the next read
+    plans from the rows the table holds."""
+    forgotten: list[tuple[vi.IndexSpec, str]] = []
+
+    async def down(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(index_state, "forget", lambda spec, org: forgotten.append((spec, org)))
+    monkeypatch.setattr(index_state, "write_method", down)
+    world.row["method"] = "codes_first"
+
+    with pytest.raises(RuntimeError):
+        await _set()
+
+    assert world.wrote() == [(NS, vi.RESET, ""), (NS, vi.BUILD, vi.QUEUED)]
+    assert forgotten == [(DOCUMENT_INDEX, ORG)]
 
 
 async def test_a_set_reads_the_state_with_sequential_consistency(
@@ -608,6 +721,38 @@ async def test_the_status_has_no_flat_field(world: World) -> None:
 
 
 # --- The documents namespace-wide scope's reasons ---
+
+
+async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The documents default is `hnsw`, which no build reads: the status of a namespace
+    that follows it says a set begins its graph, never that one is coming, with no
+    progress from a build row an earlier graph left."""
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.source, scope.phase) == (
+        "hnsw",
+        "codes_first",
+        "default",
+        "queued",
+    )
+    assert scope.reason == rules.REASON_DEFAULT_NOT_BUILT and scope.progress is None
+    assert scope.detail == (
+        "No build begins for a scope that follows the class default, HNSW; compressed scan "
+        "serves until HNSW is set for it."
+    )
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
+    world.row["method"] = rules.DEFAULT
+    world.parts = {**world.parts, "n": 123_456}
+    scope = _scope(await _status())
+    assert (scope.reason, scope.serving, scope.progress) == (
+        rules.REASON_DEFAULT_NOT_BUILT,
+        "codes_first",
+        None,
+    )
+    # With every index switched off, that is what the status says.
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    assert _scope(await _status()).reason == rules.REASON_DISABLED
 
 
 def _default_search() -> search.HybridSearchQuery:
@@ -902,6 +1047,7 @@ _TEMPLATES = [
     rules.RESERVED,
     rules.RETENTION,
     rules.BUDGET_UNREAD,
+    rules.GRAPH_IN_PLACE,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,
@@ -942,6 +1088,7 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         rules.REASON_FLEET,
         rules.REASON_DISABLED,
         rules.REASON_ONE_CLUSTER,
+        rules.REASON_DEFAULT_NOT_BUILT,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason

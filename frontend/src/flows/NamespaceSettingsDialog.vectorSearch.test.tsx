@@ -311,7 +311,7 @@ describe("NamespaceSettingsDialog document vector search", () => {
       .getAllByRole("listitem")
       .map((li) => li.textContent);
     expect(lines).toEqual([
-      "1 partitions, 1 parts; the index table will hold 1,840 of 2,500",
+      "Partitions: 1; parts: 1; the index table will hold 1,840 of 2,500",
       "Loaded memory: 1.4 GiB; storage: 20.0 GiB",
       "Build: 1 h; rebuild: 1 h; cold load: 8 s",
       "Rebuilt for dead rows about every 7 days",
@@ -345,6 +345,34 @@ describe("NamespaceSettingsDialog document vector search", () => {
     expect(state().textContent).toBe(
       "Building 0%. The graph is being built; compressed scan serves until it passes its recall check.",
     );
+  });
+
+  // Fails when a namespace that follows a graph default cannot ask for its graph, which
+  // no build begins until a set names it, or when such a namespace is read again and
+  // again although nothing moves it.
+  it("a pick of the default's own method is a change, and a default is not read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const detail =
+      "No build begins for a scope that follows the class default, HNSW; compressed scan serves until HNSW is set for it.";
+    await open(
+      answer({
+        ...SCAN,
+        configured: "hnsw",
+        source: "default",
+        phase: "queued",
+        reason: "default_not_built",
+        detail,
+      }),
+    );
+    expect(screen.getByLabelText(CONTROL)).toHaveTextContent(GRAPH);
+    expect(state().textContent).toBe(`Queued. ${detail}`);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(1);
+    await pick(GRAPH);
+    expect(sent("knowledge.vector_search_set")).toEqual([
+      { org: "dev", namespace: "docs", method: "hnsw", dry_run: true },
+    ]);
+    expect(button("Confirm")).toBeEnabled();
   });
 
   // Fails when a server a release behind, which ignored a field of the call, can be sent

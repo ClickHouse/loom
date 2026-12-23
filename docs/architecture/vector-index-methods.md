@@ -128,13 +128,13 @@ verified reads the viewer's status.
 `documents`), `scope` (default `''`), `method` and `dry_run`. It refuses, in this order,
 and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                    |
-| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                     |
-| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                     |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the deployment cannot serve it for the namespace: the namespace is an access mirror or a code store, a ClickHouse replica runs a release Loom does not, a chunk retention applies, or one of them cannot be read |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                 |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                   |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                                                       |
+| ------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                                                        |
+| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                                                        |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read, or a chunk retention applies; for `ivf` also, the namespace's graph is still in place (below) |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                    |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                                                                                                                                      |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -165,9 +165,20 @@ consistency, so a row another replica wrote a moment ago is in them, then
 2. When the stored value changes, it writes the `method` row: the method, or `default`.
 
 Setting the method a scope holds writes nothing and answers `changed: false`. The
-process drops its cached state of the org, and the answer is the status after the call,
-read with sequential consistency. A cleared override is never refused and weighs
-nothing: no build reads the word `default` as a graph or clusters yet. Where the class
-default is `hnsw` or `ivf`, such a scope is read by a scan of its vectors and a graph it
-held is dropped, while its status names the class default as `configured`; its dry run
-states the scan's costs with the warning `default_not_built`.
+process drops its cached state of the org once a write was attempted, a failed one
+included, and the answer is the status after the call, read with sequential
+consistency. A cleared override is never refused and weighs nothing: no build reads the
+word `default` as a graph or clusters yet. Where the class default is `hnsw` or `ivf`,
+such a scope is read by a scan of its vectors and a graph it held is dropped, while its
+status names the class default as `configured`; its dry run states the scan's costs with
+the warning `default_not_built`, and a graph default's status the reason of that name.
+
+The graph of the documents whole-namespace scope lives in that scope's partitions of
+`chunk_vectors`, which the index build drops when the method row turns to a scan or
+`default` (it writes the `build` row `off`). An `ivf` build owns the same `build` row and
+drops nothing, so a set refuses `ivf` while a graph may be in place
+(`domain.graph_in_place`: a `method` row other than `ivf` and a `build` row that is not
+`off`). A namespace moves from `hnsw` to `ivf` through a scan, once the build has
+dropped the graph. No `ivf` namespace then holds index rows, and an erasure's reset
+after a write that raced it drops the namespace's partitions at once
+(`domain.drop_to_come` is false for `ivf`).

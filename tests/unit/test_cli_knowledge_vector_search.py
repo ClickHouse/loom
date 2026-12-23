@@ -398,7 +398,7 @@ def test_set_prints_the_dry_run_and_the_hint(
     lines = capsys.readouterr().out.splitlines()
     assert lines == [
         "Dry run: nothing changed. memory shared: ivf.",
-        "1 partitions, 1 parts; the index table will hold 1,840 of 2,500",
+        "Partitions: 1; parts: 1; the index table will hold 1,840 of 2,500",
         f"Loaded memory: {size(LOADED)}; storage: {size(20 * GIB)}",
         f"Build: {duration_text(4200)}; rebuild: {duration_text(4200)}; cold load: 8 s",
         "Organization share of loaded memory: 42%",

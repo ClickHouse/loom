@@ -29695,7 +29695,6 @@ class DryRunWarning(TypedDict, total=False):
             "scoped_graph",
             "cold_load",
             "no_reference",
-            "rarely_served",
             "one_cluster",
             "default_not_built",
         ]

@@ -9,7 +9,9 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 - 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
   method this release does not serve for the class (`methods.SERVED`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
-  namespace (`rules.refusal`), a fact that cannot be read included;
+  namespace (`rules.refusal`), a fact that cannot be read included, and for clusters
+  while the namespace's graph is in place (`methods.Switch.graph_in_place`): nothing
+  would drop its partitions once the row names `ivf`, so a scan is set first;
 - 422 `budget_exceeded` or `org_share_exceeded` when the graph or router a change
   queues would pass the vector index memory budget or the org's share of it, beside the
   loaded bytes of every graph a search may load (`budget.weigh`). At budget 0 every
@@ -36,7 +38,9 @@ bytes, or the clusters) and whether a search that sets only its query reads it n
 asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
 bytes are the figure the namespace's `build` row records as its own, else the block
 model of its parts: a row the release before this one wrote as failed for the index
-cache sums every org's graphs. The class also carries its coded copy (`vector_copy`).
+cache sums every org's graphs. A graph that follows the class default is no build's,
+and says so (`default_not_built`). The class also carries its coded copy
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -115,6 +119,9 @@ _SCOPE_DEFAULTS: Final = {
 }
 # The methods a deployment state can refuse a scope.
 _INDEXED: Final[tuple[Method, ...]] = (vi.HNSW, vi.IVF)
+# The reasons of a graph whose `building` row reports no progress of its own: a build
+# that waits, and one no build reads.
+_NOT_BUILDING: Final = frozenset({vi.QUEUED, vi.HELD, rules.REASON_DEFAULT_NOT_BUILT})
 
 
 async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
@@ -218,6 +225,28 @@ def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int,
     return recorded, budget.OBSERVED if observed else budget.BLOCK_CAPACITY
 
 
+async def _not_serving(
+    org: str, namespace: str, docs: _Documents, state: methods.MethodState, *, disabled: bool
+) -> str:
+    """Why a search that sets only its query does not read the graph of a namespace whose
+    `method` row names `hnsw`; '' when it reads it (`rules.not_serving`)."""
+    skip, below_age_ms = "", None
+    if not disabled:
+        skip = await vector_index_read.default_search_skip(
+            org, namespace, model=docs.model, width=docs.width, ch=get_client()
+        )
+        verified = await index_state.verified_states(DOCUMENT_INDEX, org)
+        below_age_ms = None if verified is None else verified.below_age_ms
+    fleet_ready = await fleet_at(get_client(), DOCUMENT_INDEX.migration)
+    reason = rules.not_serving(
+        docs.index, skip, disabled=disabled, fleet_ready=fleet_ready, below_age_ms=below_age_ms
+    )
+    if reason == vi.SKIP_BUILDING and docs.index.build in ("", vi.OFF):
+        # No build row, or one turned off: nothing is being built.
+        return state.reason or reason
+    return reason
+
+
 async def _graph(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState
 ) -> dict[str, Any]:
@@ -228,25 +257,16 @@ async def _graph(
     index = docs.index
     disabled = budget.switched_off()
     parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or docs.model))
-    skip, below_age_ms = "", None
-    if not disabled:
-        skip = await vector_index_read.default_search_skip(
-            org, namespace, model=docs.model, width=docs.width, ch=get_client()
-        )
-        verified = await index_state.verified_states(DOCUMENT_INDEX, org)
-        below_age_ms = None if verified is None else verified.below_age_ms
-    fleet_ready = await fleet_at(get_client(), DOCUMENT_INDEX.migration)
-    reason = rules.not_serving(
-        index, skip, disabled=disabled, fleet_ready=fleet_ready, below_age_ms=below_age_ms
-    )
-    if reason == vi.SKIP_BUILDING and index.build in ("", vi.OFF):
-        # No build row, or one turned off: nothing is being built.
-        reason = state.reason or reason
+    if state.source == "default" and not disabled:
+        # No build reads the class default: a set alone begins its graph.
+        reason = rules.REASON_DEFAULT_NOT_BUILT
+    else:
+        reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
     ready = not disabled and rules.graph_ready(index, model=docs.model, width=docs.width)
     memory_bytes, counted_by = _loaded(index, parts["part_rows"], docs.dims)
     # A row the release before this one wrote as failed for the index cache names none.
     limit = str(index.detail.get(vi.LIMIT) or "") if reason in (vi.QUEUED, vi.HELD) else ""
-    building = state.phase == "building" and reason not in (vi.QUEUED, vi.HELD)
+    building = state.phase == "building" and reason not in _NOT_BUILDING
     return {
         "serving": methods.class_scan("documents") if reason else vi.HNSW,
         "reason": reason,
@@ -459,7 +479,10 @@ async def _class(
         return out
     refused: dict[str, str] = {}
     if facts is not None and cls == "documents":
-        refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
+        graph = await methods.graph_in_place(org, namespace, cls, spec=DOCUMENT_INDEX)
+        refused = {
+            m: text for m in _INDEXED if (text := rules.refusal(facts, m, graph_in_place=graph))
+        }
     for scope in ["", *sorted(held - {""})]:
         whole = docs if not scope else None
         out.scopes.append(
@@ -498,6 +521,23 @@ async def _scopes(
     return held
 
 
+@dataclass(frozen=True)
+class _AdminReads:
+    """What an admin's status reads beyond a viewer's: the memory budget, None when
+    unread, and the deployment states that refuse a method."""
+
+    weight: budget.Weight | None
+    facts: rules.Facts
+
+
+async def _admin_reads(org: str, namespace: str, cls: VectorClass) -> _AdminReads:
+    """The budget a change of a scope of `cls` is weighed against, and the deployment
+    states. The budget's limit and the org's graphs, all the status reads of it, are
+    the same for every class."""
+    weight = await _weigh(org, namespace, cls)
+    return _AdminReads(weight, await _facts(org, namespace, budget_read=weight is not None))
+
+
 async def _status(
     org: str,
     namespace: str,
@@ -506,18 +546,25 @@ async def _status(
     asked: VectorClass | None = None,
     only: VectorClass | None = None,
     docs: _Documents | None = None,
+    reads: _AdminReads | None = None,
 ) -> dict[str, Any]:
-    """The status of every class (`only`: of that class alone), each listing its scopes
-    where the namespace holds its vectors or a state row of it, and `asked` whatever it
-    holds. While what the namespace holds cannot be read, every class lists its scopes.
-    `docs` is the documents class's reads, when the caller made them after its last
-    write. An admin's also carries the org's use of the memory budget and each scope's
-    refusals, from one read of the budget."""
+    """The status of every class, each listing its scopes where the namespace holds its
+    vectors or a state row of it, and `asked` whatever it holds; or of `only`, which
+    lists its scopes whatever the namespace holds. While what the namespace holds
+    cannot be read, every class lists its scopes. `docs` is the documents class's
+    reads, when the caller made them after its last write, and `reads` an admin's reads
+    the caller made, which no write changes. An admin's also carries the org's use of
+    the memory budget and each scope's refusals, from one read of the budget."""
     classes = (only,) if only else VECTOR_CLASSES
-    present = await _read("vector classes", methods.classes_present(org, namespace))
+    present = None
+    if only is None:
+        present = await _read("vector classes", methods.classes_present(org, namespace))
     held = await _scopes(org, namespace, classes)
-    weight = await _weigh(org, namespace, "documents") if admin else None
-    facts = await _facts(org, namespace, budget_read=weight is not None) if admin else None
+    if not admin:
+        reads = None
+    elif reads is None:
+        reads = await _admin_reads(org, namespace, "documents")
+    weight, facts = (reads.weight, reads.facts) if reads else (None, None)
     out = [
         await _class(
             org,
@@ -661,17 +708,15 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     change = await methods.plan(
         org, namespace, cls, scope, method, clear=input.method == rules.DEFAULT, spec=spec
     )
-    weight = await _weigh(org, namespace, cls)
+    reads = await _admin_reads(org, namespace, cls)
     # A cleared override is never refused: no build reads the word `default`.
     if change.value in _INDEXED:
-        refusal = rules.refusal(
-            await _facts(org, namespace, budget_read=weight is not None), method
-        )
+        refusal = rules.refusal(reads.facts, method, graph_in_place=change.graph_in_place)
         if refusal:
             raise PreconditionFailedError(refusal, reason="not_eligible")
     docs = await _documents(org, namespace) if cls == "documents" else None
-    dry = await _dry_run(org, namespace, change, weight, docs)
-    if refused := _budget_refusal(change, dry, weight):
+    dry = await _dry_run(org, namespace, change, reads.weight, docs)
+    if refused := _budget_refusal(change, dry, reads.weight):
         raise refused
     changed = False
     if not input.dry_run:
@@ -688,7 +733,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
                 change.value,
             )
     # The answer reads the rows the call wrote, which another replica may serve, or with
-    # none written the documents class's reads the dry run made.
+    # none written the documents class's reads the dry run made. No write changes the
+    # budget or the deployment states.
     with own_write_reads() if changed else nullcontext():
         status = await _status(
             org,
@@ -697,6 +743,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
             asked=cls,
             only=cls if input.dry_run else None,
             docs=None if changed else docs,
+            reads=reads,
         )
     return VectorSearchSetOutput(
         **status, dry_run=_wire(dry), changed=changed, applied=_applied(input.method, method)

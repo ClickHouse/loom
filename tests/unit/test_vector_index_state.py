@@ -815,6 +815,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
         {"namespace": "c", "slot": vi.BUILD, "value": vi.OFF},
         {"namespace": "d", "slot": vi.RESET, "value": "", "detail": '{"reason": "erasure"}'},
         {"namespace": "e", "slot": "terms", "value": "ready", "detail": '{"suspects": [1]}'},
+        # an `ivf` namespace's build owns the `build` row, and it holds no graph
+        {"namespace": "f", "slot": vi.METHOD, "value": vi.IVF},
+        {"namespace": "f", "slot": vi.BUILD, "value": vi.CLUSTERING},
     ]
     for r in full:
         r.update(detail=r.get("detail", "{}"), written_at="2026-03-04 05:06:07.089")
@@ -835,7 +838,7 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     assert got == await answers(full)
     assert got[2] == dict.fromkeys("abcdef", False) | {"b": True}
     # a purge request is written for a namespace with a method row
-    assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abc", True)
+    assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
 
 
 def test_only_the_memory_index_reads_the_build_targets() -> None:

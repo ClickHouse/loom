@@ -153,7 +153,13 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
         return f"{kind}/{cls}"
     if not scope and cls in _BARE:
         return kind
-    return f"{kind}/{cls}/{scope}"
+    return scope_prefix(kind, cls) + scope
+
+
+def scope_prefix(kind: SlotKind, cls: VectorClass) -> str:
+    """What the slot name of a scope of (kind, class) begins with, the scope following
+    it: `<kind>/<class>/`."""
+    return f"{kind}/{cls}/"
 
 
 # The namespace-wide rows of a document namespace's `ivf` method: the centroid
@@ -356,7 +362,7 @@ async def scopes_of(
     `/`, and the scope, which may hold one, is the rest."""
     found: dict[VectorClass, set[str]] = {cls: set() for cls in classes}
     whole = {slot(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
-    prefixes = {slot(kind, cls, "_")[:-1]: cls for cls in classes for kind in _SCOPE_KINDS}
+    prefixes = {scope_prefix(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
     for name, value in ((await state.namespace_slots(spec, org, ns)) or {}).items():
         if not value:
             continue
@@ -384,6 +390,9 @@ class Switch:
     # word `default` for a cleared override.
     stored: str
     value: str
+    # The scope's partitions of its graph table may still hold a graph's rows
+    # (`graph_in_place`): `ivf` is refused until the build has dropped them.
+    graph_in_place: bool = False
 
     @property
     def builds(self) -> bool:
@@ -422,7 +431,30 @@ async def plan(
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
-    return Switch(cls, scope, effective, current, stored, _CLEARED if clear else method)
+    value = _CLEARED if clear else method
+    return Switch(
+        cls, scope, effective, current, stored, value, _graph_in_place(values, ns, cls, scope)
+    )
+
+
+def _graph_in_place(
+    values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, scope: str
+) -> bool:
+    """Whether the scope's partitions of its class's graph table may hold a graph's rows:
+    those of a namespace-wide scope that keeps the bare slots, which the in-place index
+    build fills and drops (`vi.graph_in_place`). No other scope serves a graph."""
+    if slot("method", cls, scope) != vi.METHOD:
+        return False
+    return vi.graph_in_place(values.get((ns, vi.METHOD)), values.get((ns, vi.BUILD)))
+
+
+async def graph_in_place(
+    org: str, ns: str, cls: VectorClass, scope: str = "", *, spec: vi.IndexSpec
+) -> bool:
+    """`Switch.graph_in_place` from the state `method_for` reads; True while it cannot be
+    read, which refuses `ivf`."""
+    values = await state.slot_values(spec, org)
+    return True if values is None else _graph_in_place(values, ns, cls, scope)
 
 
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
@@ -435,6 +467,16 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     over the queued row, and that row then names an older reset, which vouches for
     nothing. Whether a row was written. Its caller waits for `METHOD_SLOTS_MIGRATION`
     first."""
+    try:
+        await _write(org, ns, change, spec=spec, actor=actor)
+    finally:
+        # Each row is live once written: a write that raised after another leaves the
+        # cached state as stale as one that succeeded.
+        state.forget(spec, org)
+    return change.changed
+
+
+async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> None:
     cls, scope = change.cls, change.scope
     method_slot, build_slot = slot("method", cls, scope), slot("build", cls, scope)
     if change.builds:
@@ -466,5 +508,3 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
             await state.write_slot(
                 spec, org, ns, method_slot, change.value, detail="{}", actor=actor
             )
-    state.forget(spec, org)
-    return change.changed
