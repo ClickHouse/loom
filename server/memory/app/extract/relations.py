@@ -14,7 +14,7 @@ from server.llm.client import LLMResult, get_llm_client
 from server.llm.json_text import strip_code_fence
 from server.memory.app.extract.models import ExtractedFact
 from server.memory.app.extract.parse import relation_triple
-from server.memory.domain.graph_quality import lemma_relation
+from server.memory.domain.graph_quality import canonical_entity_text, lemma_relation
 from server.observability import degradations
 from server.observability.genai import llm_stage
 
@@ -98,8 +98,9 @@ async def _backfill_relations(
         raw = []
     if not isinstance(raw, list):
         raw = []
-    # Per fact, each triple as written under the triple it is stored as: two
-    # spellings of one verb ("founded by", "founded_by") are one triple.
+    # Per fact, each triple as written under the triple the writer stores, so two
+    # spellings of one triple are one entry (`acme's` and `acme`, `founded by` and
+    # `founded_by`).
     gained: dict[int, dict[tuple[str, str, str], tuple[str, str, str]]] = {}
     for rel in raw:
         if not isinstance(rel, dict):
@@ -113,7 +114,8 @@ async def _backfill_relations(
         bucket = gained.setdefault(todo[n], {})
         if len(bucket) < 4:
             s, v, o = triple
-            bucket.setdefault((s, lemma_relation(v), o), triple)
+            stored = (canonical_entity_text(s), lemma_relation(v), canonical_entity_text(o))
+            bucket.setdefault(stored, triple)
     if not gained:
         return facts, result, 0
     out = list(facts)

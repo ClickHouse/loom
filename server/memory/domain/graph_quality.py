@@ -109,6 +109,9 @@ _SINGLE_VALUED_RELATIONS = {
 CODE_EDGE_RELATIONS = frozenset(
     {"imports", "modifies", "fixes", "causes", "blocked_by", "references", "touches"}
 )
+# The stems (`lemma_relation`) of the verbs that read as a fix: fix, resolve, patch and
+# null-check, whose spaced form keeps its tail (`null checked` is `null_checked`).
+_FIX_STEMS = frozenset({"fix", "resolv", "patch", "null_check", "null_checked"})
 
 # Code entity-node kinds. A facet string is tagged with one of these when
 # emitted as a graph node so traversal can scope by kind ("only file nodes
@@ -163,7 +166,7 @@ def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
     stemming (e.g. "fixes", "broke"). When a fact verb is itself a code
     relation we honor it; otherwise we fall back to the kind's natural verb
     so the edge is still typed and traversable:
-      error -> 'fixes' if the fact reads as a fix, else 'causes'
+      error -> 'fixes' if a verb's stem reads as a fix, else 'causes'
       file  -> 'modifies'
       commit -> 'references'
       function/library -> 'references'
@@ -187,18 +190,9 @@ def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
         return "modifies"
     if kind == "error":
         # Heuristic: a fact whose verbs read like a resolution gets 'fixes',
-        # otherwise the error is something the work 'causes'/encountered.
-        _fix_verbs = {
-            "fix",
-            "fixed",
-            "resolve",
-            "resolved",
-            "patch",
-            "patched",
-            "null_check",
-            "null_checked",
-        }
-        if verbs & _fix_verbs:
+        # otherwise the error is something the work 'causes'/encountered. A verb
+        # compares as its stem, so each of its forms counts (`fixing`, `patches`).
+        if any(lemma_relation(v) in _FIX_STEMS for v in verbs):
             return "fixes"
         return "causes"
     if kind == "commit":

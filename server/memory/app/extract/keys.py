@@ -219,19 +219,25 @@ def relation_canonical_key(
     multi-valued relation (`friend_of`) under one key would make
     supersession retire real facts, and two relations leave the attribute
     ambiguous."""
-    from server.memory.domain.graph_quality import is_single_valued_relation
+    from server.memory.domain.graph_quality import (
+        canonical_entity_text,
+        is_single_valued_relation,
+    )
     from server.memory.domain.search_text import verb_phrase
 
     rels = [r for r in (fact.relations or []) if isinstance(r, (list, tuple)) and len(r) == 3]
     if len(rels) != 1:
         return None
-    subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
+    raw_subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
+    # The subject as the triple writer stores it (`I` is `user`), so the key and the
+    # stored triple name one subject.
+    subject = canonical_entity_text(raw_subject)
     if not subject or not verb or not obj:
         return None
     # The verb as written: the check stems it once, to the form the writer stores.
     if not is_single_valued_relation(verb, declared):
         return None
-    ents = {str(e or "").strip().lower() for e in (fact.entities or [])}
+    ents = {canonical_entity_text(str(e or "")) for e in (fact.entities or [])}
     if subject not in ents and not fact.value.lower().lstrip('"').startswith(subject):
         return None
     # The key spells the relation as the model wrote it (not its stem), so it

@@ -22,22 +22,10 @@ from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.relations import _backfill_relations
 from server.memory.app.projections import write_entity_triples
 from server.memory.app.triple_projections import write_derived_facts
+from tests.unit.ch_fake import RecordingCH
 
 # The write's arrival, passed in: the stored rows depend on no clock.
 _ARRIVED = datetime(2026, 3, 1, 12)
-
-
-class _StubCH:
-    """Keeps the inserts; reads nothing, so the repair closes nothing."""
-
-    def __init__(self) -> None:
-        self.inserts: dict[str, list[dict[str, Any]]] = {}
-
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return []
-
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
-        self.inserts.setdefault(table, []).extend(rows)
 
 
 def _extracted(*triples: tuple[str, str, str]) -> list[list[tuple[str, str, str]]]:
@@ -60,22 +48,32 @@ def _stated(*triples: tuple[str, str, str]) -> list[list[tuple[str, str, str]]]:
 
 
 async def _stored(
-    relations: list[list[tuple[str, str, str]]], valid_at: list[datetime | None]
+    relations: list[list[tuple[str, str, str]]],
+    valid_at: list[datetime | None],
+    concepts: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The `loom.entity_triples` rows one write of these entries inserts."""
+    """The `loom.entity_triples` rows one write of these entries inserts, by the agent
+    `coder`, each entry naming these code concepts. The fake reads no rows, so the
+    repair closes nothing."""
     write = MemoryBulkSetInput(
         org="o",
         namespace="ns",
-        agent="a",
+        agent="coder",
         entries=[
-            _BulkSetEntry(memory_key=f"k{i}", value="v", relations=rels, valid_at=at)
+            _BulkSetEntry(
+                memory_key=f"k{i}",
+                value="v",
+                relations=rels,
+                valid_at=at,
+                concepts=concepts or [],
+            )
             for i, (rels, at) in enumerate(zip(relations, valid_at, strict=True))
         ],
     )
     results = [_BulkSetResult(memory_key=e.memory_key, version=0) for e in write.entries]
-    ch = _StubCH()
+    ch = RecordingCH(strict=False)
     await write_entity_triples(write, results, ch=ch, arrived_at=_ARRIVED)
-    return ch.inserts["loom.entity_triples"]
+    return ch.inserted("loom.entity_triples")
 
 
 @pytest.mark.asyncio
@@ -106,6 +104,27 @@ async def test_an_extracted_ended_verb_moves_before_a_dated_value_as_a_point_wri
     london, paris = from_extraction
     assert london["relation"] == paris["relation"] == "live_in"
     assert london["seen_at"] < paris["valid_from"] == moved_in
+    assert from_extraction == from_point_write
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verb", "concept", "edge"),
+    [
+        ("fixing", "TimeoutError", "fixes"),  # its stem reads as a fix
+        ("patches", "TimeoutError", "fixes"),
+        ("hit", "TimeoutError", "causes"),
+        ("imports", "requests", "imports"),  # an explicit code verb, as written
+        ("uses", "requests", "references"),
+    ],
+)
+async def test_an_extracted_verb_types_a_code_facet_edge_as_a_point_writes(
+    verb: str, concept: str, edge: str
+) -> None:
+    triple = ("acme", verb, "ann")
+    from_extraction = await _stored(_extracted(triple), [None], [concept])
+    from_point_write = await _stored(_stated(triple), [None], [concept])
+    assert [t["relation"] for t in from_extraction if t["subject"] == "coder"] == [edge]
     assert from_extraction == from_point_write
 
 
@@ -153,11 +172,11 @@ async def _stored_operands(derived: list[dict[str, Any]]) -> list[dict[str, Any]
         agent="a",
         entries=[_BulkSetEntry(memory_key="k", value="v", derived=derived)],
     )
-    ch = _StubCH()
+    ch = RecordingCH(strict=False)
     await write_derived_facts(write, [_BulkSetResult(memory_key="k", version=0)], ch=ch)
     return [
         {k: v for k, v in row.items() if k != "created_at"}
-        for row in ch.inserts["loom.derived_facts"]
+        for row in ch.inserted("loom.derived_facts")
     ]
 
 
@@ -196,6 +215,7 @@ async def test_the_backfill_keeps_verbs_as_written_and_one_triple_per_stored_ver
         [
             {"i": 0, "s": "acme", "v": "founded  by", "o": "ann"},
             {"i": 0, "s": "acme", "v": "founded_by", "o": "ann"},  # stored as the one above
+            {"i": 0, "s": "acme's", "v": "Founded By", "o": "the ann"},  # and so is this
             {"i": 0, "s": "acme", "v": "is", "o": "company"},  # a copula stores as nothing
             {"i": 0, "s": "acme", "v": "employs", "o": "bob"},
             {"i": 1, "s": "the x", "v": "owns", "o": "ann"},  # `x` once canonical
@@ -233,6 +253,21 @@ async def test_a_first_pass_and_a_backfilled_fact_key_a_single_valued_verb_alike
     # not its stem (`user_live_in`).
     keyed = apply_relation_keys([first_pass, backfilled])
     assert [f.memory_key for f in keyed] == ["user_lives_in", "user_lives_in"]
+
+
+def test_a_first_person_subject_keys_a_fact_as_the_triple_stores_it() -> None:
+    def fact(value: str, entities: list[str]) -> ExtractedFact:
+        stated = {"s": "I", "v": "lives in", "o": "Paris"}
+        reply = {"key": "home", "value": value, "entities": entities, "relations": [stated]}
+        (parsed,) = _parse_fact_list(json.dumps({"facts": [reply]}))
+        return parsed
+
+    # The triple writer stores the subject `I` as `user`, and the key names it so.
+    named = fact("I live in Paris.", ["I", "paris"])
+    # A value that only starts with the letter does not name the subject.
+    unnamed = fact("In 2020 I moved to Paris.", ["paris"])
+    keyed = apply_relation_keys([named, unnamed])
+    assert [f.memory_key for f in keyed] == ["user_lives_in", "home"]
 
 
 async def _warnings(accepted: list[str], *verbs: str) -> list[str]:
