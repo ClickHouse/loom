@@ -2129,7 +2129,7 @@
         "code_registration_facts": {
           "default": true,
           "type": "boolean",
-          "description": "Store the functions C and C++ tables hold and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row."
+          "description": "Store where the code puts functions in tables, event emitters and lists, and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row."
         },
         "code_repo": {
           "default": "",

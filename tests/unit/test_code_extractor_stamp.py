@@ -40,6 +40,10 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     "registrations_c.py": (
         "table and handler registrations of C and C++ — outside the stamp like registrations.py"
     ),
+    "registrations_events.py": (
+        "event, signal and observer registrations of JavaScript, TypeScript and Python — "
+        "outside the stamp like registrations.py"
+    ),
     "py_notebooks.py": (
         "a notebook's code cells as one Python text with cell markers — "
         "decides how an .ipynb is READ before the parse, like lang_detect decides which files "

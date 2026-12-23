@@ -207,7 +207,7 @@ def test_a_failed_edge_stage_leaves_the_facts_read(monkeypatch: pytest.MonkeyPat
     assert store.markers() == {PATH: (blob_sha(TWO), FACTS_VERSION)}
 
 
-def test_a_round_reads_the_rows_of_its_c_files_in_one_statement() -> None:
+def test_a_round_reads_the_rows_of_its_files_with_facts_in_one_statement() -> None:
     class _Rounds(_Store):
         def __init__(self) -> None:
             super().__init__()
@@ -227,15 +227,39 @@ def test_a_round_reads_the_rows_of_its_c_files_in_one_statement() -> None:
 
     async def go() -> None:
         async with RoundReads(store, ORG, NS) as reads:
-            await reads.prefetch({PATH: TWO, "src/b.py": b"X = 1\n"})
+            await reads.prefetch({PATH: TWO, "src/b.py": b"X = 1\n", "src/c.go": b"package c\n"})
             await ingest.ingest_file(
                 reads, ORG, NS, path=PATH, source=TWO, commit_sha=A, embedding_model="m",
                 parsed=reads.parsed.get(PATH),
             )  # fmt: skip
 
     asyncio.run(go())
-    assert store.asked == [[PATH]], "a Python file states no fact"
+    assert store.asked == [[PATH, "src/b.py"]], "a Go file states no fact"
     assert len(store.facts()) == 5
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "lang", "caller"),
+    [
+        ("src/a.ts", b'import { bus } from "./bus";\nbus.emit("k");\n', "typescript", "src/a.ts"),
+        ("src/a.py", b'from .bus import bus\nbus.emit("k")\n', "python", "src/a.py"),
+    ],
+)
+def test_an_ingest_writes_the_events_of_a_script(
+    path: str, source: bytes, lang: str, caller: str
+) -> None:
+    store = _Store()
+    stats = asyncio.run(
+        ingest.ingest_file(
+            store, ORG, NS, path=path, source=source, commit_sha=A, embedding_model="m"
+        )
+    )
+    assert not stats.error
+    [fact, marker] = sorted(store.live(TABLE, ORG, NS, path=path), key=lambda r: r["role"])
+    assert (fact["role"], fact["key"], fact["line"], fact["symbol"]) == ("emit", "k", 2, caller)
+    assert (fact["container"], fact["receiver"]) == ("bus", "module:src/bus#bus")
+    assert (marker["role"], marker["symbol"]) == ("file", blob_sha(source))
+    assert {(r["lang"], r["facts_version"]) for r in (fact, marker)} == {(lang, FACTS_VERSION)}
 
 
 def test_with_the_setting_off_nothing_is_written_or_read(monkeypatch: pytest.MonkeyPatch) -> None:

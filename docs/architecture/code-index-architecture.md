@@ -708,48 +708,66 @@ read or batch is counted in the run's `errors` and the index phase still closes.
 
 ### Registration facts
 
-`loom.code_registrations` holds where a C or C++ file puts a function in a table and where
-it calls through one: a command table, a struct of callbacks, an array of handlers, a
-macro that registers. A function reached only that way has no caller in `code_edges`. The
-rows are kept apart from the edges because an edge counts in callers, impact, test
-selection and risk, and which function such a call reaches is not in the text: two rows
-that share a key say only that it can be that one. Nothing reads the rows yet.
+`loom.code_registrations` holds where the code hands a function to something that calls it
+later, and where that call is made. In C and C++ that is a command table, a struct of
+callbacks, an array of handlers, a macro that registers; in JavaScript, TypeScript and
+Python an event emitter, a signal, an observer's method, a list of callbacks. A function
+reached only that way has no caller in `code_edges`. The rows are kept apart from the edges
+because an edge counts in callers, impact, test selection and risk, and which function such
+a call reaches is not in the text: two rows that share a key say only that it can be that
+one. Nothing reads the rows yet.
 
-| `role`       | The file states                          | `key`                                                                         |
-| ------------ | ---------------------------------------- | ----------------------------------------------------------------------------- |
-| `field`      | a member of a struct holds a function    | `T#i`, its position from 0, and `*.member`                                    |
-| `table`      | a function is an entry of a table        | `T.member` (designated), `T#i` (by position), `name[]` (array) or `MACRO()`   |
-| `field_call` | a call through a member                  | `T.member`, or `*.member` when the file does not say the type of the receiver |
-| `list_call`  | a call through an element of an array    | `name[]`                                                                      |
-| `file`       | nothing: the marker that says it is read | empty                                                                         |
+C and C++:
+
+| `role`       | The file states                       | `key`                                                                         |
+| ------------ | ------------------------------------- | ----------------------------------------------------------------------------- |
+| `field`      | a member of a struct holds a function | `T#i`, its position from 0, and `*.member`                                    |
+| `table`      | a function is an entry of a table     | `T.member` (designated), `T#i` (by position), `name[]` (array) or `MACRO()`   |
+| `field_call` | a call through a member               | `T.member`, or `*.member` when the file does not say the type of the receiver |
+| `list_call`  | a call through an element of an array | `name[]`                                                                      |
+
+JavaScript, TypeScript and Python:
+
+| `role`      | The file states                                      | `key`                                                            |
+| ----------- | ---------------------------------------------------- | ---------------------------------------------------------------- |
+| `on`        | `r.on("k", f)`, also `once`, `addEventListener`      | the event `k`, a string without a computed part                  |
+| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`           | `signal:sig`                                                     |
+| `on`        | `r.m(f)`, for a method `m` such as `subscribe`       | `m()`                                                            |
+| `emit`      | `r.emit("k")`; Python: `sig.send()`                  | `k`, or `signal:sig`                                             |
+| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, `add`          | `Class.F`, or `[]name` for a list of a module                    |
+| `list_add`  | the same with a parameter of the enclosing method    | `m()`, the method; `container` is the list and `symbol` is empty |
+| `list_call` | `for (const l of this.F) l()`, `forEach`, `for`-`in` | `Class.F`, or `[]name`                                           |
+
+In every language a `file` row, whose key is empty, says that the file was read.
 
 `symbol` is the function (for a call, the one that makes it), by its qualified name when
-the file defines it and by its bare name otherwise. `container` is the table's variable, or
-the struct of a member. A struct has its `field` rows under its own name and under each
-typedef of it in the file, since another file writes the type by any of them; one without a
-tag is named by its `using` alias or its first typedef that is no pointer.
-`receiver` is the path for an array
-that no other file can name, so an array of the same name in another file is another table:
-a local variable, a parameter and, outside a header, a `static` array and in C++ one in an
-unnamed namespace or a `const` one that is not written `inline` nor, there or in an earlier
-declaration of the file, `extern`. A header's array has none, since each file that includes
-the header names it. A `const` array of a C++ file that only a header declares `extern`
-counts as the file's own. On a `file` row `symbol` is the blob the facts were read from and
-`facts_version` the rules they were read under; its empty key puts the markers of a
-namespace in one key range.
+the file defines it and by its bare name otherwise. `container` is the table's variable,
+the struct of a member, or the emitter as written. On a `file` row `symbol` is the blob the
+facts were read from and `facts_version` the rules they were read under; its empty key puts
+the markers of a namespace in one key range.
 
-The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) finds
-its nodes with one tree-sitter query over the parse the ingest already has. A file with a
-call through a named receiver is walked once more, by the typer of the C++ edges
-(`cpp_receivers.py`), for the receiver's type. A type whose name ends like one of a function
-(`Proc`, `Callback`, `_handler`) is taken for one only when the file does not say what it is.
-The extraction leaves out what may be no function: an ALL-CAPS name, an enumerator or a
-variable of the file, one that points to a function among them, and, in a table a function
-builds on each call, a name that is not a function of the file. An element after a
-designator, a macro or a preprocessor line has no position, nor has a member in or after an
-`#if`, after a macro, an `#include` or a line the grammar cannot read, or of a struct with a
-base class. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
-states nothing.
+In C and C++ a struct has its `field` rows under its own name and under each typedef of it
+in the file, since another file writes the type by any of them; one without a tag is named
+by its `using` alias or its first typedef that is no pointer. `receiver` is the path for an
+array that no other file can name, so an array of the same name in another file is another
+table: a local variable, a parameter and, outside a header, a `static` array and in C++ one
+in an unnamed namespace or a `const` one that is not written `inline` nor, there or in an
+earlier declaration of the file, `extern`. A header's array has none, since each file that
+includes the header names it. A `const` array of a C++ file that only a header declares
+`extern` counts as the file's own.
+
+The C and C++ extraction (`registrations_c.py` in `code/domain/extract/`) finds its nodes
+with one tree-sitter query over the parse the ingest already has. A file with a call
+through a named receiver is walked once more, by the typer of the C++ edges
+(`cpp_receivers.py`), for the receiver's type. A type whose name ends like one of a
+function (`Proc`, `Callback`, `_handler`) is taken for one only when the file does not say
+what it is. The extraction leaves out what may be no function: an ALL-CAPS name, an
+enumerator or a variable of the file, one that points to a function among them, and, in a
+table a function builds on each call, a name that is not a function of the file. An element
+after a designator, a macro or a preprocessor line has no position, nor has a member in or
+after an `#if`, after a macro, an `#include` or a line the grammar cannot read, or of a
+struct with a base class. A table whose struct type has no name
+(`static struct { ... } t[]`) has no key and states nothing.
 
 An array of functions that is a member has the key of the member: `T.member` or `T#i` for
 each function in its list, and `T.member` for the call `x->member[i]()`. A list inside a
@@ -759,8 +777,27 @@ a `struct` type, and the entries of a struct inside a struct (`.ops = { .read = 
 nothing.
 
 In a C++ file `x.f()` is mostly a method, so it is a call through a member only when the file
-declares `f` as one or the call is written `(*x.f)()` or `x.f[i]()`. A file over 512 KiB
-states nothing, and one file states at most 2,000 facts.
+declares `f` as one or the call is written `(*x.f)()` or `x.f[i]()`.
+
+In JavaScript, TypeScript and Python `receiver` holds up to two tokens, separated by a
+space, that say which emitter or list a row is about. `type:Billing` is the class of the
+object as the file states it, and `module:src/bus#bus` is the module a name is imported
+from, or the file itself for a name of its top level, and the name there. A path has no
+extension and no `/index` or `/__init__`, so an import and the module it names give one
+token; a package is named as it is imported, and so is a path alias such as `@/bus`, which
+therefore shares no token with its file. Two rows are about one object only when they share
+a token. A type of a library (`EventEmitter`, `Subject`, `Signal`) gives none, nor does a
+local variable or a parameter whose type the file does not state: `$(el).on("click", f)` is
+a fact that meets no other.
+
+The extraction of these languages (`registrations_events.py`) finds the sites with a pattern
+over the bytes and asks the tree only there. A handler counts when the file defines or
+imports it, or when it is a method of the class or of a class it extends; a function written
+in place has no name to store. A `send` counts only on a name of a module, since on any
+other object it is mostly a socket's.
+
+In every language a file over 512 KiB states nothing, and one file states at most 2,000
+facts.
 
 The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
 a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The
@@ -776,11 +813,13 @@ version 0: the next ingest of the same bytes writes its facts, and the fill step
 again after a day. An extraction that nests past the recursion limit runs again under a
 higher one, as the edge stage does.
 
-Raising `FACTS_VERSION` reads every file again. The facts also follow from the C++ names in
-`treesitter.py`, from `cpp_receivers.py` and from the grammar, and a re-index under a new
-extractor stamp leaves them as they are, so a change of any of those raises `FACTS_VERSION`
-too. A larger version than a build's own counts as read, so two builds that serve side by
-side do not rewrite each other's rows
+Raising `FACTS_VERSION` reads every file again. The facts also follow from the symbols and
+the grammar of each language, from the typers of the receivers (`cpp_receivers.py`,
+`ts_receivers.py`, `py_receivers.py`), from the import bindings of `package_keys.py` and
+from the caller that `edges_treesitter.py` gives a line outside a function. A re-index
+under a new extractor stamp leaves the facts as they are, so a change of any of those
+raises `FACTS_VERSION` too. A larger version than a build's own counts as read, so two
+builds that serve side by side do not rewrite each other's rows
 ([rolling upgrades](rolling-upgrades.md), rule 718).
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not
@@ -2850,7 +2889,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                                   | Languages.                                                                                    |
 | `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
 | `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
-| `server/code/domain/extract/registrations.py`, `registrations_c.py`; `server/code/app/index/registration_fill.py`                            | Registration facts and their fill step.                                                       |
+| `server/code/domain/extract/registrations.py`, `registrations_c.py`, `registrations_events.py`; `server/code/app/index/registration_fill.py` | Registration facts and their fill step.                                                       |
 | `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |
