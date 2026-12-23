@@ -381,7 +381,9 @@ def test_verify_chain_runs_with_the_checkout_env_and_the_sdk_commands_without(
 
     loaded: list[bool] = []
     ran: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda: loaded.append(True))
+    monkeypatch.setattr(
+        _entrypoint, "_load_dotenv_like_the_container", lambda _env_file: loaded.append(True)
+    )
     monkeypatch.setattr(app, "run_sdk_command", lambda sent: ran.append(("sdk", sent)) or 0)
     monkeypatch.setattr(compliance_chain, "main", lambda sent: ran.append(("server", sent)) or 0)
     assert _entrypoint.main(argv) == 0
