@@ -753,6 +753,24 @@ async def test_a_recorded_commit_answers_without_reading_the_causes(wired, links
 
 
 @pytest.mark.asyncio
+async def test_a_rescan_past_a_strong_link_marks_its_culprit_where_the_scan_ranks_it(
+    wired, links
+) -> None:
+    _, use = wired
+    src = use(_cause_source(_cause_issue()))
+    links.link(TICKET, ISSUE_URL, PR77, relation="caused_by", asserter=VERDICT)
+
+    out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
+
+    # The scan ran, so no PR is named before it; the record's culprit shows in its place
+    assert out.verdict == "candidates" and out.named_by_graph == [] and src.pr_calls
+    culprit, nine = out.candidates[:2]
+    assert (culprit["pr_number"], nine["pr_number"]) == (77, 9)
+    assert culprit["named_by"] == "caused_by_edge" and "named_by" not in nine
+    assert culprit["score"] == nine["score"] != 3.0
+
+
+@pytest.mark.asyncio
 async def test_a_link_owned_where_the_caller_cannot_read_leaves_the_answer_as_with_none(
     wired, links
 ) -> None:

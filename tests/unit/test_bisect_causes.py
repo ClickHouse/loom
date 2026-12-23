@@ -1,12 +1,14 @@
 """An issue's causes as code.bisect_candidates reads them: its `caused_by` links through
-the paged end read a fetch makes, once for the strong links alone and once with every
-authority, their other ends kept as stored, each number kept only once the tracker
-answers it as a pull request, and the tracker's `caused_by` edges as leads. A defect
-these fail on: a link whose owner the caller cannot read naming a cause, a downgraded
-extractor link counted strong, a pull request that is no stored document dropped, a
-number the tracker does not answer used or crowding out one it answers, leads at the
-issue cutting a strong link out, a busy link read past its pages or counted twice, or a
-failed or slow read taking the tracker's edges with it."""
+the paged end read a fetch makes, with every authority and, when that read was cut
+short, once more for the strong links alone, their other ends kept as stored, each
+number kept only once the tracker answers it as a pull request of the link's
+repository, and the tracker's `caused_by` edges as leads. A defect these fail on: a link
+whose owner the caller cannot read naming a cause, a downgraded extractor link counted
+strong, a pull request that is no stored document dropped, a number the tracker does
+not answer, or answers for another repository, used or crowding out one it answers,
+leads at the issue cutting a strong link out, a second read when the first held every
+link, a busy link read past its pages or counted twice, a read started with too little
+of the deadline left, or a failed or slow read taking the tracker's edges with it."""
 
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ from server.tracker.domain.errors import TrackerUnavailable
 from tests.fixtures.links.link_world import AT, ORG, LinkWorld
 
 TRACKER = "tracker-app"
-APP = "acme/app"
+APP, DOCS = "acme/app", "acme/docs"
 ISSUE = "https://code.example.com/acme/app/issues/100"
 TICKET = "tickets/100.md"
 BLOCK = "block:notes/cause@1"
@@ -67,17 +69,24 @@ class Downgrading(LinkWorld):
 
 
 class Tracker:
-    """The tracker under `TRACKER`: pull requests `prs`, issues `issues`; `down` refuses
-    every read. `reads` keeps the numbers each read asked."""
+    """The tracker under `TRACKER`, of repositories `acme/app` and `acme/docs`: pull
+    requests `prs` and issues `issues` of `repo`; `down` refuses every read. `reads`
+    keeps the numbers each read asked."""
 
-    def __init__(self, *prs: int, issues: tuple[int, ...] = (), down: bool = False) -> None:
-        self.rows = {n: {"number": n, "is_pr": 1, "title": f"Change {n}"} for n in prs}
-        self.rows |= {n: {"number": n, "is_pr": 0, "title": "An issue"} for n in issues}
+    def __init__(
+        self, *prs: int, issues: tuple[int, ...] = (), down: bool = False, repo: str = APP
+    ) -> None:
+        self.rows = {
+            n: {"repo": repo, "number": n, "is_pr": 1, "title": f"Change {n}"} for n in prs
+        }
+        self.rows |= {
+            n: {"repo": repo, "number": n, "is_pr": 0, "title": "An issue"} for n in issues
+        }
         self.down = down
         self.reads: list[list[int]] = []
 
     def repos(self) -> list[str]:
-        return [APP]
+        return [APP, DOCS]
 
     async def items_by_number(self, org: str, ns: str, nums: list[int]) -> dict[int, Any]:
         assert (org, ns) == (ORG, TRACKER)
@@ -138,13 +147,28 @@ async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_req
     assert sorted(got.rows) == [77, 78, 81] and got.rows[78]["title"] == "Change 78"
     (asked,) = tracker.reads
     assert sorted(asked) == [77, 78, 79, 80, 81] and set(asked[:2]) == {77, 79}
-    strong, every = sorted(reads, key=lambda r: r["terms"].where == "")
-    for read, authority in ((strong, "strong"), (every, "all")):
-        assert read["pairs"] == (("caused_by", "out"),) and read["ends"] == "stored"
-        assert read["terms"] == item_links_read.authority_terms(read["scope"], authority)
-        assert read["want"] == bisect_causes.CAUSES_READ
-        assert TRACKER in read["scope"].namespaces
-    assert {link.other_address for link in strong["links"]} == {pr(77), pr(79)}
+    # The read with every authority held each link: no second read for the strong ones
+    (read,) = reads
+    assert read["pairs"] == (("caused_by", "out"),) and read["ends"] == "stored"
+    assert read["terms"] == item_links_read.authority_terms(read["scope"], "all")
+    assert read["want"] == bisect_causes.CAUSES_READ
+    assert TRACKER in read["scope"].namespaces
+    strong = {link.other_address for link in read["links"] if link.authority == "strong"}
+    assert strong == {pr(77), pr(79)}
+
+
+async def test_a_link_names_the_pull_request_of_its_own_repository(world: Downgrading) -> None:
+    """The row read keys by number alone: a link to `acme/app` pull request 77 names
+    nothing when the tracker answers 77 with `acme/docs`' pull request, which only the
+    tracker's own edge to 77 makes a lead."""
+    world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
+    other = Tracker(77, repo=DOCS)
+
+    assert await causes(other) == bisect_causes.IssueCauses()
+    got = await causes(other, 77)
+    assert (got.strong, got.leads) == ([], [77]) and got.rows[77]["repo"] == DOCS
+    got = await causes(Tracker(77, repo="Acme/App"))  # the repository without case
+    assert (got.strong, got.leads) == ([77], [])
 
 
 async def test_a_downgraded_extractor_link_is_a_lead_as_a_fetch_shows_it(
@@ -198,11 +222,11 @@ async def test_a_busy_cause_reads_whole_in_pages_each_past_the_last(
     got = await causes(Tracker(50, 77))
 
     assert (got.strong, got.leads) == ([50], [77])
-    for read in reads:  # the strong read and the one with every authority
-        busy = [link for link in read["links"] if link.other_address == pr(50)]
-        assert len(busy) == 1 and len(busy[0].asserters) == 100
+    (read,) = reads
+    busy = [link for link in read["links"] if link.other_address == pr(50)]
+    assert len(busy) == 1 and len(busy[0].asserters) == 100
     per_end = max(bisect_causes.CAUSES_READ, 10) + 1
-    assert len(world.pages) <= 2 * (-(-101 // per_end) + 1)
+    assert len(world.pages) <= -(-101 // per_end) + 1
     assert all(p.per_end == per_end for p in world.pages)
     assert all(isinstance(a, RowPosition) for p in world.pages for a in p.after.values())
 
@@ -224,8 +248,9 @@ async def test_leads_at_the_issue_however_many_cut_no_strong_link_out(
     got = await causes(Tracker(strong, *leads))
 
     assert got.strong == [strong] and len(got.leads) == bisect_causes.CAUSES_MAX
-    every = next(r for r in reads if r["terms"].where == "")
+    every, alone = reads
     assert pr(strong) not in {link.other_address for link in every["links"]}  # cut there
+    assert alone["terms"] == item_links_read.authority_terms(alone["scope"], "strong")
 
 
 async def test_an_unanswered_tracker_drops_every_cause(world: Downgrading) -> None:
@@ -311,13 +336,29 @@ async def test_a_slow_link_read_leaves_the_trackers_edges_within_the_budget(
 
     # The call's deadline, nearer than the budget, cuts the read and names it
     monkeypatch.setattr(settings, "tracker_live_bisect_budget_ms", 6000)
-    deadline, cut = _DEADLINE.set(time.monotonic() + 0.02), _CUT.set([])
+    monkeypatch.setattr(bisect_causes, "STAGE_MIN_S", 0.01)
+    deadline, cut = _DEADLINE.set(time.monotonic() + 0.05), _CUT.set([])
     try:
         got = await causes(Tracker(77, 81), 81)
         assert got.leads == [81] and _CUT.get() == ["causes"]
     finally:
         _DEADLINE.reset(deadline)
         _CUT.reset(cut)
+
+
+async def test_too_little_of_the_deadline_left_starts_no_link_read(
+    world: Downgrading, reads: list[dict[str, Any]]
+) -> None:
+    world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
+    left = bisect_causes.STAGE_MIN_S / 2
+    deadline, cut = _DEADLINE.set(time.monotonic() + left), _CUT.set([])
+    try:
+        got = await causes(Tracker(77, 81), 81)
+        assert (got.strong, got.leads) == ([], [81]) and _CUT.get() == ["causes"]
+    finally:
+        _DEADLINE.reset(deadline)
+        _CUT.reset(cut)
+    assert reads == [] and world.pages == []
 
 
 async def test_no_link_is_read_before_the_tables_or_for_an_address_no_link_names(

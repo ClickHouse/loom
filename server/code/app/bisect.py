@@ -42,7 +42,8 @@ window's PRs whose DIFF carries one (`patterns`); the issue's component widens t
 directories its PRs touch (`component`); the fix's own files (the record's `fixes` edge,
 else the link pass's probable fix) seed the paths (`fix_candidate`). The same IDF weighs
 the patterns in the ranking everywhere. `rescan=true` runs the scan although the record
-already names a culprit, to check the pin.
+already names a culprit, to check the pin: a PR a strong link names is marked
+`caused_by_edge` where the scan ranks it.
 """
 
 from __future__ import annotations
@@ -221,8 +222,8 @@ async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> l
         return []
     try:
         # The graph read is a triage step like the diff scan: the first read after a deploy
-        # is cold (480–900+ ms) and must not turn a named culprit into `unknown`, so it
-        # carries the bisect budget.
+        # is cold (480–900+ ms) and must not lose the issue's leads and its `fixes` edge,
+        # so it carries the bisect budget.
         return list(
             await source.edges_from(
                 org,
@@ -574,9 +575,10 @@ async def _rank_pool(
     report_scope: Sequence[tuple[str, str]],
     pool_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], list[bi.Candidate], MarkStage, dict[str, Any], dict[str, Any]]:
-    """The scan's pool through its priors and the report-time fusion, then the PRs a lead
-    names placed in it: (pool, dropped after the report, the marks stage, the fusion
-    summary, the fix-blame summary). `pool_scope`: the trackers whose PRs the pool holds."""
+    """The scan's pool through its priors and the report-time fusion, then the PRs the
+    issue's causes name marked and a lead's placed in it: (pool, dropped after the report,
+    the marks stage, the fusion summary, the fix-blame summary). `pool_scope`: the
+    trackers whose PRs the pool holds."""
     dropped: list[bi.Candidate] = []
     if not named:
         # The caller's `before` (the report's time) walls the candidates too, not only the
@@ -640,10 +642,17 @@ async def _rank_pool(
     )
     if fusion.get("window_prs"):
         pool = fu.lead_suspects(pool, list((fusion.get("suspects") or {}).get("named") or []))
+    if not named:
+        # A strong cause reaches a scanned pool only on a re-scan: it shows where it ranks.
+        bi.mark_strong_causes(pool, facts.caused)
     if facts.caused_leads and not named:
         # last, after every stage that reorders the pool: none lifts a lead past a tie
         pool = bi.place_lead_causes(
-            pool, facts.caused_leads, facts.cause_rows, report_at=facts.opened_at or before
+            pool,
+            facts.caused_leads,
+            facts.cause_rows,
+            report_at=facts.opened_at or before,
+            fused=bool(fusion.get("window_prs")),
         )
     return pool, dropped, stage, fusion, blame_summary
 

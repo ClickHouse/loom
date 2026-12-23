@@ -1,12 +1,14 @@
 """`code.bisect_candidates` over the tracker contract database (`_tracker_contract_db.py`)
 and the link tables, called in this process.
 
-The public widgets issue 1 blames merged PR 41, which no stored document holds, with a
-tracker `caused_by` edge. A code namespace is bound to the public tracker namespace, and
-`caused_by` is a `strong` relation, so a person's declared `caused_by` link is strong.
-`blame` writes such a link from issue 1 to PR 41, owned by a document of a namespace;
-`answer` is the bisect of issue 1 as a caller who reads the code namespace, the tracker
-namespace and `pub`, plus `also`."""
+The public widgets issue 1 can blame merged PR 41, which no stored document holds, with a
+tracker `caused_by` edge (`bisect_world`; `edgeless_world` holds no edge). A code namespace
+is bound to the public tracker namespace, and `caused_by` is a `strong` relation, so a
+person's declared `caused_by` link is strong. `blame` writes such a link from issue 1 to
+PR 41, owned by a document of a namespace; `verdict` syncs issue 1 into `pub` through a
+source whose profile reads a verdict block naming PR 41, by a given author; `answer` is
+the bisect of issue 1 as a caller who reads the code namespace, the tracker namespace
+and `pub`, plus `also`."""
 
 from __future__ import annotations
 
@@ -25,9 +27,9 @@ CODE_NS = "code-widgets"
 PERSON = "person:ada"
 
 
-def _merged_pr(ch_client: Any, db: TrackerContractDb) -> None:
-    """PR 41, merged two days before issue 1 was opened, and issue 1's `caused_by` edge
-    to it."""
+def _merged_pr(ch_client: Any, db: TrackerContractDb, *, edge: bool) -> None:
+    """PR 41, merged two days before issue 1 was opened, and with `edge` issue 1's
+    `caused_by` edge to it."""
     ref = f"acme/widgets#{PR}"
     now = datetime.now(UTC).replace(microsecond=0)
     merged = now - timedelta(days=2)
@@ -62,6 +64,8 @@ def _merged_pr(ch_client: Any, db: TrackerContractDb) -> None:
             "closed_at",
         ],
     )
+    if not edge:
+        return
     ch_client.insert(
         f"{db.database}.edges",
         [
@@ -84,6 +88,20 @@ def bisect_world(
 ) -> TrackerContractDb:
     """The contract database with PR 41 and its edge, the code namespace bound to the
     public tracker namespace, the link tables open and `caused_by` a strong relation."""
+    return _world(tracker_contract_db, ch_client, monkeypatch, edge=True)
+
+
+@pytest.fixture
+def edgeless_world(
+    tracker_contract_db: TrackerContractDb, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> TrackerContractDb:
+    """`bisect_world` without the edge: only a link can name PR 41."""
+    return _world(tracker_contract_db, ch_client, monkeypatch, edge=False)
+
+
+def _world(
+    db: TrackerContractDb, ch_client: Any, monkeypatch: pytest.MonkeyPatch, *, edge: bool
+) -> TrackerContractDb:
     from server.code.app import bisect_causes
     from server.identity.domain import relations
     from server.identity.domain.relations import RelationDef
@@ -91,8 +109,7 @@ def bisect_world(
     from server.tracker.app import binding
     from server.tracker.store.source import reset_cache_for_tests
 
-    db = tracker_contract_db
-    _merged_pr(ch_client, db)
+    _merged_pr(ch_client, db, edge=edge)
     reset_cache_for_tests()
 
     async def opened(*_: Any) -> bool:
@@ -140,6 +157,92 @@ async def blame(db: TrackerContractDb, namespace: str) -> None:
     writer = Writer(actor="ada@example.com", source_class="user", user_id="ada@example.com")
     await assert_links(
         ItemRef(db.org, namespace, owner, 1), [link], asserters=PERSON, writer=writer
+    )
+
+
+# A source of `pub` whose profile reads a verdict block naming the pull request that
+# caused an issue: a `caused_by` link, strong only from TRIAGE, whom a trust entry names.
+SOURCE = "issues"
+TRIAGE, REVIEW = "triage-bot@example.com", "review-bot@example.com"
+VERDICTS = {
+    "extractors": [
+        {
+            "id": "pr_refs",
+            "pattern": r"\bPR-(?P<number>[0-9]{1,6})\b",
+            "address": {
+                "template": "https://code.example.com/acme/widgets/pull/{number}",
+                "context": "none",
+            },
+            "output": [{"type": "link", "relation": "references"}],
+        }
+    ],
+    "blocks": [
+        {
+            "id": "verdict",
+            "version": 1,
+            "marker": "verdict",
+            "format": "kv",
+            "fields": {
+                "caused_by": {
+                    "type": "keyword",
+                    "link": {"relation": "caused_by", "extractor": "pr_refs"},
+                }
+            },
+            "authors": [TRIAGE, REVIEW],
+        }
+    ],
+    "trust": [
+        {"id": "verdict_bot", "rule": "block:verdict", "field": "caused_by", "author": TRIAGE}
+    ],
+}
+
+
+async def verdict(db: TrackerContractDb, ch_client: Any, author: str) -> None:
+    """Issue 1 synced into `pub` by a source with the `VERDICTS` profile, its text holding
+    a verdict block by `author` that names PR 41 as the cause, and its links derived."""
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import item_links_write, source_profile
+    from server.knowledge.app.document_effects import WriteContext
+    from server.knowledge.domain.source_fields import AUTHOR_KEY
+    from server.knowledge.domain.source_profile import SourceProfile
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import sources as sources_store
+    from server.knowledge.store.documents import DocumentRow
+    from server.operations.base import Role
+    from tests.integration._mirrored_copy import document
+    from tests.integration._sources import seed_source
+
+    seed_source(ch_client, db.org, "pub", SOURCE)
+    src = await sources_store.get_source(db.org, "pub", SOURCE)
+    assert src is not None
+    admin = AuthInfo(
+        subject="ops@example.com",
+        org=db.org,
+        namespaces=("pub",),
+        roles=(Role.ADMIN,),
+        is_service_account=True,
+    )
+    token = current_auth_var.set(admin)
+    try:
+        await source_profile.apply(src, SourceProfile.model_validate(VERDICTS))
+    finally:
+        current_auth_var.reset(token)
+    row = await document(
+        db.org,
+        "pub",
+        ISSUE_URL,
+        f"Widget crash\n\n```verdict\ncaused_by: PR-{PR}\n```\n",
+        title="Widget crash",
+        tags=(f"source:{SOURCE}",),
+        actor=SYNC_WORKER_ACTOR,
+        metadata={AUTHOR_KEY: author},
+        source_class="imported",
+        user_id=author,
+    )
+    stored = DocumentRow.model_validate(row)
+    await item_links_write.on_wave(
+        [WriteContext(db.org, "pub", ISSUE_URL, "test", SYNC_WORKER_ACTOR, None, stored)]
     )
 
 

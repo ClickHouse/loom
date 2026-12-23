@@ -870,13 +870,16 @@ def lead_candidate(row: Mapping[str, Any], n: int) -> Candidate:
 _PR_PATH = re.compile(r"/([^/]+)/([^/]+)/pulls?/([1-9][0-9]{0,9})/?")
 
 
-def cause_numbers(links: Iterable[tuple[str, str]], repos: Sequence[str]) -> dict[int, str]:
-    """PR number -> `strong` | `lead` from the issue's `caused_by` link ends, each an
-    `(address, authority)` pair: a web address whose path is `/<owner>/<repo>/pull/<n>`
-    (or `/pulls/<n>`) for one of `repos`, compared case-insensitively. A number's
-    strongest authority wins; any other address is ignored. In first-seen order."""
+def cause_numbers(
+    links: Iterable[tuple[str, str]], repos: Sequence[str]
+) -> dict[tuple[str, int], str]:
+    """(repository, PR number) -> `strong` | `lead` from the issue's `caused_by` link
+    ends, each an `(address, authority)` pair: a web address whose path is
+    `/<owner>/<repo>/pull/<n>` (or `/pulls/<n>`) for one of `repos`, compared
+    case-insensitively, the repository lower-cased. A pull request's strongest authority
+    wins; any other address is ignored. In first-seen order."""
     wanted = {r.lower() for r in repos}
-    out: dict[int, str] = {}
+    out: dict[tuple[str, int], str] = {}
     for address, authority in links:
         try:
             parts = urlsplit(address)
@@ -885,12 +888,39 @@ def cause_numbers(links: Iterable[tuple[str, str]], repos: Sequence[str]) -> dic
         m = _PR_PATH.fullmatch(parts.path)
         if parts.scheme.lower() not in ("http", "https") or m is None:
             continue
-        if f"{m[1]}/{m[2]}".lower() not in wanted:
+        repo = f"{m[1]}/{m[2]}".lower()
+        if repo not in wanted:
             continue
-        n = int(m[3])
-        if out.get(n) != "strong":
-            out[n] = "strong" if authority == "strong" else "lead"
+        pr = (repo, int(m[3]))
+        if out.get(pr) != "strong":
+            out[pr] = "strong" if authority == "strong" else "lead"
     return out
+
+
+def mark_strong_causes(pool: Sequence[Candidate], strong: Sequence[int]) -> None:
+    """Mark each PR of a scanned pool that a strong `caused_by` link names (`named_by`
+    caused_by_edge), its score and place kept: a re-scan shows where the record's culprit
+    ranks."""
+    named = set(strong)
+    for c in pool:
+        if c.pr_number in named:
+            c.named_by = STRONG_NAMED
+
+
+# The `why` of a candidate the rerank placed: the model's order, not its score.
+_RERANKED: Final = "llm_rerank"
+
+
+def _tie_key(c: Candidate, *, fused: bool) -> tuple[Any, ...]:
+    """What the pool's order ranks `c` by, so two neighbours with equal keys are a tie the
+    order does not break: the demotion tier, then the fused score or, unfused, the score
+    with the symbol bonus (`rank_marked`). A candidate a later stage placed by other
+    evidence (a later PR's cause statement, the fix's blame, the rerank) ties none."""
+    if c.named_cause_by or c.blamed_by_fix or _RERANKED in c.why:
+        return ("placed", c.pr_number)
+    m = c.mark
+    bonus = 0.0 if fused or m is None else MARK_BONUS.get(m.touches_symbol, 0.0)
+    return ("ranked", bool(m is not None and m.demoted), round(c.score + bonus, 3))
 
 
 def place_lead_causes(
@@ -899,13 +929,15 @@ def place_lead_causes(
     rows: Mapping[int, Mapping[str, Any]],
     *,
     report_at: datetime | None,
+    fused: bool = False,
 ) -> list[Candidate]:
     """`pool` with each PR a lead names marked (`named_by` caused_by_lead, `caused_by_lead`
     first in `why`, its score kept), each lead the pool lacks appended at 0.0 when `rows`
     holds it as merged at a known time no later than `report_at` (as the scan holds its
     candidates: a PR merged after the report is not its cause), and each lead then placed
-    below every other candidate of its run of equal rounded scores. No lead gains a
-    score, so none sits above a scan hit it ties."""
+    below every other candidate of its run of ties: neighbours the pool's order ranks
+    alike (`_tie_key`; `fused` when the fusion ordered the pool). No lead gains a score
+    or leaves a place a promotion gave it, so none sits above a scan hit it ties."""
     named = set(leads)
     for c in pool:
         if c.pr_number in named:
@@ -919,7 +951,7 @@ def place_lead_causes(
     ]
     kept, _later = split_after_report([c for c in merged if _ordinal(c.merged_at) > 0], report_at)
     out: list[Candidate] = []
-    for _, tied in groupby(pool + kept, key=lambda c: round(c.score, 3)):
+    for _, tied in groupby(pool + kept, key=lambda c: _tie_key(c, fused=fused)):
         run = list(tied)
         out += [c for c in run if c.named_by != LEAD_NAMED]
         out += [c for c in run if c.named_by == LEAD_NAMED]
@@ -992,6 +1024,7 @@ __all__ = [
     "kind_of",
     "lead_candidate",
     "mark_bisect_candidates",
+    "mark_strong_causes",
     "master_reproduces",
     "minor_of",
     "newest",

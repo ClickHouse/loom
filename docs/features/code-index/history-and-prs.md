@@ -1484,10 +1484,13 @@ names), makes the pull requests it names the candidates, `named_by: caused_by_ed
 the verdict `graph_named`, with no scan. A lead, a link no trusted asserter wrote or a
 tracker `caused_by` edge, names no culprit: the scan runs, and the pull request the lead
 names carries `named_by: caused_by_lead`, keeps its scan score and ranks below every
-candidate with the same score. One the scan did not reach is listed last at 0.0 when it
-was merged no later than the report, and counts as no hit for the verdict. A link counts
-only when the caller reads the item that asserts it and the tracker answers its pull
-request ([authority in cause ranking](../../architecture/links.md#authority-in-cause-ranking)).
+candidate the ranking ties it with. One the scan did not reach is listed last at 0.0
+when it was merged no later than the report, and counts as no hit for the verdict. With
+`rescan: true` the scan runs past a strong link too, and the pull request it names
+carries `named_by: caused_by_edge` where the scan ranks it. A link counts only when the
+caller reads the item that asserts it and the tracker answers its pull request in the
+link's repository
+([authority in cause ranking](../../architecture/links.md#authority-in-cause-ranking)).
 
 Each candidate carries marks (backport, revert, reverted, re-land, whitespace- or
 rename-only, `touches_symbol` from the diff's hunk headers); `marks: false` returns the

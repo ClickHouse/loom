@@ -60,9 +60,10 @@ class MarkStage:
 
 
 # `deadline_ms`: the instant the call answers by, and the optional stages it cut. An
-# optional stage (fix blame, marks, the duplicate check's wait, the rerank) waits no
-# longer than its own budget or what is left, whichever is less, and one that would start
-# with too little left is skipped. The scan itself always runs: it is the answer.
+# optional stage (the cause links' read, fix blame, marks, the duplicate check's wait, the
+# rerank) waits no longer than its own budget or what is left, whichever is less, and one
+# that would start with too little left is skipped. The scan itself always runs: it is
+# the answer.
 _DEADLINE: ContextVar[float | None] = ContextVar("bisect_deadline", default=None)
 _CUT: ContextVar[list[str] | None] = ContextVar("bisect_cut", default=None)
 # Less time left than this and the stage is not started.

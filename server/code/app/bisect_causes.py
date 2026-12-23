@@ -16,10 +16,10 @@ import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.auth.machines import fleet_at_cached
-from server.code.app.bisect_facts import _budget, _expired
+from server.code.app.bisect_facts import STAGE_MIN_S, _budget, _expired, _short
 from server.core.ch import plain_reads, query_tag
 from server.knowledge.app import item_links_read
 from server.knowledge.domain.addresses import canonical
@@ -31,11 +31,13 @@ from server.tracker.domain.errors import TrackerUnavailable
 
 logger = logging.getLogger(__name__)
 
-# Not settings: the links each of an issue's two reads gathers, the numbers one
-# `items_by_number` read answers, and the strong causes and the leads kept.
+# Not settings: the links each read of an issue's causes gathers, and the strong causes
+# and the leads kept.
 CAUSES_READ: Final = 64
-ROWS_READ: Final = 64
 CAUSES_MAX: Final = 8
+# The numbers one `items_by_number` read answers: that read's own limit, past which it
+# keeps the lowest numbers rather than the first asked.
+ROWS_READ: Final = 64
 # The stored pair a cause is read at: a `caused_by` link from the issue, which is also how
 # a `causes` link to the issue is stored.
 _CAUSED_BY: Final = (("caused_by", "out"),)
@@ -58,18 +60,18 @@ async def issue_causes(
     """The causes of `issue`, the tracker row of an issue read under `tracker_ns`: the
     pull requests its readable `caused_by` links name, each at its strongest authority,
     and `edge_leads`, those its tracker `caused_by` edges name, as leads where no link
-    names them strong. One statement under `tracker_ns` reads their tracker rows, strong
-    ones first, then the edges', then the leads of links, since the link read leaves each
-    other end unchecked; of the numbers it answers as pull requests, CAUSES_MAX of each
-    authority are kept."""
+    names them strong. One `items_by_number` read under `tracker_ns` reads their tracker
+    rows, strong ones first, then the edges', then the leads of links, since the link
+    read leaves each other end unchecked: a link counts only when the row the tracker
+    answers at its number is a pull request of the link's repository. Of the numbers it
+    answers so, CAUSES_MAX of each authority are kept."""
     linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), source.repos())
-    strong = [n for n, authority in linked.items() if authority == "strong"]
-    leads = list(dict.fromkeys(n for n in (*edge_leads, *linked) if linked.get(n) != "strong"))
-    if not strong and not leads:
-        return IssueCauses()
+    strong = [n for (_, n), authority in linked.items() if authority == "strong"]
     # A number the tracker answers with no pull request is dropped before the cut, so
     # none crowds out a cause it answers; one read answers ROWS_READ numbers.
-    asked = [*strong, *leads][:ROWS_READ]
+    asked = list(dict.fromkeys([*strong, *edge_leads, *(n for _, n in linked)]))[:ROWS_READ]
+    if not asked:
+        return IssueCauses()
     try:
         rows = await source.items_by_number(org, tracker_ns, asked)
     except TrackerUnavailable as e:
@@ -77,25 +79,38 @@ async def issue_causes(
         degradations.partial("tracker", "cause_rows_dropped", e)
         logger.info("bisect: cause rows unavailable (%s)", e)
         return IssueCauses()
-    prs = {n for n in asked if n in rows and int(rows[n].get("is_pr") or 0) == 1}
-    strong = [n for n in strong if n in prs][:CAUSES_MAX]
-    leads = [n for n in leads if n in prs][:CAUSES_MAX]
+    edges = set(edge_leads)
+
+    def authority(n: int) -> str:
+        row = rows.get(n)
+        if row is None or int(row.get("is_pr") or 0) != 1:
+            return ""
+        # the row read keys by number alone: a link names the row of its own repository
+        linked_as = linked.get((str(row.get("repo") or "").lower(), n), "")
+        return "strong" if linked_as == "strong" else "lead" if linked_as or n in edges else ""
+
+    held = {n: authority(n) for n in asked}
+    strong = [n for n, a in held.items() if a == "strong"][:CAUSES_MAX]
+    leads = [n for n, a in held.items() if a == "lead"][:CAUSES_MAX]
     return IssueCauses(strong, leads, {n: dict(rows[n]) for n in (*strong, *leads)})
 
 
-async def _linked(org: str, tracker_ns: str, url: str, repos: Sequence[str]) -> dict[int, str]:
-    """PR number -> `strong` | `lead` of the visible `caused_by` links of the issue at
-    `url` to pull requests of the tracker's `repos`, in the scope of a links read
-    addressed to `tracker_ns`, whose row names the issue, within the bisect's budget.
-    Two reads: the strong links alone, so no number of leads at the issue cuts one out,
-    and every authority (a downgraded row as a lead, as a fetch with `authority: all`
-    shows it). {} before every replica reads the link tables, for an address no link can
-    name, and when the read fails or runs out of time."""
+async def _linked(
+    org: str, tracker_ns: str, url: str, repos: Sequence[str]
+) -> dict[tuple[str, int], str]:
+    """(repository, PR number) -> `strong` | `lead` of the visible `caused_by` links of
+    the issue at `url` to pull requests of the tracker's `repos`, in the scope of a links
+    read addressed to `tracker_ns`, whose row names the issue, within the bisect's
+    budget. {} before every replica reads the link tables, for an address no link can
+    name, when too little is left of the call's deadline to start (the cut names
+    `causes`), and when the read fails or runs out of time."""
     if not url or not await fleet_at_cached(LINK_STORE_MIGRATION):
         return {}
     try:
         address = canonical(url)
     except ValueError:  # not an address a link can name
+        return {}
+    if _short(STAGE_MIN_S, "causes"):
         return {}
     try:
         with query_tag("code.bisect.causes"), plain_reads():
@@ -115,7 +130,10 @@ async def _linked(org: str, tracker_ns: str, url: str, repos: Sequence[str]) -> 
 async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str, str]]:
     """The `(other end as stored, authority)` of each `caused_by` link at the issue's
     keys: its address, the address's lookup forms and the aliases of the item stored at
-    it in the tracker's namespace. The strong read's first."""
+    it in the tracker's namespace. One read takes every authority (a downgraded row as a
+    lead, as a fetch with `authority: all` shows it). A read cut short keeps its first
+    links in key order, so leads at the issue could cut a strong link out of it: only
+    then does a second read take the strong links alone, and its links come first."""
     scope = await item_links_read.scope_for(org, tracker_ns)
     [keys] = await item_links_read.seed_keys(scope, [((tracker_ns, address), address)])
     if not keys:
@@ -123,17 +141,14 @@ async def _cause_ends(org: str, tracker_ns: str, address: str) -> list[tuple[str
     # The issue is the tracker's row, not a document the caller was served: the seed
     # names no stored item, so the owner of every link is checked.
     seed = item_links_read.SeedRef("", "", address, tracker_ns, tuple(keys))
-    reads = await asyncio.gather(
-        *(
-            item_links_read.node_links(
-                scope,
-                [seed],
-                _CAUSED_BY,
-                item_links_read.authority_terms(scope, authority),
-                CAUSES_READ,
-                ends="stored",
-            )
-            for authority in ("strong", "all")
+
+    async def read(authority: Literal["strong", "all"]) -> item_links_read.NodeLinks:
+        terms = item_links_read.authority_terms(scope, authority)
+        got = await item_links_read.node_links(
+            scope, [seed], _CAUSED_BY, terms, CAUSES_READ, ends="stored"
         )
-    )
-    return [(link.other_address, link.authority) for got in reads for link in got[seed].links]
+        return got[seed]
+
+    every = await read("all")
+    reads = [await read("strong"), every] if every.degree_bounded else [every]
+    return [(link.other_address, link.authority) for got in reads for link in got.links]

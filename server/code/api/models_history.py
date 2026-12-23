@@ -84,9 +84,12 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # without asking
     rerank: bool = False
     # Answer within this many milliseconds with the best candidates found so far. The
-    # optional stages (fix blame, marks, the duplicate check's wait, the rerank) wait no
-    # longer than what is left and are skipped when too little is; the scan always runs.
-    # The answer names what was cut in `partial` / `partial_reason`. None or 0 = none.
+    # optional stages (the read of the issue's `caused_by` links, fix blame, marks, the
+    # duplicate check's wait, the rerank) wait no longer than what is left and are
+    # skipped when too little is; the scan always runs. A cut link read (`causes`) leaves
+    # the tracker's edges as leads, so the scan runs where a strong link would have named
+    # the culprit. The answer names what was cut in `partial` / `partial_reason`. None or
+    # 0 = none.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
     # The PR that fixed the regression, when one exists — its rewritten lines, blamed at
     # its parent, name the change that broke them. With `issue_number` the
@@ -124,8 +127,9 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
         default_factory=lambda: ["patterns", "component", "fix_candidate"], max_length=3
     )
     # Run the scan even when the record already names the culprit (an introducing commit
-    # or a strong `caused_by` link) — to check a pin; `introduced_commit` / `named_by_graph`
-    # still say what the record holds
+    # or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what
+    # the record holds, and a PR a strong link names carries `named_by: caused_by_edge`
+    # where the scan ranks it (`named_by_graph` stays empty: the scan ran)
     rescan: bool = False
     # At most this many candidates (1–25).
     limit: int = Field(default=10, ge=1, le=25)
@@ -201,7 +205,8 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # {pr_number, title, author, merged_at, minor_version, matched_paths,
     #  matched_symbols, matched_patterns, added_patterns, kind change|meta,
     #  has_test, url, score, merge_commit_sha, merge_sha_source stored|mirror|"",
-    #  named_by?: caused_by_edge|caused_by_lead}; with `marks`:
+    #  named_by?: caused_by_edge|caused_by_lead, why?[] (what ranked it: caused_by_lead,
+    #  llm_rerank, the fusion's signals)}; with `marks`:
     #  demoted? (backport|revert|reverted|whitespace_only|rename_only|meta_title),
     #  promoted?[] (touches_symbol|names_symbol|reland_inherits_symbol),
     #  touches_symbol? (true|named|false), reland_of?, reland_via?, relanded_by?
@@ -209,9 +214,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # what the marks stage did: {status ok|skipped|ledger_failed,
     # git_calls, demoted, promoted, relands}
     marks: dict[str, Any] = Field(default_factory=dict)
-    # PR numbers a strong `caused_by` link names (`named_by: caused_by_edge` on their
-    # candidates); when set, the candidates are these and no scan ran; else the scan
-    # ranks a PR a lead names below the hits it ties (`named_by: caused_by_lead`)
+    # PR numbers a strong `caused_by` link names when no scan ran: the candidates are
+    # then these (`named_by: caused_by_edge`). Empty when the scan ran, which ranks a PR
+    # a lead names below the hits it ties (`named_by: caused_by_lead`)
     named_by_graph: list[int] = Field(default_factory=list)
     # What blaming the fix's rewritten lines found — the fix, its parent, the ranges
     # blamed and the PRs they name; absent without a fix

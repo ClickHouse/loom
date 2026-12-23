@@ -233,7 +233,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `good_version` | `str` | `''` | The newest release that the caller or an upstream test observed as clean; Loom does not test it, and the value wins over the issue's `clean_on`. "" = from the issue, or a lookback from `bad_version`. |
 | `widen_to_directories` | `bool` | `True` | widen the candidate set from the frames' files to their directories when frames or patterns can rank within it |
 | `wideners` | `list[str]` | *(computed)* | What may bound the scan when no frame resolves to a file — `patterns` (the window's diffs carrying the issue's rarest identifiers), `component` (the directories the issue's component touches), `fix_candidate` (the fix's own files: the… |
-| `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a strong `caused_by` link) — to check a pin; `introduced_commit` / `named_by_graph` still say what the record holds |
+| `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what the record holds, and a PR a strong link names carries… |
 | `limit` | `int` | `10` | At most this many candidates (1–25). |
 | `marks` | `bool` | `True` | Marks on the candidates (backport, revert, reverted, re-land, whitespace / rename-only, touches_symbol, named); false returns the ranked candidate dicts unmarked |
 | `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the candidates a reply budget left out of it, each read again by its PR number under the caller's access now, with no scan, rerank or model call. |
@@ -248,7 +248,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `epistemic` | `str` | always lower_bound: the upstream file list and the diff text are what was searched; an empty answer excludes nothing |
 | `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?… |
 | `marks` | `dict[str, Any]` | what the marks stage did: {status ok\|skipped\|ledger_failed, git_calls, demoted, promoted, relands} |
-| `named_by_graph` | `list[int]` | PR numbers a strong `caused_by` link names (`named_by: caused_by_edge` on their candidates); when set, the candidates are these and no scan ran; else the scan ranks a PR a lead names below the hits it ties (`named_by: caused_by_lead`) |
+| `named_by_graph` | `list[int]` | PR numbers a strong `caused_by` link names when no scan ran: the candidates are then these (`named_by: caused_by_edge`). |
 | `fix_blame` | `dict[str, Any]` | What blaming the fix's rewritten lines found — the fix, its parent, the ranges blamed and the PRs they name; absent without a fix |
 | `fusion` | `dict[str, Any]` | What the fusion read — {window_prs, signals: {name: count}, suspects: {named, mentioned}, rerank?}; each fused candidate carries `why` (the signals that ranked it in their top 10); absent when fusion did not run. |
 | `patterns` | `list[str]` | the greppable literals the ranking used (given ∪ derived from the issue) |
