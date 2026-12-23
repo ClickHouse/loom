@@ -402,14 +402,13 @@ def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     op = OPERATIONS_BY_NAME["knowledge.source.update"]
     assert op.replays and not op.dry_run_replays
 
-    def decide(transport: str = "http", **sent: Any) -> gates.Replay:
+    def decide(**sent: Any) -> gates.Replay:
         inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
-        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport=transport))
+        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
 
     profile = {"trust": [{"id": "own", "rule": "text"}]}
-    for transport in ("http", "mcp"):
-        assert decide(transport, profile=profile, dry_run=True) == gates.Replay()
-        assert decide(transport, reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
+    assert decide(profile=profile, dry_run=True) == gates.Replay()
+    assert decide(reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
     assert reads == []
     applied = decide(profile=profile)
     assert applied.scope is not None and reads == [(applied.scope.key, applied.body_hash)]

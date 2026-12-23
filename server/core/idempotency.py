@@ -1,19 +1,20 @@
 """Server-side idempotency cache backed by `loom.idempotency`.
 
-The lookup reads with sequential consistency, so a retry landing on another replica sees
-an answer stored a moment ago. A miss takes the key's deployment-wide in-progress claim
-(`server.core.leases`) until the request has answered, by which time the answer is
-stored: a duplicate arriving meanwhile, on any replica, is answered
-IDEMPOTENT_IN_PROGRESS (retry after a moment) instead of running the handler twice. A
-keyed call fails closed: a stored answer that cannot be read, or a claim store that
-cannot answer, refuses it with 503 BACKEND_UNAVAILABLE, since running it could apply its
-write a second time. Read-only ops, ops declared `replays=False` and a dry run of an op
-declared `dry_run_replays=False` bypass the cache. Storing the answer stays best-effort:
-the write has applied by then, so a failed store lets one resend run again, except for
-the ops that record their key with their write. Under Postgres the ops in
-`COMMITTED_REPLAY_OPS` commit it with their revisions (the update ops once every replica
-reads such a commit, `server.memory.app.update._commits_key`); under ClickHouse only the
-ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
+The lookup reads with sequential consistency, so a retry landing on another
+replica sees an answer stored a moment ago. A miss takes the key's deployment-wide
+in-progress claim (`server.core.leases`) until the request has answered, by which
+time the answer is stored: a duplicate arriving meanwhile, on any replica, is
+answered IDEMPOTENT_IN_PROGRESS (retry after a moment) instead of running the
+handler twice. A keyed call fails closed: a stored answer that cannot be read, or a
+claim store that cannot answer, refuses it with 503 BACKEND_UNAVAILABLE, since running
+it could apply its write a second time. Read-only ops, ops declared `replays=False`
+and a dry run of an op declared `dry_run_replays=False` bypass the cache. Storing the
+answer stays best-effort: the write has applied by then,
+so a failed store lets one resend run again, except for the ops that record their key
+with their write. Under Postgres the ops in `COMMITTED_REPLAY_OPS` commit it with their
+revisions (the update ops once every replica reads such a commit,
+`server.memory.app.update._commits_key`); under ClickHouse only the ops in
+`ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
 
 A stored answer belongs to whoever caused it: the row key
 is `scoped_key` over the caller's org, subject, the end user its token is
