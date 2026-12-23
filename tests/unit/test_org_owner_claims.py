@@ -1493,8 +1493,8 @@ async def test_a_removal_ends_the_tokens_before_it_records_a_revocation_that_ans
     whose revocation answered is recorded also when ending the tokens raised; a revoke that
     raised ends the tokens and records nothing, and a refused last org admin does neither."""
     from server.identity.api.models_org_admins import OrgAdminChangeInput
-    from server.identity.app import org_admin_changes as changes
 
+    changes = org_admin_changes
     cutoff_fails: list[Exception] = []
 
     async def _cutoff(org: str, subject: str, actor: str) -> None:
@@ -1537,6 +1537,65 @@ async def test_a_removal_ends_the_tokens_before_it_records_a_revocation_that_ans
         with pytest.raises(PreconditionFailedError):
             await remove("ann")
         assert steps() == []
+
+
+@pytest.mark.parametrize("step", ["revoke", "cutoff", "record"])
+async def test_a_removal_cancelled_part_way_runs_to_its_end(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    """A request cancelled at the revocation, at the cutoff or at the record hears of it
+    only once all three ended: no revocation is left without its cutoff."""
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.observability import audit
+
+    reached, go = asyncio.Event(), asyncio.Event()
+
+    async def held(name: str) -> None:
+        if name == step:
+            reached.set()
+            await go.wait()
+
+    revoke, emit = cell_writes.revoke, audit.emit
+
+    async def _revoke(org: str, subject: str, *, keep_one: bool = False) -> bool | None:
+        await held("revoke")
+        return await revoke(org, subject, keep_one=keep_one)
+
+    async def _cutoff(org: str, subject: str, actor: str) -> None:
+        await held("cutoff")
+        cell_writes.events.append(("cutoff", {"subject": subject}))
+
+    async def _emit(event_type: str, **kw: Any) -> str:
+        await held("record")
+        return await emit(event_type, **kw)
+
+    monkeypatch.setattr(org_admins, "revoke", _revoke)
+    monkeypatch.setattr(org_admin_changes, "end_tokens", _cutoff)
+    monkeypatch.setattr(audit, "emit", _emit)
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    for subject in ("ann", "bob"):
+        await cell_writes.grant("acme", subject)
+    cell_writes.events.clear()
+    with acting_as(_org_admin()):
+        call = asyncio.ensure_future(
+            org_admin_changes.handle_remove(OrgAdminChangeInput(org="acme", subject="bob"))
+        )
+        await reached.wait()
+        call.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not call.done()  # held until the removal ended
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert not cell_writes.admins[("acme", "bob")]
+    made = [e for e, _ in cell_writes.events if e in ("cutoff", "org_admin.revoked")]
+    assert made == ["cutoff", "org_admin.revoked"]
 
 
 @pytest.mark.parametrize(

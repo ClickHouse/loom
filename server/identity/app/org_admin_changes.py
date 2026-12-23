@@ -7,6 +7,8 @@ to it before (docs/architecture/security.md, "Org admins")."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from server.auth import org_claims, revocation, subject_revocation
@@ -19,12 +21,16 @@ from server.core.errors import (
     PreconditionFailedError,
 )
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
+from server.core.shielded import to_its_end
 from server.identity.api.models_org_admins import OrgAdminChangeInput, OrgAdminChangeOutput
 from server.identity.app.org_admin import one_org, own_authority
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 
 async def add(org: str, subject: str, actor: str) -> bool:
@@ -54,7 +60,27 @@ async def remove(org: str, subject: str, actor: str, *, keep_one: bool) -> bool:
     the row: False when an earlier call had, which the record says too, and the tokens end
     again. A revoke that raised may have landed: its tokens end and no record is written,
     the retry writes it. `keep_one`: refuse removing the org's last org admin, which revokes
-    nothing, nor does a lease refused before any read or write."""
+    nothing, nor does a lease refused before any read or write.
+
+    The three run to their end though the request is cancelled part way, so no revocation
+    is left without its cutoff; the cancellation is raised once they ended."""
+    try:
+        return await to_its_end(
+            _removal(org, subject, actor, keep_one=keep_one), name="org-admin-remove"
+        )
+    except asyncio.CancelledError as e:
+        if isinstance(e.__cause__, Exception):  # the cancelled caller never hears of it
+            log.warning(
+                "org admin removal of %s in org %s ended with an error after its request "
+                "was cancelled; its tokens may be in force until the removal is sent again",
+                log_value(subject),
+                log_value(org),
+                exc_info=e.__cause__,
+            )
+        raise
+
+
+async def _removal(org: str, subject: str, actor: str, *, keep_one: bool) -> bool:
     try:
         revoked = await org_admins.revoke(org, subject, keep_one=keep_one)
     except (PreconditionFailedError, org_admins.LeaseRefused):

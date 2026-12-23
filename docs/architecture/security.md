@@ -843,7 +843,9 @@ registered: each crawl turn and each read of the source's indexed copy reads the
 the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
 reads as refused at once on every process. The cutoff is written straight after the
 revocation and before the `org_admin.revoked` row, so an audit store that answers slowly
-does not keep those tokens in force. `org.admin.remove` refuses the org's last org
+does not keep those tokens in force. A removal whose request is cancelled part way runs the
+revocation, the cutoff and the row to their end before the cancellation is raised, so no
+revocation is left without its cutoff. `org.admin.remove` refuses the org's last org
 admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
 rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
 each other cannot leave none; a platform admin's `remove_org_admin` can.
