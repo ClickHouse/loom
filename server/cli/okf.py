@@ -131,8 +131,9 @@ _LIVE_FIELDS = [
 # served by key only); read with memory.bulk_get.
 _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 # What memory.bulk_get is asked of a concept no listing returned, to find the row the target
-# rejected: its status, the hash of its text, and what `_moved_on` reads. Nothing a live
-# row is compared by, so a field that comparison gains never brings a rejected copy back.
+# rejected: its status, the hash of its text, and what `_moved_on` reads. None of the
+# metadata a live row is compared by, so a field that comparison gains never brings a
+# rejected copy back.
 _REJECTED_FIELDS = ["status", "content_sha256", "source_trace", "updated_at"]
 
 
@@ -1423,8 +1424,7 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
-        # No read the import makes returns the row's source_resource_id: memory.list does
-        # not serve it, and the read by key does not ask for it. The concept is sent.
+        # No read the import makes returns the row's source_resource_id to compare.
         return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
@@ -1541,11 +1541,13 @@ def _merge_text(payload: dict[str, Any]) -> str:
 
 
 # What to do about a row that changed in Loom since the export. No export writes a rejected
-# row, so exporting again leaves its file as it is.
+# row or a pending proposal, so the file of a rejected row is rewritten only once the row
+# is served again.
 _MOVED_ON = "export again and re-apply any edit of this file"
 _MOVED_ON_REJECTED = (
-    "the row is rejected there and no export writes it: remove this file, or bring the row "
-    "back and export again"
+    "the row is rejected there and no export writes it: remove this file, or have the row "
+    "served again (reopen and accept it, or withdraw the decision's mark) and then export "
+    "again"
 )
 
 
@@ -1569,11 +1571,12 @@ async def _import_concepts(
     n: Counter[str] = Counter()
     for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
+        exported = _exported_sha256(c)
         row, rejected_row = live.get(_row_of(payload)), rejected.get(_row_of(payload))
-        if row is not None and _unchanged(payload, row, _exported_sha256(c)):
+        if row is not None and _unchanged(payload, row, exported):
             n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
-        if rejected_row is not None and _holds_text(payload, rejected_row, _exported_sha256(c)):
+        if rejected_row is not None and _holds_text(payload, rejected_row, exported):
             # The target judged this text: sending it again would undo that.
             n["rejected"] += 1
             print(f"  skipped {c.path}: rejected at the target")
@@ -1599,7 +1602,7 @@ async def _import_concepts(
                 row is not None
                 and isinstance(e, _OpRefused)
                 and e.code == "PINNED_CONFLICT"
-                and _holds_text_and_pin(payload, row, _exported_sha256(c))
+                and _holds_text_and_pin(payload, row, exported)
             ):
                 # Only metadata differs, and the pin refuses it on every run: a scheduled copy
                 # that has the text must not fail each time.

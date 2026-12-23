@@ -197,10 +197,11 @@ recorded (`loom.content_sha256`): a row edited in Loom and then rejected. `memor
 and a mark set with `decision.review` move `updated_at`, so the time alone would count
 every row rejected since the export; a rejected proposal keeps the `updated_at` of its
 last write, and the same two conditions decide for it. An edit that left the value as it
-was, such as other tags, is not seen on a rejected row. No export writes a rejected row,
-so exporting again does not rewrite its file, and the run's line says so: the file fails
-each run until it is removed, or until the row is
-[brought back](#a-copy-rejected-at-the-target) and an export rewrites the file.
+was, such as other tags, is not seen on a rejected row. No export writes a rejected row
+or a pending proposal, so exporting again does not rewrite the file, and the run's line
+says so. Two things end the failure: removing the file, or having the row
+[served again](#a-copy-rejected-at-the-target) (a reopen that a review then accepts, or,
+for a decision, a withdrawn mark) and exporting again, which rewrites the file.
 
 A concept whose copy was rejected at the target is skipped while the bundle holds the same
 text: [a copy rejected at the target](#a-copy-rejected-at-the-target). A concept whose text
@@ -379,7 +380,8 @@ How a rejected copy comes back depends on what rejected it:
 - Either comes back with another text when the concept's text changes at the source,
   which the next run sends.
 
-`--prune` leaves a rejected copy whose key left the bundle as it is.
+`--prune` leaves a rejected copy whose key left the bundle as it is: it deletes only rows
+the target's listing returns, and no listing returns a rejected row.
 
 ### A text deleted at the target
 

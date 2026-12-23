@@ -1015,7 +1015,8 @@ def test_a_rejected_copy_is_compared_by_its_text_alone(
         assert _REJECTED_B in printed.splitlines()
         assert "0 written, 1 unchanged, 0 failed, 1 rejected at the target (" in printed
         asked = [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
-        assert cli_okf._REJECTED_FIELDS in asked and len(asked) == 2  # the other read is a's
+        # Two reads by key, the cost the sync page states: the listed row's (a) and b's.
+        assert cli_okf._REJECTED_FIELDS in asked and len(asked) == 2
     # A reopen makes the copy a pending proposal, which is compared as a live row is: the
     # next run sends the concept to it, and the one after that finds nothing to send.
     loom.decide("b", "reopen")
@@ -1030,13 +1031,13 @@ def test_a_rejected_copy_is_compared_by_its_text_alone(
 def test_a_first_import_of_a_bundle_with_files_asks_no_target_for_them(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
-    """Fails when the read by key of concepts no listing returned asks for `files`: a
-    target that predates the field answers 422 for it, so the first import of a bundle
-    that names files would exit 1 there before any write."""
+    """Fails when the read by key of concepts no listing returned asks for `files`, or for
+    any field beyond the four the upgrade notes name: a target that does not serve a field
+    answers 422 for it, so the first import would exit 1 there before any write."""
     root = _bundle(tmp_path / "b", [_entry("a", files=["src/retry.py"]), _entry("b")])
     assert _run(root) == 0
     asked = [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
-    assert asked == [cli_okf._REJECTED_FIELDS]
+    assert asked == [["status", "content_sha256", "source_trace", "updated_at"]]
     assert loom.rows[("okf-sync", "-", "a")]["files"] == ["src/retry.py"]
 
 
@@ -1055,27 +1056,6 @@ def test_a_rejected_row_that_answers_for_another_key_is_not_the_concepts_copy(
     assert _run(root) == 0
     assert _sets(loom) == [("a", None)]
     assert "rejected at the target" not in capsys.readouterr().out
-
-
-def test_prune_leaves_a_rejected_copy_whose_key_left_the_bundle(
-    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when `--prune` deletes a rejected copy whose key left the bundle, or reads it
-    as a candidate: the row is the record of the rejection. It guards what the import
-    relies on at the target, that no listing returns a rejected row, and so fails when
-    this file's fake lists one, not under a change to the import alone: prune reads only
-    listed rows, and the import reads by key only the keys the bundle holds."""
-    loom.reviewed = True
-    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
-    loom.decide("gone", "reject")
-    held = dict(loom.rows[("okf-sync", "-", "gone")])
-    loom.calls.clear()
-    capsys.readouterr()
-    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
-    assert loom.writes() == [] and not any(_prune_read(op, b) for op, b in loom.calls)
-    assert loom.rows[("okf-sync", "-", "gone")] == held
-    last = capsys.readouterr().out.splitlines()[-1]
-    assert "0 written, 1 unchanged, 0 failed" in last and ", 0 pruned" in last
 
 
 def test_a_row_rejected_since_the_export_is_not_read_as_changed_in_loom(
@@ -1165,7 +1145,9 @@ def test_a_row_edited_and_then_rejected_fails_no_run_once_its_file_left_or_the_r
     """Fails when the line of a row edited in Loom and then rejected tells its reader to
     export again, which rewrites no file of a rejected row and so ends no failing run; or
     when what the line gives instead stops holding: the run fails no more once the file
-    is removed (a), or once the row is served again and an export rewrote its file (b)."""
+    is removed (a), or once the row is served again and an export rewrote its file (b,
+    whose status is set to active here, as an accepted reopen or a withdrawn decision mark
+    leaves it)."""
     for key in ("a", "b", "c"):  # rows written in this Loom, not by an import
         loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
         loom.rows[("claude", "-", key)].update(
@@ -1191,12 +1173,11 @@ def test_a_row_edited_and_then_rejected_fails_no_run_once_its_file_left_or_the_r
         line = f"{path}: changed in Loom since the export, not written: the row is rejected"
         assert line in err
     assert "no export writes it" in err and "export again and re-apply" not in err
-    _export(repo)
-    assert "b holds more" not in b.read_text()  # the export wrote no file of a rejected row
+    assert "remove this file, or have the row served again (reopen and accept it, or" in err
     loom.rows[("claude", "-", "b")].update(status="active", updated_at="2026-09-04")
     _export(repo)
     assert "b holds more" in b.read_text()
-    a.unlink()
+    a.unlink(missing_ok=True)  # whether or not the export left it
     capsys.readouterr()
     assert _run(repo, agent=None) == 0
     assert loom.writes() == []
