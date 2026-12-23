@@ -2476,6 +2476,19 @@ and the older build would serve a bound token as a bearer token, without its pro
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
 across the rollback: they get bearer tokens again.
 
+Before rolling back to a build older than the release that issues tokens under an org
+admin's group consent, end every group consent (`delegation.admin_consent.list`, then
+`delegation.admin_consent.revoke` for each), or set `auth_delegation_enabled` to false and
+wait 15 minutes. That build reads every consent row as a person's own: it would list a live
+group consent as a consent of no person, and serve a group-consent token after the person
+left the group. A revoked group consent's tokens are refused through the revocation list,
+which every build reads. That build reads a member's opt-out as a consent of theirs with no
+namespace, which grants nothing; a disable of the bot there, or the member's own approval
+of it there, ends the opt-out, and the member opts out again after the roll forward. While
+it is still live, a newer build refuses a new group consent or opt-out with 503
+`rollout_incomplete` and answers each person-assertion exchange 503 with `Retry-After`,
+and the bot retries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 675).
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

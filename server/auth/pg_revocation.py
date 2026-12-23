@@ -43,7 +43,10 @@ _OWED = f"org = '' AND record_type = 'revocation_owed' AND expires_at > {NOW_S}"
 _COLUMNS = "kind, key, revoked_at, expires_at, reason, revoked_by, issued_before, version"
 # The next revocation seq, taken by a write in its own statement as `(SELECT seq FROM s)`.
 # The counter row stays locked until the write commits, so the next write waits for it: seqs
-# have no gaps and commit in order. A rolled-back write's seq is handed out again.
+# have no gaps and commit in order. A rolled-back write's seq is handed out again. The commit
+# is a round trip of the writer's own (`pg.transaction`): a writer that stalls before it
+# keeps the row, and every other revocation write waiting, until Postgres ends its idle
+# transaction (`pg.idle_timeout_ms`). A write that waits past its statement timeout raises.
 NEXT_SEQ = (
     "WITH s AS (INSERT INTO loom.revocation_seq AS c (seq) VALUES (1) "
     "ON CONFLICT (one) DO UPDATE SET seq = c.seq + 1 RETURNING c.seq) "
@@ -194,7 +197,7 @@ async def write(
     stored as the write's time, so the sweep keeps each row `KEPT_DAYS` past its write and
     a delta can tell it swept from lost (`swept`)."""
     kind, stored = split(key)
-    row = await pg.fetchrow(
+    row = await pg.fetchrow_in_transaction(
         f"{NEXT_SEQ}INSERT INTO loom.revoked_tokens AS r ({_COLUMNS}, folded, seq) "
         "VALUES ($1, $2, clock_timestamp(), GREATEST($3::timestamptz, clock_timestamp()), "
         "$4, $5, $6, "

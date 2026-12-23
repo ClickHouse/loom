@@ -302,8 +302,9 @@ refuses whatever it names, reads for no audience on either transport: its audien
 not looked up, so no `audience_unresolved` tells it whether a group has a member or a
 person exists, and over MCP the audience does not address the call. The gate refuses it
 on the namespace it names or the one filled in, in the words of a namespace that does
-not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. A token pinned to
-one user's rows is served on any content read and on the download only under
+not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. The person erasure's
+preview and export are refused 403 `grants_only` by name instead. A token pinned
+to one user's rows is served on any content read and on the download only under
 `user:<the person it reads as>`, spelled as the request names that person (the token's
 subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
 before it is looked up, so the refusal is the same whether whom it names exists. Another

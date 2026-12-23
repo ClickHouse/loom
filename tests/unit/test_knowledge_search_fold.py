@@ -443,7 +443,8 @@ def _page_of(
 ) -> tuple[list[_SearchHit], str | None, int]:
     """The page `renderer` serves of the head `hits`, which read no replaces link."""
     seen = hit_copies.seen_copies(renderer.input, hits)
-    return renderer._served_page(hits, PageEdge(), {}, None, seen)
+    top, _, position, no_created_at = renderer._served_page(hits, PageEdge(), {}, None, seen)
+    return top, position, no_created_at
 
 
 def test_a_ranked_page_folds_over_the_head_and_counts_its_own_folds() -> None:
