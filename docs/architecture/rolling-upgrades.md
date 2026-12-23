@@ -16792,7 +16792,7 @@ in ClickHouse as before.
      ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
      gate does not check this rule.
 
-728. **A person erasure reads an included mirror by every stored version**
+727. **A person erasure reads an included mirror by every stored version**
      (`371_speaker_mirror_versions_gate.sql`, no statement;
      `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
      N's saga reads every document any stored version of which names the person by
