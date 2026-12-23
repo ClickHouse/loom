@@ -1126,9 +1126,10 @@ def _init_auth_instruments(meter: Any) -> None:
             " none of the several the consent binds), person_unknown, not_member and"
             " opted_out (a person assertion named no person, one no group consent of the"
             " bot holds, or one who opted out), inactive (delegation off, the bot or the"
-            " person not active, or the person left the group) or unavailable (what decides"
-            " it could not be read). A redemption or exchange that waits for every replica"
-            " to run the build that serves it is not counted"
+            " person not active, the person left the group, or the bot's group-consent"
+            " tokens for the person revoked) or unavailable (what decides it could not be"
+            " read). A redemption or exchange that waits for every replica to run the build"
+            " that serves it is not counted"
         ),
         unit="1",
     )

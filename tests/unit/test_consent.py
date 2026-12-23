@@ -58,7 +58,9 @@ def _iat() -> int:
     return int(_now().timestamp())
 
 
-def _link(now: datetime | None = None, *, hint: str = "ada@example.com") -> str:
+def _link(
+    now: datetime | None = None, *, hint: str = "ada@example.com", audiences: Sequence[str] = ()
+) -> str:
     state, _ = consent.link(
         "acme",
         "helpdesk",
@@ -67,6 +69,7 @@ def _link(now: datetime | None = None, *, hint: str = "ada@example.com") -> str:
         client_state="s-1",
         code_challenge=CHALLENGE,
         now=now or _now(),
+        audiences=audiences,
     )
     return state
 
@@ -959,17 +962,7 @@ async def test_an_approval_spends_nothing_while_no_code_can_be_signed(
 
 
 def _bound_link(person: str) -> consent.LinkState:
-    state, _ = consent.link(
-        "acme",
-        "helpdesk",
-        hint=person,
-        return_url=RETURN,
-        client_state="s-1",
-        code_challenge=CHALLENGE,
-        now=_now(),
-        audiences=("public",),
-    )
-    return consent.read_link(state, now=_now())
+    return consent.read_link(_link(hint=person, audiences=("public",)), now=_now())
 
 
 async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_before_the_spend(

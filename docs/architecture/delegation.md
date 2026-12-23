@@ -258,12 +258,13 @@ with the same link. The revocation lapses after the longest token lifetime (15 m
 the largest token leeway, the time a consent change may take to land and the replicas'
 clock skew: about 21 minutes. Until then every group-consent token for the person is
 refused, and the person-assertion exchange answers them `delegation_required` wherever the
-revocation list holds it, even after they revoke that consent or after an approval that
-failed once the revocation was written: the revocation errs toward refusing. It counts
-that refusal `audience_not_permitted` while the consent is live, and after it `inactive`
-while a group consent still covers them. The bound audience is read from the token, not
-the consent row, so a consent the person approves again with other audiences binds the
-next token; a token of the earlier approval lives out its few minutes.
+revocation list holds it, even after that consent stops binding audiences (revoked, or
+approved again without them) or after an approval that failed once the revocation was
+written: the revocation errs toward refusing. It counts that refusal
+`audience_not_permitted` while the consent binds audiences, and after it `inactive` while
+a group consent still covers them. The bound audience is read from the token, not the
+consent row, so a consent the person approves again with other audiences binds the next
+token; a token of the earlier approval lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
