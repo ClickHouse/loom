@@ -491,7 +491,7 @@ def _signed_by(
 # The header `typ` of a person assertion: a bot's own signed statement of the person it
 # asks to read as, which a client assertion never carries.
 PERSON_ASSERTION_TYP = "loom-person+jwt"
-# The longest address a person assertion names (RFC 5321's path limit).
+# not a setting: the longest address a person assertion names, RFC 5321's path limit.
 _ADDRESS_MAX = 320
 
 
