@@ -210,7 +210,7 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
     neither shared nor connected; `not_permitted` for a connected source read other than
-    in its owner's own sign-in session."""
+    in its owner's own sign-in session, or by an owner whose standing no longer holds."""
     from server.knowledge.app import connected_accounts
 
     if (

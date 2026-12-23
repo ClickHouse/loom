@@ -755,6 +755,17 @@ def test_a_second_read_of_a_graph_hop_is_counted_by_operation(monkeypatch) -> No
     m.record_graph_support_reread(op="facts.path")  # no instrument: nothing is raised
 
 
+def test_an_oriented_read_is_counted_with_no_label(monkeypatch) -> None:
+    # Fails when the count carries a label: the read's relation or namespace would make a
+    # series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_oriented_reads", counter)
+    m.record_oriented_read()
+    assert counter.calls == [(1, {})]
+    monkeypatch.setattr(m, "_oriented_reads", None)
+    m.record_oriented_read()  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",

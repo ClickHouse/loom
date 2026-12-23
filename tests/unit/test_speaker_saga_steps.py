@@ -2045,10 +2045,18 @@ def _run_at(world: World, where: str, read: Any) -> speaker_saga.SpeakerRun:
     return _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
 
 
+_AT_REWRITE = speaker_saga.SPEAKER_STEP_NAMES.index("speaker.rewrite")
+
+
 async def _steps_before_the_rewrite(run: speaker_saga.SpeakerRun) -> None:
-    for name, step in speaker_saga.SPEAKER_STEPS:
-        if name == "speaker.rewrite":
-            return
+    for _name, step in speaker_saga.SPEAKER_STEPS[:_AT_REWRITE]:
+        await step(run)
+
+
+async def _steps_from_the_rewrite(run: speaker_saga.SpeakerRun) -> None:
+    """The resume of a saga that stopped in `speaker.rewrite`: that step and the rest, the
+    other half of `_steps_before_the_rewrite`."""
+    for _name, step in speaker_saga.SPEAKER_STEPS[_AT_REWRITE:]:
         await step(run)
 
 
@@ -2100,17 +2108,12 @@ async def test_a_rerun_after_a_stop_between_the_conflict_and_the_second_record_k
         return await load(org, at, uris)
 
     monkeypatch.setattr(speaker_documents, "load_current", stopping)
-    names = [name for name, _ in speaker_saga.SPEAKER_STEPS]
-    steps = dict(speaker_saga.SPEAKER_STEPS)
-    at = names.index("speaker.rewrite")
-    for name in names[:at]:
-        await steps[name](run)
+    await _steps_before_the_rewrite(run)
     with pytest.raises(ConnectionError):
-        await steps["speaker.rewrite"](run)
+        await speaker_saga.step_rewrite(run)
     assert stops == [PLANNING]
     assert world.recorded("document", ns)[PLANNING]["removed"] != []
-    for name in names[at:]:  # the resume
-        await steps[name](run)
+    await _steps_from_the_rewrite(run)
     assert world.rewritten == []
     assert world.head(PLANNING, ns=ns).text == written.text
     value = world.recorded("document", ns)[PLANNING]
@@ -2156,6 +2159,12 @@ async def test_a_second_try_whose_rewrite_meets_a_head_that_unties_the_person_ke
     assert (value["rev"], value["removed"], value["turns"]) == (tied.row.revision, [], 0)
     assert value["new"] is (where != "listed")
     assert (ns, PLANNING) not in world.versions
+    if ns == NS:
+        counts = [run.counts[k] for k in ("documents_rewritten", "turns_removed")]
+        assert counts == [1, 0]
+        assert run.counts["found_after_preview"] == int(where == "found")
+    else:
+        assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await _resume_until_clean(run) == [{}]
 
 
@@ -2186,6 +2195,89 @@ async def test_a_held_head_just_above_its_record_that_still_ties_the_person_keep
     await speaker_saga.step_rewrite(run)
     assert set(world.recorded("held", NS)) == {PLANNING}
     assert world.recorded("document", NS)[PLANNING] == recorded
+
+
+# Fails when the pass over the records judges a head the source wrote after the pass read
+# the head's revision: the revision read is the saga's own rewrite, just above the record,
+# and the head loaded, one more above, holds the removed turn back under a participant no
+# identifier ties to the person. Taken for the head just above the record, it would clear
+# the record, and the census would no longer count the turn.
+async def test_a_head_written_after_the_pass_read_its_revision_keeps_the_record(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning())
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    recorded = world.recorded("document", NS)[PLANNING]
+    assert world.head(PLANNING).row.revision == recorded["rev"] + 1
+    back = _planning(participants=(Participant("Ana Ruiz", "", ""), BEN), revision=4)
+    heads = speaker_documents.version_heads
+    reads: list[list[str]] = []
+
+    async def written_after_the_read(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
+        found = await heads(org, ns, uris)
+        reads.append(list(uris))
+        if len(reads) == 1:  # the source writes once the pass read the revision
+            world.below_head(world.live.pop((NS, PLANNING)))
+            world.add(back)
+        return found
+
+    monkeypatch.setattr(speaker_documents, "version_heads", written_after_the_read)
+    await speaker_saga._record_kept(run, NS, await run.selection(NS))
+    # The pass's own read, its only one, is the one the write follows.
+    assert reads == [[PLANNING]]
+    assert world.head(PLANNING) == back
+    assert world.recorded("document", NS)[PLANNING] == recorded
+    await speaker_saga.step_purge_versions(run)
+    assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 1}
+
+
+# Fails when a rewrite refused for a leak leaves its record, a source then writes the head
+# just above it with the person's words under a participant no identifier ties to them,
+# and no rerun records that head kept: the census counts the turn as a removed turn back
+# at every resume.
+async def test_a_source_write_after_a_rewrite_refused_for_a_leak_is_kept(world: World) -> None:
+    read = _planning()
+    world.add(read)
+    world.leaky.add(PLANNING)
+    run = _run_at(world, "listed", read)
+    await _all_steps(run)
+    assert world.rewritten == []
+    assert world.recorded("document", NS)[PLANNING]["removed"] != []
+    # The refusal left the head with the person's turn and participant.
+    assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 2}
+    world.below_head(world.live.pop((NS, PLANNING)))
+    world.add(_planning(participants=(Participant("Ana Ruiz", "", ""), BEN), revision=3))
+    assert await _resume_until_clean(run) == [
+        {"loom.discussion_turns": 1, "versions:loom.chunks": 1},
+        {},
+    ]
+    value = world.recorded("document", NS)[PLANNING]
+    assert (value["rev"], value["removed"], value["turns"]) == (read.row.revision, [], 0)
+    counts = [run.counts[k] for k in ("documents_rewritten", "turns_removed")]
+    assert counts == [1, 0]
+
+
+# Fails when the pass over the records loads a document whose record names no removed
+# turn (a silent attendee taken off) or whose head moved more than one revision past the
+# record: neither head can be a source's write just above a record with a turn to keep.
+async def test_the_pass_over_the_records_loads_only_heads_just_above_a_removal(
+    world: World,
+) -> None:
+    world.add(
+        _planning(),
+        sw.meeting(STANDUP, [("Ben Ode", DEMO)]),
+        sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+    )
+    run = _run(world, selection=_selected(PLANNING, STANDUP, INTERVIEW))
+    assert await speaker_saga.step_rewrite(run) == 3
+    recorded = world.recorded("document", NS)
+    assert (recorded[STANDUP]["removed"], recorded[STANDUP]["participants"]) == ([], 1)
+    # The source writes PLANNING twice since the saga's rewrite.
+    world.add(_planning(revision=world.head(PLANNING).row.revision + 2))
+    world.loads.clear()
+    await speaker_saga._record_kept(run, NS, await run.selection(NS))
+    assert world.loads == [("current", INTERVIEW)]
 
 
 # Fails when the release of a held mirror copy applies the choices made for the document
