@@ -55,6 +55,7 @@ class _Index(_State):
         self.defs: dict[str, Definition] = {}  # symbol id -> definition
         self.edges: list[dict[str, Any]] = []
         self.reads: list[str] = []
+        self.asked: list[list[str]] = []  # the ids of each read of edges
 
     def holds(self, d: Definition) -> str:
         self.defs[d.symbol_id] = d
@@ -80,6 +81,7 @@ class _Index(_State):
         production_only: bool, first_paths: Sequence[str] = (), **_: Any,
     ) -> list[dict[str, Any]]:  # fmt: skip
         self.reads.append("edges")
+        self.asked.append(list(ids))
         of = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         rows = sorted(
             (
@@ -163,6 +165,7 @@ class _World:
         files.versions_left = self.versions
         result = PassResult()
         self.index.reads.clear()
+        self.index.asked.clear()
         await code_link_deps.follow_dependencies("o", CNS, head, files, result)
         assert len(result.errors) == errors, result.errors
         return result
@@ -387,7 +390,8 @@ async def test_a_static_function_whose_row_names_its_namesake_has_its_callees_fo
 ):
     """Fails when a link computed whole reads the ids of its own definition from the index
     alone: `parse` of `a.c` and of `b.c` share an id, whose row names `b.c`, so the pair
-    `(a.c, parse)` has none there and the change of `check` is never marked."""
+    `(a.c, parse)` has none there and the change of `check` is never marked. A computed
+    link, which the range finds from the changed callee, is a control."""
     a, b = "src/a.c", "src/b.c"
     mine = "static int check(char *s) { return 1; }\n"
     mine += "static int parse(char *s) { return check(s); }\n"
@@ -408,7 +412,8 @@ async def test_a_class_whose_rows_name_its_namesake_has_the_callees_of_its_metho
     """Fails when a link computed whole on a class takes from its file the ids of the class's
     own name alone: `Visitor` and `Visitor::visit` of `a.cpp`, in an anonymous namespace,
     share their ids with those of `b.cpp`, whose rows name `b.cpp`, so the change of `weigh`
-    that `visit` calls is never marked."""
+    that `visit` calls is never marked. A computed link, which the range finds from the
+    changed callee, is a control."""
     a, b = "src/a.cpp", "src/b.cpp"
     mine = "struct Node { int n; };\n\nnamespace {\nint weigh(Node &n) { return 1; }\n\n"
     mine += "class Visitor {\n  void visit(Node &n) { weigh(n); }\n};\n}\n"
@@ -425,23 +430,57 @@ async def test_a_class_whose_rows_name_its_namesake_has_the_callees_of_its_metho
     assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("weigh", head)], head)
 
 
-async def test_the_calls_of_a_shared_id_are_read_from_the_linked_file_first(world, monkeypatch):
+@pytest.mark.parametrize("row", ["src/z.c", "src/a.c"], ids=["linked file", "other file"])
+async def test_the_calls_of_a_shared_id_are_read_from_the_linked_file_first(
+    world, monkeypatch, row
+):
     """Fails when the callee read cuts the sites of an id two files share in path order
     alone: with room for one site an id, `parse` of `a.c` fills it, and the change of `check`
-    that `parse` of `z.c` calls is never marked on the link to `z.c`."""
+    that `parse` of `z.c` calls is never marked on the link to `z.c`. The index has the id
+    at the link's place when its row names `z.c` (the read of `_called`); the link's own
+    file gives it when the row names `a.c` (the read of `_own_callees`)."""
     monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
     a, z = "src/a.c", "src/z.c"
     mine = "static int check(char *s) { return 1; }\n"
     mine += "static int parse(char *s) { return check(s); }\n"
     theirs = mine.replace("check", "other")
     base = world.repo.commit({a: theirs, z: mine})
-    await world.calls(base, (a, "parse"), (a, "other"))
-    await world.calls(base, (z, "parse"), (z, "check"))
+    for path in sorted((a, z), key=lambda p: p == row):  # the row names the file held last
+        await world.calls(base, (path, "parse"), (path, "check" if path == z else "other"))
     await world.follow(base)
     await world.link(base, z, "parse", computed=False)
     head = world.repo.commit({z: mine.replace("return 1", "return 2")})
     await world.follow(head)
     assert world.marks() == [("check", head)]
+
+
+async def test_the_links_of_a_file_that_lack_the_same_ids_share_one_read_of_their_calls(
+    world, monkeypatch
+):
+    """Fails when each C++ link reads again the calls of the ids it takes from its own file,
+    when that read takes again the ids the index gave, or when a symbol with more call sites
+    than are read is counted for each read of it. Of `Visitor` in `a.cpp`, `leave` has a row
+    of its own, and `visit` and `enter` share theirs with `b.cpp`, which name `b.cpp`."""
+    monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
+    a, b = "src/a.cpp", "src/b.cpp"
+    mine = "struct Node { int n; };\n\nnamespace {\nint weigh(Node &n) { return 1; }\n\n"
+    mine += "class Visitor {\n  void visit(Node &n) { weigh(n); }\n  void enter() {}\n"
+    mine += "  void leave(int k) {}\n};\n}\n"
+    theirs = "struct Node { int n; };\n\nnamespace {\nclass Visitor {\n"
+    theirs += "  void visit(Node &n) { n.n = 0; }\n  void enter() {}\n};\n}\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "visit"), (a, "weigh"))
+    leave = world.index.holds(await _defined(base, a, "leave"))
+    visit, enter = [world.index.holds(await _defined(base, b, n)) for n in ("visit", "enter")]
+    changed = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(changed)
+    for mid in ("first", "second"):
+        await world.link(base, a, "Visitor", computed=False, mid=mid)
+    await world.link(base, a, "visit", computed=False, mid="method")
+    result = await world.follow(world.repo.commit({"vendor/x.cpp": "int x;\n"}))
+    assert world.index.asked == [[leave], sorted([enter, visit]), [visit]]
+    assert result.deps_cut == 1
+    assert [world.marks(i) for i in range(3)] == [[("weigh", changed)]] * 3
 
 
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(
@@ -610,9 +649,9 @@ async def test_every_callee_has_room_for_its_callers(world):
         for n in range(100)
     ]
     edges, full = await memory_links.one_hop("o", CNS, callees, direction="callers")
-    assert (len(edges), full, world.index.reads) == (11_000, 0, ["edges"] * 2)
+    assert (len(edges), full, world.index.reads) == (11_000, set(), ["edges"] * 2)
     world.index.edges += [{**e, "from_symbol_id": e["from_symbol_id"] + "b"} for e in edges[:101]]
-    assert (await memory_links.one_hop("o", CNS, callees, direction="callers"))[1] == 1
+    assert (await memory_links.one_hop("o", CNS, callees, direction="callers"))[1] == {callees[0]}
 
 
 @pytest.mark.parametrize("computed", [True, False])

@@ -386,11 +386,11 @@ async def one_hop(
     *,
     direction: str,
     first_paths: Sequence[str] = (),
-) -> tuple[list[dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], set[str]]:
     """The resolved calls and reads that product code makes of `symbol_ids` (`callers`) or
     that they make (`callees`), at most `SITES_PER_SYMBOL` a symbol, those in `first_paths`
-    first, and how many symbols filled that room."""
-    repo, edges, full = CodeRepo(), list[dict[str, Any]](), 0
+    first, and the symbols that filled that room."""
+    repo, edges, full = CodeRepo(), list[dict[str, Any]](), set[str]()
     of = "to_symbol_id" if direction == "callers" else "from_symbol_id"
     for some in batched(symbol_ids, _SYMBOLS_PER_READ):
         rows = await repo.edges_for_symbols(
@@ -406,7 +406,7 @@ async def one_hop(
             first_paths=first_paths,
         )
         edges += rows
-        full += sum(n >= SITES_PER_SYMBOL for n in Counter(str(r[of]) for r in rows).values())
+        full |= {i for i, n in Counter(str(r[of]) for r in rows).items() if n >= SITES_PER_SYMBOL}
     return edges, full
 
 

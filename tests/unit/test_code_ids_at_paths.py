@@ -75,7 +75,9 @@ async def test_a_pair_declared_inside_another_lists_each_id_once(
     monkeypatch: pytest.MonkeyPatch, places: int, page: int
 ) -> None:
     """Fails when `(a.cc, Rules::check)`, a member of `(a.cc, Rules)` and asked for itself,
-    lists its id once for each statement that reads it."""
+    lists its id once for each statement that reads it, which the case of one place a
+    statement shows. The case of the default sizes reads both pairs in one statement: a
+    control."""
     monkeypatch.setattr(symbols, "IDS_PLACES", places)
     monkeypatch.setattr(symbols, "IDS_PAGE", page)
     asked = [(A, "Rules"), (A, "Rules::check")]

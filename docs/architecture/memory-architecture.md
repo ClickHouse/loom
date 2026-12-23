@@ -2098,12 +2098,18 @@ were last written at, `''` on a link they are not computed for.
   (a static function, one in an anonymous namespace, `main`) under one id, whose row in
   the index names one of the files. Code calls the one in its own file. A link to either
   takes the ids of its definition and what is declared inside it from the text of its own
-  file. The pass reads up to 200 call sites of an id for the links it computes together
-  (up to 100), those in the linked files first, so the linked files share those 200. Go
-  qualifies a name by its package, not its file: two files of a package with no
-  `//go:build` line that define one function with one signature (`open_linux.go` and
-  `open_windows.go`) share an id, as do two `init` functions on the same line of two files
-  (`init@L<n>`), and the pass takes such a definition for the one its row names.
+  file. The pass computes links in batches of up to 100, with every other link of the
+  batch's last path. For each id the index has at the places of a batch's links, it reads
+  up to 200 call sites, those in the batch's linked files first, so the linked files that
+  share the id share those 200. An id that only a link's own text gives, because no link
+  of the batch is on the definition its row names, is read for the links of that file
+  alone, with 200 sites of its own. Go qualifies a name by its package, not its file: two
+  files of a package with no `//go:build` line that define one function with one signature
+  (`open_linux.go` and `open_windows.go`) share an id, as do two `init` functions on the
+  same line of two files (`init@L<n>`). A link to the definition in the file the row does
+  not name records no callee, because the index has no id at its place and the pass reads
+  a link's own text for C and C++ only, unless the batch holds a link to the definition
+  the row names: the read of the id's call sites then takes in both files.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against
