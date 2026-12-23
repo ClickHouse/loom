@@ -602,12 +602,8 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
-    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`: beside rows,
-    # each other kind is its counts, without the text a call that names no kind answers
-    # (`lean_results.other_kinds_as_counts`), which leaves the bound on one tool result
-    # (`assistant_max_tool_result_chars`) to the rows. A row's own fields can still outgrow
-    # it, so the connection drops rows from the end until the answer fits
-    # (`lean_results.fit_worklist`).
+    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`, shaped to
+    # the bound on one tool result by `lean_results.fit_for_assistant`.
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.

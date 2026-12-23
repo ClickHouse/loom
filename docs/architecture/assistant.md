@@ -697,17 +697,16 @@ that text for the listed kind alone, and every other kind as its counts: `kind`,
 Where the op lists no rows, the answer carries the text of every kind. A row can still
 outgrow the bound: an `upstream_changed` entry carries the upstream change and a ready
 keep call, and a `stale_section` entry its document's open drafts. So the connection
-then drops listed
-rows from the end until the answer fits, and marks their kind `truncated`; every kind's
-total still says how many wait. A kind whose first row alone is over the bound comes back
-with no rows, the other kinds still as their counts. An idempotent replay is shaped as
-the served answer was. The tool's one input is `kinds`, an array of at most one name. A
-call that names no kind is sent with an empty list and answers every kind's total and
-text and no rows, which is what the host's first call of a "what waits" question reads;
-the model lists a kind with a second call that names it. A call that names two kinds is
-refused before the handler: over MCP with `VALIDATION_FAILED`, ledgered under the
-assistant's consumer, and in the built-in chat as outside the answer's plan, which ends
-it with `tool_outside_plan` before the call is sent.
+then drops listed rows from the end until the answer fits, and marks their kind
+`truncated`; every kind's total still says how many wait. A kind whose first row alone
+is over the bound comes back with no rows, the other kinds still as their counts. The
+tool's one input is `kinds`, an array of at most one name. A call that names no kind is
+sent with an empty list and answers every kind's total and text and no rows, which is
+what the host's first call of a "what waits" question reads; the model lists a kind
+with a second call that names it. A call that names two kinds is refused before the
+handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer,
+and in the built-in chat as outside the answer's plan, which ends it with
+`tool_outside_plan` before the call is sent.
 The worklist tool is offered on every question, so one the rule misses can still read it.
 The op has no citation form: a row carries a key and a version and no value, so the
 instructions have the model name it by key and version in plain words, and a memory

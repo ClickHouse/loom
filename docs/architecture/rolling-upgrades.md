@@ -16017,7 +16017,7 @@ in ClickHouse as before.
      kind whole, so it drops more of the listed rows to fit the tool result bound. An
      answer that lists no rows is the same on both builds, and so is the op over HTTP and
      on every other toolset. The reader is a model: it reads why a kind waits and who
-     settles it from an answer that lists no rows, and N's description of the tool says
+     settles it from an answer that lists no rows, and N's listing of the tool says
      which answer carries them; a client that N-1 listed keeps N-1's description until it
      lists the tools again. On `?schema_profile=full` both builds declare a kind with no
      required field, so a client that checks `structuredContent` against either build's

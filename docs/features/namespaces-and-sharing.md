@@ -1179,7 +1179,8 @@ settle one (`settle_op`, `settle_role`), the lowest role that may list it
 floor. On the assistant connection `truncated` is also set when rows of the kind were
 dropped to fit the tool result bound, and an answer that lists rows carries each kind it
 lists no row of as its counts, without `reason`, `settle_op`, `settle_role` and
-`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An item names one row by its key, id, version and identity columns, with
+`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except

@@ -429,8 +429,8 @@ def mcp_op_result(
     return out
 
 
-# What a worklist kind's row says of the kind and not of what waits: the same text in every
-# answer, which a call that names no kind answers for every kind.
+# What a worklist kind's entry says of the kind and not of what waits: the same text in
+# every answer, which a call that names no kind answers for every kind.
 WORKLIST_KIND_TEXT: frozenset[str] = frozenset(
     {"reason", "settle_op", "settle_role", "listing_role"}
 )
@@ -438,12 +438,12 @@ WORKLIST_KIND_TEXT: frozenset[str] = frozenset(
 
 def other_kinds_as_counts(answer: dict[str, Any]) -> dict[str, Any]:
     """A worklist answer that lists rows, with each kind it lists no row of as its counts:
-    that kind's row leaves out its text (`WORKLIST_KIND_TEXT`) and each count that is null,
+    that kind's entry leaves out its text (`WORKLIST_KIND_TEXT`) and each count that is null,
     and keeps `kind`, `total`, `truncated`, `capped` and each of `groups_total`,
     `open_conflicts` and `paused_reason` that is set. A kind's text is about 500 characters,
     and for every kind together it takes the room the listed rows need under the tool
-    result bound. The row of a kind the answer lists rows of is whole, and so is an answer
-    that lists no rows."""
+    result bound. The entry of a kind the answer lists rows of is whole, and so is an
+    answer that lists no rows."""
     listed = {row.get("kind") for key in ("items", "entries") for row in answer.get(key) or []}
     if not listed:
         return answer
