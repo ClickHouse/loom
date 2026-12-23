@@ -312,6 +312,32 @@ async def test_the_requester_is_served_only_where_the_caller_reads_the_erasure(
     assert out[BEN_ENTRY].requester == ""
 
 
+async def test_a_view_a_failed_read_cut_serves_no_requester_and_says_so(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the page's view a failed read cut is taken as whole: the requester of an
+    erasure the cut view still reaches would be served, unmarked. Every entry is listed
+    with no requester, and the answer is the server's."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+    from server.erasure.app import speaker_authz
+
+    marks: list[None] = []
+
+    async def _hidden(org: str) -> list[str]:
+        fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
+        return ["vault"]
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append(None))
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _hidden)
+    out = {e.entry_id: e for e in (await _list()).entries}
+    assert sorted(out) == sorted([ANA_ENTRY, BEN_ENTRY])
+    assert [out[ANA_ENTRY].requester, out[BEN_ENTRY].requester] == ["", ""]
+    assert marks == [None]
+
+
 async def test_no_requester_once_the_erasures_record_is_past_the_ledgers_days(
     kept: KeptCH,
 ) -> None:

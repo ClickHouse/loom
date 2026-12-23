@@ -1576,18 +1576,18 @@ turns out of that namespace's later syncs and uploads. `erasure.suppressions_lis
 a namespace's entries, newest first, to its admins. An entry names the person by counts
 only ("a person (1 email, 1 name)"), never an identifier; its id, its erasure, the day it
 was written, the reference and the erasure's requester tell two apart. The requester is
-shown only to a caller who may read that erasure, and not once its record is past 90
-days. Each entry counts, from the namespace's `speaker.suppressed` audit rows, the turns
-it kept out and the documents they were in, each document once at its largest drop, and
-how many of the person's change-history rows it wrote without their text: each merged
-change or issue once, and each review comment, in a GitHub repository the namespace
-indexes. Drops in a mirrored Drive source's copies are not counted. An entry holds the
-identifiers its erasure's request names; a person erasure writes no upstream account,
-synced document or form into it, so its upstream-account and comment counts read 0.
-`person_email` lists only the entry of the person with that email, matched by the email's
-hash. A page holds up to 200 entries, and `next_cursor` reads the next: the CLI's last
-line is the command for the next page, with its `--cursor`, and the dashboard has
-**Load more**.
+shown only to a caller who may read that erasure, not while what decides that cannot be
+read, and not once its record is past 90 days. Each entry counts, from the namespace's
+`speaker.suppressed` audit rows, the turns it kept out and the documents they were in,
+each document once at its largest drop, and how many of the person's change-history rows
+it wrote without their text: each merged change or issue once, and each review comment,
+in a GitHub repository the namespace indexes. Drops in a mirrored Drive source's copies
+are not counted. An entry holds the identifiers its erasure's request names; a person
+erasure writes no upstream account, synced document or form into it, so its
+upstream-account and comment counts read 0. `person_email` lists only the entry of the
+person with that email, matched by the email's hash. A page holds up to 200 entries, and
+`next_cursor` reads the next: the CLI's last line is the command for the next page, with
+its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
