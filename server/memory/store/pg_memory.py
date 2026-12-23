@@ -3091,19 +3091,22 @@ async def key_heads_across_sessions(
 
 
 async def head_versions_at_keys(
-    org: str, namespace: str, memory_keys: Sequence[str], *, scope: Any
+    org: str, namespace: str, memory_keys: Sequence[str], *, scope: Any, label: LabelScope
 ) -> list[dict[str, Any]]:
-    """The identity, `memory_id` and version of every head at `memory_keys` inside
-    `scope`, deleted heads included: what the history must hold for a reader of the keys'
-    versions to be caught up."""
+    """The identity, `memory_id`, version and label fields of every head at `memory_keys`
+    inside `scope`, deleted heads included: what the history must hold for a reader of the
+    keys' versions to be caught up. The namespace is read by `label`'s names alone
+    (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
+    (`upstream_reads.pg_head_versions`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
-    args: list[Any] = [org, namespace, keys]
+    args: list[Any] = [org, keys]
     rows = await pg.fetch(
-        "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, version "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        f"AND memory_key = ANY($3::text[]){pg_scope_and(scope, args)}",
+        "SELECT namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS} "
+        "FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
         *args,
     )
     return [dict(r) for r in rows]

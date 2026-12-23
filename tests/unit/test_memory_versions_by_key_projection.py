@@ -63,9 +63,13 @@ def test_the_ladder_takes_only_identities_from_the_projection() -> None:
     assert "FROM loom.memory_versions FINAL" in outer
     names, rest = inner.split(" FROM loom.memory_versions WHERE ", 1)
     assert names == "agent, user_id, session_id, memory_key"
-    assert rest.startswith("org = {org:String} AND namespace = {ns:String} AND memory_key IN")
-    # Both reads are bounded to the caller's read scope.
+    assert rest.startswith("org = {org:String} AND /*key*/ AND memory_key IN")
+    # Both reads are bounded to the caller's read scope and name the namespace alone: the
+    # ladder only names versions, and each one a receipt matches is read again and judged
+    # by its own label columns.
     assert sql.count(store._SCOPE) == 2
+    assert "PREWHERE org = {org:String} AND /*key*/ AND" in outer
+    assert "/*label" not in sql
 
 
 def test_no_restamp_reaches_the_table(monkeypatch: pytest.MonkeyPatch) -> None:

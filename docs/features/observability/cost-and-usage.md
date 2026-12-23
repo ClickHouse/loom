@@ -652,14 +652,18 @@ same count orders `memory.list` with `sort_by: "score"`, the most used rows of
 `memory.stack` and the rules of `memory.instructions_plan`; a pinned memory is ordered by its
 write-time count. See [retrieval and ranking](../../concepts/retrieval-and-ranking.md).
 
-An agent's label (`used`, `evidence` or `harm` from `run.complete`, `memory.outcome` or
-`memory.outcome_run`) carries the `run_id` it was posted under and the `actor` that posted
-it; the server's own events carry neither. `run.retract_credit` cancels a run's labels with
-compensating events of negated `event_count`, so the totals sum them away and the next fold
-writes the reinforcement back from what is left, keeping as its last activity the later of
-the newest credit that still counts and the memory's own last write. A retracted evidence
-label lowers the evidence count a read serves back towards the row's own, as it lowers the
-search boost. See [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
+An agent's label (`used`, `evidence`, `harm`, `misled` or `likely_used` from
+`run.complete`, `memory.outcome` or `memory.outcome_run`) carries the `run_id` it was
+posted under and the `actor` that posted it; the server's own events carry neither.
+`misled` and `likely_used` are in no total and rank no memory: what misled a run is
+charged by the `harm` beside it ([recalled is not relied
+on](../runs.md#recalled-is-not-relied-on)). `run.retract_credit` cancels a run's labels
+with compensating events of negated `event_count`, so the totals sum them away and the
+next fold writes the reinforcement back from what is left, keeping as its last activity
+the later of the newest credit that still counts and the memory's own last write. A
+retracted evidence label lowers the evidence count a read serves back towards the row's
+own, as it lowers the search boost. See [taking back a run's
+credit](../runs.md#taking-back-a-runs-credit).
 
 The fold also records `acted` events, which no ranking reads: a key a run was shown and then
 rewrote, tombstoned, superseded or named as a duplicate's canonical. Each pass looks up each

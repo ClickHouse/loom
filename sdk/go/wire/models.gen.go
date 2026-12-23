@@ -23828,28 +23828,30 @@ type RunCompareRevisionsValues struct {
 
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput struct {
-	Org               string                      `json:"org"`
-	Namespace         string                      `json:"namespace"`
-	UserID            *string                     `json:"user_id,omitempty"`
-	SessionID         *string                     `json:"session_id,omitempty"`
-	RunID             string                      `json:"run_id"`
-	Status            string                      `json:"status"`
-	FinalResponse     *string                     `json:"final_response,omitempty"`
-	Confidence        *float64                    `json:"confidence,omitempty"`
-	MemoriesUsed      *[]string                   `json:"memories_used,omitempty"`
-	UsedVersions      *[]json.RawMessage          `json:"used_versions,omitempty"`
-	MemoriesDelivered Optional[[]string]          `json:"memories_delivered,omitempty"`
-	RecalledKeys      *[]string                   `json:"recalled_keys,omitempty"`
-	Outcome           *string                     `json:"outcome,omitempty"`
-	Weight            *int64                      `json:"weight,omitempty"`
-	DurationMs        *int64                      `json:"duration_ms,omitempty"`
-	Metadata          *map[string]json.RawMessage `json:"metadata,omitempty"`
-	Reflection        Optional[RunReflection]     `json:"reflection,omitempty"`
-	Retain            *string                     `json:"retain,omitempty"`
-	Summary           Optional[RunSummary]        `json:"summary,omitempty"`
-	Checks            *[]CheckIn                  `json:"checks,omitempty"`
-	Commits           *[]CommitIn                 `json:"commits,omitempty"`
-	PrNumber          Optional[int64]             `json:"pr_number,omitempty"`
+	Org                string                      `json:"org"`
+	Namespace          string                      `json:"namespace"`
+	UserID             *string                     `json:"user_id,omitempty"`
+	SessionID          *string                     `json:"session_id,omitempty"`
+	RunID              string                      `json:"run_id"`
+	Status             string                      `json:"status"`
+	FinalResponse      *string                     `json:"final_response,omitempty"`
+	Confidence         *float64                    `json:"confidence,omitempty"`
+	MemoriesUsed       *[]string                   `json:"memories_used,omitempty"`
+	MemoriesMisled     *[]string                   `json:"memories_misled,omitempty"`
+	MemoriesLikelyUsed *[]string                   `json:"memories_likely_used,omitempty"`
+	UsedVersions       *[]json.RawMessage          `json:"used_versions,omitempty"`
+	MemoriesDelivered  Optional[[]string]          `json:"memories_delivered,omitempty"`
+	RecalledKeys       *[]string                   `json:"recalled_keys,omitempty"`
+	Outcome            *string                     `json:"outcome,omitempty"`
+	Weight             *int64                      `json:"weight,omitempty"`
+	DurationMs         *int64                      `json:"duration_ms,omitempty"`
+	Metadata           *map[string]json.RawMessage `json:"metadata,omitempty"`
+	Reflection         Optional[RunReflection]     `json:"reflection,omitempty"`
+	Retain             *string                     `json:"retain,omitempty"`
+	Summary            Optional[RunSummary]        `json:"summary,omitempty"`
+	Checks             *[]CheckIn                  `json:"checks,omitempty"`
+	Commits            *[]CommitIn                 `json:"commits,omitempty"`
+	PrNumber           Optional[int64]             `json:"pr_number,omitempty"`
 }
 
 // RunCompleteOutput is the response from run.complete.
@@ -23866,6 +23868,8 @@ type RunCompleteOutput struct {
 	Undelivered           *int64             `json:"undelivered,omitempty"`
 	EvidenceApplied       *int64             `json:"evidence_applied,omitempty"`
 	HarmApplied           *int64             `json:"harm_applied,omitempty"`
+	MisledApplied         *int64             `json:"misled_applied,omitempty"`
+	LikelyUsedApplied     *int64             `json:"likely_used_applied,omitempty"`
 	MemoriesWritten       *[]string          `json:"memories_written,omitempty"`
 	Recalled              *int64             `json:"recalled,omitempty"`
 	Observations          *int64             `json:"observations,omitempty"`
@@ -24120,6 +24124,8 @@ type RunRelianceItem struct {
 	Revisions       *[]RunRelianceRevision   `json:"revisions,omitempty"`
 	LastServedAt    *string                  `json:"last_served_at,omitempty"`
 	ReportedVersion *string                  `json:"reported_version,omitempty"`
+	Misled          *bool                    `json:"misled,omitempty"`
+	LikelyUsed      *bool                    `json:"likely_used,omitempty"`
 	Now             Optional[RunRelianceNow] `json:"now,omitempty"`
 }
 
@@ -24191,17 +24197,19 @@ type RunRetractCreditInput struct {
 
 // RunRetractCreditOutput is the response from run.retract_credit.
 type RunRetractCreditOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	RunID             *string            `json:"run_id,omitempty"`
-	UsedRetracted     *int64             `json:"used_retracted,omitempty"`
-	EvidenceRetracted *int64             `json:"evidence_retracted,omitempty"`
-	HarmRetracted     *int64             `json:"harm_retracted,omitempty"`
-	EventsWritten     *int64             `json:"events_written,omitempty"`
-	More              *bool              `json:"more,omitempty"`
-	DryRun            *bool              `json:"dry_run,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	UsedRetracted       *int64             `json:"used_retracted,omitempty"`
+	EvidenceRetracted   *int64             `json:"evidence_retracted,omitempty"`
+	HarmRetracted       *int64             `json:"harm_retracted,omitempty"`
+	MisledRetracted     *int64             `json:"misled_retracted,omitempty"`
+	LikelyUsedRetracted *int64             `json:"likely_used_retracted,omitempty"`
+	EventsWritten       *int64             `json:"events_written,omitempty"`
+	More                *bool              `json:"more,omitempty"`
+	DryRun              *bool              `json:"dry_run,omitempty"`
 }
 
 // RunRevisionRunsFlag is a model used by Loom operations.
@@ -24327,6 +24335,8 @@ type RunRow struct {
 	GradedAt        *string                     `json:"graded_at,omitempty"`
 	MemoriesUsed    *[]string                   `json:"memories_used,omitempty"`
 	UsedVersions    *[]string                   `json:"used_versions,omitempty"`
+	Misled          *[]string                   `json:"misled,omitempty"`
+	LikelyUsed      *[]string                   `json:"likely_used,omitempty"`
 	MemoriesWritten *[]string                   `json:"memories_written,omitempty"`
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`

@@ -37,14 +37,7 @@ from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
-from server.knowledge.domain.legal_holds import (
-    MAX_ACTIVE_HOLDS,
-    HoldsUnreadable,
-    held_set_in,
-    hold_from_row,
-    source_names_of,
-    unreadable_message,
-)
+from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.source_fields import CREATED_KEY
@@ -2418,10 +2411,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
-            active = await holds_store.active_rows(org, ns)
-            if len(active) > MAX_ACTIVE_HOLDS:
-                raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_in(ns, (hold_from_row(r) for r in active))
+            held = await holds_store.active_held_set(org, ns)
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e

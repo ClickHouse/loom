@@ -7,11 +7,12 @@ module's or one it imports), or through a module-level string it uses that does.
 reads the tables of each statement builder it calls (a function `analyse` is told builds a
 statement around the condition its caller hands it), so a caller that hands a builder the
 plain namespace term is a read without the condition. A function is guarded when it calls
-a `label_scope` condition (`where`, `where_pg`, `namespaces_sql`, `pg_namespaces`,
-`admits`, `admits_row`, `kept_rows`), asks for a labelled org scope (`resolve_org_scope` or
-`every_namespace_scope` with `labelled=True`), calls a guarded function that reads no
-labelled table itself (a condition builder, in its module or imported), or is nested in a
-guarded function.
+a `label_scope` condition (`where`, `where_pg`, `terms`, `fill`, `filled`,
+`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a
+labelled org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`),
+calls a guarded function that reads no labelled table itself (a condition builder, in its
+module or imported), or is nested in a guarded function. A function that takes the plain
+filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -39,10 +40,24 @@ _NAMED = re.compile(r"^loom\.(\w+)$")
 _FIELD = re.compile(r"\{(\w+)\}")
 # A namespace term of the read's own, beside the helper's condition.
 OWN_TERM = re.compile(r"\bnamespace\s*(?:=|IN)\s*\{", re.IGNORECASE)
+# The table a `FROM` or `JOIN` reads, when it names one (not a subquery or a name).
+_SOURCE = re.compile(r"\b(?:FROM|JOIN)\s+(?:loom\.(\w+))?", re.IGNORECASE)
+_SELECT = re.compile(r"\bSELECT\b", re.IGNORECASE)
 # The calls that apply the condition; not `key_sql`, which filters by the names alone, nor
 # `scope`, which only computes the condition.
 _CONDITIONS = frozenset(
-    {"where", "where_pg", "namespaces_sql", "pg_namespaces", "admits", "admits_row", "kept_rows"}
+    {
+        "where",
+        "where_pg",
+        "terms",
+        "fill",
+        "filled",
+        "namespaces_sql",
+        "pg_namespaces",
+        "admits",
+        "admits_row",
+        "kept_rows",
+    }
 )
 _ORG_SCOPES = frozenset({"resolve_org_scope", "every_namespace_scope"})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -60,6 +75,8 @@ class Function:
     calls: set[tuple[str, str]] = field(default_factory=set)  # (module or "", function)
     direct: bool = False  # calls a label_scope condition or a labelled org scope
     own_term: bool = False  # calls not_reserved_sql
+    plain: bool = False  # takes the plain filter (`label_scope.every_row`)
+    builds_scope: bool = False  # builds a `LabelScope` by hand
     tables: set[str] = field(default_factory=set)
     guarded: bool = False
 
@@ -94,9 +111,14 @@ def _text(node: ast.AST) -> str | None:
             for part in node.values
         )
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _text(node.left), _text(node.right)
+        left, right = _part(node.left), _part(node.right)
         return None if left is None or right is None else left + right
     return None
+
+
+def _part(node: ast.AST) -> str | None:
+    """`_text` of one side of a concatenation, a name standing for what it names."""
+    return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node)
 
 
 def _strings(node: ast.AST) -> Iterator[str]:
@@ -180,6 +202,9 @@ def _call(fn: Function, call: ast.Call, module: Module) -> None:
         target = module.modules.get(owner) or ".".join(module.imported.get(owner, ("", "")))
         if func.attr in _CONDITIONS and target.endswith("label_scope"):
             fn.direct = True
+        if target.endswith("label_scope"):
+            fn.plain |= func.attr == "every_row"
+            fn.builds_scope |= func.attr == "LabelScope"
         if func.attr in _ORG_SCOPES and labelled:
             fn.direct = True
         if func.attr == "not_reserved_sql":
@@ -190,6 +215,9 @@ def _call(fn: Function, call: ast.Call, module: Module) -> None:
         source, original = module.imported.get(func.id, ("", func.id))
         if original in _CONDITIONS and source.endswith("label_scope"):
             fn.direct = True
+        if source.endswith("label_scope"):
+            fn.plain |= original == "every_row"
+            fn.builds_scope |= original == "LabelScope"
         if original in _ORG_SCOPES and labelled:
             fn.direct = True
         if original == "not_reserved_sql":
@@ -285,10 +313,38 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
 
 
 def own_term(fn: Function, module: Module) -> bool:
-    """Whether a guarded function keeps a namespace term of its own on its tables."""
+    """Whether a guarded function keeps a namespace term of its own on its tables: in its
+    own strings, or in a module constant it names or that one of those names, however
+    deep."""
     texts = list(fn.texts)
-    texts += [module.constants[n] for n in fn.names if n in module.constants]
-    return fn.own_term or any(OWN_TERM.search(t) for t in texts)
+    todo = [n for n in fn.names if n in module.constants]
+    todo += [n for t in fn.texts for n in _FIELD.findall(t) if n in module.constants]
+    seen: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        text = module.constants[name]
+        texts.append(text)
+        todo += [n for n in _FIELD.findall(text) if n in module.constants]
+    return fn.own_term or any(_holds_term(t) for t in texts)
+
+
+def _holds_term(text: str) -> bool:
+    """Whether `text` holds a namespace term on a labelled read: a term counts unless it
+    names no alias and every `FROM` and `JOIN` of its `SELECT` (from the nearest one
+    before it) names a table without labels, as a directory row read beside the labelled
+    ones does. A term after a join of a labelled table and one without labels counts."""
+    selects = [m.start() for m in _SELECT.finditer(text)]
+    sources = [(m.start(), m[1]) for m in _SOURCE.finditer(text)]
+    for term in OWN_TERM.finditer(text):
+        start = max((at for at in selects if at < term.start()), default=0)
+        read = [table for at, table in sources if start <= at < term.start()]
+        unlabelled = bool(read) and all(t is not None and t not in TABLES for t in read)
+        if text[term.start() - 1 : term.start()] == "." or not unlabelled:
+            return True
+    return False
 
 
 # A module that can read a table, name one, or guard a read: the others are not parsed.
