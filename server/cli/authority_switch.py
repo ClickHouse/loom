@@ -393,7 +393,7 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
                 body = _json_or_none(str(r["response_body"] or ""))
                 headers = _json_or_none(str(r["response_headers"] or "{}")) or "{}"
                 checks = {_text(k): _text(v) for k, v in (r["handler_checks"] or {}).items()}
-                served = [_text(n) for n in r["served_namespaces"] or ()]
+                served = [_text(name) for name in r["served_namespaces"] or ()]
                 kept = [r["org"], r["idempotency_key"], r["subject"], r["row_namespace"] or ""]
                 if (r["response_body"] and body is None) or pg.unstorable(
                     [*kept, *checks, *checks.values(), *served]

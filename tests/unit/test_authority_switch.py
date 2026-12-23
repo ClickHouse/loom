@@ -194,10 +194,9 @@ async def test_the_idempotency_copy_carries_the_roles_a_replay_checks() -> None:
     caller who lost one."""
     ch = _Answers(
         [
-            _answer("k-checked", {b"ops": b"reader", "notes": "writer"}, [b"ops", "team"]),
+            _answer("k-checked", {b"ops": b"reader", "notes": "writer"}),
             _answer("k-none", {}),
             _answer("k-nul", {"bad\x00ns": "reader"}),
-            _answer("k-nul-served", {}, ["bad\x00ns"]),
         ]
     )
     conn = _Sent()
@@ -210,7 +209,23 @@ async def test_the_idempotency_copy_carries_the_roles_a_replay_checks() -> None:
         {"ops": "reader", "notes": "writer"},
         None,
     ]
-    # The namespaces a replay records it served from, null for none as `_pg_store` writes.
+
+
+async def test_the_idempotency_copy_carries_the_namespaces_a_replay_served_from() -> None:
+    """A replay records them under the resend's run (`run_reads.served_names`), null for
+    none as `_pg_store` writes; one Postgres cannot store leaves the answer out, as a check
+    of that kind does."""
+    ch = _Answers(
+        [
+            _answer("k-served", {}, [b"ops", "team"]),
+            _answer("k-none", {}),
+            _answer("k-nul-served", {}, ["bad\x00ns"]),
+        ]
+    )
+    conn = _Sent()
+    assert await authority_switch._copy_idempotency(ch, conn) == 2
+    [(_, args)] = conn.sent
+    assert args[1] == ["k-served", "k-none"]
     assert [json.loads(a) if a else a for a in args[12]] == [["ops", "team"], None]
 
 
