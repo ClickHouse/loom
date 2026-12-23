@@ -228,6 +228,24 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     expect(await screen.findByRole("region", { name: U.SECTION })).toBeInTheDocument();
   });
 
+  it("hides a note that a lagging read serves after Verify, until a revoke at once after it", async () => {
+    const { rememberRow } = await vi.importActual<typeof U>("../lib/upstream");
+    vi.mocked(U.rememberRow).mockImplementationOnce(rememberRow);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const { verified_by, verified_at, verification } = ATTESTED;
+    vi.mocked(api.getMemory).mockResolvedValue({ ...FLAGGED, verified_by, verified_at, verification });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("region", { name: U.SECTION })).toBeNull());
+
+    vi.mocked(api.getMemory).mockResolvedValue(FLAGGED);
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Remove verification" }));
+    expect(await screen.findByRole("region", { name: U.SECTION })).toBeInTheDocument();
+  });
+
   it("verifies nothing when the re-point is refused, and names the refusal", async () => {
     vi.mocked(linkEdge).mockRejectedValue(
       new ApiError({

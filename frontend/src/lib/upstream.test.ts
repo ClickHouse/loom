@@ -356,6 +356,10 @@ describe("the settle memory", () => {
     // A note whose reference time is after the settle came from a later change.
     expect(U.settledHere("r-2", change({ since: "2026-12-13 10:00:05" }), 2_000)).toBe(false);
     expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(true);
+    // A revoked attestation brings the notes back at once.
+    U.forgetRow("r-2", row);
+    expect(U.settledHere("r-2", change({ since: "2026-12-03 09:00:00" }), 2_000)).toBe(false);
+    expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(false);
   });
 });
 

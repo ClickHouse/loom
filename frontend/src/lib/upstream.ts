@@ -502,10 +502,10 @@ export function restingNow(
 
 // A read can lag a settle by a replica's lag, so every surface leaves out, for 20 s, a note
 // a settle here cleared. An edge settle keeps each row of its `notes_settled` with the
-// change it cleared, so a newer change on the edge still shows. A whole-row settle (Still
-// true, an edit) keeps the server's time of the write, so a note whose `since` is later
-// still shows. The times are the server's, never the browser clock. A search hit carries no
-// memory id, so each is also kept by the row's key and writer for the badge.
+// change it cleared, so a newer change on the edge still shows. A whole-row settle (Verify,
+// Still true, an edit) keeps the server's time of the write, so a note whose `since` is
+// later still shows. The times are the server's, never the browser clock. A search hit
+// carries no memory id, so each is also kept by the row's key and writer for the badge.
 const KEEP_MS = 20_000;
 const edges = new Map<string, { at: number; changedAt: number }>();
 const wholeRows = new Map<string, { at: number; time: number }>();
@@ -554,6 +554,13 @@ export function rememberRow(memoryId: string, row: HitRow, serverMs: number, now
   const kept = { at: now, time: serverMs };
   wholeRows.set(byId(memoryId), kept);
   wholeRows.set(byRow(row), kept);
+  changed();
+}
+
+/** Forget a whole-row settle: a revoked attestation brings the row's notes back. */
+export function forgetRow(memoryId: string, row: HitRow): void {
+  wholeRows.delete(byId(memoryId));
+  wholeRows.delete(byRow(row));
   changed();
 }
 

@@ -180,6 +180,7 @@ import {
   editAlert,
   editLine,
   editNotSaved,
+  forgetRow,
   lineNames,
   noLongerRestsOn,
   refusalLine,
@@ -1048,6 +1049,13 @@ export function MemoryInspector({
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
       if (showing())
         setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      // The settle memory follows, for a read that lags: a verify settles the row's upstream
+      // notes, and a revoke brings them back.
+      if (detail.memory_id && hitRow) {
+        if (live) forgetRow(detail.memory_id, hitRow);
+        else if (detail.upstream_changes?.length)
+          rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
+      }
       // A person's attestation decides a row that reads undecided and clears its code, event
       // and upstream marks: such a row is read again to show it. So is every row after a
       // revoke, which can bring back a mark the drawer no longer holds.
