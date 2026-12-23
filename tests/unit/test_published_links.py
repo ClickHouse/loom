@@ -1,6 +1,7 @@
 """Absolute links that published files carry (registry listing, plugin manifests, package
 metadata and READMEs, the citation, the chart, the issue templates) resolve to files, folders
-and site headings in this repository; the doc-link check follows only relative links. The
+and site headings in this repository, and a repository link's anchor to a heading of the
+Markdown file it names; the doc-link check follows only relative links. The
 Claude Code plugin's README, which a plugin directory serves alone, is also held to the
 size a listing's preview renders and to tables whose rows have their header's cells."""
 
