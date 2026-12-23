@@ -114,10 +114,10 @@ def _effective_open(
     # What every read of the drafts table keeps, and the addresses of those drafts.
     kept = " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}" if docs else ""
     kept += excluded
-    scope = f"org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}"
+    in_namespaces = f"org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}"
     addresses = (
         "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_drafts"
-        f" WHERE {scope} AND state = 'open'{kept})"
+        f" WHERE {in_namespaces} AND state = 'open'{kept})"
     )
     not_hidden = (
         ""
@@ -125,7 +125,7 @@ def _effective_open(
         else f"""
   AND (o.namespace, o.source_uri) NOT IN (
       SELECT namespace, source_uri FROM loom.documents FINAL
-      WHERE {scope} AND {addresses} AND NOT {condition})"""
+      WHERE {in_namespaces} AND {addresses} AND NOT {condition})"""
     )
     return f"""
 SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor,
@@ -134,12 +134,12 @@ FROM (
     SELECT namespace, source_uri, agent, actor, base_revision, replaces,
            created_at{_DETAIL_INNER if detail else ""}
     FROM loom.document_drafts FINAL
-    WHERE {scope} AND state = 'open'{kept}
+    WHERE {in_namespaces} AND state = 'open'{kept}
 ) AS o
 LEFT JOIN (
     SELECT namespace, source_uri, revision, 1 AS live{_LIVE_BYTES if detail else ""}
     FROM loom.documents FINAL
-    WHERE {scope} AND {addresses} AND superseded_at IS NULL
+    WHERE {in_namespaces} AND {addresses} AND superseded_at IS NULL
 ) AS h ON o.namespace = h.namespace AND o.source_uri = h.source_uri
 WHERE {_HOLDS}{not_hidden}
 """

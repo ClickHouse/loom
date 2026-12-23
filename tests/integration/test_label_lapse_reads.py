@@ -5,7 +5,8 @@ not a keyed head read or a corpus statistic tests `reach_removed`. A deleted doc
 tombstone carries the entry is hidden too, never served from the version before it. A
 reader who holds the removed namespace, and an org with no removal entry, read the plain
 namespace filter; an org whose removal entries cannot all be read hides every row that
-carries one, from every reader (docs/architecture/labels.md).
+carries one, from every reader (docs/architecture/labels.md). A document set of
+`insights.query` holds the document for the reader who holds the removed namespace alone.
 
 Seeds the label columns and the removal entries straight to ClickHouse: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import uuid
 from typing import Any
 
@@ -25,7 +27,7 @@ import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._op_timing import Statement, statements_by_call
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration.test_copy_rules_stored import ok, post
 
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read.
@@ -108,6 +110,24 @@ def _calls(base: str, token: str, org: str, ns: str) -> dict[str, httpx.Response
             base, token, "knowledge.search", {**at, "query": "quarterly plan", "top_k": 5}
         ),
     }
+
+
+def _doc_set(base: str, token: str, org: str, ns: str) -> httpx.Response:
+    """`insights.query` over one document set of the namespace's documents, sent again past
+    a rate limit and past the replica's first probe of the form a set takes (OVERLOADED
+    with a retry)."""
+    body: dict[str, Any] = {
+        "org": org,
+        "namespace": ns,
+        "sql": "SELECT count() FROM docs_all",
+        "doc_sets": {"all": {}},
+    }
+    for _ in range(30):
+        r = past_rate_limit_sync(lambda: post(base, token, "insights.query", body))
+        if r.status_code != 503 or r.json()["detail"]["code"] != "OVERLOADED":
+            return r
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return r
 
 
 def _listed(base: str, token: str, org: str, ns: str) -> bool:
@@ -233,6 +253,48 @@ def test_a_lapsed_removal_hides_the_document_from_a_reader_who_does_not_hold_it(
     calls = _calls(control_plane_url, other_writer, other, target)
     for name, stmts in _labelled(ch_client, calls).items():
         assert not any(_label_conditioned(s) for s in stmts), name
+
+
+@pytest.mark.slow
+@pytest.mark.lite_differs(
+    "insights.query runs a document set's statement as the analyst user, which chDB does not have"
+)
+def test_a_document_set_holds_a_lapsed_document_for_its_holder_alone(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """The set's order read and its member read (`documents.set_members`) leave out the
+    document for a reader without the removed namespace, each statement over documents or
+    chunks testing `reach_removed`, and keep it under the plain filter for one who holds
+    it."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-set"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    _add(control_plane_url, writer, org, target, _URI)
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    _carry(ch_client, org, target, _URI, _ENTRY.format(removed=removed))
+    _removals(ch_client, org, target, removed)
+    wait_until(
+        lambda: not _listed(control_plane_url, lacking, org, target),
+        max_wait=_ADOPTED_S,
+        description="the lapsed row hidden",
+    )
+    calls = {
+        "insights.query": _doc_set(control_plane_url, lacking, org, target),
+        "insights.query holding": _doc_set(control_plane_url, holding, org, target),
+    }
+    for name, r in calls.items():
+        assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:300]}"
+    held = {name: r.json()["doc_sets"][0]["documents"] for name, r in calls.items()}
+    assert held == {"insights.query": 0, "insights.query holding": 1}, held
+    statements = _labelled(ch_client, calls)
+    lacked = statements["insights.query"]
+    assert any(_removals_tested(s) for s in lacked)
+    left = [s.query[:200] for s in lacked if not _removals_tested(s) and not _unconditioned(s)]
+    assert left == [], left
+    holds = statements["insights.query holding"]
+    assert holds and not any(_label_conditioned(s) for s in holds)
 
 
 @pytest.mark.slow
