@@ -133,6 +133,9 @@ class _WorkspaceTurn:
     data_sources: dict[str, str]
     queue: dict[str, str]
     changes: Changes = field(default_factory=Changes)
+    # Every live copy, searchable or not, as the turn read them (`TurnResult.copies`):
+    # where the generation's end finds each listed page's newest address.
+    copies: list[dict[str, str]] = field(default_factory=list)
     # Bounds each map's ids (`knowledge_source_max_documents`).
     bound: int = 0
     pages_queued: int = 0
@@ -167,16 +170,20 @@ async def walk(
     """One workspace turn into `result`: the pages a failure put off, the changes since the
     stamp, then the generation as far as the pass's budget lets it go. Its state goes into
     `result.kind_state`."""
+    # The call keeps its read of every copy, searchable or not, as `result.copies`.
     await sync.stored_copies_with_room(src, result)
+    copies = result.copies
+    assert copies is not None  # a turn that names no listed addresses reads every copy
     queue = _stored_map(detail.get(QUEUE))
     t = _WorkspaceTurn(
         src,
         token,
         result,
         run,
-        _newest_copies(d for d in result.copies or () if d["searchable"]),
+        _newest_copies(d for d in copies if d["searchable"]),
         Traversal.of(detail.get(TRAVERSAL)),
         Exclusions.of(src.items),
+        copies=copies,
         children=_stored_map(detail.get(CHILD_PAGES)),
         data_sources=_stored_map(detail.get(DATA_SOURCES)),
         queue=queue,
@@ -896,7 +903,7 @@ async def _retire(t: _WorkspaceTurn) -> None:
     gen = t.generation
     # Each listed page at its newest address: where this turn wrote it, else its newest
     # copy's, searchable or not.
-    newest = {k: d["source_uri"] for k, d in _newest_copies(t.result.copies or ()).items()}
+    newest = {k: d["source_uri"] for k, d in _newest_copies(t.copies).items()}
     listed = {
         page_id: uri
         for page_id, uri in (newest | t.written).items()

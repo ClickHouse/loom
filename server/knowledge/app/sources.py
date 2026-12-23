@@ -620,8 +620,7 @@ async def _probe_items(
         raise BadConfigError(message + suffix)
     if found.items:
         items = domain.unique_items(items[: len(items) - len(checked)] + found.items)
-    sampled_from = sum(i["type"] not in domain.NOTION_EXCLUSIONS for i in items)
-    return _probe_answer(found, len(checked), sampled_from), items
+    return _probe_answer(found, len(checked), len(domain.probed_items(kind, items))), items
 
 
 def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> KnowledgeSourceProbe:
@@ -3043,7 +3042,7 @@ async def _check_by_mode(
         )
     await release_disabled(src, checked_at)
     plus = "+" if found.more else ""
-    answer = _probe_answer(found, len(checked), _probed_of(src))
+    answer = _probe_answer(found, len(checked), len(domain.probed_items(src.kind, src.items)))
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
@@ -3126,12 +3125,6 @@ async def _held_disabled(src: KnowledgeSource) -> bool:
     return _state_detail(states.get(src.name)).get("status") == domain.UPSTREAM_DISABLED
 
 
-def _probed_of(src: KnowledgeSource) -> int:
-    """The items a probe of a stored source samples from: a slack source's channel items,
-    since its follow item's channels are checked by each sync turn."""
-    return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
-
-
 async def probe_config(
     src: KnowledgeSource, detail: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -3182,7 +3175,7 @@ async def _rotate(
         )
     # A person of the stored config whom the store no longer knows refuses nothing here:
     # the walk counts them (`source_probes.unknown_user_refusal`).
-    probe = _probe_answer(found, len(checked), _probed_of(src))
+    probe = _probe_answer(found, len(checked), len(domain.probed_items(src.kind, src.items)))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.

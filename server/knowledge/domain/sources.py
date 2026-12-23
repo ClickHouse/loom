@@ -1124,6 +1124,19 @@ def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [dict(i) for i in items if i.get("type") == "channel"]
 
 
+def probed_items(kind: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items a probe of a source of `kind` samples from: a slack source's channel
+    items, since its follow item's channels are checked by each sync turn; a page store
+    source's items but its exclusions, which are no readable thing and are checked on an
+    add or update alone (one whose data source is gone since keeps nothing out); every
+    item of any other kind."""
+    if kind == "slack":
+        return channel_items(items)
+    if kind == "notion":
+        return [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
+    return items
+
+
 def single_item(items: Iterable[Mapping[str, Any]], kind: str) -> dict[str, Any] | None:
     """A Slack source's one item of type `kind` (`follow` or `propose`), None when it
     holds none."""
@@ -2376,6 +2389,7 @@ __all__ = [
     "paused_option",
     "private_access",
     "private_slack",
+    "probed_items",
     "prompt_not_before",
     "propose_item",
     "reads_as_added",

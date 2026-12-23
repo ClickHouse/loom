@@ -32,12 +32,11 @@ from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
-    NOTION_EXCLUSIONS,
     SAMPLE_ITEMS,
-    channel_items,
     include_in,
     include_mime_types,
     item_ids,
+    probed_items,
 )
 from server.settings import settings
 
@@ -154,19 +153,13 @@ class CredentialRefused(Exception):
 
 
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
-    """The items a probe checks: all of them, or the SAMPLE_ITEMS added last, a page
-    store source's exclusions left out (`probe`'s `excluded`). Every
-    channel item of a slack source (at most 50): whether each may be read at all is the
-    probe's answer; its follow item's channels are checked by each sync turn. Every
-    repository of a github source: which of them are private is what a person attests,
-    and a repository the installation lists costs no request."""
-    if kind == "slack":
-        return channel_items(items)
-    if kind == "notion":
-        # A page store's exclusions are checked on an add or update alone
-        # (`probe`'s `excluded`): one whose data source is gone since keeps nothing out.
-        items = [i for i in items if i["type"] not in NOTION_EXCLUSIONS]
-    return items if kind == "github" else items[-SAMPLE_ITEMS:]
+    """The items a probe checks, of those it samples from (`probed_items`): all of them,
+    or the SAMPLE_ITEMS added last. Every channel item of a slack source (at most 50):
+    whether each may be read at all is the probe's answer. Every repository of a github
+    source: which of them are private is what a person attests, and a repository the
+    installation lists costs no request."""
+    items = probed_items(kind, items)
+    return items if kind in ("slack", "github") else items[-SAMPLE_ITEMS:]
 
 
 async def _check_gdrive_item(

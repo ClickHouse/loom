@@ -16,7 +16,9 @@ from server.auth import machines
 from server.clients import notion
 from server.core.errors import BadConfigError, LoomServerError
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceCheckInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceRotateInput,
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import source_gates, source_probes
@@ -280,6 +282,27 @@ def test_an_add_checks_its_exclusions_apart_from_the_items_its_probe_samples(
     answer = asyncio.run(_added([WORKSPACE, {"type": "exclude_data_source", "id": DS}, creator]))
     assert (answer.probe.checked, answer.probe.sampled) == (1, False)
     assert store_answers == [f"/data_sources/{DS}"]
+
+
+def test_a_check_or_a_rotate_weighs_its_sample_without_the_exclusions(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str]
+) -> None:
+    """Fails when a check or a rotate counts a workspace source's exclusions among the
+    items its probe samples from, so a sample that left nothing out answers `sampled`; or
+    when either checks the exclusions, which only an add or update does."""
+    excluded = [
+        {"type": "exclude_data_source", "id": DS},
+        {"type": "exclude_creator", "id": PERSON},
+        {"type": "exclude_creator", "id": "88888888-8888-4888-8888-888888888888"},
+    ]
+    asyncio.run(_added([WORKSPACE, *excluded]))
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="wiki")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert checked.reachable and (checked.checked, checked.sampled) == (1, False)
+    rotate = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="wiki", credential=TOKEN)
+    rotated = asyncio.run(app.handle_knowledge_source_rotate(rotate))
+    assert (rotated.probe.checked, rotated.probe.sampled) == (1, False)
+    assert store_answers == [f"/data_sources/{DS}"]  # the add's check alone
 
 
 def test_an_add_checks_its_exclusions_within_the_probe_s_bound(

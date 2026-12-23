@@ -3530,7 +3530,9 @@ sends: a database's id is refused with reason `database_not_data_source`, naming
 database's data sources in `data_sources` (the dashboard offers to put them in its
 place), and an id the integration does not see is refused
 `not shared with the integration`. A database's id stored past those 20 keeps out the
-database's rows all the same. An
+database's rows all the same. Every probe of the source, an add's, an update's, a check's
+or a rotation's, leaves the exclusions out of its sample and out of the item count its
+`sampled` weighs that sample against. An
 `exclude_creator` item keeps out every page a person or an integration created, and every
 page under one. Removing an exclusion takes its link or either form of its id. An add or
 update that stores a workspace item or an exclusion answers 503 `OVERLOADED`

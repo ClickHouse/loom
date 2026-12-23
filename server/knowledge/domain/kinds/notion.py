@@ -276,7 +276,8 @@ class Changes:
 
 def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
     """What a reader sees of a workspace source's traversal: its generation, phase and
-    counters, the pages its queue holds and when a turn last left work in it; None for a
+    counters, the entries its queue holds (at most NOTION_QUEUE_MAX pages, besides
+    databases, data sources and windows) and when a turn last left work in it; None for a
     source that keeps none."""
     raw = state.get(TRAVERSAL)
     if not isinstance(raw, Mapping):
