@@ -17101,7 +17101,7 @@ in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's side; the mixed-version gate does
      not check this rule.
 
-736. **A person erasure judges a decision at the revision it was mined from** (no
+735. **A person erasure judges a decision at the revision it was mined from** (no
      migration, no stored form; the saga's items keep their shape): N's
      `speaker.decisions` also reads the stored map of each revision below a found
      document's head, or of every revision of one with no head, that a served decision
