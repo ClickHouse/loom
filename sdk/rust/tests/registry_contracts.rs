@@ -4122,6 +4122,11 @@ fn memory_import() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.import:dry_run"
     );
+    assert_eq!(
+        encoded["valid_to_written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.import:valid_to_written"
+    );
 }
 #[test]
 fn memory_link() {
@@ -5415,6 +5420,26 @@ fn knowledge_get() {
         encoded["items"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:items"
+    );
+    assert_eq!(
+        encoded["graph"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:graph"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.get:applied"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:namespaces_unread_count"
     );
 }
 #[test]
@@ -13565,6 +13590,11 @@ fn org_admin_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.admin.add:changed"
+    );
 }
 #[test]
 fn org_admin_remove() {
@@ -13577,6 +13607,11 @@ fn org_admin_remove() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.admin.remove:changed"
+    );
 }
 #[test]
 fn org_set_model_calls() {
@@ -13690,6 +13725,11 @@ fn org_set_retention() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.set_retention:retention_applies_by"
     );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_retention:changed"
+    );
 }
 #[test]
 fn org_retention() {
@@ -13720,6 +13760,11 @@ fn org_retention() {
         encoded["retention_applies_by"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.retention:retention_applies_by"
+    );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.retention:changed"
     );
 }
 #[test]

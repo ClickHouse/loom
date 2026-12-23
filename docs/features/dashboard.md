@@ -3104,13 +3104,17 @@ and the model. The section lists the newest 50 runs and says so when it holds th
 Under **This namespace's memory**, each row of **Recent extractions** says its status, and
 a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
 
-**Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of
+**Audit log** sends five filters to the server: the window (7, 30 or 90 days, a group of
 buttons named **Time window**),
-**Only my actions**, and the two a row's **Details** offer, **Only this actor** and
-**Only this event type**, each shown as a chip that removes it. The text field filters
+**Only my actions**, the two a row's **Details** offer, **Only this actor** and
+**Only this event type**, and one team vocabulary term, read from the address as
+`term=entity_type/customer` ([a term's history](team-vocabulary.md#a-terms-history)). Each
+of the last three is shown as a chip that removes it; the term's chip reads
+**Term: customer (entity type)**. A term's history is read whole, so while a term is set
+the window is unavailable and the page sends none. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
-50 loaded events match". The window and the two chips are in the address (`period`,
-`actor`, `event`). An org admin, who reads the whole org, sees a **Namespace** column. A
+50 loaded events match". The window and the three chips are in the address (`period`,
+`actor`, `event`, `term`). An org admin, who reads the whole org, sees a **Namespace** column. A
 row's details show the request id with **Copy** and, for a row of the picked namespace,
 **What this request served**, which opens the request's panel on the Runs page. When the
 server reports audit rows it could not write, a notice above the list says "This log may
@@ -3276,8 +3280,9 @@ The To decide tabs, in order:
   each opening its [draft review](#draft-review).
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
   for one agent, its near-duplicates. **Preview merges** asks the model for the merged
-  text of each cluster and writes nothing. **Merge selected** then merges the ticked
-  clusters as previewed, with no model call, and a cluster whose memories changed since
+  text of each cluster and writes nothing; under `LOOM_LLM_PROVIDER=none` it is
+  unavailable and says why. **Merge selected** then merges the ticked clusters as
+  previewed, with no model call, and a cluster whose memories changed since
   the preview is skipped until it is previewed again. The preview of one agent's
   near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
   to no user. A duplicate memory's key opens its text beside the text of the memory it

@@ -143,6 +143,9 @@ class ValidationError(LoomServerError):
     `reason` `bound_above_cap`, `setting` and `limit` for a `permission_lag_bound_s`
     above the deployment's cap: send a bound within `limit` seconds, or have a platform
     admin raise the setting.
+    `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
+    `links.relations` for a relation the namespace does not register, naming the ones it
+    does; nothing was read.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -208,6 +211,9 @@ class ValidationError(LoomServerError):
     `compliance_export_max_window_days`, and `pack_too_large` with `sections` and
     `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
     drop sections. A pack that grows past it while it streams stops there instead.
+    `audit.list` answers it with `reason` `term_kind_missing` and `field` `term_name` for a
+    `term_name` sent without `term_kind`, and with `term_beside_document` and `field`
+    `term_kind` for a term sent beside `document`, `document_source` or `document_day`.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -1588,6 +1594,15 @@ class ReadsLlmFreeError(LoomServerError):
     status_code = 409
 
 
+class LLMDisabledError(LoomServerError):
+    """409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    Resending never succeeds; an operator who sets an LLM provider ends it. The LLM
+    client factories raise it, so no client exists under `none`."""
+
+    code = "LLM_DISABLED"
+    status_code = 409
+
+
 class GrantWouldDowngradeError(LoomServerError):
     """409 — `grants.create` asked for a role below the subject's current
     active grant on that namespace. The grants table is a
@@ -2441,6 +2456,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
+    "LLM_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
     # Nothing that must be sealed is stored until an operator sets a sealing root.
     "NO_ROOT_SECRET": ("configuration", False),

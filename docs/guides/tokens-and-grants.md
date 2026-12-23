@@ -261,7 +261,9 @@ others at their next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`
 default). Its next sign-in carries only its own grants.
 `org.admin.remove` refuses the org's last org admin (409 `PRECONDITION_FAILED`,
 `reason: "last_org_admin"`); a platform admin's `remove_org_admin` does not. Each change is
-audited.
+audited. `org.admin.add` and `org.admin.remove` answer `changed`, which the audit row
+records: false when the account already was an org admin, or an earlier call had removed
+it.
 
 The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another
@@ -1725,6 +1727,13 @@ with 400 `invalid_target` and `reason: audience_not_permitted`, before it spends
 assertion or reads the person, and answers every person alike. A person whose own live
 consent to the bot names audiences gets the `delegation_required` answer, with a link that
 asks for those audiences: a group consent's token would read wider than they consented to.
+Their approval of such a consent ends the group-consent tokens the bot holds for them
+within the revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default):
+the revocation is written before the approval spends the link and holds 1200 s, the
+longest token lifetime plus the JWT leeway's cap. Should their own consent end within that
+time, or the approval not land (a spend answered 503 and not sent again, a link already
+spent, a consent write that failed after the spend), the exchange still issues group tokens
+for them, and each request with one answers 401 `revoked` until the revocation lapses.
 No renewal link is answered for a group consent: its org admin renews it. Until every
 replica runs the release that checks the group on each request, the exchange answers 503
 `temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.

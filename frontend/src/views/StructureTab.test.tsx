@@ -1549,6 +1549,19 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(screen.getByRole("radio", { name: "Possibly stale (0)" })).toHaveFocus());
     });
 
+    it("opens only the linked term under the default filter and keeps a manual close", async () => {
+      listed(stale("Customer"), stale("Order"));
+      window.history.replaceState(null, "", "/?tab=structure&term=entity_type%2FCustomer");
+      signIn("admin");
+      render(<StructureTab />);
+      await waitFor(() => expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "true"));
+      expect(whatChanged("Order")).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(whatChanged("Customer"));
+      await pick("Possibly stale (2)");
+      expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "false");
+      expect(whatChanged("Order")).toHaveAttribute("aria-expanded", "true");
+    });
+
     // Fails if a worklist link lands on a term past Show more without drawing it, or a reload
     // of the address it leaves moves the focus again.
     it("opens a worklist link at its term past Show more, with what changed open and the focus on it, then drops the term", async () => {

@@ -2108,6 +2108,18 @@ type GrantsUnshareAgentInput = wire.GrantsUnshareAgentInput
 // GrantsUnshareAgentOutput is the response from grants.unshare_agent.
 type GrantsUnshareAgentOutput = wire.GrantsUnshareAgentOutput
 
+// Graph is a model used by Loom operations.
+type Graph = wire.Graph
+
+// GraphCut is a model used by Loom operations.
+type GraphCut = wire.GraphCut
+
+// GraphEdge is a model used by Loom operations.
+type GraphEdge = wire.GraphEdge
+
+// GraphNode is a model used by Loom operations.
+type GraphNode = wire.GraphNode
+
 // GrepDependency is a model used by Loom operations.
 type GrepDependency = wire.GrepDependency
 
@@ -3296,6 +3308,9 @@ type LinkedRequirement = wire.LinkedRequirement
 // LinkedRun is a model used by Loom operations.
 type LinkedRun = wire.LinkedRun
 
+// LinksRequest is a model used by Loom operations.
+type LinksRequest = wire.LinksRequest
+
 // ListingDecision is a model used by Loom operations.
 type ListingDecision = wire.ListingDecision
 
@@ -4480,6 +4495,9 @@ type NextCall = wire.NextCall
 
 // NoLongerCurrent is a model used by Loom operations.
 type NoLongerCurrent = wire.NoLongerCurrent
+
+// NodeCut is a model used by Loom operations.
+type NodeCut = wire.NodeCut
 
 // NotLive is a model used by Loom operations.
 type NotLive = wire.NotLive
@@ -6442,6 +6460,9 @@ type UserSummary = wire.UserSummary
 
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
+
+// Validity is a model used by Loom operations.
+type Validity = wire.Validity
 
 // VectorClassDefault is a model used by Loom operations.
 type VectorClassDefault = wire.VectorClassDefault
@@ -8411,8 +8432,8 @@ func (s ConnectionService) List(ctx context.Context, opts ...Option[ConnectionLi
 // Use WithInput to supply additional request fields.
 func (s ConsolidationsService) List(ctx context.Context, opts ...Option[ConsolidationsListInput]) (*ConsolidationsListOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -15500,8 +15521,9 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"reply_offset", ""}},
+	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
+	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
@@ -15526,7 +15548,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}, {"audience", "audience"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"links", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.catalog":                      {{"cursor", ""}, {"audience", "audience"}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -15543,6 +15565,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.demonstrate":                     {{"page", ""}, {"audience", "audience"}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"memory.import":                          {{"entries[].valid_to", "valid_to_written"}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
@@ -15571,7 +15594,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.callers":                           {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.catch_up":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.changed_paths":                     {{"reply_offset", ""}, {"audience", "audience"}},
-	"code.context_pack":                      {{"audience", "audience"}},
 	"code.context_packs":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.conventions":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"code.coverage":                          {{"reply_offset", ""}},

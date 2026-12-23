@@ -55,6 +55,7 @@ keyless providers a degraded-health condition.
 | AWS role with Bedrock model access             | A permitted Bedrock model or inference profile | Cohere Embed v4 through Bedrock, or another configured embedder. |
 | Google Cloud identity with Vertex AI access    | A permitted Gemini publisher model             | A separately configured embedder.                                |
 | No provider key; a model server on the machine | A local model (`local`)                        | The `local` embedder the image carries.                          |
+| No server-side LLM wanted                      | None ([`none`](#no-server-side-llm))           | Any of the above, or the `local` embedder.                       |
 
 **One OpenAI API key is enough for both roles; an Anthropic key is not required.**
 In Models & keys, choose a hosted LLM and leave the displayed per-job overrides blank
@@ -105,7 +106,8 @@ For a host outside loopback, list the host with a reason in
 The deployment's inference gateway rules still apply. A local Ask AI keeps using
 `LOOM_LOCAL_LLM_BASE_URL`. As in the [installer preset](#a-model-server-on-your-machine-no-api-key),
 capture verification stays off unless you name verification models under **Advanced
-models per job**. Choosing a model here leaves the conflict resolver's switch alone.
+models per job**. Choosing a model here leaves the conflict resolver's switch alone,
+except over [`LOOM_LLM_PROVIDER=none`](#no-server-side-llm).
 
 The dashboard's embedding choices are the hosted providers and the local models
 (`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
@@ -402,12 +404,12 @@ new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. It 
 
 ```dotenv
 LOOM_LLM_PROVIDER=local
-LOOM_LLM_MODEL=qwen2.5:3b
+LOOM_LLM_MODEL=qwen3:4b-instruct-2507-q4_K_M
 LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1
 LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED={"host.docker.internal":"the model server on this machine"}
 LOOM_MEMORY_EXTRACT_VERIFY_MODELS=
 LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false
-LOOM_LLM_REQUEST_TIMEOUT_S=900
+LOOM_LLM_REQUEST_TIMEOUT_S=1800
 LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS=1
 LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS=3600
 LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS=2
@@ -435,20 +437,22 @@ The container reaches the server over plain HTTP with no key, so the preset also
 upgrade adds the same line to a `.env` whose local model is there and that holds no
 allowance, and keeps one it holds.
 
-Pull the model first (`ollama pull qwen2.5:3b`, about 2 GB), and give Ollama a context
-window that holds Loom's prompts: extraction sends about 15,000 tokens, and Ollama cuts a
-longer prompt to its window without an error, so run it with
-`OLLAMA_CONTEXT_LENGTH=32768` (the window `qwen2.5` takes). A CPU can take minutes to
-read a prompt that long, so the preset waits `LOOM_LLM_REQUEST_TIMEOUT_S=900` seconds for
-a reply rather than the hosted default of 300. A call's retries must start within
-`LOOM_LLM_RETRY_TOTAL_S` (120 s by default), and the budget never cuts an attempt in
-flight, so a call that timed out after 900 s is not tried again: a server that timed out
-answers no faster a second time. Retries to one provider are also held to its retry
-share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), never fewer than 3 a minute, which is what a
-quiet server gets. A fast failure, such as a model server still loading its model, is
-therefore retried up to 3 times within about 4 s, and a server that takes longer to load
-fails the call with 503 `RETRY_BUDGET_EXHAUSTED`, whose `Retry-After` says when to send
-it again.
+Pull the model first (`ollama pull qwen3:4b-instruct-2507-q4_K_M`, about 2.5 GB). It is
+Qwen3 4B Instruct, under Apache-2.0, pinned to its full tag: Ollama's bare `qwen3:4b` is a
+thinking-only build (see **Thinking** below). Give Ollama a context window that holds
+Loom's prompts: extraction sends about 15,000 tokens, and Ollama cuts a longer prompt to
+its window without an error (its default on a CPU is 4,096 tokens), so run it with
+`OLLAMA_CONTEXT_LENGTH=32768`. The model reads up to 262,144 tokens; at 32,768 it takes
+about 8 GB of memory. A CPU can take many minutes to read a prompt that long, so the
+preset waits `LOOM_LLM_REQUEST_TIMEOUT_S=1800` seconds for a reply rather than the hosted
+default of 300. A call's retries must start within `LOOM_LLM_RETRY_TOTAL_S` (120 s by
+default), and the budget never cuts an attempt in flight, so a call that timed out after
+1800 s is not tried again: a server that timed out answers no faster a second time.
+Retries to one provider are also held to its retry share
+(`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), never fewer than 3 a minute, which is what a quiet
+server gets. A fast failure, such as a model server still loading its model, is therefore
+retried up to 3 times within about 4 s, and a server that takes longer to load fails the
+call with 503 `RETRY_BUDGET_EXHAUSTED`, whose `Retry-After` says when to send it again.
 
 The worker that replays the captures the coding plugins send gives a pass a deadline, so
 the preset lets a deferred-extraction pass run an hour on one batch
@@ -458,17 +462,18 @@ a capture cut short (at that deadline, or by Loom shutting down) or whose call r
 timeout spends one of its `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS=2` attempts, so a session
 too long for the machine ends `failed` (`memory.extraction_status` shows `cancelled` or
 the timeout) instead of holding the queue: a long session can need several calls in a
-row, each up to the timeout. On a server that answers one request at a time the timeout
-also counts the wait behind other calls, and the assistant and `memory.ask` share the
-server, so heavy use of them during a capture can fail it too; raise
-`LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` if it does. Entity tagging
-(`LOOM_ENTITY_EXTRACT_ENABLED`) is off: it would queue behind extraction on a server that
-answers one request at a time, and its pass, cut at its deadline, writes nothing, so
-search does without entity matches. The other workers that
-call a model are not tuned for a local one: observe extraction (off by default), whose
-pass of up to 10 sessions is cut at 900 s and starts again from the newest session, and
-conversation titles and structured profiles, which run once conversation logging or a
-profile schema is set up.
+row, each up to the timeout, and the hour holds one call that runs to the preset's
+1800 s and a shorter second, or two that finish under it. On a server that answers one
+request at a time the timeout also counts the wait behind other calls, and the assistant
+and `memory.ask` share the server, so heavy use of them during a capture can fail it too;
+raise `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` if it does. Entity
+tagging (`LOOM_ENTITY_EXTRACT_ENABLED`) is off: it would queue behind extraction on a
+server that answers one request at a time, and its pass, cut at its deadline, writes
+nothing, so search does without entity matches. The other workers that call a model are
+not tuned for a local one: observe extraction (off by default), whose pass of up to 10
+sessions is cut at 900 s and starts again from the newest session, and conversation
+titles and structured profiles, which run once conversation logging or a profile schema
+is set up.
 
 For llama.cpp, point `LOOM_LOCAL_LLM_BASE_URL` at its `/v1` root
 (`http://host.docker.internal:8080/v1`) and set `LOOM_LLM_MODEL` to the name it serves.
@@ -492,6 +497,40 @@ setting names the same model.
   `LOOM_INFERENCE_GATEWAY_HOSTS` lists) the server may bill, so the assistant needs a
   verified price reference in `LOOM_ASSISTANT_PRICE_MODEL`; a missing price refuses model
   calls rather than recording an unknown cost as zero.
+- **Thinking.** Every model job but the assistant asks a local server for no reasoning
+  (`reasoning_effort: none`) unless `LOOM_LLM_OPENAI_REASONING_EFFORT` pins one. Ollama
+  0.12.4 or later, vLLM 0.22.0 or later and llama.cpp's `llama-server` from build b10121
+  turn a hybrid model's thinking off for it, and an instruct build, such as the default,
+  never thinks. A thinking-only build reasons anyway; Ollama's bare `qwen3:4b`
+  (Qwen3-4B-Thinking-2507) is one. On Ollama its JSON-format replies skip the reasoning,
+  but every call that asks for no format (memory rerank, `memory.ask` answers) spends
+  hundreds to thousands of tokens on it, and Loom reads that reasoning as the answer
+  ([how a reply is read](../architecture/llm-architecture.md#protocol)): rerank, cut at
+  its cap inside the reasoning, keeps its input order, and a `memory.ask` answer holds
+  the reasoning. Use an instruct build or a hybrid one; a
+  `LOOM_LLM_OPENAI_REASONING_EFFORT` pin above `none` turns a hybrid model's thinking
+  back on.
+- **A reply cut in its reasoning.** A reply cut at its cap before any answer, with its
+  reasoning in a field of its own or in a block it opened with `<think>`, is sent once
+  more with the call's cap plus `LOOM_LLM_HIDDEN_REASONING_RESERVE_MAX` (16,384 tokens by
+  default), so on a CPU the call holds one request cut at its cap and a second that can
+  run to the request timeout (`LOOM_LLM_REQUEST_TIMEOUT_S`). A 400 to the second that
+  names the model's output limit in the words OpenAI's API uses sends the call again
+  within that limit. The model's later calls ask for 2,048 tokens of room over their cap
+  (that setting, when it is lower), however often a reply is cut; on a server that
+  reports reasoning tokens, the room is twice the most a reply spent when that is more,
+  up to that setting. A call whose first request already carries the whole setting is not
+  sent again when cut. Each Loom process keeps the room it learned (the server, and the
+  worker process it starts by default) until that process restarts or its model settings
+  change, and Loom fits no request to the model server's context window: on a server that
+  refuses a request whose prompt and cap pass its window, a call whose prompt, cap and
+  room pass it is refused, and fails or goes to a configured fallback model.
+- **A larger model.** With 16 GB of memory or more, `LOOM_LLM_MODEL=qwen3:8b` (a 5.2 GB
+  pull, about 10 GB of memory at a 32,768-token window) is the model Loom Lite's Ask AI
+  runs, so where the assistant runs on the same Ollama, one loaded model serves both. It
+  is a hybrid build, so it needs a server that turns thinking off for
+  `reasoning_effort: none`, as above. The assistant sends no
+  effort, so the model thinks on the assistant's turns.
 - **Quality and speed.** Loom's prompts and thresholds are tuned on hosted models, and no
   published benchmark covers a local one, so treat a small model as a way to try Loom
   with no key or to keep everything on the machine, not as an equal: expect extraction,
@@ -501,6 +540,67 @@ setting names the same model.
   it, helps. For a team server, a hosted model answers better. Use the
   [evaluation procedure](evaluate.md) to compare named local and hosted candidates on
   your workload.
+
+### No server-side LLM
+
+`LOOM_LLM_PROVIDER=none` runs no server-side LLM job, for a deployment where the coding
+agent is the only model or where the server may not send content to one:
+
+```dotenv
+LOOM_LLM_PROVIDER=none
+# Delete any LOOM_LLM_MODEL line: the server refuses to start with one beside none.
+```
+
+The embedder stays as configured, and the rerankers that are not an LLM, a namespace's
+`classify_endpoint`, Ask AI on `LOOM_ASSISTANT_PROVIDER` and audio and video
+transcription still run. Transcription sends the media to the transcriber that
+`LOOM_DOCUMENT_EXTRACTORS_JSON` routes its format or media type to. Loom's extractor
+service recognizes speech itself; a transcriber whose backend is `openai_compatible` sends
+the media on to a remote speech model, and the server sends it media only while
+`LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is set (unset, its jobs fail `stt_unpriced`).
+With no route for an audio or video format or media type (the keys `audio` and `video`, or
+one such as `audio/mpeg`), or with `LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED=false`, no media is
+sent ([transcription jobs](../architecture/document-extraction.md#transcription-jobs)). With the
+bundled local embedder, none of those set and no remote transcriber, the server calls no
+provider; on a deployment that already stores vectors, switching to it changes the vector
+space and needs a rebuild ([embedder changes](#environment-changes-on-one-server)).
+
+Search, the code index, captured sessions and the dashboard work. Fact extraction, entity
+tagging, conflict resolution, summaries and generated answers are off:
+`memory.set_from_messages` stores the turns as evidence and extracts no facts, though it
+still writes what needs no model, such as a coding session's fix record and a request to
+forget in the user's own turns (a `record_schema` request keeps only its turns);
+`memory.ask` returns its evidence with `abstain_reason: "llm_disabled"`; and
+`memory.consolidate` answers 409 `LLM_DISABLED`. `/v1/health` reports
+`llm_jobs_enabled: false` and no fake-LLM problem. A session captured under `none` is not
+extracted later unless it is sent again. Every path, and the workers that wait, are listed
+in the [LLM architecture](../architecture/llm-architecture.md#no-server-side-llm).
+
+Set it only once every server replica runs a build that takes it: an older build refuses
+to start with it. Let the extraction queue drain before the switch: a deferred window
+still pending when `none` takes effect is stored without extraction, and an LLM configured
+later does not extract it (`loom memory extractions` prints `0 waiting` for a drained
+namespace). The same holds in Models & keys over an environment that sets `none` while a
+saved LLM is in force: **Use environment configuration**, and a save with **LLM provider**
+on **No LLM (server environment)**, put `none` back in force once applied, so the reset's
+confirmation and the form ask you to let the queue drain first.
+
+In Models & keys, **LLM provider** reads **No LLM (server environment)** while `none` is
+in force, and a save that keeps it changes only the embedder. To turn the LLM jobs on
+later, choose an LLM there and save, or set a provider and restart. Unless
+`LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` is set or `LOOM_CONFLICT_RESOLVER_MODEL` names a
+fake model, a save also turns on the conflict resolver, as a start with that LLM would,
+once the saved configuration is in force (for a save that queues an embedding rebuild,
+after the rebuild commits), and writes are marked for it from then on. The resolver does
+not run on the LLM you save: its model is `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`,
+OpenAI, by default), which Models & keys does not set. With that model's provider key,
+in the environment or saved in Models & keys, its worker starts sending the marked
+memories to that provider within a minute of the configuration being in force; without
+it, they stay marked and are judged once the key is set. To keep the resolver on the
+provider you save, set `LOOM_CONFLICT_RESOLVER_MODEL` to one of its models, after the
+check under [keep every LLM job on your chosen
+provider](#keep-every-llm-job-on-your-chosen-provider); to keep it off, set
+`LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false`.
 
 ### Through an inference gateway
 
@@ -944,13 +1044,15 @@ your account can call the chosen models.
 Read the response body, not just the HTTP status:
 
 ```bash
-curl -sS "$LOOM_BASE_URL/v1/health" | jq '{status, fake_llm, fake_embedding, providers_degraded, providers, problems}'
+curl -sS "$LOOM_BASE_URL/v1/health" | jq '{status, fake_llm, fake_embedding, llm_jobs_enabled, providers_degraded, providers, problems}'
 ```
 
 The HTTP status checks ClickHouse availability; it does not prove model access.
 `fake_llm` and `fake_embedding` expose configured fakes or missing-key fallbacks.
 They can both be false while a real provider fails: inspect `providers_degraded`, each
 provider's `failing` and `last_error`, and the fixes in `problems`.
+`llm_jobs_enabled` is false only under `LOOM_LLM_PROVIDER=none`, where the server runs
+no server-side LLM job by choice (Ask AI keeps `LOOM_ASSISTANT_PROVIDER`).
 
 Provider outcomes are passive, process-local observations of actual calls; polling
 health makes no model request. No recorded outcome is not proof of working inference.

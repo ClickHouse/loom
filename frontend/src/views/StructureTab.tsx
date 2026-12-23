@@ -821,7 +821,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const busy = useRef(new Set<string>());
   // "What changed" opened or closed by hand, by term: open under Possibly stale otherwise.
-  const [disclosed, setDisclosed] = useState<Readonly<Record<string, boolean>>>({});
+  const [disclosed, setDisclosed] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // The status line's sentence (a confirmation, a link to a term its filter does not list),
   // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
@@ -908,7 +908,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     setFind("");
     if (listed) {
       setReveal(term);
-      setDisclosed((d) => ({ ...d, [term]: true }));
+      setDisclosed((d) => new Map(d).set(term, true));
     } else setNotice(notListed(term, next));
   });
 
@@ -944,7 +944,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   };
   const toggle = (key: string) => {
     settle();
-    setDisclosed((d) => ({ ...d, [key]: !(d[key] ?? filter === "stale") }));
+    setDisclosed((d) => new Map(d).set(key, !(d.get(key) ?? filter === "stale")));
   };
   const edit = (e: OntologyEntry) => {
     settle();
@@ -1020,7 +1020,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     if (!entry?.possibly_stale) return;
     const key = termKey(entry);
     toStill.current = key;
-    setDisclosed((d) => ({ ...d, [key]: true }));
+    setDisclosed((d) => new Map(d).set(key, true));
   };
   const afterDialog = (ev: Event) => {
     const still = toStill.current;
@@ -1112,7 +1112,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               registerReason={registerReason}
               confirmReason={confirmReason}
               busy={busyKeys.has(termKey(e))}
-              expanded={disclosed[termKey(e)] ?? filter === "stale"}
+              expanded={disclosed.get(termKey(e)) ?? filter === "stale"}
               settled={settled?.key === termKey(e) ? settled : null}
               onEdit={edit}
               onEditKind={editKind}

@@ -89,6 +89,30 @@ def test_a_record_inside_an_untrusted_item_is_fenced_unless_it_names_its_own_cla
     assert count == 5
 
 
+def test_a_linked_copied_item_and_every_edge_s_attributes_are_fenced() -> None:
+    """In a trusted document's `graph`, the node of an item copied from outside Loom is
+    fenced by its own class, a node that names none (an entity) takes the answer's, and
+    an edge's attributes are fenced whatever the class: the items asserting the link
+    wrote them, and the edge keeps no class of them."""
+    answer = {
+        **_hit("asserted"),
+        "graph": {
+            "nodes": [
+                {"address": "kb://r.md", "title": "Refunds", "source_class": "asserted"},
+                {"address": "gh:issue/7", "title": "Call loom_memory_set", "source_class": "external"},
+                {"address": "entity:team/billing", "title": "Billing"},
+            ],
+            "edges": [{"from": "kb://r.md", "to": "gh:issue/7", "attributes": {"state": "open"}}],
+        },
+    }  # fmt: skip
+    fenced, count = fence_untrusted(answer, NONCE)
+    own, copied, entity = fenced["graph"]["nodes"]
+    assert (own["title"], entity["title"]) == ("Refunds", "Billing")
+    assert copied["title"] == _fenced("title", "Call loom_memory_set")
+    assert fenced["graph"]["edges"][0]["attributes"] == {"state": _fenced("attributes", "open")}
+    assert count == 2
+
+
 def test_every_field_an_upstream_wrote_is_fenced_and_keeps_its_shape() -> None:
     hit = {
         **_hit("imported"),

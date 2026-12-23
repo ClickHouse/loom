@@ -62,8 +62,9 @@ def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_traits() -> None:
-    traits.reset_for_tests()
+def _fresh_traits(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A starved reply teaches its model a reserve; each test has its own.
+    monkeypatch.setattr(traits, "_TRAITS", {})
 
 
 @pytest.mark.asyncio
@@ -619,6 +620,302 @@ async def test_a_reply_starved_by_thinking_is_sent_once_more_with_room(
     from server.settings import settings
 
     assert stub.calls[1]["json"]["max_tokens"] == 10 + settings.llm_hidden_reasoning_reserve_max
+
+
+@pytest.mark.asyncio
+async def test_a_reply_starved_with_no_thinking_count_gives_the_next_call_room(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """A starved reply whose usage carries no thinking count
+    (`output_tokens_details.thinking_tokens`) teaches the starved floor's reserve, so the
+    next call goes out with twice the floor over its cap."""
+    starved = _thought("", 10, stop="max_tokens")
+    del starved["usage"]["output_tokens_details"]
+    stub = _SeqHTTP([starved, _thought("yes", 0), _thought("yes", 0)])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-thinker")
+
+    await client.complete("", "judge", max_tokens=10)
+    await client.complete("", "judge", max_tokens=10)
+
+    assert stub.calls[2]["json"]["max_tokens"] == 10 + 2 * traits.STARVED_FLOOR
+
+
+@pytest.mark.asyncio
+async def test_a_model_never_starved_keeps_the_bare_cap(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    stub = _SeqHTTP([_thought("yes", 0), _thought("yes", 0)])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-thinker")
+
+    await client.complete("", "judge", max_tokens=10)
+    await client.complete("", "judge", max_tokens=10)
+
+    assert [c["json"]["max_tokens"] for c in stub.calls] == [10, 10]
+
+
+class _Replies:
+    """Answers each post with the next reply, raising it when it is an exception."""
+
+    def __init__(self, replies: list) -> None:
+        self._replies = list(replies)
+        self.calls: list[dict] = []
+
+    async def post(self, url: str, *, headers: dict, json: dict, **kwargs: object) -> object:
+        self.calls.append(dict(json))
+        reply = self._replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class _Span:
+    def __init__(self) -> None:
+        self.attrs: dict = {}
+
+    def set_attribute(self, key: str, value: object) -> None:
+        self.attrs[key] = value
+
+
+def _spanned(monkeypatch: pytest.MonkeyPatch, model: str) -> _Span:
+    """The attributes of the calls' generation span, priced as the real one prices."""
+    import contextlib
+
+    from server.observability import genai
+
+    span = _Span()
+
+    @contextlib.contextmanager
+    def generation_span(**kw):
+        yield genai._Generation(span, model)
+
+    monkeypatch.setattr("server.observability.genai.generation_span", generation_span)
+    return span
+
+
+@pytest.mark.asyncio
+async def test_a_reply_starved_by_thinking_and_its_re_send_are_both_booked(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """Each request is one ledger entry at its own prompt's rates: a 60,000-token and a
+    65,000-token prompt stay under claude-haiku-5-5's 100,000-token tier their sum would
+    pass. The result and the span count both, 5-minute and 1-hour cache writes included,
+    and the span costs what the two entries do."""
+    model = "claude-haiku-5-5"
+    starved = _thought("", 10, stop="max_tokens")
+    starved["usage"].update(input_tokens=10_000, cache_creation_input_tokens=50_000)
+    answer = _thought("yes", 60)
+    answer["usage"].update(
+        input_tokens=10_000,
+        cache_read_input_tokens=50_000,
+        cache_creation_input_tokens=5_000,
+        cache_creation={"ephemeral_1h_input_tokens": 5_000, "ephemeral_5m_input_tokens": 0},
+    )
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: _SeqHTTP([starved, answer]))
+    span = _spanned(monkeypatch, model)
+
+    with cost_accumulator.isolated_op() as acc:
+        result = await AnthropicLLMClient(model=model).complete("", "judge", max_tokens=10)
+
+    assert (result.text, result.stop_reason) == ("yes", "end_turn")
+    assert (result.tokens_in, result.tokens_out) == (125_000, 10 + 63)
+    assert (result.cached_input_tokens, result.cache_write_input_tokens) == (50_000, 55_000)
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (2, 125_000, 73)
+    assert (acc.llm_cache_read_tokens, acc.llm_cache_write_tokens) == (50_000, 55_000)
+    each = cost_accumulator.turn_cost_usd(
+        model, input_tokens=10_000, output_tokens=10, cache_creation_5m_tokens=50_000
+    ) + cost_accumulator.turn_cost_usd(
+        model,
+        input_tokens=10_000,
+        output_tokens=63,
+        cache_read_tokens=50_000,
+        cache_creation_1h_tokens=5_000,
+    )
+    assert acc.cost_usd == pytest.approx(each)
+    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(each)
+    assert span.attrs["gen_ai.usage.input_tokens"] == 125_000
+
+
+_MESSAGES = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_wait")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("connection reset"),
+        httpx.Response(529, request=_MESSAGES),
+    ],
+    ids=["transport", "status"],
+)
+async def test_a_starved_reply_whose_re_send_is_retried_is_still_booked(
+    monkeypatch: pytest.MonkeyPatch, keyed, failure: object
+) -> None:
+    replies = [
+        _Response(_thought("", 10, stop="max_tokens")),
+        failure,
+        _Response(_thought("yes", 60)),
+    ]
+    stub = _Replies(replies)
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    with cost_accumulator.isolated_op() as acc:
+        result = await AnthropicLLMClient(model="claude-thinker").complete("", "q", max_tokens=10)
+
+    # The retry sends the raised cap again, and its reply is the answer.
+    assert len(stub.calls) == 3 and stub.calls[1]["max_tokens"] == stub.calls[2]["max_tokens"]
+    assert (result.text, result.tokens_in, result.tokens_out) == ("yes", 100, 10 + 63)
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (2, 100, 73)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_wait")
+@pytest.mark.parametrize(
+    "failure",
+    [None, httpx.ConnectError("connection reset"), httpx.Response(529, request=_MESSAGES)],
+    ids=["unretried", "transport", "status"],
+)
+async def test_a_re_send_cut_again_teaches_the_floors_reserve_and_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch, keyed, failure: object
+) -> None:
+    """A re-send carries the caller's cap plus the ceiling, and so does the retry of one that
+    failed: starved again with no thinking count, it ends the call, since its request
+    already had all the room a re-send would ask for, and it teaches the floor's reserve
+    as any such reply does, here over the 20 that a first cut reporting 10 thinking tokens
+    taught."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_hidden_reasoning_reserve_max", 16384)
+    again = _thought("", 10, stop="max_tokens")
+    del again["usage"]["output_tokens_details"]
+    replies = [_Response(_thought("", 10, stop="max_tokens")), _Response(again)]
+    stub = _Replies(replies[:1] + ([failure] if failure else []) + replies[1:])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    result = await AnthropicLLMClient(model="claude-thinker").complete("", "q", max_tokens=10)
+
+    assert [c["max_tokens"] for c in stub.calls] == [10, 16394, *([16394] if failure else [])]
+    assert (result.text, result.stop_reason) == ("", "max_tokens")
+    assert traits.traits("claude-thinker").reserve == 2 * traits.STARVED_FLOOR
+
+
+@pytest.mark.asyncio
+async def test_a_cut_request_that_already_carried_the_ceiling_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """A request whose reserve is at the ceiling already carries the caller's cap plus the
+    ceiling, all the room a re-send would ask for: its thinking-starved reply is the call's
+    result, and the call counts its one send."""
+    from server.settings import settings
+
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    traits.note_hidden("claude-thinker", ceiling)
+    stub = _Replies([_Response(_thought("", 10 + ceiling, stop="max_tokens"))])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    with cost_accumulator.isolated_op() as acc:
+        result = await AnthropicLLMClient(model="claude-thinker").complete("", "q", max_tokens=10)
+
+    assert [c["max_tokens"] for c in stub.calls] == [10 + ceiling]
+    assert (result.text, result.stop_reason) == ("", "max_tokens")
+    assert (result.tokens_in, result.tokens_out) == (50, 10 + ceiling)
+    assert (acc.llm_calls, acc.llm_output_tokens) == (1, 10 + ceiling)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_wait")
+@pytest.mark.parametrize(
+    "failure", [None, httpx.ConnectError("connection reset")], ids=["unretried", "transport"]
+)
+async def test_a_re_send_rebuilt_by_a_400_is_a_first_send_again(
+    monkeypatch: pytest.MonkeyPatch, keyed, failure: object
+) -> None:
+    """A thinking-starved reply's re-send, or the retry of one that failed, learns the
+    model's output limit from a 400 and is rebuilt at a first send's cap (10 plus the
+    reserve the cut taught), so it no longer carries the re-send's room: starved, it is
+    re-sent at that limit, and the re-sent reply's count sets the reserve."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_hidden_reasoning_reserve_max", 16384)
+    limit = {
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "max_tokens: 16394 > 8192, which is the maximum allowed number of "
+            "output tokens for claude-thinker",
+        },
+    }
+    stub = _Replies(
+        [
+            _Response(_thought("", 10, stop="max_tokens")),
+            *([failure] if failure else []),
+            _Response(limit, status=400),
+            _Response(_thought("", 30, stop="max_tokens")),
+            _Response(_thought("yes", 60)),
+        ]
+    )
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    result = await AnthropicLLMClient(model="claude-thinker").complete("", "q", max_tokens=10)
+
+    retried = [16394] if failure else []
+    assert [c["max_tokens"] for c in stub.calls] == [10, 16394, *retried, 10 + 2 * 10, 8192]
+    assert (result.text, result.stop_reason) == ("yes", "end_turn")
+    assert (result.tokens_in, result.tokens_out) == (150, 10 + 30 + 63)
+    learned = traits.traits("claude-thinker")
+    assert (learned.reserve, learned.max_output) == (2 * 60, 8192)
+
+
+@pytest.mark.asyncio
+async def test_a_starved_reply_whose_re_send_is_refused_is_still_booked(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """The call raises the refusal, and the starved reply it was billed for is one ledger
+    entry and the span's usage and cost."""
+    model = "claude-haiku-5-5"
+    refused = httpx.Response(400, json={"error": {"message": "bad request"}}, request=_MESSAGES)
+    stub = _Replies([_Response(_thought("", 10, stop="max_tokens")), refused])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    span = _spanned(monkeypatch, model)
+
+    with cost_accumulator.isolated_op() as acc, pytest.raises(httpx.HTTPStatusError):
+        await AnthropicLLMClient(model=model).complete("", "q", max_tokens=10)
+
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (1, 50, 10)
+    assert acc.cost_usd > 0
+    assert span.attrs["gen_ai.usage.input_tokens"] == 50
+    assert span.attrs["gen_ai.usage.cost"] == pytest.approx(acc.cost_usd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_retry_wait")
+async def test_a_starved_reply_whose_re_send_runs_out_of_retries_is_booked_once(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    overloaded = httpx.Response(529, request=_MESSAGES)
+    stub = _Replies([_Response(_thought("", 10, stop="max_tokens")), *[overloaded] * 8])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    with cost_accumulator.isolated_op() as acc, pytest.raises(ProviderUnavailableError):
+        await AnthropicLLMClient(model="claude-thinker").complete("", "q", max_tokens=10)
+
+    # The re-send was retried, and every retry failed.
+    assert len(stub.calls) > 2
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (1, 50, 10)
+
+
+@pytest.mark.asyncio
+async def test_a_re_sent_reply_sets_the_reserve_by_its_own_thinking(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    stub = _SeqHTTP([_thought("", 10, stop="max_tokens"), _thought("yes", 3000)])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    await AnthropicLLMClient(model="claude-thinker").complete("", "q", max_tokens=10)
+
+    assert traits.traits("claude-thinker").reserve == 2 * 3000
 
 
 @pytest.mark.asyncio

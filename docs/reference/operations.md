@@ -333,7 +333,7 @@ Fields for every `consolidations` op: [operations/consolidations.md](operations/
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`consolidations.list`](operations/consolidations.md#consolidationslist) | Namespace-scoped consolidation-run history. agent + user_id are optional — runs aggregate across them when omitted. | viewer | read | no |  |
+| [`consolidations.list`](operations/consolidations.md#consolidationslist) | A namespace's consolidation runs, newest first. | viewer | read | no |  |
 
 ### context
 

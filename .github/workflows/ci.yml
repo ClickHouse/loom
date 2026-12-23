@@ -519,6 +519,10 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install Loom from uv.lock (dev, code, local-embedder extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
@@ -1207,7 +1211,7 @@ jobs:
           LOOM_PROVIDER_STAGING_LIVE_TEST: "1"
         run: >-
           pytest -q
-          tests/integration/test_provider_cache_live_ch.py
+          tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
@@ -1276,9 +1280,10 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases run in the
-      # authenticated isolation step below on every pull request, and the two
-      # tenant-isolation files in the tenant-isolation job.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases and the
+      # evidence pack's role cases, which an auth-off server answers for any caller as for a
+      # platform admin, run in the authenticated isolation step below on every pull request,
+      # and the two tenant-isolation files in the tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1292,6 +1297,7 @@ jobs:
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_compliance_export.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1468,6 +1474,7 @@ jobs:
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
+          tests/integration/test_compliance_export.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1918,6 +1925,7 @@ jobs:
           tests/integration/test_living_documents_built_from_pg.py
           tests/integration/test_document_suite_requirement.py
           tests/integration/test_document_drafts.py::test_a_publish_and_a_user_erasure_under_the_postgres_authority
+          tests/integration/test_document_drafts.py::test_the_postgres_name_rewrite_runs_in_pages_and_a_rerun_waits_out_a_stopped_run
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
@@ -1953,6 +1961,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
@@ -2182,6 +2191,7 @@ jobs:
           tests/integration/test_vector_search_option.py
           tests/integration/test_vector_method_slots.py
           tests/integration/test_erasure_chunk_vectors.py
+          tests/integration/test_chunk_ivf_rows.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_code_scip_jobs_pg.py

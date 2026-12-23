@@ -31,14 +31,33 @@ export const FILTER_PLACEHOLDER = "Filter the loaded events";
 /** The toolbar's count while the text box holds text. */
 export const matchCount = (shown: number, loaded: number) => `${shown} of ${loaded} loaded events match`;
 
+const newest = (loaded: number) => `Showing the newest ${loaded === 1 ? "1 event" : `${loaded} events`}`;
 /** Beside "Load more": how far the loaded rows reach. */
 export const newestOf = (loaded: number, period: string) =>
-  `Showing the newest ${loaded === 1 ? "1 event" : `${loaded} events`} of the last ${period}. Load more to look further back.`;
+  `${newest(loaded)} of the last ${period}. Load more to look further back.`;
 
 export const noEventsIn = (period: string) => `No audit events in the last ${period}.`;
 
 export const ACTOR_FILTER_IGNORED =
   "This server is a release behind and ignored the actor filter. The list shows every actor.";
+
+// A team vocabulary term's history (`?term=<kind>/<name>`), read whole with no period.
+/** `term` reads "customer (entity type)". */
+export const termChip = (term: string) => `Term: ${term}`;
+export const removeTermChip = (name: string) => `Remove filter: term ${name}`;
+/** Beside the time window, which a term's read does not use. */
+export const TERM_HISTORY_IN_FULL = "A term's history is listed in full.";
+/** Beside "Load more" under a term, in place of `newestOf`. */
+export const newestOfTerm = (loaded: number, name: string) =>
+  `${newest(loaded)} of ${name}. Load more to look further back.`;
+/** In its place when the server ignored the term: the rows are every event, with no period. */
+export const newestOfAll = (loaded: number) => `${newest(loaded)}. Load more to look further back.`;
+export const noEventsFor = (name: string) => `No audit events for ${name}.`;
+/** Under `noEventsFor`, from the term's registry entry: "Updated 2d ago by ann." */
+export const TERM_UPDATED = "Updated";
+export const termUpdatedBy = (who: string) => ` by ${who}.`;
+export const TERM_FILTER_IGNORED =
+  "This server is a release behind and ignored the term filter. The list shows every event, not only this term's.";
 
 // The notice while the server counts audit rows it could not write. It says "may": the
 // count names no organization and no namespace, so this list may not be the one missing a row.

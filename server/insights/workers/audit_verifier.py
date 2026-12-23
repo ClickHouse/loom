@@ -23,6 +23,12 @@ signed note (insights/domain/audit_chain.py) — and recounts the most recent se
 windows. A recount that comes up short is a deletion, which no per-row hash can show,
 unless removal markers make it lawful; one above the rows the walk verified in that
 window queues it to be verified again.
+
+With a governance journal store configured, the checkpoint leg then hands the governance
+outbox one `audit.checkpoint` record per sealed checkpoint it has not handed yet, oldest
+first, from the oldest the first time or after a restore rewound the table
+(`journal_checkpoints`), so the journal holds every checkpoint and signature the table
+holds.
 """
 
 from __future__ import annotations
@@ -37,9 +43,9 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import sequential_reads
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_text
 from server.insights.domain import audit_verify as verify
 from server.observability import audit, metrics
 from server.observability.audit import row_matches_hash
@@ -58,6 +64,11 @@ VERIFY_PAGE_ROWS = 10_000
 # Row breaks one pass reports: the walk stops at the row of the last one, so a break
 # past it is found and reported by the next pass.
 MAX_BREAK_KEYS = 1000
+# not a setting: the checkpoint records one pass hands the governance outbox; the first walk
+# after a store is configured takes one checkpoint leg per 1,000 windows sealed before it
+JOURNAL_PER_PASS = 1000
+# The actor of the worker's own rows, and of its checkpoint records.
+ACTOR = "audit-verifier-worker"
 
 
 @dataclass(frozen=True)
@@ -109,6 +120,10 @@ class AuditVerifierResult:
     receipt_recounts_skipped: int = 0
     # Start of the oldest window the walk verified rows of.
     oldest_verified: int | None = None
+    # Start of the first window this pass sealed, and the checkpoint records the
+    # governance outbox took.
+    first_sealed: int | None = None
+    checkpoints_journalled: int = 0
 
 
 def _config_from_settings() -> AuditVerifierConfig:
@@ -284,6 +299,8 @@ async def _seal_closed(
             **kw,
         )
         prev_hash, seq = cp.checkpoint_hash, seq + 1
+        if result.first_sealed is None:
+            result.first_sealed = chain_mod.epoch(ws)
         result.windows_sealed += 1
         result.receipts_sealed += sealed
         metrics.record_receipts_sealed(sealed)
@@ -325,6 +342,102 @@ async def _recount_receipts(
         return {}
     result.receipt_recounts_skipped += len(sealed) - len(found)
     return found
+
+
+def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
+    """The `audit.checkpoint` record of a sealed checkpoint: its row as sealed, times as
+    epoch seconds. Its id is its window's and its body's digest, so a window handed again
+    (a pass that stopped before its progress row, an older build's progress row that drops
+    the field) is the same record, and a window sealed again with any other contents, its
+    note or receipts alone included, is another."""
+    from server.insights.domain.audit_chain import epoch
+
+    start = epoch(cp.window_start)
+    body = {
+        "window_start": start,
+        "window_end": epoch(cp.window_end),
+        "row_count": cp.row_count,
+        "rows_digest": cp.rows_digest,
+        "prev_checkpoint_hash": cp.prev_checkpoint_hash,
+        "checkpoint_hash": cp.checkpoint_hash,
+        "receipt_count": cp.receipt_count,
+        "receipts_digest": cp.receipts_digest,
+        "note": cp.note,
+        "key_id": cp.key_id,
+        "receipts_chain": cp.receipts_chain,
+    }
+    return governance_journal.evidence_change(
+        "audit.checkpoint",
+        f"{start}:{sha256_text(governance_journal.canonical(body))}",
+        filed_on="deployment",
+        body=body,
+        actor=ACTOR,
+    )
+
+
+def _naive(epoch: int) -> datetime:
+    return datetime.fromtimestamp(epoch, UTC).replace(tzinfo=None)
+
+
+async def journal_checkpoints(p: verify.Progress) -> int:
+    """Hand the governance outbox a record of each sealed checkpoint of a window after the
+    one `p` last handed (`journalled_through`; None: every one), oldest first, up to
+    JOURNAL_PER_PASS, and move `p` to the last one handed. Returns how many were. The
+    checkpoint rows are inserted first, so a stop between the two is repaired by the next
+    pass, which hands them again. A failed outbox write raises
+    GovernanceOutboxUnavailable, and `p` does not move."""
+    from server.insights.domain.audit_chain import epoch
+    from server.insights.store import audit as audit_repo
+
+    after = p.journalled_through
+    start = _naive(0 if after is None else after + 1)
+    sealed = await audit_repo.checkpoints_between(start, None, limit=JOURNAL_PER_PASS)
+    last = sealed[-1].window_start if sealed else None
+    if len(sealed) == JOURNAL_PER_PASS and sealed[0].window_start != last:
+        # A full page may stop inside its last window, one sealed twice: that window
+        # waits for the next pass, which reads all of it.
+        sealed = [cp for cp in sealed if cp.window_start != last]
+    if not sealed:
+        return 0
+    changes = [checkpoint_change(cp) for cp in sealed]
+    await governance_journal.record(changes)
+    p.journalled_through = epoch(sealed[-1].window_start)
+    p.journalled_record = changes[-1].record_id
+    return len(changes)
+
+
+async def _rewound(p: verify.Progress, first_sealed: int | None) -> bool:
+    """Whether a restore rewound the checkpoint table behind `p`'s cursor, so a window
+    sealed again since may be one the cursor passed: this leg sealed a window at or
+    before it, or the table no longer holds the checkpoint last handed. The table is
+    read, not this leg's seals alone, since a leg that sealed again and then failed to
+    write its progress row leaves the cursor where it was."""
+    from server.insights.store import audit as audit_repo
+
+    at = p.journalled_through
+    if at is None:
+        return False
+    if first_sealed is not None and first_sealed <= at:
+        return True
+    held = await audit_repo.checkpoints_between(_naive(at), _naive(at + 1))
+    return p.journalled_record not in {checkpoint_change(cp).record_id for cp in held}
+
+
+async def _journal(p: verify.Progress, result: AuditVerifierResult) -> None:
+    """The checkpoint leg's journal step: with no journal store, the cursor is cleared, so
+    a store configured later walks from the oldest checkpoint, as does a leg that finds
+    the table rewound (`_rewound`); a record handed again keeps its id. A failed step is
+    logged and noted, and the next leg hands the same records again."""
+    if governance_journal.store() is None:
+        p.journalled_through = p.journalled_record = None
+        return
+    try:
+        if await _rewound(p, result.first_sealed):
+            p.journalled_through = p.journalled_record = None
+        result.checkpoints_journalled = await journal_checkpoints(p)
+    except Exception as e:  # noqa: BLE001 — the windows stay sealed and signed in ClickHouse
+        log.warning("audit verifier: checkpoint records not handed to the outbox: %s", e)
+        pass_context.note_failure(e, "checkpoint journal")
 
 
 def break_key(b: dict[str, Any]) -> str:
@@ -454,7 +567,7 @@ async def _report_new_breaks(
         audit_repo.TAMPER_EVENT,
         org="-",
         namespace="-",
-        actor="audit-verifier-worker",
+        actor=ACTOR,
         subject={
             "rows_checked": result.rows_checked,
             "break_count": len(new_rows),
@@ -540,6 +653,8 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
         except Exception as e:  # noqa: BLE001 — additive leg, never blocks the row check
             log.warning("audit verifier: checkpoint leg failed (fail-open): %s", e)
             pass_context.note_failure(e, "checkpoints")
+        # Whether or not sealing failed: the windows sealed before it still go.
+        await _journal(p, result)
 
     if closed_end is not None:
         await _walk(cfg, p, closed_end, result, stop_at)
@@ -558,7 +673,7 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
             verify.PROGRESS_EVENT,
             org="-",
             namespace="-",
-            actor="audit-verifier-worker",
+            actor=ACTOR,
             subject=verify.encode(p),
         )
     except Exception as e:  # noqa: BLE001 — the next pass repeats this one's work
@@ -603,6 +718,7 @@ async def run_pass(
             "receipt_seals_failed": result.receipt_seals_failed,
             "receipt_recounts_failed": result.receipt_recounts_failed,
             "receipt_recounts_skipped": result.receipt_recounts_skipped,
+            "checkpoints_journalled": result.checkpoints_journalled,
         }
 
     if result.breaks:

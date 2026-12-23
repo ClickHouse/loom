@@ -45,7 +45,7 @@ from urllib.parse import quote
 from server.cli import _client
 from server.cli.code_run import _local_entry, _repo_cfg, _run
 from server.code.app.index import gitrepo, paths_ship
-from server.code.app.index.repo_modes import lock_file_mode
+from server.code.app.index.repo_modes import lock_file_mode, open_lock_file
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
@@ -226,7 +226,7 @@ class Spool:
         OSError when the spool or its lock file cannot be made or opened."""
         self.root.mkdir(parents=True, exist_ok=True)
         path = str(self.root / "lock")
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, lock_file_mode(path))
+        fd = open_lock_file(path, lock_file_mode(path))
         try:
             lock_exclusive(fd)
         except BlockingIOError:

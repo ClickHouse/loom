@@ -221,6 +221,16 @@ stored method is anything but `hnsw` by brute force, so while a fleet runs both 
 a search returns the same rows from either. A set to `brute_force` over such a stored
 method writes `brute_force`.
 
+## The coded copy
+
+Each document chunk that carries a vector also has a row in `loom.chunk_ivf`, a narrow
+copy of its vector under the Quantized codec, beside its key, identity, labels and hidden
+flag. No search reads it. A write stores the copy row first, and a write whose copy row
+cannot be stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The
+copy is written once every server of the deployment runs the migration that adds it, and
+deletes, purges, erasure and the chunks' retention remove its rows with their chunks
+([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
+
 ## Settings
 
 All are live settings ([configuration](../reference/configuration.md)).

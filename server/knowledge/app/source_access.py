@@ -30,7 +30,7 @@ from server.auth.reader_identity import (
     resolve_reader,
 )
 from server.core import per_item_scope, pg, request_work
-from server.core.ch import decision_reads, sequential_reads, set_query_tag
+from server.core.ch import decision_reads, query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.fresh import RecheckOutcome
 from server.core.naming import is_mirror_name, is_reserved_name
@@ -359,10 +359,15 @@ class ReadPlan:
             # Serialize shared evidence so an older refresh cannot overwrite a newer check.
             if self.failed or self.unread or not self.sources or not candidates:
                 return []
-            set_query_tag("knowledge.mirror.check")
             try:
-                # Decision statements: a wrong read admits a row to a reader.
-                with sequential_reads(), private_work(), decision_reads():
+                # Decision statements: a wrong read admits a row to a reader. The tag is
+                # the check's alone: the caller's later statements keep their own.
+                with (
+                    query_tag("knowledge.mirror.check"),
+                    sequential_reads(),
+                    private_work(),
+                    decision_reads(),
+                ):
                     admitted = await self._check(candidates, chunks=chunks)
             except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
                 self.failed = True
@@ -380,10 +385,14 @@ class ReadPlan:
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
-            set_query_tag("knowledge.mirror.check")
             try:
                 # Decision statements: a wrong read admits a count to a reader.
-                with sequential_reads(), private_work(), decision_reads():
+                with (
+                    query_tag("knowledge.mirror.check"),
+                    sequential_reads(),
+                    private_work(),
+                    decision_reads(),
+                ):
                     await self._refresh_scope()
                     return await self._admitted_sets(sets)
             except Exception:  # noqa: BLE001 — a failed evidence read must disclose no partial answer
@@ -464,10 +473,9 @@ class ReadPlan:
         async with self._checking:
             if self.failed or self.unread or not getattr(self, held) or not candidates:
                 return []
-            set_query_tag(tag)
             try:
                 # Decision statements: a wrong read discloses a copy in a count.
-                with sequential_reads(), private_work(), decision_reads():
+                with query_tag(tag), sequential_reads(), private_work(), decision_reads():
                     await self._refresh_scope()
                     # Read by name: the refresh replaces the mapping.
                     return await self._items(candidates, getattr(self, held), chunks=chunks)

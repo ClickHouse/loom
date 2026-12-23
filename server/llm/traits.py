@@ -20,12 +20,29 @@ are learned from provider responses, once per model:
   output cap as the reply, so a cap sized for the reply can be spent before a
   word of it. Usage reports how many the model spent; the model's reserve is
   twice the most it has spent (at most `llm_hidden_reasoning_reserve_max`) and
-  is added to every caller's cap. A reply that hit the cap with no visible text
-  is re-sent once with the ceiling as its reserve; its own count then sets the
-  model's reserve.
+  is added to every caller's cap (`output_cap`). A reply that hit the cap with no
+  visible text is re-sent once at the caller's cap plus the ceiling, within the
+  model's learned output limit, whatever reserve the cut request carried, unless
+  that request already had as much (`starved_cap`), so a re-send or a retry of
+  one, cut again, is not sent again; the ceiling bounds the re-send, and a reply
+  bills only the tokens it used. A re-send is negotiated as a first send is: a
+  400 to it that refuses a field or effort, or names the output limit, rebuilds
+  the request at a first send's cap, and a cut reply to the rebuilt request is
+  re-sent by the same rule.
+  Every reply sets the reserve by its reasoning count. A cut reply that reports
+  no count but showed reasoning (a block it opened with `<think>`, a reasoning
+  field or item, thinking blocks) teaches the reserve a count of `STARVED_FLOOR`
+  would and no more, whatever cap it was cut at (`note_reply`): that cap holds
+  the reserve earlier cuts taught, so a reserve taken from it would double at
+  every cut. One that showed none, such as a run of whitespace, teaches nothing.
+  Vertex AI differs: it re-sends only a cut reply that reports its count and
+  learns nothing from one that reports none.
 * **Starved by an error.** Some endpoints answer a cap spent on reasoning with a
   400 ("could not finish the message because max_tokens …") instead of a
-  `length` stop; it is handled like a starved reply: re-sent with room.
+  `length` stop. It reports no count either, so it is read as a cut reply that
+  showed reasoning: it teaches the floor's reserve, and the request is re-sent
+  at the caller's cap plus the ceiling, unless it already had that much: then
+  the 400 is raised. The Messages API stops at the cap and sends no starved 400.
 * **Output limit.** A 400 that says the cap is over the model's maximum names
   the maximum; caps are clamped to it from then on.
 
@@ -44,11 +61,16 @@ from typing import Any, Final
 # Reasoning efforts from least to most; the lowest a model accepts is used
 # unless a deployment pins one.
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh")
-# Re-sends one call may spend learning what its model takes.
-MAX_NEGOTIATION = 4
 # The refused-field name of a prompt-cache lifetime: a model that refused it is sent the
 # provider's default lifetime, which is no `ttl`.
 CACHE_TTL_FIELD: Final = "cache_control.ttl"
+
+# Re-sends one attempt of the OpenAI, local and Anthropic clients and of the bench judge
+# may spend, of any kind and in any mix: a refusal, a starved 400, a cut reply, or a
+# second cut reply after a 400 rebuilt the request. Five holds four refusals and a cut
+# reply's re-send.
+# not a setting: bench.judges.MAX_BILLED_REPLIES and the pinned judge fingerprints derive from it
+MAX_RESENDS = 5
 
 _PARTIAL_STOPS = frozenset(
     {
@@ -63,8 +85,8 @@ _PARTIAL_STOPS = frozenset(
         "malformed_tool_use",
     }
 )
-# The least reasoning a starved reply is taken to have spent: a tiny cap
-# (a 3-token judge) would otherwise grow by a few tokens per try.
+# The reasoning a starved reply that reports no count is taken to have spent,
+# whatever cap it was cut at: the cut says the cap ran out, not by how much.
 STARVED_FLOOR = 1024
 
 # "'reasoning_effort' does not support 'none' with this model" (chat completions,
@@ -164,15 +186,37 @@ def note_hidden(model: str, hidden: int) -> None:
         t.reserve = min(_reserve_max(), max(t.reserve, 2 * hidden))
 
 
-def starved_cap(model: str, cap: int, hidden: int) -> int:
-    """The cap to re-send a reply that spent the whole cap on reasoning: the
-    caller's cap plus the full reserve ceiling. A starved reply says only that
-    reasoning needs more than it got; the ceiling bounds the re-send (billing
-    is for tokens used), and the re-sent reply's own count sets the reserve."""
-    note_hidden(model, hidden)
+def note_reply(model: str, hidden: int, *, starved: bool, reasoned: bool) -> None:
+    """Record what one reply teaches the model's reserve: its reasoning count, through
+    `note_hidden`; with no count, a reply that hit its cap with no visible text
+    (`starved`) and showed reasoning (`reasoned`) teaches `STARVED_FLOOR`, and any other
+    teaches nothing (the module docstring says why)."""
+    if hidden:
+        note_hidden(model, hidden)
+    elif starved and reasoned:
+        note_hidden(model, STARVED_FLOOR)
+
+
+def starved_cap(model: str, cap: int, sent: int) -> int | None:
+    """The cap to re-send a reply that hit `sent`, the cap its request carried, with
+    no visible text: `cap`, the caller's own, plus the full reserve ceiling, whatever
+    reserve `sent` carried, within the model's learned output limit; None when `sent`
+    already had that much, as a re-send's request does (`note_hidden` keeps the reserve
+    within the ceiling), so a cut reply is re-sent once."""
     t = traits(model)
     want = cap + max(_reserve_max(), t.reserve)
-    return min(want, t.max_output) if t.max_output else want
+    room = min(want, t.max_output) if t.max_output else want
+    return room if room > sent else None
+
+
+def resend_payload(
+    model: str, cap: int, payload: dict[str, Any], cap_field: str
+) -> dict[str, Any] | None:
+    """The request to re-send in place of `payload`, which was cut at `payload[cap_field]`:
+    a copy with that cap set to `starved_cap`'s room from `cap`, the caller's own; None
+    when `payload` already had that room."""
+    room = starved_cap(model, cap, int(payload[cap_field]))
+    return None if room is None else {**payload, cap_field: room}
 
 
 def _error_text(body: Any) -> tuple[str, str]:
