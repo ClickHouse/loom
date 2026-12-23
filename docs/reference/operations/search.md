@@ -101,6 +101,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `dedupe` | Copies of one passage fold by default; knowledge.search folds none by default. |
 | `fields` | Takes the hit fields of every section, such as memory_key, where knowledge.search refuses a name its document and live hits lack. |
 | `format` | A table renders the hits of every section; knowledge.search renders its document and live hits. |
+| `literal` | Defaults to auto, which also runs whole-identifier passes over the documents; knowledge.search defaults to off. |
 | `namespace_scope` | Unset reads all_mine, or this with a time field; knowledge.search defaults to all_mine. |
 | `namespaces` | A name the caller cannot read, or that does not exist, is left out and counted in namespaces_unread_count, where knowledge.search refuses the call. |
 | `order` | Unset follows the query, relevance with a word and recent without; knowledge.search defaults to relevance. |

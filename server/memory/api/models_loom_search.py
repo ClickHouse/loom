@@ -407,6 +407,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "A table renders the hits of every section; knowledge.search renders its "
             "document and live hits."
         ),
+        "literal": (
+            "Defaults to auto, which also runs whole-identifier passes over the documents; "
+            "knowledge.search defaults to off."
+        ),
     }
 
     @field_validator("contains")
