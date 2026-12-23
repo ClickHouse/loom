@@ -612,10 +612,10 @@ in the Python SDK sends the same call.
   ([audit](../features/observability/audit.md)). A reader of the row without the root
   secret can confirm a guessed address only by calling `grants.resolve` on that namespace,
   which takes the admin role there. Such an admin can tell which of the addresses they
-  guess were asked about on the namespace, by whom and when, and each such test writes an
-  audit row of its own; an admin of another namespace gets other values from their own
-  calls. `grants.list`, which a viewer may call, shows a member's alias address in `also`
-  when a row is stored under it.
+  guess were asked about on the namespace, by whom and when, and each call that tests
+  guesses writes an audit row of its own, which names them; an admin of another namespace
+  gets other values from their own calls. `grants.list`, which a viewer may call, shows a
+  member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503

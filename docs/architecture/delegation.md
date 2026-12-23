@@ -256,11 +256,12 @@ token lives (900 s), the JWT leeway at its cap (300 s), which a replica whose le
 raised during a roll verifies within, the time the consent's write may take to land after
 it, bounded by the TTL of the bot's claim the revocation is written under (60 s), and the
 replicas' clock skew (5 s): 1265 s, about 21 minutes. The write lands within 50 s of that
-claim: the approval itself is cut off 20 s after it starts, the consent's write runs on
-to 40 s into the claim (the TTL less two 10 s statement bounds), and a statement sent
-before then may still commit for 10 s. The 40 s count from the bot's claim, not from the consent's own
-claim taken after it: the write ends at the earliest end of the claims it holds. An
-exchange that read before the consent landed may still mint. While a replica's
+claim: the approval's work under the claim is cut off 20 s after it takes the claim, and
+never later than 24 s into it; the consent's write runs on to 40 s into the claim (the
+TTL less two 10 s statement bounds), and a statement sent before then may still commit
+for 10 s. The 40 s count from the bot's claim, not from the consent's own claim taken
+after it: the write ends at the earliest end of the claims it holds. An exchange that
+read before the consent landed may still mint. While a replica's
 revocation list holds it, the exchange answers the person `delegation_required`, as for a
 person no group consent covers, rather than issue a token that requests refuse until the
 revocation lapses: when their own consent ends that soon or is approved again without

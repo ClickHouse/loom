@@ -455,13 +455,13 @@ RESOLVE_AUDIT_LABEL = b"grants-resolve-audit"
 
 def resolve_spelling_hmac(org: str, namespace: str, spelling: str) -> str:
     """The keyed hash a grants.resolve audit row holds `spelling` as: `audit.keyed` of the
-    compact JSON `[org, namespace, spelling]`, the org and the namespace as written, the
-    spelling lower-cased. The scope is in the hashed value because only an admin of that
-    namespace can make the server hash a chosen spelling there. That admin, matching the
-    value of a guess in their own row, tells which of the spellings they guess were asked
-    about there, by whom and when, and each such test writes a row of its own; an admin of
-    another namespace, who reads this one's rows as a viewer, gets other values from their
-    own calls."""
+    compact JSON `[org, namespace, spelling]`, the org and the namespace as the gate read
+    them, case kept, the spelling lower-cased. The scope is in the hashed value because
+    only an admin of that namespace can make the server hash a chosen spelling there.
+    That admin, matching the values of guesses in their own row, tells which of the
+    spellings they guess were asked about there, by whom and when, and each call that
+    tests guesses writes a row of its own; an admin of another namespace, who reads this
+    one's rows as a viewer, gets other values from their own calls."""
     scoped = json.dumps(
         [org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False
     )

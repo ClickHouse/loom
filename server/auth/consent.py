@@ -908,13 +908,13 @@ async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> 
     lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
     # `_now()` is read under the claim this revocation is written under, of TTL
     # `CLAIM_TTL_S` (`grant_claims.TTL_S`): the bot's for an approval, the pair's for an
-    # opt-out. The change itself is cut off at `grant_claims.CHANGE_S`
-    # (`grant_claims._bounded`). The consent's write runs on past that (`_write`, through
-    # `to_its_end_within_claims`) until the earliest end of the claims held, which
-    # `grant_claims._held` keeps: the TTL less two statement bounds past this claim
-    # (`grant_claims._claimed_all`, `grant_claims._STATEMENT_S` each), since an approval
-    # takes the bot's claim before the pair's. A statement sent before then may still
-    # commit within one more bound: the write lands by the TTL less one bound, and the
+    # opt-out. The change itself is cut off `grant_claims.CHANGE_S` after its claims are
+    # taken, or sooner (`grant_claims._bounded`). The consent's write runs on past that
+    # (`_write`, through `to_its_end_within_claims`) until the earliest end of the claims
+    # held, which `grant_claims._held` keeps: the TTL less two statement bounds past this
+    # claim (`grant_claims._claimed_all`, `grant_claims._STATEMENT_S` each), since an
+    # approval takes the bot's claim before the pair's. A statement sent before then may
+    # still commit within one more bound: the write lands by the TTL less one bound, and the
     # bound left up to `CLAIM_TTL_S` is margin. The minting replica's clock may also run
     # ahead (`CLOCK_SKEW_S`).
     lands = CLAIM_TTL_S + revocation.CLOCK_SKEW_S

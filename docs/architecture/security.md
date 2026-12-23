@@ -2161,11 +2161,15 @@ keyed by the root secret (`server.observability.audit.keyed`, which the SCIM aud
 too), never a spelling and nothing of the answer
 (`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
 of spellings answered tells them whether one is a member's. Without the secret a reader
-confirms a guessed address only by making the server hash it under the same scope, which
-takes a `grants.resolve` call there and so the admin role on the namespace. Such an admin,
-calling it with a guess and matching the value in their own row against the namespace's
-other rows, tells which of the addresses they guess were asked about there, by whom and
-when; each such test writes a row of its own, which names them. An admin of another
+of the row confirms a guessed address only by making the server hash it under the same
+scope, which takes a `grants.resolve` call there and so the admin role on the namespace.
+Such an admin, calling it with guesses and matching the values in their own row against
+the namespace's other rows, tells which of the addresses they guess were asked about
+there, by whom and when; each call that tests guesses writes a row of its own, which
+names them and counts the guesses in `asked`. The ledger row of the same call
+(`loom.agent_events`) keeps an unkeyed digest of its arguments (`args._sha256`), which a
+reader with a ClickHouse grant on that table can test a guessed call against, such as a
+call of one guessed address. An admin of another
 namespace gets other values from their own calls, so the same address asked on two
 namespaces gives two values. A rotated root secret parts rows written before it from rows
 written after. `grants.list`, open to a viewer, shows a member's alias address in `also`

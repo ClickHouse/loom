@@ -435,8 +435,6 @@ def test_a_spelling_hashes_apart_on_another_namespace_and_in_another_org() -> No
     assert _row_hashes("ö", "nä", "Ünï@example.com") == [
         audit.keyed(RESOLVE_AUDIT_LABEL, '["ö","nä","ünï@example.com"]')
     ]
-    # The org and the namespace as written, only the spelling lower-cased, and a `"` in a
-    # spelling escaped as JSON escapes it.
     assert _row_hashes("Acme", "Team-A", 'B"ob@Example.com') == [
         audit.keyed(RESOLVE_AUDIT_LABEL, '["Acme","Team-A","b\\"ob@example.com"]')
     ]

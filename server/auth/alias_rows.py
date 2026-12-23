@@ -422,13 +422,13 @@ async def write(rows: Sequence[AliasRow]) -> None:
     """Store `rows`, committed before this returns: a person's own access-list read
     (`reader_identity.resolve_reader`) reads the rows uncached, so the next one finds the
     change, and the person check kept under the org's alias generation
-    (`reader_identity.check_persons`, `aliases.generation`) misses in this process and
-    expires within `grant_cache_ttl_seconds` in every other. Each org's grants watermark
-    moves with the write, since the cached grant maps hold a person's verified aliases
-    (`grant_cache.GrantMap`): under Postgres in the write's own transaction, under
-    ClickHouse-only once the insert returns or raises (a write whose reply was lost may have
-    landed). This process drops the org's maps at once; every other one within
-    `acl_watermark_poll_seconds`."""
+    (`reader_identity.check_persons`, `aliases.generation`) misses in this process once the
+    write returns, and expires within `grant_cache_ttl_seconds` in every process. Each org's
+    grants watermark moves with the write, since the cached grant maps hold a person's
+    verified aliases (`grant_cache.GrantMap`): under Postgres in the write's own
+    transaction, under ClickHouse-only once the insert returns or raises (a write whose
+    reply was lost may have landed). This process drops the org's maps at once; every other
+    one within `acl_watermark_poll_seconds`."""
     if not rows:
         return
     values = [asdict(r) for r in rows]
