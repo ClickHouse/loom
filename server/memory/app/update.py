@@ -45,7 +45,15 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, graph_write_marks, pin_guard, restates, webhooks
+from server.memory.app import (
+    after_write,
+    graph_holders,
+    graph_write_marks,
+    pin_guard,
+    restates,
+    webhooks,
+    write_notes,
+)
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -234,9 +242,14 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     if existing is None:
         return _no_live_row()
     await gate_row("memory.update_by_id")
+    (notes,) = await write_notes.for_writes(input.org, namespace, [input.relations])
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
-    return out if out.updated else _no_live_row()
+    if not out.updated:
+        return _no_live_row()
+    if notes and out._states_facts:
+        out.ontology_notes = write_notes.answered(notes)
+    return out
 
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
@@ -357,6 +370,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     if existing is None:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
+    (notes,) = await write_notes.for_writes(input.org, input.namespace, [input.relations])
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
@@ -375,6 +389,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         conflict_peers=out.conflict_peers,
         duplicate_of=out.duplicate_of,
         idempotent_replay=out.idempotent_replay,
+        ontology_notes=write_notes.answered(notes) if notes and out._states_facts else [],
     )
 
 
@@ -1589,7 +1604,19 @@ async def _write_revision(
     follow()
     if pending is not None:
         raise pending
-    return MemoryUpdateByIdOutput(
+    return _revision_answer(memory_row, new_version, new_sha, conflict_result, duplicate_of_id)
+
+
+def _revision_answer(
+    memory_row: dict[str, Any],
+    new_version: int,
+    new_sha: str,
+    conflict_result: Any,
+    duplicate_of_id: str,
+) -> MemoryUpdateByIdOutput:
+    """The answer of a revision that wrote `memory_row`; its ontology notes are answered
+    when the row states its relations (`graph_holders.states_graph_facts`)."""
+    out = MemoryUpdateByIdOutput(
         updated=True,
         new_version=new_version,
         content_sha256=new_sha,
@@ -1597,3 +1624,5 @@ async def _write_revision(
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,
     )
+    out._states_facts = graph_holders.states_graph_facts(memory_row)
+    return out

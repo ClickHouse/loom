@@ -51,7 +51,7 @@ from server.identity.app.report_rules import RuleContract, RuleLog, attach_evide
 from server.memory.app import scan_ceiling
 from server.memory.app.finding_evidence import keys_held
 from server.memory.app.search import pg_validation
-from server.memory.domain.excerpt import EXCERPT_LIMIT
+from server.memory.domain.excerpt import EXCERPT_LIMIT, clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import (
     COORDINATION_MAX_WORDS,
@@ -940,7 +940,7 @@ class _Audit:
     async def json_prefix_excerpts(self) -> None:
         await self._value_check(
             "json_prefix_excerpts",
-            f"{_SEARCHABLE} AND {_NOT_STRUCTURED} AND length(value) > {{clip:UInt32}} "
+            f"{_SEARCHABLE} AND {_NOT_STRUCTURED} AND {clipped_sql('value', '{clip:UInt32}')} "
             f"AND ({_IS_JSON_CONTAINER} OR ({_IS_JSON_STRING_OF_JSON}))",
             self.searchable_rows,
             warning_share=JSON_PREFIX_WARNING_SHARE,

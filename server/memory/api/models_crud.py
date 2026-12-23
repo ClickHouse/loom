@@ -24,6 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -756,6 +757,36 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         return caller_trace(v)
 
 
+class OntologyNote(BaseModel):
+    """What the namespace's vocabulary made of one term a write used.
+
+    A note never means the write failed."""
+
+    # The kind of term: `relation_verb` or `entity_type`.
+    kind: NoteKind
+    # The verb, type or entity as the write spelled it.
+    name: str
+    # alias (stored under the verb it names), unregistered, pending, retired (a verb the
+    # vocabulary does not accept), type_unregistered, type_pending, type_ambiguous (a type
+    # not stored) or endpoint_type (an end of another type than the verb expects).
+    # entity_not_named (a type given for an entity the write does not name) is answered
+    # by no op: no write takes `entity_types` from its caller, and an extraction drops
+    # such a type without a note.
+    reason: NoteReason
+    # The registered verb the fact was stored under; "" when nothing was stored under one.
+    stored_as: str = ""
+    # One sentence for the writer: what was stored, and what to do, if anything.
+    text: str
+    # The accepted term closest to `name`; "" for none.
+    suggest: str = ""
+
+
+def ontology_notes_field() -> Any:
+    """The `ontology_notes` field of a write's answer: left out when empty, so an answer in
+    a namespace with no vocabulary is unchanged."""
+    return Field(default_factory=list, exclude_if=lambda notes: not notes)
+
+
 class MemorySetOutput(AudienceEcho):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
@@ -825,9 +856,18 @@ class MemorySetOutput(AudienceEcho):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Notes on terms this write used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, when the write states no fact: a dry run, a proposal, a
+    # 'high' row, or a merge into another writer's row.
+    ontology_notes: list[OntologyNote] = ontology_notes_field()
     # Not on the wire: the row this write stored, for an in-process caller that ranks it
     # without reading it back (`standing.behind`); empty when nothing was stored.
     _row: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Not on the wire: whether the write states its `relations` on a row that may hold
+    # graph facts (`graph_holders.states_graph_facts`), the row it stored or, on a merge,
+    # the writer's own row; its `ontology_notes` are answered only then.
+    _states_facts: bool = PrivateAttr(default=False)
 
 
 class MemoryDeleteInput(_Identity):
@@ -847,9 +887,9 @@ class MemoryDeleteVersionInput(_Identity):
     # True withdraws the version: its tombstone, check, derived rows and removal record
     # are written as for any delete, and no refusal is recorded, so the same text can be
     # written again and the version restored. For a caller removing its own copy of a
-    # source. The name holds the word `version` on purpose: a server a release behind
-    # refuses the call as a misspelling of `version`, where it would serve any other name
-    # as a refusing delete.
+    # source, as `loom import --prune` does. The name holds the word `version` on purpose:
+    # a server a release behind refuses the call as a misspelling of `version`, where it
+    # would serve any other name as a refusing delete.
     withdraw_version: bool = False
 
     @field_validator("version")
@@ -1663,6 +1703,14 @@ class MemoryUpdateByIdOutput(BaseModel):
     # earlier send wrote, whose answer was lost: nothing is written again, and the
     # conflict fields are not recomputed. "" otherwise.
     idempotent_replay: str = ""
+    # Notes on terms this write used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, when the revision states no fact (a 'high' row) or wrote
+    # nothing (a replay).
+    ontology_notes: list[OntologyNote] = ontology_notes_field()
+    # Not on the wire: whether the revision states its `relations` on its row
+    # (`graph_holders.states_graph_facts`); its `ontology_notes` are answered only then.
+    _states_facts: bool = PrivateAttr(default=False)
 
 
 class MemoryApplyEverywhereInput(BaseModel):
@@ -1823,6 +1871,11 @@ class MemoryUpdateOutput(BaseModel):
     duplicate_of: str = ""
     # See MemoryUpdateByIdOutput.
     idempotent_replay: str = ""
+    # Notes on terms this write used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, when the revision states no fact (a 'high' row) or wrote
+    # nothing (a replay).
+    ontology_notes: list[OntologyNote] = ontology_notes_field()
 
 
 class MemoryAmendInput(BaseModel):

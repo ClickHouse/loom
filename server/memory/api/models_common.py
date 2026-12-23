@@ -16,6 +16,7 @@ from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.conflicts import pinned_peer_text
+from server.memory.domain.excerpt import readable_json
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
 from server.memory.domain.sensitivity import holds_high_text
@@ -151,9 +152,10 @@ SET_PEERS_MAX = 5
 
 
 def set_peer_excerpt(value: str, limit: int = SET_PEER_EXCERPT_CHARS) -> str:
-    """The stored value as one line, clipped. A JSON string loses its quotes
-    so the agent reads the fact, not its encoding."""
-    text = (value or "").strip()
+    """The stored value as one line, clipped, its non-ASCII characters as themselves
+    (`readable_json`). A JSON string loses its quotes so the agent reads the fact, not its
+    encoding."""
+    text = readable_json((value or "").strip())
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
         text = text[1:-1]
     text = " ".join(text.split())

@@ -13,6 +13,7 @@ from typing import Any
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
+from server.memory.domain.excerpt import clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
 from server.memory.domain.temporal_sql import served_status_sql
@@ -444,7 +445,7 @@ class ProfileReads:
         r = await self._one(
             f"""
             SELECT countIf({_SEARCHABLE_ROW} AND length(value) > {{advisory:UInt32}}) AS oversized,
-                   countIf({_SEARCHABLE_ROW} AND length(value) > {{clip:UInt32}}
+                   countIf({_SEARCHABLE_ROW} AND {clipped_sql("value", "{clip:UInt32}")}
                            AND (JSONType(value) IN ('Object', 'Array')
                                 OR (JSONType(value) = 'String'
                                     AND JSONType(JSONExtractString(value)) IN ('Object', 'Array'))))

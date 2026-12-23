@@ -157,7 +157,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it. A write that replaces a live,
    searchable value adds that value's text to the same call
-   (`restates.set_retired_text`), for the restate probe in step 13.
+   (`restates.set_retired_text`), for the restate probe in step 13. The excerpt and the
+   text embedded are cut from the canonical JSON with each `\uXXXX` escape of a
+   non-ASCII character read back to the character (`build_excerpt`,
+   `server/memory/domain/excerpt.py`), so the vector, the excerpt columns' text indexes
+   and the term views see a Chinese, Thai or Cyrillic word as written. The stored value
+   and every hash a write, a precondition or an attestation compares keep the escaped
+   JSON. Every path that builds a search document from a stored value (the embedding
+   worker's fill, `memory.reindex`, a rollback, a promote, a Postgres lane) builds it
+   with the same function, and the profile leg's section text
+   (`profile_search.profile_embed_text`) reads its value back the same way, and so does
+   every path that prints an excerpt (`served_label.text`). `memory.reindex` also
+   re-embeds the memories and shared copies whose search document holds such an escape
+   (`excerpt.ESCAPED_TEXT_RE2`).
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the

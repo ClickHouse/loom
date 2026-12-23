@@ -30,6 +30,7 @@ from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
+from server.memory.domain.excerpt import readable_json
 from server.memory.store.lifecycle import served_rows
 
 # `{types:Array(String)}` is the caller's parameter, so the string is no f-string.
@@ -171,7 +172,9 @@ async def user_facts(
         params=params,
     )
     for r in rows:
-        r["value"] = served_label.served_json(str(r["value"] or ""), memory_stage.decided_value)
+        r["value"] = served_label.served_json(
+            readable_json(str(r["value"] or "")), memory_stage.decided_value
+        )
     return await served_rows(rows)
 
 
