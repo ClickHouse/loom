@@ -1,14 +1,13 @@
 """Every list is projectable.
 
-Six list operations the dashboard reads gain `fields`, resolved once and
-stamped on rows that extend `ProjectedRow`; unset, a page is byte-identical.
+The lists named in `PROJECTED` take `fields`, resolved once and stamped on
+rows that extend `ProjectedRow`; unset, a page is byte-identical.
 The ratchet: every list-shaped input the census finds (`_list_inputs`) that
 takes `limit` either takes `fields` or is named below with a reason."""
 
 from __future__ import annotations
 
 import importlib
-import inspect
 import re
 from pathlib import Path
 
@@ -20,9 +19,12 @@ from server.core.errors import ValidationError
 from server.identity.api import models_grants
 from server.insights.api import models_audit
 from server.knowledge.api import models_conversations as conversations
+from server.knowledge.api import models_knowledge as knowledge
 from server.memory.api import models_conflicts as conflicts
 from server.operations import read_projection
+from server.operations.registry import ALL_OPERATIONS
 from server.tasks.api import models_run as run
+from tests.unit.test_op_input_error_bound import _route_bodies
 
 _SERVER = Path(__file__).resolve().parents[2] / "server"
 
@@ -60,6 +62,10 @@ UNPROJECTED: dict[str, str] = {
         " the longest a display name of at most 200 bytes"
     ),
     "KnowledgeCorrectionsListInput": "a page of at most 100 short records that carry no text",
+    "AdminConsentListInput": (
+        "at most 500 group consents a page, seven fields each, none of them text: ids, names,"
+        " two times and the namespaces the bot may read, cut to the reader's view"
+    ),
     "CellBlacklistGlobalListInput": (
         "a cell operator's at most 50 global patterns, `truncated` when more exist, each of"
         " at most 4096 characters, its reason cut at 512 characters and its author at 256"
@@ -112,6 +118,10 @@ UNPROJECTED: dict[str, str] = {
         " and a status line of at most 200 each, never the brief's text, which `brief_chars`"
         " counts"
     ),
+    "SettingsHistoryInput": (
+        "a platform admin's at most 1000 setting changes, seven fields each, every one of which"
+        " the dashboard's Recent changes renders; the value and the one before are never cut"
+    ),
     "SkillListInput": "four short fields per skill; a page is read whole",
     "TaskHistoryInput": (
         "at most the oldest 1000 events of one task in seq order, with no cursor, each note"
@@ -124,20 +134,22 @@ UNPROJECTED: dict[str, str] = {
     ),
 }
 
-PROJECTED = {
-    "AuditListInput",
-    "RunListInput",
-    "ConversationThreadsInput",
-    "ConflictsListInput",
-    "GrantsListInput",
-    "CodeReposInput",
-    "KnowledgeListInput",
+# The lists that take `fields`, by input, each with the row its page holds.
+PROJECTED: dict[str, type[BaseModel]] = {
+    "AuditListInput": models_audit.AuditListRow,
+    "RunListInput": run.RunRow,
+    "ConversationThreadsInput": conversations.ConversationThreadSummary,
+    "ConflictsListInput": conflicts._ConflictRow,
+    "GrantsListInput": models_grants._GrantEntry,
+    "CodeReposInput": code.CodeRepoSummary,
+    "KnowledgeListInput": knowledge._KnowledgeListEntry,
 }
 
 
 def _list_inputs() -> dict[str, type[BaseModel]]:
     """{class name: model} for each list-shaped input model a wire model module defines,
-    whatever its bases."""
+    whatever its bases, and for each body a route outside the registry declares: the
+    `/v1/admin/*` routes keep their models in `app/`, which the module scan does not read."""
     pat = re.compile(r"\w*(?:List|Threads|Repos|History|Search)\w*Input")
     out: dict[str, type[BaseModel]] = {}
     for path in _wire_model_files():
@@ -152,6 +164,17 @@ def _list_inputs() -> dict[str, type[BaseModel]]:
                 # A name is the census's key: two models of one name would share a reason.
                 assert name not in out, f"two list inputs named {name}"
                 out[name] = value
+    for body in _route_bodies().values():
+        model = body.annotation
+        if (
+            isinstance(model, type)
+            and issubclass(model, BaseModel)
+            and pat.fullmatch(model.__name__)
+        ):
+            # A body from a wire model module was found above, as this same model.
+            assert out.setdefault(model.__name__, model) is model, (
+                f"two list inputs named {model.__name__}"
+            )
     return out
 
 
@@ -160,9 +183,10 @@ def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     # Read from `model_fields`: an inherited field counts, and `fields` of any type does.
     with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
     unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
-    assert PROJECTED <= set(inputs), sorted(PROJECTED - set(inputs))
-    assert not PROJECTED & unprojected, (
-        f"lost the fields projection: {sorted(PROJECTED & unprojected)}"
+    projected = set(PROJECTED)
+    assert projected <= set(inputs), sorted(projected - set(inputs))
+    assert not projected & unprojected, (
+        f"lost the fields projection: {sorted(projected & unprojected)}"
     )
     unnamed = sorted(unprojected - set(UNPROJECTED))
     assert not unnamed, (
@@ -173,16 +197,18 @@ def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     assert not stale, f"remove from UNPROJECTED (projected, no limit, or gone): {sorted(stale)}"
 
 
-def test_the_six_rows_share_the_projected_base() -> None:
-    for model in (
-        models_audit.AuditListRow,
-        run.RunRow,
-        conversations.ConversationThreadSummary,
-        conflicts._ConflictRow,
-        models_grants._GrantEntry,
-        code.CodeRepoSummary,
-    ):
-        assert issubclass(model, read_projection.ProjectedRow), model.__name__
+def test_each_projected_list_pages_rows_of_the_projected_base() -> None:
+    inputs = _list_inputs()
+    for name, row in PROJECTED.items():
+        assert issubclass(row, read_projection.ProjectedRow), row.__name__
+        # The row is one the list's op answers with, not a row of another list.
+        pages = [
+            {field.annotation for field in op.output_model.model_fields.values()}
+            for op in ALL_OPERATIONS
+            if op.input_model is inputs[name]
+        ]
+        assert pages, f"no op takes {name}"
+        assert all(list[row] in page for page in pages), f"{name}'s op lists no {row.__name__}"
 
 
 def test_project_rows_stamps_the_page_and_leaves_it_alone_when_unset() -> None:
@@ -206,16 +232,8 @@ def test_project_rows_stamps_the_page_and_leaves_it_alone_when_unset() -> None:
         )
 
 
-def test_the_six_inputs_take_fields() -> None:
-    for model in (
-        models_audit.AuditListInput,
-        run.RunListInput,
-        conversations.ConversationThreadsInput,
-        conflicts.ConflictsListInput,
-        models_grants.GrantsListInput,
-        code.CodeReposInput,
-    ):
-        assert isinstance(model, type) and issubclass(model, BaseModel)
-        assert "fields" in model.model_fields, model.__name__
-        sig = inspect.signature(model)
-        assert sig is not None
+def test_each_projected_input_takes_fields() -> None:
+    inputs = _list_inputs()
+    for name in PROJECTED:
+        # With or without `limit`: the ratchet above reads only the inputs that take one.
+        assert "fields" in inputs[name].model_fields, name
