@@ -43,7 +43,7 @@ from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
 from server.memory.app.serve_line import person_label
 from server.memory.domain import chain_text, memory_stage, record_kinds, served_label
-from server.memory.domain.record_kinds import KINDS, Assessment, KindHead, reaches
+from server.memory.domain.record_kinds import KINDS, Assessment, KindHead, assesses
 from server.memory.domain.upstream import (
     Edge,
     SameClaims,
@@ -272,8 +272,9 @@ async def _assessments(
 ) -> dict[str, list[KindAssessment]]:
     """Each hypothesis row's assessments, newest first, by id: the evidence edges into it
     from an experiment the caller can read that counts for it (`kind_status`: done, and
-    readable by every reader of the row), and each status its writer stated, once a
-    statement (a record restated without a status carries the last one forward)."""
+    readable by every reader of the row, `record_kinds.assesses`), and each status its
+    writer stated, once a statement (a record restated without a status carries the last
+    one forward)."""
     if not hypotheses:
         return {}
     keys = sorted({h.memory_key for h in hypotheses})
@@ -293,12 +294,11 @@ async def _assessments(
         records.setdefault((*r.identity, r.memory_key), []).append(r)
     out: dict[str, list[KindAssessment]] = {}
     for h in hypotheses:
-        row = (h.user_id, h.session_id)
         found = [
             edge_assessment(e)
             for e in evidence
             if e.to_key == h.memory_key
-            and any(reaches(x, row) for x in experiments.get(e.from_key, ()))
+            and any(assesses(x, h) for x in experiments.get(e.from_key, ()))
         ]
         stated = {
             a.at: a

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -31,6 +32,8 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
     monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_sealed_held", False)
+    monkeypatch.setattr(runtime, "_held_unopened", False)
     gate = ModelWorkGate()
     monkeypatch.setattr(runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
@@ -595,13 +598,96 @@ async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_
     gate = runtime.get_model_work_gate()
     with pytest.raises(SealingUnavailable):
         await runtime.load_active_configuration()
-    assert not gate.closed
+    assert not gate.closed and runtime.sealed_configuration_held() is False
     await runtime.load_active_configuration(hold_sealed=True)
     assert gate.closed and runtime._applied_version == ""
+    assert runtime.sealed_configuration_held() is True
     unwrapped = True
     await runtime.load_active_configuration()
     assert runtime.settings.embedding_model == "text-embedding-test"
     assert runtime._applied_version == "125" and not gate.closed
+    assert runtime.sealed_configuration_held() is False
+
+
+@pytest.mark.asyncio
+async def test_a_configuration_held_sealed_whose_root_opens_no_envelope_is_held_unopened(
+    monkeypatch,
+):
+    """Where the root the key manager answers does not open the envelope (a key rotated
+    without the previous root kept), the refresh pass's load raises the load's refusal:
+    the configuration is no longer held sealed but unopened, with model work still held,
+    so `/v1/health` names an envelope that does not open rather than a sealing root the
+    process lacks, through every refresh that refuses it, until one opens it. Fails with
+    the sealed hold left set after that refusal, or the unopened state not kept or not
+    cleared."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    row = {"config_id": "sealed", "state": "active", "version": 126, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unwrapped = False
+
+    def open_configuration(envelope: str) -> ProviderSetupInput:
+        if not unwrapped:
+            raise SealingUnavailable()
+        raise ValueError("no root opens it")
+
+    monkeypatch.setattr(runtime, "open_configuration", open_configuration)
+    await runtime.load_active_configuration(hold_sealed=True)
+    assert runtime.sealed_configuration_held() is True
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is None
+    unwrapped = True
+    for _ in range(2):  # each refresh pass that refuses it
+        with pytest.raises(RuntimeError):
+            await runtime.load_active_configuration()
+        assert runtime.sealed_configuration_held() is False
+        assert runtime.sealed_configuration_unread() == ""
+        assert runtime.held_configuration_unopened() is True
+        assert runtime.configuration_served() is False
+        assert runtime.get_model_work_gate().closed
+    monkeypatch.setattr(runtime, "open_configuration", lambda envelope: setup_input())
+    await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is True
+    assert runtime._applied_version == "126" and not runtime.get_model_work_gate().closed
+
+
+@pytest.mark.asyncio
+async def test_a_refused_envelope_never_held_sealed_is_not_held_unopened(monkeypatch):
+    """A load that refuses an envelope no root opens, with no sealed hold before it, raises
+    as the boot's load does and leaves the unopened state unset: that state names a hold
+    only a process held sealed is in. Fails with the state set by any refusal."""
+    row = {"config_id": "saved", "state": "active", "version": 128, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unopened = Mock(side_effect=ValueError("no root opens it"))
+    monkeypatch.setattr(runtime, "open_configuration", unopened)
+    with pytest.raises(RuntimeError):
+        await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drifted", [True, False])
+async def test_a_reset_committed_over_an_unopened_hold_ends_it(monkeypatch, drifted):
+    """A reset committed over a configuration held unopened ends that state, whether the
+    load refuses it (other embedding settings than the environment's, which no sealing
+    root explains) or applies it. Fails with the unopened state kept past the reset."""
+    monkeypatch.setattr(runtime, "_held_unopened", True)
+    row: dict[str, Any] = {"config_id": "reset", "state": "environment", "version": 127}
+    if drifted:
+        expected = runtime.environment_settings()
+        expected["embedding_provider"] = "openai"
+        expected["embedding_model"] = "different-vector-space"
+        row["progress"] = json.dumps({"environment": json.dumps(expected)})
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    if drifted:
+        with pytest.raises(RuntimeError, match="Environment embedding settings differ"):
+            await runtime.load_active_configuration()
+    else:
+        await runtime.load_active_configuration()
+    assert runtime.held_configuration_unopened() is False
+    assert runtime.configuration_served() is True
 
 
 @pytest.mark.asyncio

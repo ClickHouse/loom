@@ -12,7 +12,9 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from server.core import label_scope
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
 from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
@@ -169,8 +171,14 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         by_id = {row.memory_id: row for row in rows.values()}
         return {i: by_id[i] for i in ids if i in by_id}
 
+    async def _readable(org: str, namespace: str, ids: list[str], **_: Any) -> dict[str, Any]:
+        label = await label_scope.scope(org, [namespace])
+        heads = await _by_ids(org, namespace, ids)
+        return {i: h for i, h in heads.items() if label_scope.admits(h, label)}
+
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _many)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", _by_ids)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _readable)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", _by_ids)
     monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _pending)
     monkeypatch.setattr(memory_repo, "whole_rows", _whole)
     monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", _mirror)
@@ -314,6 +322,31 @@ def test_an_accepted_proposal_that_met_a_contradiction_lands_conflicted(
         and update["status"] == "conflicted"
         and "id-p2" in update["conflict_with"]
     )
+
+
+def test_a_peer_the_reviewer_cannot_read_keeps_the_accepted_row_conflicted(
+    repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept reads its peers under the reviewer's label scope: the live
+    peer would read as retired, and the row would land `active` beside it."""
+    entry = "finance#0:default_label"
+    fact = repo["rows"]["fact"]
+    repo["rows"]["fact"] = fact.model_copy(update={"reach_removed": [entry]})
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (entry,) for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = _CH()
+    asyncio.run(
+        decide_as_caller(
+            "o", "n", ["p2"], "accept", actor="human:t", approved_sha256={"p2": _HASH}, ch=ch
+        )
+    )
+    assert ch.inserts[0][0]["status"] == "conflicted"
+    assert ch.inserts[0][0]["conflict_with"] == ["id-fact"]
+    ((ids, update),) = repo["flagged"]
+    assert ids == ["id-fact"] and update["status"] == "conflicted"
 
 
 def test_reject_records_the_reason(repo: dict[str, Any]) -> None:

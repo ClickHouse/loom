@@ -474,6 +474,30 @@ async def test_a_subject_someone_else_has_elsewhere_is_revoked_and_flagged(world
     assert revoked == {"alice": None}  # audited once the revocation landed
 
 
+# A root secret and the hash of `lee@example.com` under it that a SCIM audit row stores.
+_PINNED_SECRET = "pinned-root-secret-for-the-scim-audit-hash"
+_PINNED_LEE = "e096dfd1b062aa8a7f4c8bae01a137e16e40e767e29cea72a0c8e83398795138"
+
+
+async def test_an_audit_row_keeps_a_subject_as_the_hash_stored_rows_hold(monkeypatch) -> None:
+    """Fails when the keyed hash a SCIM audit row keeps a subject as changes: the root
+    secret, the label `scim-audit` and the subject in UTF-8 give this value, which the rows
+    already stored hold, so a change would part them from every new row."""
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event: str, **kw: Any) -> None:
+        emitted.append(kw)
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET)
+
+    await scim._audit(scim.DEACTIVATED, {"id": "u-1", "subjects": ["lee@example.com"]})
+
+    [row] = emitted
+    assert row["subject"] == {"id": "u-1", "subjects": [_PINNED_LEE]}
+    assert audit.keyed(scim.AUDIT_LABEL, "lee@example.com") == _PINNED_LEE
+
+
 async def test_a_username_other_than_the_email_is_logged_once(world, caplog) -> None:
     uid = await _create("lee@example.com")
     with caplog.at_level("WARNING", logger="server.auth.scim"):

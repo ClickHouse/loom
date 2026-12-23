@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index.compiler_tier import (
+    capped_heap_mb,
     checkout_fetch_args,
     compiler_target,
     fetch_timeout_s,
@@ -160,7 +161,9 @@ def _harness_env(delta_path: Path, cfg: RepoConfig) -> dict[str, str]:
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)
         "DELTA_OUT": str(delta_path),
         "SCIP_PYTHON": str(binary),
-        "SCIP_PYTHON_HEAP_MB": str(settings.code_scip_py_heap_mb),
+        "SCIP_PYTHON_HEAP_MB": str(
+            capped_heap_mb(settings.code_scip_py_heap_mb, "LOOM_CODE_SCIP_PY_HEAP_MB")
+        ),
         "HOME": str(Path.home()),
     }
     for key in ("NODE_OPTIONS", "SCIP_ENV_JSON"):  # the operator's node flags / environment file

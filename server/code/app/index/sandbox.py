@@ -274,6 +274,13 @@ def sandbox_available() -> bool:
     return _available
 
 
+def data_limited() -> bool:
+    """Whether each process of a repository job runs under RLIMIT_DATA
+    (code_sandbox_memory_mb): inside the sandbox on Linux. Seatbelt sets no memory
+    limit, and a plain child process keeps the server's limits."""
+    return not _SEATBELT and sandbox_available()
+
+
 def job_owed() -> bool:
     """A repository job can be owed: this deployment indexes a repository itself and the
     poller is on, or the deployment requires the sandbox."""
