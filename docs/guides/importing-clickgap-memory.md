@@ -98,8 +98,8 @@ analytics.
 ## Recall signal
 
 The importer mirrors `recall_count` onto `memory_embeddings.reinforcement_count` and
-`last_recalled_at` onto `last_reinforced_at`. In `memory.search` that count feeds the
-decayed-reinforcement rank term: `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` sizes it
+`last_recalled_at` onto `last_reinforced_at`. In every `search_mode` of `memory.search` but
+`semantic`, the default, that count feeds the decayed-reinforcement rank term: `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` sizes it
 (0 disables), `LOOM_MEMORY_SEARCH_REINFORCEMENT_HALF_LIFE_DAYS` sets its decay, and a
 request can override both with `reinforcement_weight` / `reinforcement_half_life_days`
 ([configuration](../reference/configuration.md#memorysearch)).
@@ -115,8 +115,8 @@ acceptable (the validator reports recall-order τ) before cutover.
 The validator mints its own admin token with `server.auth.jwt.mint_token`, so it needs
 `LOOM_JWT_SECRET` and an explicit `LOOM_BASE_URL`: there is no default target. Its probes
 are evaluation reads (`auto_touch: false`, the `bench/_gate.py` measurement fields), so a
-run records no recall usage on the imported lessons and repeated runs do not feed the
-reinforcement signal the τ gate measures.
+run records no recall usage on the imported lessons. They search in the deployment's
+default mode: under `semantic`, no recall count moves the order that τ measures.
 
 > **Warning:** point it at a trusted endpoint. The probe queries are the lessons'
 > assertions; the import data must not leave your infrastructure through a third-party

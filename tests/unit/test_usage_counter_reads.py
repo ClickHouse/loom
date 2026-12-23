@@ -1,7 +1,6 @@
-"""Every ClickHouse read of `loom.memory`'s usage counters takes them as the usage fold
-used to leave them, from the row and the usage totals, on clickhouse-local: the fold no
-longer writes `loom.memory`. Under Postgres the score list takes its heads' counter rows
-instead."""
+"""Every ClickHouse read of `loom.memory`'s usage counters takes them from the row and the
+usage totals, and every list by use orders by the folded score, on clickhouse-local. Under
+Postgres the score list serves its heads' counter rows instead."""
 
 from __future__ import annotations
 
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from server.core import usage_counters
+from server.memory.domain import usage_score
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 if TYPE_CHECKING:
@@ -38,9 +38,8 @@ SERVED = {
 }
 
 
-async def _folded(kept: KeptCH, *rows: tuple[str, str, str, int, int, datetime]) -> None:
-    """The fold's reinforcement rows: (agent, memory_key, memory_id, evidence_total,
-    recall_total, last_recalled_at)."""
+async def _folded(kept: KeptCH, *rows: tuple[str, str, str, int]) -> None:
+    """The fold's reinforcement rows: (agent, memory_key, memory_id, score)."""
     from server.memory.app.reinforcement import build_reinforcement_row
 
     await kept.insert(
@@ -52,11 +51,9 @@ async def _folded(kept: KeptCH, *rows: tuple[str, str, str, int, int, datetime])
                 agent=agent,
                 memory_key=key,
                 memory_id=mid,
-                evidence_total=evidence,
-                recall_total=recall,
-                last_recalled_at=at,
+                reinforcement_count=score,
             )
-            for agent, key, mid, evidence, recall, at in rows
+            for agent, key, mid, score in rows
         ],
     )
 
@@ -67,12 +64,13 @@ async def kept(tmp_path: Path) -> KeptCH:
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
-        "created_at) VALUES "
-        f"('{ORG}', '{NS}', 'x', '-', '-', 'used', '{USED}', '\"v\"', 1, 1, 0, NULL, '{OLD}'), "
+        "created_at, updated_at) VALUES "
+        f"('{ORG}', '{NS}', 'x', '-', '-', 'used', '{USED}', '\"v\"', 1, 1, 0, NULL, "
+        f"'{OLD}', '{OLD}'), "
         f"('{ORG}', '{NS}', 'x', '-', '-', 'seeded', '{SEEDED}', '\"v\"', 1, 7, 9, "
-        f"'{EARLIER}', '{OLD}'), "
+        f"'{EARLIER}', '{OLD}', '{OLD}'), "
         f"('{ORG}', '{NS}', 'x', '-', '-', 'unused', '{UNUSED}', '\"v\"', 1, 1, 0, NULL, "
-        f"'{NEWER}')"
+        f"'{NEWER}', '{NEWER}')"
     )
     totals = [
         (ORG, NS, USED, 0, 3, RECALLED),
@@ -97,12 +95,8 @@ async def kept(tmp_path: Path) -> KeptCH:
             for o, ns, mid, evidence, recall, at in totals
         ],
     )
-    # The last fold ran before `used`'s last recall.
-    await _folded(
-        kept,
-        ("x", "used", USED, 2, 2, EARLIER),
-        ("x", "seeded", SEEDED, 1, 2, RECALLED),
-    )
+    # `seeded` was only recalled, so the fold wrote it no row.
+    await _folded(kept, ("x", "used", USED, 3))
     return kept
 
 
@@ -144,30 +138,29 @@ async def test_the_folded_join_takes_the_writers_rows_of_its_own_memories(
     kept: KeptCH,
 ) -> None:
     """Fails when the folded join reads another writer's rows, or a row folded for another
-    memory of the key: one N-1 wrote names the zero id, and keeps the row's counters."""
+    memory of the key, as one that names the zero id is."""
     other = "6b47c9b7-0000-0000-0000-000000000004"
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
-        f"created_at) VALUES ('{ORG}', '{NS}', 'y', '-', '-', 'other', '{other}', '\"v\"', "
-        f"1, 1, 0, NULL, '{OLD}')"
+        "memory_id, value, version, reinforcement_count) VALUES "
+        f"('{ORG}', '{NS}', 'y', '-', '-', 'other', '{other}', '\"v\"', 1, 2)"
     )
     await _folded(
         kept,
-        ("y", "other", other, 5, 5, RECALLED),
-        ("x", "unused", "00000000-0000-0000-0000-000000000000", 50, 50, RECALLED),
+        ("y", "other", other, 5),
+        ("x", "unused", "00000000-0000-0000-0000-000000000000", 50),
     )
     rows = await kept.query_all(
-        f"SELECT memory_key, {usage_counters.COUNTERS} FROM loom.memory FINAL "
+        f"SELECT memory_key, {usage_score.helped_sql()} AS helped FROM loom.memory FINAL "
         f"{usage_counters.folded_join('agent = {agent:String}')} "
         "WHERE org = {org:String} AND namespace = {ns:String}",
         {"org": ORG, "ns": NS, "agent": "x"},
     )
-    assert _served(rows) == {
-        "used": (3, 2, EARLIER),  # as last folded, before its last recall
-        "seeded": (7, 9, RECALLED),
-        "unused": (1, 0, None),
-        "other": (1, 0, None),
+    assert {r["memory_key"]: int(r["helped"]) for r in rows} == {
+        "used": 3,
+        "seeded": 1,
+        "unused": 1,
+        "other": 2,
     }
 
 
@@ -188,32 +181,24 @@ async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: Kep
     } == SERVED
 
 
-async def test_the_score_list_orders_and_serves_the_raised_counters(
+async def test_the_score_list_orders_by_use_and_serves_the_raised_counters(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ordered by the folded counters (`unused`, written later, would come before `used`
-    by its row alone) and served at the totals (`used` was recalled since its fold)."""
-    from server.memory.api.models_crud import MemoryListInput
+    """`seeded`, recalled nine times and used by nobody, comes after the newer `unused`."""
     from server.memory.app import query
 
     monkeypatch.setattr(query, "get_client", lambda: kept)
-    out = await query._list_by_score(
-        MemoryListInput(org=ORG, namespace=NS, agent="x", sort_by="score"),
-        None,
-        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
-        {"ref_states": None, "id_prefix": ""},
-    )
-    assert [e.memory_key for e in out.entries] == ["seeded", "used", "unused"]
+    out = await _score_list()
+    assert [e.memory_key for e in out.entries] == ["used", "unused", "seeded"]
     assert {
         e.memory_key: (e.evidence_count, e.recall_count, e.last_recalled_at) for e in out.entries
     } == SERVED
 
 
-async def test_the_stacks_recent_recall_finds_rows_by_their_raised_counters(
+async def test_the_stacks_recent_section_orders_by_use_then_the_newest(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A memory recalled since its write is a recent recall once folded, served at its
-    totals."""
+    """Each row served at its totals, and the recalls of `seeded` lift it over none."""
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
@@ -222,17 +207,40 @@ async def test_the_stacks_recent_recall_finds_rows_by_their_raised_counters(
     fill = stack._StackFill(budget=4000)
     await stack._stack_recent(kept, MemoryStackInput(org=ORG, namespace=NS, agent="x"), fill)
     assert [(e.memory_key, e.recall_count, e.last_recalled_at) for e in fill.entries] == [
-        ("seeded", 9, RECALLED),
         ("used", 3, RECALLED),
+        ("unused", 0, None),
+        ("seeded", 9, RECALLED),
     ]
+
+
+async def test_the_stacks_recent_section_leaves_out_what_no_plain_search_returns(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest rows of a recorded session, its raw tool transcripts and episodes."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, source_trace, value, version) VALUES "
+        f"('{ORG}', '{NS}', 'w', '-', '-', 'fact', '{USED}', 'semantic', '', '\"v\"', 1), "
+        f"('{ORG}', '{NS}', 'w', '-', '-', 'episode', '{SEEDED}', 'episodic', '', '\"v\"', "
+        f"1), ('{ORG}', '{NS}', 'w', '-', '-', 'slice', '{UNUSED}', 'semantic', "
+        "'observe.record', '\"v\"', 1)"
+    )
+    monkeypatch.setattr(stack, "current_file_rows", _same_rows)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", _no_guidance)
+    fill = stack._StackFill(budget=4000)
+    await stack._stack_recent(kept, MemoryStackInput(org=ORG, namespace=NS, agent="w"), fill)
+    assert [e.memory_key for e in fill.entries] == ["fact"]
 
 
 async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The fold's table holds one row per (agent, user_id, memory_key), so of `k` in s1
-    and s2, both recalled, only s2's memory, folded last, takes its totals: the stack of
-    s1 leaves `k` out, and s1's score list ranks `k` at its write's counts, below `j`."""
+    and s2, both used, only s2's memory, folded last, takes its score: in s1, `k` ranks at
+    its write's count, below `j`."""
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import query, stack
@@ -277,8 +285,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
                 agent="z",
                 memory_key=key,
                 memory_id=mid,
-                recall_total=recalls[mid],
-                last_recalled_at=RECALLED,
+                reinforcement_count=1 + recalls[mid],
                 version=version,
             )
             for version, (_, key, mid) in enumerate(memories, start=1)
@@ -293,7 +300,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
             kept, MemoryStackInput(org=ORG, namespace=NS, agent="z", session_id=sid), fill
         )
         recent[sid] = [(e.memory_key, e.recall_count) for e in fill.entries]
-    assert recent == {"s1": [("j", 1)], "s2": [("k", 3)]}
+    assert recent == {"s1": [("j", 1), ("k", 2)], "s2": [("k", 3)]}
 
     monkeypatch.setattr(query, "get_client", lambda: kept)
     out = await query._list_by_score(
@@ -302,7 +309,6 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         {"ref_states": None, "id_prefix": ""},
     )
-    # Served at its totals, ranked at its write's counts.
     assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
 
 
@@ -348,14 +354,13 @@ async def _score_list() -> MemoryListOutput:
     )
 
 
-async def test_under_postgres_the_score_list_serves_and_ranks_the_heads_counters(
+async def test_under_postgres_the_score_list_serves_the_heads_counters_in_the_same_order(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under Postgres each row takes the counters its head read carries and the page is
-    ordered by them: `unused`, ranked last by the fold's table, has the most recalls in its
-    counter row. `used` was rewritten, so its head moved on and it leaves the page. No
-    ClickHouse usage totals are read."""
-    counters = {"seeded": (7, 9, RECALLED), "unused": (1, 30, RECALLED)}
+    """Under Postgres each row takes the counters its head read carries, and the thirty
+    recalls of `seeded` move it nowhere. `used` was rewritten, so its head moved on and it
+    leaves the page. No ClickHouse usage totals are read."""
+    counters = {"seeded": (7, 30, RECALLED), "unused": (1, 0, None)}
     sent: list[str] = []
     query_all = kept.query_all
 
@@ -371,16 +376,6 @@ async def test_under_postgres_the_score_list_serves_and_ranks_the_heads_counters
         e.memory_key: (e.evidence_count, e.recall_count, e.last_recalled_at) for e in out.entries
     } == counters
     assert sent and not [sql for sql in sent if "memory_usage_totals" in sql]
-
-
-async def test_under_postgres_equal_counters_list_the_newest_first(
-    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when rows with equal head counters keep the fold's order: the fold's table
-    ranks `unused` last, and it is the newest row."""
-    _under_postgres(monkeypatch, kept, {})
-    out = await _score_list()
-    assert out.entries[0].memory_key == "unused"
 
 
 async def test_the_stacks_pinned_rows_serve_their_raised_counters(

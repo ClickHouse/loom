@@ -3,9 +3,10 @@ SQL term's absolute cap."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from server.memory.app.reinforcement import apply_folded_reinforcement
+from server.memory.store.reads import Hold, hold_key
 
 
 def _rows():
@@ -61,3 +62,34 @@ def test_no_fold_rows_still_scales_the_sql_bases() -> None:
     changed = apply_folded_reinforcement(rows, {}, weight=0.1, half_life_days=90, now=now)
     g, s, f = (r["reinforcement_sql"] for r in rows)
     assert changed == 3 and g > s > f and abs(g + s + f) < 1e-9
+
+
+def _boosts(rows, holds, now) -> dict[str, float]:
+    apply_folded_reinforcement(rows, {}, weight=0.15, half_life_days=90, holds=holds, now=now)
+    return {r["memory_key"]: r["reinforcement_sql"] for r in rows}
+
+
+def test_a_pinned_and_a_verified_row_with_no_folded_row_take_their_hold() -> None:
+    """A restatement raises the count a row is written with, so a row the fold never
+    wrote has a boost to hold too: at a base of 5, the pinned row takes none and the
+    verified one keeps it at any age."""
+    rows, now = _rows()
+    for r in rows:
+        r["reinforcement_base"] = 5
+        r["last_reinforced_base"] = now - timedelta(days=900)
+    pinned, verified, plain = rows
+    holds = {
+        hold_key(pinned): Hold(pinned=True, held=False),
+        hold_key(verified): Hold(pinned=False, held=True),
+    }
+    boosts = _boosts(rows, holds, now)
+    assert boosts["generic"] == 0.0 and pinned["rank_score"] == 0.60 - 0.5
+    assert boosts["specific"] > 0.07 > 0 > boosts["fresh"]
+
+
+def test_pinned_row_moves_no_other() -> None:
+    rows, now = _rows()
+    held = {hold_key(rows[0]): Hold(pinned=True, held=False)}
+    with_pinned = _boosts(rows, held, now)
+    alone = _boosts(_rows()[0][1:], {}, now)
+    assert with_pinned == {"generic": 0.0, **alone}

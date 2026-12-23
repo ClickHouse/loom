@@ -5,6 +5,7 @@ side legs run concurrently, then the hits are merged, fused and finished.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Sequence
 from typing import Any
@@ -21,6 +22,7 @@ from server.memory.app.retrieval.fact_rank import (
     _fact_mode_rank_score,
     _fact_rank_tail,
     _personalize_fact_terms,
+    no_priors,
 )
 from server.memory.app.retrieval.fact_sql import _fact_leg_sql
 from server.memory.app.retrieval.fusion import _rerank_fact_pool
@@ -39,7 +41,7 @@ from server.memory.app.retrieval.side_legs import (
     _search_memory_records,
 )
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import _build_where, _plane_enabled
+from server.memory.domain.search_sql import _build_where, _plane_enabled, label_of
 from server.memory.domain.search_types import (
     RowKey,
     SearchHit,
@@ -49,6 +51,7 @@ from server.memory.domain.search_types import (
     hit_row_key,
     row_identity,
 )
+from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -83,24 +86,36 @@ def _split_gathered(
     return chunk_hits, lexical_pool, record_hits
 
 
+async def _read_holds(
+    ch: _CHClient, q: SearchQuery, rows: Sequence[dict[str, Any]]
+) -> dict[HoldKey, Hold]:
+    """The rows' holds; none when the read fails, so every row is boosted and decays."""
+    try:
+        return await fetch_holds(q.org, label_of(q), map(hold_key, rows), ch=ch)
+    except Exception as e:  # noqa: BLE001 — a hold shapes the boost, never the leg
+        degradations.partial("memory.search", "reinforcement_unread", e)
+        log.warning("memory.search: the holds of the candidates were not read: %s", e)
+        return {}
+
+
 async def _fold_reinforcement_into_rows(
     ch: _CHClient,
     q: SearchQuery,
     rows: list[dict[str, Any]],
 ) -> int:
-    """Read loom.memory_reinforcement for the rows' keys and re-score them.
-    Never raises: a replica that cannot serve the read keeps the SQL's
+    """Read loom.memory_reinforcement for the rows' keys, beside the rows' holds, and
+    re-score them. Never raises: a replica that cannot serve the read keeps the SQL's
     write-time base, the value an unfolded row carries."""
     global _reinforcement_read_failures
     from server.memory.app.reinforcement import apply_folded_reinforcement, fetch_reinforcement
 
+    keys = [str(r.get("memory_key") or "") for r in rows]
+    folding = asyncio.ensure_future(
+        fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys)
+    )
+    holding = asyncio.ensure_future(_read_holds(ch, q, rows))
     try:
-        folded = await fetch_reinforcement(
-            ch,
-            org=q.org,
-            namespace=q.namespace,
-            memory_keys=[str(r.get("memory_key") or "") for r in rows],
-        )
+        await gather_or_cancel(folding, holding)
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
         degradations.partial("memory.search", "reinforcement_unread", e)
         _reinforcement_read_failures += 1
@@ -111,14 +126,14 @@ async def _fold_reinforcement_into_rows(
                 str(e)[:200],
             )
         return 0
-    changed = apply_folded_reinforcement(
+    return apply_folded_reinforcement(
         rows,
-        folded,
+        folding.result(),
         weight=float(q.reinforcement_weight or 0.0),
         half_life_days=float(q.reinforcement_half_life_days or 90.0),
         use_scale=float(q.reinforcement_half_life_use_scale),
+        holds=holding.result(),
     )
-    return changed
 
 
 _reinforcement_read_failures = 0
@@ -181,7 +196,7 @@ def _fact_rows_task(
     # task so it overlaps the chunk leg instead of following the fan-out. The
     # candidate set cannot change — the SQL orders by distance — so this is
     # exactly the in-SQL rank with the folded value.
-    fold_reinforcement = (q.reinforcement_weight or 0.0) > 0
+    fold_reinforcement = (q.reinforcement_weight or 0.0) > 0 and not no_priors(q)
 
     async def _fact_rows_with_fold() -> list[dict[str, Any]]:
         fact_rows = await _with_overlay()

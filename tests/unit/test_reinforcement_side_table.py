@@ -157,7 +157,13 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
         ]
     )
     out = await vector_search(
-        _q(reinforcement_weight=0.15, execution_planes=["fact"], key_axis=False), ch=ch
+        _q(
+            search_mode="temporal",
+            reinforcement_weight=0.15,
+            execution_planes=["fact", "temporal"],
+            key_axis=False,
+        ),
+        ch=ch,
     )
     fact_sql, _ = ch.query_all_calls[0]
     for col in (
@@ -189,7 +195,13 @@ async def test_fact_leg_skips_the_side_table_when_the_boost_is_off() -> None:
     ch = StubCH()
     ch.query_all_returns.append([_fact_hit("a", 0.8)])
     await vector_search(
-        _q(reinforcement_weight=0.0, execution_planes=["fact"], key_axis=False), ch=ch
+        _q(
+            search_mode="temporal",
+            reinforcement_weight=0.0,
+            execution_planes=["fact", "temporal"],
+            key_axis=False,
+        ),
+        ch=ch,
     )
     assert not any(R.TABLE in sql for sql, _ in ch.query_all_calls)
 
@@ -207,6 +219,12 @@ async def test_fact_leg_fails_open_when_the_side_table_cannot_be_read() -> None:
     ch = _Failing()
     ch.query_all_returns.append([_fact_hit("a", 0.8)])
     out = await vector_search(
-        _q(reinforcement_weight=0.15, execution_planes=["fact"], key_axis=False), ch=ch
+        _q(
+            search_mode="temporal",
+            reinforcement_weight=0.15,
+            execution_planes=["fact", "temporal"],
+            key_axis=False,
+        ),
+        ch=ch,
     )
     assert [h.rank_score for h in out] == [0.8]

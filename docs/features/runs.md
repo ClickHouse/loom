@@ -1135,7 +1135,7 @@ Two lists travel on `run.complete`:
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
 
-A row that was returned but ignored earns nothing; crediting every search hit would reward whatever ranks first.
+A row that was returned but ignored earns nothing, and a recall credit ranks no row; crediting every search hit would reward whatever ranks first.
 The `usage_fold` worker folds the events into the reinforcement term that
 [memory search](memory/search-and-ask.md) ranks by. A `harm` event takes back earned boost, floored at the row's
 write-time base, so one bad run never pushes a row below its relevance and never deletes it.
@@ -1967,8 +1967,8 @@ run's verdict was wrong. It never deletes anything. Each label gets a compensati
 with the negated count, so the usage totals net to zero and the history keeps both events.
 The next `usage_fold` pass writes the memory's reinforcement back from what is left.
 Neither a compensation nor the label it cancels is activity: the memory's clock goes back
-to the later of the last recall, the newest credit that still counts, and the memory's own
-last write, so the decay a boost fades by does not restart.
+to the later of the newest credit that still counts and the memory's own last write, so the
+decay a boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
   it, and needs the run's row in the namespace's run ledger: a run the writer cannot see

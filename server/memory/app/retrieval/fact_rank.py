@@ -209,8 +209,8 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
         )
         params["sensitivity_penalty"] = float(q.sensitivity_penalty)
 
-    # Decayed-reinforcement boost: reinforcement_count (folded from recall +
-    # positive memory.outcome by usage_fold) log-scaled and decayed by time
+    # Decayed-reinforcement boost: reinforcement_count (folded from reported use,
+    # citations and evidence by usage_fold) log-scaled and decayed by time
     # since last reinforcement. Makes outcome feed ranking and gives efficacy
     # decay — un-reinforced memories fade. Capped so it can't outrank relevance.
     reinforcement_boost_expr = "0.0"
@@ -262,22 +262,28 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
     )
 
 
+def no_priors(q: SearchQuery) -> bool:
+    """Whether `q` ranks on relevance alone: no user-derived term, before or after the
+    fetch. `personalization="none"` asks for it, and semantic mode ranks bare."""
+    return q.personalization == "none" or q.search_mode == "semantic"
+
+
 def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -> None:
     """Phase 3 of `vector_search`: gate the user-derived terms on the
     personalization arm and provenance, add the trust term, and decide bare
     ranking. Mutates `t`; binds its parameters into `params`."""
-    # Personalization arm + provenance eligibility. "none" (and semantic
-    # mode, which ranks bare) zeroes every user-derived term below; the
-    # eligibility set wraps each of them in `has(eligible, e.source_class)` so
-    # an extracted or LLM-derived row is ranked on relevance alone while a
-    # user-asserted one keeps its priors. Both are per request.
-    no_priors = q.personalization == "none" or q.search_mode == "semantic"
+    # Personalization arm + provenance eligibility. `no_priors` zeroes every
+    # user-derived term below; the eligibility set wraps each of them in
+    # `has(eligible, e.source_class)` so an extracted or LLM-derived row is
+    # ranked on relevance alone while a user-asserted one keeps its priors.
+    # Both are per request.
+    t.no_priors = no_priors(q)
     _eligible = q.source_class_boost_eligible
     if _eligible is not None:
         params["sc_eligible"] = [str(x) for x in _eligible]
 
     def _user_derived(expr: str) -> str:
-        if no_priors or expr == "0.0":
+        if t.no_priors or expr == "0.0":
             return "0.0"
         if _eligible is not None:
             return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, 0.0)"
@@ -295,7 +301,6 @@ def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRank
     from server.settings import settings as _trust_settings
 
     trust_boost_expr = _trust_boost_sql(float(_trust_settings.memory_search_trust_weight), params)
-    t.no_priors = no_priors
     t.eligible = _eligible
     t.trust_boost_expr = trust_boost_expr
 

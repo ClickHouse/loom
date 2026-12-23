@@ -1898,7 +1898,7 @@ List memory keys under this identity, optionally filtered.
 | `offset` | `int` | `0` | Page offset for paginated browsing (recency sort). |
 | `count_only` | `bool` | `False` | The two counts (`total`, `today`) and the namespace version, no rows — for a caller that shows a number (the Setup page's namespace total). |
 | `preview_chars` | `int` | `2048` | The preview length the caller shows. |
-| `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (evidence_count + 0.5 × recall_count, highest first). |
+| `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (the most helpful first, by what readers reported: use, citations and evidence, less harm; then the newest). |
 | `quotas` | `dict[str, int] \| None` | `None` | With `sort_by: score`, the most entries per memory type (`{"principle": 5}`); a type not named, or at 0, is uncapped. |
 | `include_tombstoned` | `bool` | `False` | Also return tombstoned rows (within the 14d grace window) for recovery views. |
 | `include_duplicates` | `bool` | `False` | `status='duplicate'` rows are skipped (their canonical is in the same scan) unless asked for. |
@@ -2681,7 +2681,7 @@ Search the namespace's memories.
 | `sensitivity_penalty` | `float \| None` | `None` | Demotion applied to rows tagged `sensitivity:medium\|high`. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | RRF only: down-weight the lexical leg for code/path-shaped queries. |
 | `demote_tags` | `list[str]` | *(computed)* | Hard-demote: rows whose `tags` intersect this list are pushed to the bottom of the ranking (large negative term) but NOT dropped — for known-noise markers (e.g. "recurring_false_positive") that still surface. |
-| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (recall + positive memory.outcome), half_life_days sets how fast it decays since last reinforcement. |
+| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (reported use, citations and evidence), half_life_days sets how fast it decays since last reinforcement. |
 | `recency_pool_weight` | `float \| None` | `None` | Per-request override of the recency pool re-rank weight applied on a recency-intent query; None = the namespace's retrieval_defaults, else the deployment default (0.0 = off). |
 | `reinforcement_half_life_days` | `float \| None` | `None` | Days for the reinforcement boost to halve since a row was last reinforced; None = the deployment default. |
 | `mention_boost` | `float \| None` | `None` | Pool-consensus mention boost: hits whose entities the rest of the candidate pool also mentions move up by at most prior_cap. |
@@ -2832,7 +2832,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `sensitivity_penalty` | `float \| None` | `None` | Demotion applied to rows tagged `sensitivity:medium\|high`. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | RRF only: down-weight the lexical leg for code/path-shaped queries. |
 | `demote_tags` | `list[str]` | *(computed)* | Hard-demote: rows whose `tags` intersect this list are pushed to the bottom of the ranking (large negative term) but NOT dropped — for known-noise markers (e.g. "recurring_false_positive") that still surface. |
-| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (recall + positive memory.outcome), half_life_days sets how fast it decays since last reinforcement. |
+| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (reported use, citations and evidence), half_life_days sets how fast it decays since last reinforcement. |
 | `recency_pool_weight` | `float \| None` | `None` | Per-request override of the recency pool re-rank weight applied on a recency-intent query; None = the namespace's retrieval_defaults, else the deployment default (0.0 = off). |
 | `reinforcement_half_life_days` | `float \| None` | `None` | Days for the reinforcement boost to halve since a row was last reinforced; None = the deployment default. |
 | `mention_boost` | `float \| None` | `None` | Pool-consensus mention boost: hits whose entities the rest of the candidate pool also mentions move up by at most prior_cap. |
@@ -3102,8 +3102,8 @@ Compose a token-budgeted recall bundle for agent wake-up.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `token_budget` | `int` | `4000` | Estimated tokens (chars / 4) all sections share; an entry that would overflow it ends its section. |
 | `pinned_limit` | `int` | `10` | At most this many pinned memories, newest version first (0 skips the section). |
-| `recent_limit` | `int` | `20` | At most this many recalled, unpinned memories, most recalled first (0 skips the section). |
-| `include_knowledge` | `bool` | `False` | True adds a knowledge section searched on `seed_query` (or the recent-recall excerpt). |
+| `recent_limit` | `int` | `20` | At most this many unpinned memories, most used, then newest (0 skips the section). |
+| `include_knowledge` | `bool` | `False` | True adds a knowledge section searched on `seed_query` (or the first of those memories). |
 | `knowledge_top_k` | `int` | `3` | Knowledge hits to request when `include_knowledge` is set; 0 skips the section. |
 | `seed_query` | `str` | `''` | Drives the procedure.match query and the knowledge-search query. |
 | `procedure_limit` | `int` | `3` | Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section. |
@@ -3112,7 +3112,7 @@ Compose a token-budgeted recall bundle for agent wake-up.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `entries` | `list[_StackEntry]` | Profile, pinned, recent_recall, procedure, knowledge entries, in that section order. |
+| `entries` | `list[_StackEntry]` | Profile, pinned, recent_recall (the most used, then the newest), procedure and knowledge entries, in that section order. |
 | `tokens_used` | `int` | Estimated tokens the returned entries use (chars / 4 each). |
 | `tokens_budget` | `int` | The `token_budget` the bundle was trimmed to, echoed. |
 | `truncated` | `bool` | true when at least one section was trimmed to fit |

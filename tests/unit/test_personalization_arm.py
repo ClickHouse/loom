@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.memory.app.retrieval import SearchQuery, vector_search
+from server.memory.app.retrieval.side_legs import _fetch_unmatched_candidates
 from server.settings import settings
 
 
@@ -123,6 +124,56 @@ def test_none_arm_drops_every_user_derived_term_in_every_mode():
         # Relevance terms survive: cosine still ranks.
         cosine_ranks = "1.0 - distance" in sql or "ORDER BY value_distance" in sql
         assert cosine_ranks or mode == "lexical", mode
+
+
+def _use_statements(ch: StubCH) -> list[str]:
+    """The reads whose answer depends on how much a memory was used."""
+    return [
+        sql for sql, _ in ch.calls if "memory_reinforcement" in sql or "FROM loom.memory\n" in sql
+    ]
+
+
+def test_none_reads_no_reinforcement_after_the_fetch():
+    for mode in ("rrf", "hybrid", "bm25_hybrid", "lexical", "graph"):
+        full, none = StubCH([_row()]), StubCH([_row()])
+        asyncio.run(vector_search(_q(search_mode=mode), ch=full))
+        asyncio.run(vector_search(_q(search_mode=mode, personalization="none"), ch=none))
+        assert len(_use_statements(full)) == 2, mode  # the folded scores and the holds
+        assert _use_statements(none) == [], mode
+
+
+def test_semantic_mode_reads_no_reinforcement():
+    ch = StubCH([_row()])
+    asyncio.run(vector_search(_q(search_mode="semantic"), ch=ch))
+    assert _use_statements(ch) == []
+
+
+def test_none_orders_the_unmatched_rows_without_use():
+    row = _row(confidence=0.4, reinforcement_count=9)
+    for arm, order, use in (("full", "reinforcement_count DESC, ", 0.09), ("none", "", 0.0)):
+        ch = StubCH([row])
+        q = _q(search_mode="hybrid", personalization=arm)
+        (hit,) = asyncio.run(_fetch_unmatched_candidates(ch, q, [], limit=5))
+        assert f"ORDER BY {order}confidence DESC, freshness DESC" in ch.calls[0][0]
+        assert hit.score_components["unmatched_reinforcement"] == use
+        assert hit.rank_score == pytest.approx(0.05 * 0.4 + use)
+
+
+def test_an_unread_hold_leaves_every_row_boosted(monkeypatch):
+    """The holds shape the boost, so a failed read degrades it and never the leg."""
+    from server.memory.app.retrieval import search
+
+    async def failing(*_: Any, **__: Any) -> None:
+        raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
+
+    named: list[tuple[str, ...]] = []
+    monkeypatch.setattr(search, "fetch_holds", failing)
+    monkeypatch.setattr(
+        search.degradations, "partial", lambda op, what, e: named.append((op, what))
+    )
+    hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=StubCH([_row()])))
+    assert [h.memory_key for h in hits] == ["k1"]
+    assert ("memory.search", "reinforcement_unread") in named
 
 
 def test_eligibility_gates_priors_on_provenance(monkeypatch):
