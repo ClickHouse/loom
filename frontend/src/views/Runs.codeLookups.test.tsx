@@ -142,14 +142,15 @@ describe("a run's session and memories", () => {
     const dialog = await screen.findByRole("dialog", { name: "a run that reported" });
     const misled = await section(dialog, "Memories that misled the agent");
     expect(within(misled).getByRole("button", { name: "acme/old-port" })).toBeInTheDocument();
-    const wrong = within(misled).getByRole("button", { name: "note/wrong" });
-    expect(must(wrong.parentElement, "the note")).toHaveTextContent("note/wrongPrivate");
+    expect(misled).toHaveTextContent("note/wrongPrivate");
     expect(within(misled).getAllByText("Private")).toHaveLength(1);
+    // The drawer would write an edit of the note into the run's namespace, which the team reads.
+    expect(within(misled).queryByRole("button", { name: "note/wrong" })).toBeNull();
     const likely = await section(dialog, "Likely used");
     expect(within(likely).getByRole("button", { name: "acme/token-ttl" })).toBeInTheDocument();
     expect(likely).toHaveTextContent("Loom saw a distinctive term of the memory in the agent's work.");
     const used = await section(dialog, "Memories the agent used");
-    expect(within(used).getByRole("button", { name: "note/used" })).toBeInTheDocument();
+    expect(used).toHaveTextContent("note/usedPrivate");
     // It reported on memories, so it is not said to have reported none.
     expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
   });

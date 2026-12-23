@@ -335,7 +335,8 @@ function budgetText(detail: RunGetResponse): string {
 }
 
 /** The memories of a run, each opening in the run's namespace, then the reader's own private
- *  notes: a private key read there answers the note. */
+ *  notes. A note is text: the drawer writes in the namespace it was opened in, and an edit
+ *  made there would put the note in the team's. */
 function KeyChipButtons({
   keys,
   notes = [],
@@ -349,16 +350,15 @@ function KeyChipButtons({
 }) {
   const inspect = useStore((s) => s.inspect);
   if (!keys.length && !notes.length) return <span className="text-xs text-text-muted">{empty}</span>;
-  const chip = (k: string) => (
-    <Chip key={k} label={k} mono tip="Open this memory" onClick={() => inspect(k, { agent: "*", namespace })} />
-  );
   return (
     <div className="flex flex-wrap gap-1.5">
-      {keys.map(chip)}
+      {keys.map((k) => (
+        <Chip key={k} label={k} mono tip="Open this memory" onClick={() => inspect(k, { agent: "*", namespace })} />
+      ))}
       {notes.map((k) => (
         <span key={`private ${k}`} className="inline-flex min-w-0 items-center gap-1">
-          {chip(k)}
-          <TipBadge text="Private" tip="Your private note: only you see it here." />
+          <Chip label={k} mono />
+          <TipBadge text="Private" tip="Your private note, in your own namespace. Your team does not see it here." />
         </span>
       ))}
     </div>
@@ -1571,10 +1571,11 @@ export function Runs() {
   // The namespace that holds the open run: its reads, its grade and its memories are there.
   const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
   const elsewhere = runScope.namespace !== identity.namespace;
-  // The run as run.get answers it, with what it wrote as `written` reads it.
-  const liveRow = replayed && { ...replayed, memories_written: written };
-  // A run that reported a memory of any other signal is not said to have reported none.
-  const signalled = [replayed?.misled, replayed?.likely_used, replayed?.private_signals].some((l) => l?.length);
+  // The run as run.get answers it, with what it wrote as `written` reads it. A list row does
+  // not say what misled the run or what it likely used, so no run is said to have reported
+  // nothing before that answer.
+  const liveRow = fetched && { ...fetched, memories_written: written };
+  const signalled = [fetched?.misled, fetched?.likely_used, fetched?.private_signals].some((l) => l?.length);
   // Grading stays in view for a role that cannot grade, with the role it needs on the run's
   // namespace.
   const gradeReason = callReason(

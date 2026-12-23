@@ -12,6 +12,7 @@ SCOPE_TOO_LARGE naming how to narrow it, never a partial answer. A report is cac
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import time
@@ -71,14 +72,18 @@ def _too_big(op: str) -> ScopeTooLargeError:
     )
 
 
+def _left_s(op: str) -> float | None:
+    """What is left of `op`'s latency budget, at least `_MIN_STATEMENT_S`; None with no
+    request bound."""
+    left_s = request_time_left_s(op)
+    return None if math.isinf(left_s) else max(_MIN_STATEMENT_S, left_s)
+
+
 @contextmanager
 def _within_budget(op: str) -> Iterator[None]:
-    """Each statement inside gets what is left of `op`'s latency budget, at least
-    `_MIN_STATEMENT_S`; unbounded with no request bound."""
-    left_s = request_time_left_s(op)
-    bound = (
-        nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_STATEMENT_S, left_s))
-    )
+    """Each statement inside gets what is left of `op`'s latency budget (`_left_s`)."""
+    left_s = _left_s(op)
+    bound = nullcontext() if left_s is None else statement_timeout(left_s)
     with bound, stops_when_cut():
         yield
 
@@ -435,8 +440,10 @@ async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgent
         branch=scope.entries[0].git_branch if input.branch.strip() and scope.entries else "",
         client=input.client,
         window=window,
-        code_namespaces=namespaces,
-        code_admin=admin_ns,
+        # Not the active ones alone: a session's code rows may be another client's, or of a
+        # repository a ceiling left out.
+        code_namespaces=list(scope.candidates),
+        code_admin=sorted(reach.admin.intersection(scope.candidates)),
         own=own,
     )
     page = await _page(asked, rows, before, input.limit)
@@ -476,10 +483,12 @@ async def _page(
     limit: int,
 ) -> SessionPage:
     """The page of both kinds of session, or of the code half alone when the memory half
-    fails."""
+    fails or takes longer than what is left of the op's budget."""
     try:
-        with _within_budget(SESSIONS_OP):
-            return await with_memory(asked, code, before, limit)
+        # Its statements follow one another, so a bound on each does not bound the half.
+        async with asyncio.timeout(_left_s(SESSIONS_OP)):
+            with _within_budget(SESSIONS_OP):
+                return await with_memory(asked, code, before, limit)
     except Exception as e:  # noqa: BLE001 — the sessions with code rows still list
         degradations.partial("code_index", "memory_sessions_unread", e)
         page, next_at = report.merge_sessions(code, (), None, limit)

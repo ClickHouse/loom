@@ -232,9 +232,12 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   caller reads that are not another person's own place (`session_reach` in
   `server/code/app/coding_session_reach.py`, which `session.receipt` and `session.list`
   use too): everyone's where the caller is admin, its own elsewhere. A session with a code
-  row the caller sees belongs to the first half (`sessions_with_code`), and one that was
-  served no memory the caller may see is not listed. `memories_served` of every row is
-  counted under the same rule, so a code maintainer reads 0 on a colleague's session.
+  row in the scope that the caller sees is not one of them (`sessions_with_code`). That
+  check reads every readable namespace of the scope, not only those the first half lists: a
+  session's code rows can be another client's than the one asked for, or in a repository a
+  bound left out. One that was served no memory the caller may see is not listed either.
+  `memories_served` of every row is counted under the same rule, so a code maintainer reads
+  0 on a colleague's session.
 - The two halves are merged in one order, the latest activity and then the session id, under
   one cursor. The code half is read first; a memory session past its last row waits for a
   later page, so where every session has code rows one read of the runs is enough. A page
@@ -242,8 +245,9 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   goes on from the last run read, and the code rows past it wait for the next page:
   otherwise a later page could find a session that belongs before them. That page notes
   `code_index/memory_sessions_capped`, as does a scope whose runs lie in more than 512
-  namespaces, of which those the caller ran in are kept first. A failure of the memory half
-  notes `code_index/memory_sessions_unread` and leaves the code half with every count at 0.
+  namespaces, of which those the caller ran in are kept first. The memory half as a whole
+  gets what is left of the op's budget. Past it, or when it fails, the answer notes
+  `code_index/memory_sessions_unread` and is the code half with every count at 0.
 - Its cursor holds a position, the end of page 1's window and a SHA-256 of the filters,
   never a scope (`server/code/domain/agent_use_cursor.py`, in the envelope
   `server/core/cursor_envelope.py` that `knowledge.search` also uses): visibility is

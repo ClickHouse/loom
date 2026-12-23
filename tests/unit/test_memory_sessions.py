@@ -36,7 +36,8 @@ class _Code(_Repo):
             self.rows = held
 
     async def sessions_with_code(self, org: str, since: Any, sids: list[str], **kw: Any) -> Any:
-        return {r.session_id for r in self.rows}.intersection(sids)
+        asked = set(kw["namespaces"])
+        return {r.session_id for r in self.rows if asked.intersection(r.namespaces)} & set(sids)
 
 
 def _run(sid: str, last: datetime) -> RecentSession:
@@ -116,6 +117,16 @@ def test_the_runs_read_are_of_the_scopes_repository_branch_and_client(
     assert len(every["repo_ids"]) == 2 and (every["branch"], every["clients"]) == ("", ())
 
 
+def test_a_session_with_code_rows_the_list_leaves_out_did_not_use_only_memory(
+    wired: Any, memory: Memory
+) -> None:
+    repo = wired(_Code([_row("s1", T0)]), admin={"ns-a"}, own=["bob"])
+    # Its rows are another client's, so no namespace is active for the one asked for.
+    repo.activity = {}
+    memory.sessions, memory.served = [_run("s1", T0), _run("m1", T0)], {"s1": 1, "m1": 1}
+    assert [s.session_id for s in _asked(client="codex")[0].sessions] == ["m1"]
+
+
 def test_a_session_id_no_timeline_takes_is_not_listed(wired: Any, memory: Memory) -> None:
     wired(_Code([]), admin=set(READABLE), own=["bob"])
     memory.sessions = [_run("my session", T0), _run("s1", T0)]
@@ -137,3 +148,22 @@ def test_a_failed_memory_half_leaves_the_list(
     out, notes = _asked(limit=1)
     assert [(s.session_id, s.memories_served) for s in out.sessions] == [("s2", 0)]
     assert out.next_cursor and any("memory_sessions_unread" in note for note in notes)
+
+
+def test_a_memory_half_past_the_budget_leaves_the_list(
+    wired: Any, memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wired(_Code([_row("s1", T0)]), admin=set(READABLE), own=["bob"])
+    memory.sessions, memory.served = [_run("m1", T0)], {"m1": 1, "s1": 3}
+    monkeypatch.setattr(app, "request_time_left_s", lambda op: 0.0)
+    monkeypatch.setattr(app, "_MIN_STATEMENT_S", 0.05)
+
+    # Each read ends inside its own bound; together they do not.
+    async def slow(*a: Any, **kw: Any) -> Any:
+        await asyncio.sleep(0.04)
+        return await Memory.memories_served(memory, *a, **kw)
+
+    monkeypatch.setattr(memory_sessions, "memories_served", slow)
+    out, notes = _asked()
+    assert [(s.session_id, s.memories_served) for s in out.sessions] == [("s1", 0)]
+    assert any("memory_sessions_unread" in note for note in notes)

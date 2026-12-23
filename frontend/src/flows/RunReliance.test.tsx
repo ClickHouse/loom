@@ -93,6 +93,8 @@ const SESSION_RUN = `mcp-${"5e".repeat(20)}`;
 
 /** A row's chip, by its name: a row that offers a report holds that button too. */
 const CHIP = /^key_/;
+// A state's badge. On a phone a cell also names its column, "Served and reported".
+const STATE = /^(Served|Reported as used)(,|$)/;
 
 async function table(): Promise<HTMLElement> {
   return screen.findByRole("table", { name: "What this run read" });
@@ -136,7 +138,7 @@ describe("RunReliance", () => {
     expect(getRunReliance).toHaveBeenCalledTimes(1);
     expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", []);
     expect(screen.getByRole("heading", { name: "What this run read" })).toBeInTheDocument();
-    for (const header of ["Item", "Revision", "Recall and report", "Last read"]) {
+    for (const header of ["Item", "Revision", "Served and reported", "Last read"]) {
       expect(screen.getByRole("columnheader", { name: header })).toBeInTheDocument();
     }
     // A run that read its own namespace keeps its four columns.
@@ -160,7 +162,7 @@ describe("RunReliance", () => {
     expect(getRunReliance).toHaveBeenCalledTimes(1);
     expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", ["personal-ada", "platform"]);
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers).toEqual(["Item", "Namespace", "Revision", "Recall and report", "Last read", "Actions"]);
+    expect(headers).toEqual(["Item", "Namespace", "Revision", "Served and reported", "Last read", "Actions"]);
     expect(within(await rowOf("shared_runbook")).getByText("platform")).toBeInTheDocument();
     expect(within(await rowOf("own_note")).getByText("team")).toBeInTheDocument();
     // A memory opens in the namespace that holds it; a document of another namespace opens
@@ -283,7 +285,7 @@ describe("RunReliance", () => {
       ]),
     );
     render(<RunReliance identity={identity} runId="r1" />);
-    const label = async (key: string) => within(await rowOf(key)).getByText(/Served|Reported/).textContent;
+    const label = async (key: string) => within(await rowOf(key)).getByText(STATE).textContent;
     expect(await label("k_returned")).toBe("Served");
     expect(await label("k_both")).toBe("Served, and reported as used");
     expect(await label("k_reported")).toBe("Reported as used");
@@ -398,7 +400,8 @@ describe("RunReliance", () => {
     getRunReliance.mockResolvedValue(answer([item({ state: "superseded" })]));
     render(<RunReliance identity={identity} runId="r1" />);
     const row = await rowOf("deploy_window");
-    expect(row).not.toHaveTextContent(/superseded|Served|Reported/);
+    expect(row).not.toHaveTextContent("superseded");
+    expect(within(row).queryByText(STATE)).toBeNull();
   });
 
   it("says what the list covers under the table, in view", async () => {
@@ -538,7 +541,7 @@ describe("RunReliance", () => {
     expect(alert).toHaveTextContent("req-9");
     expect(screen.getByRole("heading", { name: "What this run read" })).toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).toBeNull();
-    expect(screen.queryByText(/Served|Reported/)).toBeNull();
+    expect(screen.queryByText(STATE)).toBeNull();
   });
 
   it.each([
@@ -1097,7 +1100,7 @@ describe("RunReliance", () => {
       expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
         "Item",
         "Revision",
-        "Recall and report",
+        "Served and reported",
         "Last read",
       ]);
     });

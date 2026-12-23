@@ -38,6 +38,7 @@ from server.code.domain.session_timeline import (
     SessionQuery,
 )
 from server.code.store.index.base import CodeRepoBase
+from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import as_aware_utc
 
@@ -841,18 +842,15 @@ class AgentUseMixin(CodeRepoBase):
         own: list[str],
     ) -> set[str]:
         """Those of `sids`, at most 1,000, with a row since `since` of the kind `session_list`
-        reads for the same namespaces and caller."""
-        params = {
-            "org": org,
-            "since": since,
-            "since_s": since,
-            "sids": sids,
-            "ns": namespaces,
-            "admin_ns": admin_ns,
-            "own": own,
-        }
-        rows = await self._ch.query_all(_WITH_CODE_SQL, params, settings=_REPORT)
-        return {str(r["sid"]) for r in rows}
+        reads for the same caller, in `namespaces`, however many."""
+        params = {"org": org, "since": since, "since_s": since, "sids": sids, "own": own}
+        admin = set(admin_ns)
+        found: set[str] = set()
+        for part in chunks(namespaces):
+            bound = {**params, "ns": part, "admin_ns": [ns for ns in part if ns in admin]}
+            rows = await self._ch.query_all(_WITH_CODE_SQL, bound, settings=_REPORT)
+            found.update(str(r["sid"]) for r in rows)
+        return found
 
     async def session_namespaces(
         self, org: str, sid: str, window: Window, *, readable: list[str] | None

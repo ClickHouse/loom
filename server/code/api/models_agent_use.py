@@ -162,10 +162,20 @@ class CodeAgentSessionsInput(_KeepsNamedNamespace, ReplyResume):
 
 class SessionRow(BaseModel):
     session_id: str = Field(description="The coding agent's session id.")
-    client: str = Field(description="The client of the session's latest event, call or run.")
+    client: str = Field(
+        description=(
+            "The client of the session's latest event or call. For a session that used only "
+            "memory, the one its latest run named: any text, '' when it named none."
+        )
+    )
     actor: str = Field(description="Who ran the session: the principal of its latest row.")
     own: bool = Field(description="The session is the caller's own.")
-    first_ts: datetime = Field(description="The session's first activity in the window.")
+    first_ts: datetime = Field(
+        description=(
+            "The session's first activity in the window; for one that used only memory, when "
+            "the first of its runs active in the window began."
+        )
+    )
     last_ts: datetime = Field(description="The session's latest activity in the window.")
     namespaces: list[str] = Field(
         description=(

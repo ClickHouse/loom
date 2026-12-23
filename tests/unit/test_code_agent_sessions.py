@@ -578,3 +578,24 @@ def test_the_statement_leaves_out_hooks_workers_benches_refused_calls_and_no_ses
     assert with_code == {"tool", "dash"}
     hidden = {**seen, "admin_ns": [], "own": ["bob"]}
     assert asyncio.run(store.sessions_with_code(ORG, window.since, sids, **hidden)) == set()
+
+
+def test_the_check_for_code_rows_takes_more_namespaces_than_one_statement_carries() -> None:
+    names = [f"code/{'n' * 60}/{i:04d}" for i in range(2_000)]
+    reads: list[dict[str, Any]] = []
+
+    class _Slices:
+        async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
+            reads.append(params)
+            return [{"sid": f"s{len(reads)}"}]
+
+    found = asyncio.run(
+        CodeRepo(_Slices()).sessions_with_code(  # type: ignore[arg-type]
+            ORG, T0, ["s1", "s2", "s3"], namespaces=names, admin_ns=names[::2], own=["bob"]
+        )
+    )
+    assert len(reads) > 1 and found == {f"s{i + 1}" for i in range(len(reads))}
+    assert [ns for read in reads for ns in read["ns"]] == names
+    # Each statement names the caller's admin namespaces among its own alone.
+    assert [ns for read in reads for ns in read["admin_ns"]] == names[::2]
+    assert all(set(read["admin_ns"]) <= set(read["ns"]) for read in reads)

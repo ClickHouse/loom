@@ -19,12 +19,11 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { branchLabel, isReportTooBig, usedCode } from "../../lib/agentUse";
-import { clientLabel } from "../../lib/agentUseWords";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, hoursSince, listTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { memoriesServed } from "../../lib/sessionWords";
+import { memoriesServed, sessionClient } from "../../lib/sessionWords";
 import { useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRowNav } from "../../lib/useRowNav";
@@ -193,7 +192,7 @@ export function AgentSessions({
         <p className="mb-2 text-xs text-text-muted">
           {read.visible === "all"
             ? "As a maintainer, you see everyone's sessions that used the code index."
-            : "You see your own sessions. The counts above include everyone's; this repository's maintainers see every session."}
+            : "You see your own sessions, and those that used only memory in a namespace you administer. The counts above include everyone's; this repository's maintainers see every session that used the code index."}
         </p>
       )}
       {/* No Try again here: the tab's Refresh, beside the filters, reads the list again. */}
@@ -219,7 +218,7 @@ export function AgentSessions({
       ) : n === 0 && !more ? (
         <p className="py-2 text-sm text-text-muted">
           {read.empty_reason === "no_own_sessions"
-            ? "None of your sessions in this window. A maintainer of this repository sees everyone's."
+            ? "None of your sessions in this window. A maintainer of this repository sees everyone's that used the code index."
             : "No session in this window."}
         </p>
       ) : (
@@ -286,7 +285,7 @@ export function AgentSessions({
 
 /** Who ran a session, as its row and its checkbox name it. */
 function whose(row: AgentSessionRow): string {
-  return `the session of ${row.own ? "you" : row.actor}, ${clientLabel(row.client)}, last active ${listTime(row.last_ts)}`;
+  return `the session of ${row.own ? "you" : row.actor}, ${sessionClient(row.client)}, last active ${listTime(row.last_ts)}`;
 }
 
 /** What a session did: its code counts, unless it used only memory, and the memories served. */
@@ -340,7 +339,7 @@ const SessionRow = memo(function SessionRow({
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {/* The key leads: the session id, cut to 12. */}
           <code className="font-mono text-xs text-text">{row.session_id.slice(0, 12)}</code>
-          <span className="text-sm">{clientLabel(row.client)}</span>
+          <span className="min-w-0 break-words text-sm">{sessionClient(row.client)}</span>
           <span className="basis-full text-xs text-text-muted sm:ml-auto sm:basis-auto">
             <ListTime time={row.last_ts} quiet />
           </span>

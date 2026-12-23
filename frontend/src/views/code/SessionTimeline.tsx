@@ -64,6 +64,7 @@ import {
   memoriesServed,
   namesSession,
   noMemoryLine,
+  sessionClient,
   SESSIONLESS,
   silentLine,
   TRUNCATED,
@@ -529,7 +530,7 @@ export function SessionTimelinePage({
     >
       <span className="font-mono text-xs">{session.slice(0, 16)}</span>
       <CopyButton text={session} label="Copy session id" className="shrink-0" />
-      {client && <Badge text={clientLabel(client)} state="neutral" size="sm" />}
+      {client && <Badge text={sessionClient(client)} state="neutral" size="sm" />}
       <ScopeBadge kind="org" value={org} />
     </PageHeader>
   );

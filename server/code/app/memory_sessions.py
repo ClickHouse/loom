@@ -42,8 +42,8 @@ class MemoryQuery:
     branch: str  # the git branch the session's run names; '' for any
     client: str  # '' for any
     window: Window
-    code_namespaces: list[str]  # those the code half reads
-    code_admin: list[str]
+    code_namespaces: list[str]  # every one of the scope, active in the window or not
+    code_admin: list[str]  # those of them the caller is admin on
     own: OwnPrincipals
 
 
@@ -124,7 +124,7 @@ async def _served_without_code(
     """What each of `found` with no code row was served."""
     # A run may name any session; one that breaks the id rule has no timeline to open.
     ids = [s.session_id for s in found if DECLARED_ID.fullmatch(s.session_id)]
-    if ids and q.code_namespaces:
+    if ids:
         with_code = await CodeRepo().sessions_with_code(
             q.org,
             q.window.since,

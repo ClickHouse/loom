@@ -35,7 +35,7 @@ const FIRST_SHOWN = 10;
 /** Revisions of one item drawn; the rest are counted. */
 const REVISIONS_SHOWN = 5;
 
-// What each state the server derives reads as: the recall on record, the agent's report, or
+// What each state the server derives reads as: the serving on record, the agent's report, or
 // both. The only place the dashboard spells a state; one it has no label for draws no badge.
 const LABELS = new Map([
   ["returned", "Served"],
@@ -44,7 +44,7 @@ const LABELS = new Map([
   ["not_recorded", "Reported as used, serving not recorded"],
 ]);
 
-const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and report" }, { label: "Last read" }];
+const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Served and reported" }, { label: "Last read" }];
 const ACTIONS = { label: <span className="sr-only">Actions</span> };
 /** The two columns the text adds: what the run was served, and what the item says today. */
 const TEXT_HEADERS = [{ label: "As served" }, { label: "Now" }];

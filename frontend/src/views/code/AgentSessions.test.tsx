@@ -116,7 +116,7 @@ describe("the session list", () => {
     show();
     expect(
       await screen.findByText(
-        "You see your own sessions. The counts above include everyone's; this repository's maintainers see every session.",
+        "You see your own sessions, and those that used only memory in a namespace you administer. The counts above include everyone's; this repository's maintainers see every session that used the code index.",
       ),
     ).toBeInTheDocument();
     cleanup();
@@ -126,7 +126,9 @@ describe("the session list", () => {
     );
     show();
     expect(
-      await screen.findByText("None of your sessions in this window. A maintainer of this repository sees everyone's."),
+      await screen.findByText(
+        "None of your sessions in this window. A maintainer of this repository sees everyone's that used the code index.",
+      ),
     ).toBeInTheDocument();
     cleanup();
 
@@ -200,6 +202,23 @@ describe("the session list", () => {
     const compare = screen.getByRole("button", { name: "Compare" });
     expect(compare).toHaveAttribute("aria-disabled", "true");
     expect(compare).toHaveAccessibleDescription("A session that used only memory has no code step to compare.");
+  });
+
+  // Fails when a run's own word for its client, or none, reads as an older plugin.
+  it("names a memory-only session's client as its run did", async () => {
+    const recalled = { namespaces: [], memories_served: 1 };
+    vi.mocked(codeAgentSessions).mockResolvedValue(
+      sessionsPage([
+        sessionRow({ ...recalled, session_id: "sess-none", client: "" }),
+        sessionRow({ ...recalled, session_id: "sess-prod", client: "production" }),
+      ]),
+    );
+    show();
+    const none = await screen.findByRole("button", { name: /^Open the session of dana@acme\.dev, Client not named,/ });
+    expect(none).toHaveTextContent("Client not named");
+    const named = screen.getByRole("button", { name: /^Open the session of dana@acme\.dev, production,/ });
+    expect(named).toHaveTextContent("production");
+    expect(screen.queryByText(/Older plugin/)).toBeNull();
   });
 
   it("keeps Load more under a page with no session on it", async () => {

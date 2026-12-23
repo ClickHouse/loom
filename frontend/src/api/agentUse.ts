@@ -113,7 +113,8 @@ export async function codeAgentUse(
  *  its own elsewhere; one that used only memory, by the memory namespace it ran in. */
 export interface AgentSessionRow {
   session_id: string;
-  /** The client of the session's latest event or call. */
+  /** The client of the session's latest event or call; when it used only memory, the one its
+   *  run named, in any words or "". */
   client: string;
   /** Who ran the session: the principal of its latest row. */
   actor: string;
