@@ -1406,11 +1406,13 @@ async def test_every_plane_keeps_the_local_reranker(
 ) -> None:
     # builtin:local is a cross-encoder in this process, not an LLM: none keeps it as a
     # memory search's reranker, named by the request or the namespace, as code.search's
-    # default and as a knowledge.search request's reranker.
+    # default and as a knowledge.search request's reranker. The unit job installs no
+    # fastembed, without which a request naming builtin:local is refused.
     import server.memory.app.rerank as rerank_mod
     from server.code.app.search import rerank as code_rerank
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app.knowledge_search import _rerank_endpoint
+    from server.settings import catalog
 
     scored: list[str] = []
 
@@ -1421,6 +1423,7 @@ async def test_every_plane_keeps_the_local_reranker(
     async def namespace_rerank(org: str, ns: str) -> tuple[str, str]:
         return ("builtin:local", "")
 
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
     monkeypatch.setattr(rerank_mod, "_rerank_with_builtin_local", local)
     await _run(search_env, rerank="builtin:local")
     assert len(scored) == 1
