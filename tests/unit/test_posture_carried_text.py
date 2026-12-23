@@ -1441,7 +1441,8 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
         monkeypatch.setattr(tools.Tools, "_request", request)
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
-        await agent._call(native, state, "c1", tool, {"query": "q"}, origin="model_tool")
+        checked = native.prepare("c1", tool, {"query": "q"}, origin="model_tool", wrapped=False)
+        await agent._send_checked(native, state, [checked])
         return state.carried - {native.code_scope()}
 
     items = [{"number": 117585, "kind": "issue", "tracker": {"verdict": "bisected"}}]

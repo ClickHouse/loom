@@ -4,13 +4,18 @@ Every method is one `BEGIN IMMEDIATE` transaction running the Postgres store's
 statements, with the time passed in from `clock`. The transaction holds the file's write
 lock, so a pick needs no `SKIP LOCKED`. One connection serves every call, on one worker
 thread: calls run one at a time, and a caller that is cancelled never leaves a call
-running beside the next one.
+running beside the next one. The replica that serves from the file holds an exclusive
+lock on `<file>.owner` for its life (`take_owner`), so a second process on the same file
+never takes its events.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
+import os
+import socket
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +29,9 @@ from loom_chat_app.store.base import (
     POSTED_MAX,
     REPLAYED,
     TURN_COLUMNS,
+    DueTurns,
     NewTurn,
+    PersonVerdict,
     State,
     StoreCounts,
     StoreUnavailable,
@@ -157,6 +164,45 @@ WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
 RETURNING state, {_ORDER_KEY}
 """
 
+# As the Postgres store counts: the earlier questions in the window, and any notice.
+_PERSON_COUNT = """
+SELECT count(*) FILTER (WHERE (posted_at, turn_id) < (:posted_at, :turn_id)) AS asked,
+       count(*) FILTER (WHERE reason = 'limited_notice') AS noticed
+FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace AND requester = :requester
+  AND created_at > :cutoff AND turn_id <> :turn_id
+"""
+
+_REQUEUE_KEPT = """
+UPDATE chat_turns SET state = 'admitted', lease_holder = '', lease_until = NULL,
+    attempts = max(attempts - 1, 0), reason = :reason, next_attempt_at = :due,
+    updated_at = :now
+WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
+  AND queued_since >= :waited_from
+RETURNING turn_id
+"""
+
+_QUEUED_TOO_LONG = """
+SELECT t.turn_id FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_turns e
+      WHERE e.platform = t.platform AND e.workspace = t.workspace
+        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+        AND e.requester = t.requester
+        AND e.state IN ('stored', 'admitted', 'running')
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+ORDER BY t.queued_since
+LIMIT 1
+"""
+
+_EXPIRE = """
+UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :until,
+    updated_at = :now
+WHERE turn_id = :turn_id
+RETURNING *
+"""
+
 _REAP = f"""
 UPDATE chat_turns SET
     state = CASE WHEN attempts >= :max_attempts THEN 'dead' ELSE 'stored' END,
@@ -182,6 +228,12 @@ INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:name, :holder, :now)
 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 WHERE chat_app_meta.updated_at < :cutoff
 RETURNING key
+"""
+
+# The lock's holder, for a person to read; the lock itself decides.
+_OWNER = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES ('embedded_owner', :holder, :now)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 """
 
 _SWEEP_TURNS = """
@@ -243,6 +295,7 @@ class EmbeddedStore:
         self._clock = clock
         self._db: sqlite3.Connection | None = None
         self._thread: ThreadPoolExecutor | None = None
+        self._owner: int | None = None  # the descriptor holding the owner lock
 
     async def open(self) -> None:
         if sqlite3.sqlite_version_info < _SQLITE_MIN:
@@ -252,11 +305,38 @@ class EmbeddedStore:
         await self._run(self._migrate)
 
     async def close(self) -> None:
+        if self._owner is not None:
+            os.close(self._owner)
+            self._owner = None
         if self._thread is None:
             return
         await self._call(self._disconnect)
         self._thread.shutdown()
         self._thread = None
+
+    async def ping(self) -> None:
+        def select() -> None:
+            if self._db is None:
+                raise StoreUnavailable("not_open")
+            self._db.execute("SELECT 1").fetchone()
+
+        await self._call(select)
+
+    async def take_owner(self) -> bool:
+        """Take the exclusive lock on `<file>.owner`, kept until `close`; False while
+        another process holds it. The lock ends with the process that held it, so a
+        restarted replica takes it at once."""
+        if self._owner is not None:
+            return True
+        fd = os.open(f"{self._path}.owner", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        self._owner = fd
+        await self._rows(_OWNER, {"holder": socket.gethostname()})
+        return True
 
     def _connect(self) -> None:
         db = sqlite3.connect(self._path, isolation_level=None)
@@ -480,6 +560,63 @@ class EmbeddedStore:
 
         return await self._run(requeue)
 
+    async def per_person(self, turn: Turn, *, questions: int, window_s: int) -> PersonVerdict:
+        # The transaction holds the file's write lock: one count at a time.
+        def count(db: sqlite3.Connection, now: datetime) -> PersonVerdict:
+            args = {
+                "platform": turn.platform,
+                "workspace": turn.workspace,
+                "requester": turn.requester,
+                "cutoff": iso(now - timedelta(seconds=window_s)),
+                "turn_id": turn.turn_id,
+                "posted_at": iso(turn.posted_at),
+            }
+            row = db.execute(_PERSON_COUNT, args).fetchone()
+            if row["asked"] < questions:
+                return "ok"
+            verdict: PersonVerdict = "notice" if row["noticed"] == 0 else "mark"
+            db.execute(
+                "UPDATE chat_turns SET reason = ?, updated_at = ? WHERE turn_id = ?",
+                ("limited_notice" if verdict == "notice" else "per_person", iso(now), turn.turn_id),
+            )
+            return verdict
+
+        return await self._run(count)
+
+    async def requeue_kept(
+        self, turn_id: str, holder: str, *, retry_after_s: float, queue_wait_s: int, reason: str
+    ) -> bool:
+        def requeue(db: sqlite3.Connection, now: datetime) -> bool:
+            due = now + timedelta(seconds=retry_after_s)
+            args = {
+                "turn_id": turn_id,
+                "holder": holder,
+                "reason": reason,
+                "due": iso(due),
+                "now": iso(now),
+                # queued_since + queue_wait_s >= due
+                "waited_from": iso(due - timedelta(seconds=queue_wait_s)),
+            }
+            return db.execute(_REQUEUE_KEPT, args).fetchone() is not None
+
+        return await self._run(requeue)
+
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        def expire(db: sqlite3.Connection, now: datetime) -> Turn | None:
+            cutoff = iso(now - timedelta(seconds=queue_wait_s))
+            found = db.execute(_QUEUED_TOO_LONG, {"cutoff": cutoff}).fetchone()
+            if found is None:
+                return None
+            args = {
+                "turn_id": found[0],
+                "holder": holder,
+                "until": iso(now + timedelta(seconds=ttl_s)),
+                "now": iso(now),
+            }
+            return _turn(db.execute(_EXPIRE, args).fetchone())
+
+        return await self._run(expire)
+
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         def reap(db: sqlite3.Connection, now: datetime) -> list[tuple[str, State]]:
             args = {"max_attempts": max_attempts, "limit": limit, "now": iso(now)}
@@ -550,13 +687,18 @@ class EmbeddedStore:
     async def counts(self) -> StoreCounts:
         def counts(db: sqlite3.Connection, now: datetime) -> StoreCounts:
             rows = db.execute("SELECT state, count(*) FROM chat_turns GROUP BY state").fetchall()
-            oldest = db.execute(
-                "SELECT min(next_attempt_at) FROM chat_turns "
-                "WHERE state IN ('stored', 'admitted') AND next_attempt_at <= ?",
-                (iso(now),),
-            ).fetchone()[0]
-            due = _time(oldest)
-            lag = 0.0 if due is None else (now - due).total_seconds()
-            return StoreCounts({row[0]: row[1] for row in rows}, lag)
+            return StoreCounts({row[0]: row[1] for row in rows})
 
         return await self._run(counts)
+
+    async def due(self) -> DueTurns:
+        def due(db: sqlite3.Connection, now: datetime) -> DueTurns:
+            turns, oldest = db.execute(
+                "SELECT count(*), min(next_attempt_at) FROM chat_turns "
+                "WHERE state IN ('stored', 'admitted') AND next_attempt_at <= ?",
+                (iso(now),),
+            ).fetchone()
+            first = _time(oldest)
+            return DueTurns(turns, 0.0 if first is None else (now - first).total_seconds())
+
+        return await self._run(due)

@@ -1,4 +1,4 @@
-"""`chat-app serve`, `chat-app replay` and `chat-app forget`, in text and under `--json`."""
+"""`chat-app serve`, `check-config`, `replay` and `forget`, in text and under `--json`."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import yaml
 from conftest import T0, Backend, eventually
+from fake_loom import FakeLoom
 from loom_chat_app import cli
 from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformEvent
@@ -46,19 +47,27 @@ async def dead(store: Store, *turns: NewTurn) -> None:
 
 
 class Command:
-    def __init__(self, store: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    def __init__(
+        self,
+        store: dict[str, Any],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        fake_loom: FakeLoom,
+    ):
         token = tmp_path / "token"
         token.write_text("token-1")
         self.path = tmp_path / "config.yaml"
         self.config = {
             "loom": {
-                "url": "https://loom.example.com",
+                "url": fake_loom.url,
                 "org": "acme",
                 "namespace": "handbook",
                 "token_file": str(token),
             },
             "platform": {"adapter": "testing"},
             "store": store,
+            "identity": {"email_domains": ["example.com"]},
+            "readiness": {"status_file": str(tmp_path / "ready.json")},
         }
         self.capsys = capsys
 
@@ -85,12 +94,14 @@ class Command:
 
 
 @pytest.fixture
-def command(backend: Backend, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Command:
+def command(
+    backend: Backend, tmp_path: Path, capsys: pytest.CaptureFixture[str], fake_loom: FakeLoom
+) -> Command:
     if backend.kind == "embedded":
-        return Command({"embedded_file": str(backend.path)}, tmp_path, capsys)
+        return Command({"embedded_file": str(backend.path)}, tmp_path, capsys, fake_loom)
     dsn = tmp_path / "dsn"
     dsn.write_text(backend.dsn)
-    return Command({"dsn_file": str(dsn)}, tmp_path, capsys)
+    return Command({"dsn_file": str(dsn)}, tmp_path, capsys, fake_loom)
 
 
 async def test_replay_lists_dead_turns_and_counts_them(store: Store, command: Command) -> None:
@@ -157,6 +168,8 @@ async def test_serve_runs_on_the_embedded_store_until_sigterm(
             return turn is not None and (turn.state, turn.reason) == ("failed", "question_gone")
 
         await eventually(settled, 30)
+        status = json.loads((command.path.parent / "ready.json").read_text())
+        assert (status["ready"], status["failures"]) == (True, [])
         serving.send_signal(signal.SIGTERM)
         out, err = serving.communicate(timeout=30)
     finally:
@@ -170,7 +183,10 @@ async def test_serve_runs_on_the_embedded_store_until_sigterm(
 
 
 def test_serve_exits_4_when_the_platform_s_events_end(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_loom: FakeLoom,
 ) -> None:
     # A sync test: `serve` runs in the main thread, the one that may set signal handlers.
     async def ended(self: MemoryPlatform) -> AsyncIterator[PlatformEvent]:
@@ -178,7 +194,7 @@ def test_serve_exits_4_when_the_platform_s_events_end(
             yield event
 
     monkeypatch.setattr(MemoryPlatform, "events", ended)
-    command = Command({"embedded_file": str(tmp_path / "turns.db")}, tmp_path, capsys)
+    command = Command({"embedded_file": str(tmp_path / "turns.db")}, tmp_path, capsys, fake_loom)
     code, out, err = command.run("serve")
     assert (code, out) == (4, "")
     lines = [json.loads(line) for line in err.splitlines()]
@@ -207,6 +223,51 @@ async def test_serve_refuses_an_adapter_that_names_itself_otherwise(
     code, out, err = await command("--json", "serve")
     assert (code, out) == (2, "")
     assert json.loads(err) == {"refused": "unknown_adapter", "key": "platform.adapter"}
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_check_config_says_ok_or_why_not_without_the_value(command: Command) -> None:
+    assert await command("check-config") == (0, "ok\n", "")
+    code, out, err = await command("--json", "check-config")
+    assert (code, json.loads(out), err) == (0, {"ok": True}, "")
+    command.config["limits"] = {"inflight_per_replica": 0}
+    command.config["loom"]["namespace"] = "secret-ns-4b1d"
+    code, out, err = await command("check-config")
+    assert (code, out) == (2, "")
+    assert err.startswith("config refused: out_of_bounds at limits.inflight_per_replica")
+    code, out, err = await command("--json", "check-config")
+    assert (code, out) == (2, "")
+    assert json.loads(err) == {"refused": "out_of_bounds", "key": "limits.inflight_per_replica"}
+    assert "secret-ns-4b1d" not in err
+
+
+def test_check_config_takes_no_positional_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["check-config", str(tmp_path / "config.yaml")])
+    assert exited.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_serve_refuses_at_start_what_loom_says_it_cannot_serve(
+    command: Command, fake_loom: FakeLoom
+) -> None:
+    fake_loom.capabilities = {"audit_reads_required": "bots"}
+    command.config["identity"] = {"unmapped": "service"}
+    code, out, err = await command("--json", "serve")
+    assert (code, out) == (2, "")
+    assert json.loads(err) == {
+        "refused": "unmapped_service_refused",
+        "key": "identity.unmapped",
+        "reason": "audit_reads_required",
+    }
+    code, out, err = await command("serve")
+    assert (code, out) == (2, "")
+    assert err.startswith(
+        "config refused: unmapped_service_refused at identity.unmapped: audit_reads_required: "
+    )
 
 
 @pytest.mark.parametrize("backend", ["embedded"], indirect=True)

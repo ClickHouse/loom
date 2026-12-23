@@ -54,6 +54,7 @@ from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import (
     census,
     hold_waits,
+    removal_markers,
     speaker_code_rows,
     steps_held,
     steps_living_documents,
@@ -223,6 +224,31 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
         patch.setattr(ReadPlan, "_check", check)
         await plan.check([{"chunk_idx": 0}])
     assert not plan.failed
+
+
+async def _mirror_confirm(client: _SettingsRecorder) -> None:
+    """The plan's read of the rows of the copies past their source's recheck age, which
+    decides the copies a recheck asks about: a wrong read serves one."""
+    key = ("acl-mirror", "11111111-2222-4333-8444-555555555555")
+    plan = ReadPlan(
+        "acme",
+        sources={key: "docs"},
+        listing_starts={key: datetime(2026, 1, 1, tzinfo=UTC)},
+        recheck_ages={key: source_access.RecheckAge(60, "gdrive")},
+    )
+    document = {
+        "namespace": key[0],
+        "source_uri": f"gdrive:f1#{key[1]}",
+        "tags": [f"source-id:{key[1]}"],
+    }
+    copy = source_access.Admitted("docs", dict(document), document)
+    # No row comes back: the copy is withheld.
+    assert await plan.confirm([copy]) == []
+    assert not plan.failed
+    # The rows' read (`documents.page_documents`), whose table the record cuts off.
+    assert [sql[:48] for sql, _ in client.sent] == [
+        "SELECT namespace, source_uri, title, source_link"
+    ]
 
 
 async def _mirror_admission(client: _SettingsRecorder) -> None:
@@ -502,6 +528,32 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
         patch.setattr(authz, "remembered", unkept)
         assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
     assert "loom.sso_links" in client.sent[-1][0]
+
+
+async def _receipt_marking(client: _SettingsRecorder) -> None:
+    """The statements that decide which receipts an erasure marks before it deletes them:
+    the receipt stream's start, the hours holding such receipts, each slice's insert of
+    their markers and the check that finds none of them unmarked."""
+
+    async def one(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)  # the stream's start; no receipt unmarked
+        return _Counts(applied_at=datetime(2026, 1, 1))
+
+    async def hours(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)
+        return [_Counts(h=datetime(2026, 1, 1), n=1)]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", one)
+        patch.setattr(client, "query_all", hours)
+        await removal_markers.mark_erased(
+            "loom.read_receipts",
+            "org = {org:String}",
+            {"org": "acme"},
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert client.sent[-2][0].startswith("INSERT INTO loom.audit_removal_markers")
+    assert client.sent[-1][0].startswith("SELECT count() AS unmarked FROM loom.read_receipts")
 
 
 async def _scim_deactivation(client: _SettingsRecorder) -> None:
@@ -825,6 +877,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "org deletion count": _org_deletion_count,
     "repository add registry read": _repo_add_registry_read,
+    "erased receipt markers": _receipt_marking,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
     # A person's consent to a bot, by bot and person and by its whole key, the consents a
@@ -873,6 +926,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "mirror permission check": _mirror_check,
+    "mirror recheck row read": _mirror_confirm,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
     # Whether an address a bot mapping names is a person's, which drops it from what the bot
@@ -1337,6 +1391,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
+@pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.parametrize("funnel", sorted(FUNNELS))
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch

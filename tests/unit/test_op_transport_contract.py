@@ -215,6 +215,12 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A live request runs calls or reads a page of a handle, never both; a call names an
     # operation, or a live source with a statement.
     "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},
+    # A PKCE code challenge is 43 to 128 unreserved characters.
+    "delegation.consent_link": {"code_challenge": "a" * 43},
+    # A consent's id is 32 lower-case hex characters.
+    "delegation.revoke": {"consent_id": _HEX * 2},
+    # A group is named `group:<id>`.
+    "identity.members_in": {"group": "group:probe"},
 }
 
 
@@ -298,9 +304,10 @@ _RIVAL = dataclasses.replace(_principal(Role.ORG_ADMIN), subject="rival-admin", 
 _TOKENS = {f"tok-{r.name.lower()}": _principal(r) for r in Role} | {"tok-rival": _RIVAL}
 
 # Ops whose input names no `org` for the transport to check (an org-wide id,
-# or a `from_org`), so the handler is the org boundary, and the test that
-# holds it there.
+# a `from_org`, or a signed link that carries its org), so the handler is the
+# org boundary, and the test that holds it there.
 _ORG_CHECKED_IN_HANDLER = {
+    "delegation.grant": "test_consent::test_only_the_person_of_the_links_org_opens_it",
     "erasure.status": "test_transport_security::test_erasure_status_foreign_org_token_is_not_found",
     "memory.cross_promote": (
         "test_cross_promote_source_scope::test_another_orgs_admin_cannot_cross_promote"

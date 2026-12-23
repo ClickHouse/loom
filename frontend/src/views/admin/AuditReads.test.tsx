@@ -196,6 +196,24 @@ describe("what the tab sends", () => {
     expect(sent().cursor).toBeUndefined();
   });
 
+  it("offers every active row while list_mine could not read a scoped token's roles", async () => {
+    // Each row's token_role is then null: unknown, not no role, so the server decides.
+    const scoped: WhoAmI = { ...person([]), ns_roles: { team: "viewer", ops: "viewer" } };
+    const asked: MyNamespaceEntry = { ...row("asked", "viewer"), status: "pending" };
+    const rows = [row("team", "admin"), row("ops", "viewer"), asked];
+    useStore.setState({ whoami: scoped, myNamespaces: Object.assign(rows, { token_roles_read: false }) });
+    reads.mockImplementation(serve([receipt(1)]));
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    await userEvent.click(screen.getByLabelText(words.NAMESPACE_FILTER));
+    const offered = await waitFor(() => {
+      const items = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
+      expect(items).toContain("team");
+      return items;
+    });
+    expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["ops", "team"]);
+  });
+
   it("holds Apply while a kind is picked with no key, since the API filters by an item", async () => {
     reads.mockImplementation(serve([receipt(1)]));
     showTab();

@@ -507,6 +507,7 @@ type AssistantAskInput struct {
 	AnswerChars        Optional[int64]     `json:"answer_chars,omitempty"`
 	TurnKey            Optional[string]    `json:"turn_key,omitempty"`
 	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
+	Effort             *string             `json:"effort,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -572,6 +573,7 @@ type AssistantCompletion struct {
 	Model          string         `json:"model"`
 	RequestID      string         `json:"request_id"`
 	TurnKeyChecked Optional[bool] `json:"turn_key_checked,omitempty"`
+	EffortApplied  *bool          `json:"effort_applied,omitempty"`
 	Outcome        string         `json:"outcome"`
 }
 
@@ -12380,6 +12382,7 @@ type KnowledgeSourceAccessRule struct {
 	Limits              *[]string       `json:"limits,omitempty"`
 	PermissionLagBoundS Optional[int64] `json:"permission_lag_bound_s,omitempty"`
 	Capped              *bool           `json:"capped,omitempty"`
+	RecheckAfterS       Optional[int64] `json:"recheck_after_s,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
@@ -13336,6 +13339,7 @@ type KnowledgeSourceUpdateInput struct {
 	ReadsAs              Optional[map[string][]string]         `json:"reads_as,omitempty"`
 	DryRun               *bool                                 `json:"dry_run,omitempty"`
 	PreviewSHA256        *string                               `json:"preview_sha256,omitempty"`
+	RecheckAfterS        Optional[int64]                       `json:"recheck_after_s,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 

@@ -1,7 +1,9 @@
-"""The two passes' picks, the order rule, and when a turn's wait for a slot starts."""
+"""The two passes' picks, the order rule, when a turn's wait for a slot starts, and who
+owns an embedded file."""
 
 from __future__ import annotations
 
+import socket
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -21,6 +23,7 @@ from loom_chat_app.store.base import (
 from loom_chat_app.store.embedded import EmbeddedStore
 
 TTL = 30
+OWNER = "SELECT value FROM chat_app_meta WHERE key = 'embedded_owner'"
 
 
 def new(
@@ -266,39 +269,83 @@ async def test_replay_restarts_a_dead_turn(store: Store) -> None:
     assert not await store.replay(q.turn_id)
 
 
-async def test_a_wait_kept_across_a_requeue_holds_the_put_time(
+async def test_a_kept_requeue_holds_the_put_time_and_gives_the_attempt_back(
     store: Store, backend: Backend
 ) -> None:
     q = new("m1")
     await admitted(store, q)
     put_time = (await row(store, q)).queued_since
-    assert await store.pick("a", TTL) is not None
-    # Back to admitted by a statement that keeps the wait, as a busy answer slot does.
-    if backend.kind == "postgres":
-        await backend.pg(
-            "UPDATE chat_turns SET state = 'admitted', lease_holder = '', lease_until = NULL "
-            "WHERE turn_id = $1",
-            q.turn_id,
-        )
-    else:
-        backend.lite(
-            "UPDATE chat_turns SET state = 'admitted', lease_holder = '', lease_until = NULL "
-            "WHERE turn_id = ?",
-            (q.turn_id,),
-        )
-    assert await store.pick("a", TTL) is not None
+    picked = await store.pick("a", TTL)
+    assert picked is not None and picked.attempts == 1
+    assert await store.requeue_kept(
+        q.turn_id, "a", retry_after_s=5, queue_wait_s=30, reason="overloaded"
+    )
+    waiting = await row(store, q)
+    assert (waiting.state, waiting.attempts, waiting.reason, waiting.lease_holder) == (
+        "admitted",
+        0,
+        "overloaded",
+        "",
+    )
+    assert waiting.queued_since == put_time
+    # Not due before Loom's wait ends.
+    assert waiting.next_attempt_at - waiting.updated_at == timedelta(seconds=5)
+    assert await store.pick("a", TTL) is None
+    await backend.make_due()
+    again = await store.pick("a", TTL)
+    assert again is not None and again.attempts == 1
     assert (await row(store, q)).queued_since == put_time
 
 
-async def test_counts_report_states_and_the_oldest_due_wait(store: Store, backend: Backend) -> None:
+@pytest.mark.parametrize(("retry_after_s", "kept"), [(3, True), (5, False)])
+async def test_a_kept_requeue_is_refused_once_the_retry_would_end_past_the_wait(
+    store: Store, backend: Backend, retry_after_s: float, kept: bool
+) -> None:
+    q = new("m1")
+    await admitted(store, q)
+    # The wait for a slot began 26 s ago: 4 s of a 30 s wait remain.
+    if backend.kind == "postgres":
+        await backend.pg("UPDATE chat_turns SET queued_since = queued_since - interval '26 s'")
+    else:
+        backend.clock.advance(26)
+    assert await store.pick("a", TTL) is not None
+    assert (
+        await store.requeue_kept(
+            q.turn_id, "a", retry_after_s=retry_after_s, queue_wait_s=30, reason="overloaded"
+        )
+        is kept
+    )
+    after = await row(store, q)
+    assert (after.state, after.attempts) == (("admitted", 0) if kept else ("running", 1))
+
+
+async def test_a_kept_requeue_after_the_lease_was_lost_changes_nothing(
+    store: Store, backend: Backend
+) -> None:
+    q = new("m1")
+    await admitted(store, q)
+    assert await store.pick("a", TTL) is not None
+    await backend.lapse_leases()
+    assert await store.reap(max_attempts=5) == [(q.turn_id, "stored")]
+    assert await store.pick_stored("b", TTL) is not None
+    assert not await store.requeue_kept(
+        q.turn_id, "a", retry_after_s=0, queue_wait_s=30, reason="overloaded"
+    )
+    taken = await row(store, q)
+    assert (taken.state, taken.lease_holder) == ("running", "b")
+
+
+async def test_counts_and_due_report_the_turns_by_state_and_those_due(
+    store: Store, backend: Backend
+) -> None:
     await admitted(store, new("m1"))
     assert await store.put(new("m2", "member-2"))
     backend.clock.advance(10)
     if backend.kind == "postgres":
         await backend.pg("UPDATE chat_turns SET next_attempt_at = now() - interval '10 seconds'")
-    counts = await store.counts()
-    assert dict(counts.by_state) == {"admitted": 1, "stored": 1}
-    assert counts.oldest_due_s >= 9
+    assert dict((await store.counts()).by_state) == {"admitted": 1, "stored": 1}
+    due = await store.due()
+    assert due.turns == 2 and due.oldest_s >= 9
 
 
 async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(
@@ -345,3 +392,24 @@ async def test_a_failed_commit_is_rolled_back_and_the_next_call_runs(
         assert await store.put(new("m1"))  # the failed one left no row
     finally:
         await store.close()
+
+
+async def test_ping_answers_on_an_open_store(store: Store) -> None:
+    await store.ping()
+
+
+async def test_one_process_at_a_time_owns_an_embedded_file(store: Store, backend: Backend) -> None:
+    assert await store.take_owner()
+    assert await store.take_owner()  # held for the process's life
+    if backend.kind != "embedded":
+        return  # every replica shares a Postgres store
+    assert backend.path is not None
+    second = EmbeddedStore(backend.path)
+    await second.open()
+    try:
+        assert not await second.take_owner()
+        assert [r["value"] for r in backend.lite(OWNER)] == [socket.gethostname()]
+        await store.close()
+        assert await second.take_owner()
+    finally:
+        await second.close()

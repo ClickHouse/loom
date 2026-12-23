@@ -299,7 +299,9 @@ process.
   `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
   characters of printable ASCII. A route of the server that is no op goes through
   `bot.transport.request(method, path)`, where `path` is the whole path, such as
-  `/v1/example/route`, and the body goes as given in `json=`. A path that does not start
+  `/v1/example/route`, and the body goes as given in `json=`. `headers=` adds request
+  headers, such as `X-Loom-On-Behalf-Of`, none of which replaces a header the SDK sets,
+  and `request_id=` is the id sent as `X-Request-Id`. A path that does not start
   with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
   `stream`, `post` and `post_with_meta` alike.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
@@ -426,7 +428,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., effort=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
 asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
 the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
@@ -450,18 +452,22 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
-`tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
-([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
-server), and `history_used`, what the server did with `history` to fit its budget: an
-`AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over the messages
-that hold text ([caller history](../architecture/assistant.md#caller-history); None from an older
-server). Each `history` item is a mapping with `role` and `content`, and may carry a
-display `name` (at most 64 characters) and a `speaker` (`asker`, `person`, `bot` or
-`assistant`), labels the model reads as data, never identity. The server fits `history`
-into a budget counted in UTF-8 bytes; `history_budget_chars` lowers it, in bytes.
-`answer_chars` asks for about that many characters, a hint the model is told; both are
-sent in the body's `loom` object, and `ignored_args` names the options the server did not
-read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
+`tool_calls`, `run_id`, `model`, `request_id`, `outcome`, `effort_applied` (whether a
+model turn was sent with a reasoning effort, False from a server that does not send it)
+and `turn_key_checked` ([how an answer ran](../architecture/assistant.md#how-an-answer-ran);
+None from an older server), and `history_used`, what the server did with `history` to
+fit its budget: an `AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over
+the messages that hold text ([caller history](../architecture/assistant.md#caller-history);
+None from an older server). Each `history` item is a mapping with `role` and `content`,
+and may carry a display `name` (at most 64 characters) and a `speaker` (`asker`,
+`person`, `bot` or `assistant`), labels the model reads as data, never identity. The
+server fits `history` into a budget counted in UTF-8 bytes; `history_budget_chars`
+lowers it, in bytes. `answer_chars` asks for about that many characters, a hint the
+model is told, and `effort` for how hard the model reasons (`"low"`, `"medium"` or
+`"high"`, where the provider takes an effort; `""`, the default, takes the deployment's
+[reasoning effort](../architecture/assistant.md#reasoning-effort)). All three are sent in
+the body's `loom` object, and `ignored_args` names the options the server did not read.
+`turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
 repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
 `.run_id`, so a client that may send a question twice uses the first answer
@@ -521,6 +527,44 @@ What an agent framework holds between turns:
   the configured namespace and user scope, resolves the key across writing agents
   and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
   do not include `loom_update`.
+- `bot.tools(toolset="context")` returns a `ToolsetTools`: the tools the server's MCP
+  listing carries on `toolset` (`context`, or a `+` union such as `core+context`), each
+  call run as an MCP `tools/call`. The session, run and audience rules are in
+  [a server toolset as the model's tools](../features/integrations/frameworks.md#a-server-toolset-as-the-models-tools).
+  - Options: `user_id`, `session_id`, `run_id`, `raise_errors` (default `False`),
+    `reply_chars` (the connection's reply budget, 1 to 1,000,000) and `client` (sent as
+    `X-Loom-Client`, default `"loom-sdk"`). `only`, `code_namespace` and
+    `max_result_chars` beside `toolset` raise, as do `raise_errors`, `reply_chars` and
+    `client` without it.
+  - `await tools.load()` (or `async with`) opens the session and reads the listing once,
+    and raises `NotAppliedError` on a server that does not name the toolset it serves.
+    A `load()` that fails ends the session it opened. `close()` ends the session,
+    logging a failure rather than raising it.
+  - `definitions(fmt)` gives the listed names, descriptions and input schemas as the
+    server sent them. `listing_sha256()` is the SHA-256 of `canonical_json` over each
+    tool's name, description and input schema, equal to the server's hash of the listing.
+    `instructions` is the text `initialize` answered with, the tools' guide and the
+    caller's profile, for the model's system prompt.
+  - `await execute(name, arguments, prompt_id=..., tool_call_id=...)` returns the text an
+    MCP client of the same connection reads, waiting as long as an HTTP call of the
+    tool's op does (130 s for `loom_query` while `timeout_s` is unset). A refusal returns
+    its text, or with `raise_errors=True` raises its typed error. An answer without a
+    field the call sent raises `NotAppliedError` in both modes.
+  - The Agent's name is the connection's MCP client name, which the server takes as its
+    agent; a name that is not lower-case letters, digits and hyphens, or that the server
+    aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+    the SDK knows, not a search, code or tracker op) and the scope's `user_id` and
+    `session_id` go into a call's arguments that leave them out.
+  - `run_id`, or else the enclosing `run_scope`'s or the Agent's automatic run, goes as
+    `X-Loom-Run-Id`, and into a write that names no run, as over HTTP.
+  - The audience of the innermost `with_audience` block around a call, else the Agent's
+    `audience`, goes into the `audience` argument of each call of an op that answers
+    content, since MCP refuses the header. With an audience, a call that runs no op the
+    SDK knows, such as `loom_activate` or a newer op by its own tool or through `loom_op`,
+    and `instructions` raise `LoomError`.
+  - The `tools=` argument of `loom_tools` (OpenAI Agents SDK, AG2) and `loom_toolset`
+    (Pydantic AI) takes a loaded helper in place of the verbs, and raises beside
+    `user_id`, `session_id`, `run_id`, `only` or `max_result_chars`.
 - `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
   pointer block to put above a coding agent's task prompt, or `""`, built by the
   coding-agent plugins' rule: the same query, and the same gate and text for the same

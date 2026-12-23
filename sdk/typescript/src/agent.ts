@@ -26,12 +26,14 @@ import { checkOpName } from "./address.js";
 import { coverage, DEFAULT_MEMBERSHIP_CACHE_S, MembershipCheck } from "./audience.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import { Delegation } from "./delegation.js";
+import { LoomError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
 import { envVar, HEADER_TEXT, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
 import { AgentTools, type AgentToolsOptions } from "./tools.js";
+import { ToolsetTools, type ToolsetToolsOptions } from "./toolset-tools.js";
 import type { CallOptions } from "./transport.js";
 
 export const SENTINEL = "-";
@@ -350,8 +352,24 @@ export class Agent {
   }
 
   /** Loom's verbs as the model's tools, bound to a scope: see `AgentTools`. */
-  tools(scope: Scope = {}, opts: AgentToolsOptions = {}): AgentTools {
-    return new AgentTools(this, scope, opts);
+  tools(scope?: Scope, opts?: AgentToolsOptions): AgentTools;
+  /**
+   * The tools the server's MCP listing carries on `opts.toolset`, bound to a scope and run
+   * over MCP: see `ToolsetTools`, whose `load()` reads the listing.
+   */
+  tools(scope: Scope, opts: ToolsetToolsOptions): ToolsetTools;
+  tools(scope: Scope = {}, opts: AgentToolsOptions | ToolsetToolsOptions = {}): AgentTools | ToolsetTools {
+    const given = opts as Partial<AgentToolsOptions & ToolsetToolsOptions>;
+    if (given.toolset === undefined) {
+      if (given.raiseErrors || given.replyChars !== undefined || given.client !== undefined)
+        throw new LoomError("raiseErrors, replyChars and client apply to a toolset's tools");
+      return new AgentTools(this, scope, opts as AgentToolsOptions);
+    }
+    if (given.only !== undefined || given.codeNamespace !== undefined || given.maxResultChars !== undefined)
+      throw new LoomError(
+        "only, maxResultChars and codeNamespace apply to Loom's verbs; a toolset lists the server's tools whole",
+      );
+    return new ToolsetTools(this, scope, opts as ToolsetToolsOptions);
   }
 
   /**

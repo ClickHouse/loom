@@ -9,6 +9,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.2@sha256:069a51314a7bb6031777a9273205fe1b0
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    libjpeg62-turbo-dev \
+    zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
@@ -201,6 +203,7 @@ RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixi
     clang-22 \
     cmake \
     git \
+    libjpeg62-turbo \
     libpq5 \
     lld-22 \
     llvm-22 \
@@ -251,9 +254,9 @@ COPY skills/loom ./skills/loom
 # help.search and help.get read the documentation from here (its Markdown; the
 # screenshots under docs/images/ stay out of the build context, .dockerignore).
 COPY docs ./docs
-# Dev tooling — loom_init.py, loom_ingest.py, verify_audit_chain.py, backup
-# and restore. Migrations run in the server's startup lifespan; these ship for
-# `docker exec` operational tasks (token mint, knowledge ingest, audit verification).
+# Dev tooling — loom_init.py, loom_ingest.py, backup and restore. Migrations run in
+# the server's startup lifespan; these ship for `docker exec` operational tasks
+# (token mint, knowledge ingest).
 COPY dev ./dev
 # Built React/Vite dashboard. Served at / (index.html) and /assets/*.
 # If this layer is missing, dashboard pages return 503 — admin endpoints

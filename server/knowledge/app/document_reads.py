@@ -356,14 +356,21 @@ class _ListRenderer:
     held: Mapping[str, HeldSet] | None = None
 
     def render(
-        self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
+        self,
+        ordinary: list[DocumentListRow],
+        mirrored: list[DocumentListRow],
+        stop: Position | None = None,
     ) -> KnowledgeListOutput:
+        """The page of `ordinary` and `mirrored` rows; with `stop`, where the mirror was
+        read down to (`source_listing.Listing`), a short page continues from there."""
+        request, short = self.request, self.stale_cursor
+        if stop is not None:
+            input = request.input
+            short = _cursor_at(
+                stop, input.org, list(request.namespaces), input.order, request.repo_id
+            )
         output = _list_output(
-            self.selected(ordinary, mirrored),
-            self.request,
-            self.facts,
-            self.living,
-            self.stale_cursor,
+            self.selected(ordinary, mirrored, stop), request, self.facts, self.living, short
         )
         if self.held is not None:
             for r in output.rows:
@@ -373,8 +380,16 @@ class _ListRenderer:
         return output
 
     def selected(
-        self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
+        self,
+        ordinary: list[DocumentListRow],
+        mirrored: list[DocumentListRow],
+        stop: Position | None = None,
     ) -> list[DocumentListRow]:
+        order = self.request.input.order
+
+        def position(row: DocumentListRow) -> Position:
+            return list_order.position(order, row, row["namespace"], row["source_uri"])
+
         raw_rows = list(ordinary)
         if mirrored:
             families = {(row["namespace"], row["source_uri"]) for row in ordinary}
@@ -383,14 +398,11 @@ class _ListRenderer:
             )
             # Two pages already in the list's order, merged by the position each was
             # read in.
-            order = self.request.input.order
-            raw_rows.sort(
-                key=lambda row: list_order.position(
-                    order, row, row["namespace"], row["source_uri"]
-                ),
-                reverse=True,
-            )
+            raw_rows.sort(key=position, reverse=True)
             raw_rows = raw_rows[: self.request.input.limit + 1]
+        if stop is not None:
+            # No mirrored copy below `stop` was read: the page ends there.
+            raw_rows = [row for row in raw_rows if position(row) >= stop]
         return raw_rows
 
 
@@ -524,8 +536,7 @@ async def run_checked_list(
                 input.uri_prefix,
                 rules=request.rules,
             )
-        proofs = None
-        mirrored = []
+        proofs, mirrored, stop = None, [], None
         if plan.marked:
             listing = await source_listing.collect(
                 plan,
@@ -534,10 +545,10 @@ async def run_checked_list(
                 cursor=request.cursor,
                 covered=request.under_prefix if request.rules is not None else None,
             )
-            mirrored = listing.rows
+            mirrored, stop = listing.rows, listing.stop
             proofs = listing.proofs if listing.proofs.mirrored else None
         renderer = _ListRenderer(request, facts, stale_cursor=stale_cursor)
-        merged = renderer.selected(ordinary, mirrored)
+        merged = renderer.selected(ordinary, mirrored, stop)
         # The page's rows, and those of the ordinary page a lost mirror falls back to.
         topics = await _list_topics(input.org, [*merged, *ordinary[: input.limit]])
         renderer = replace(renderer, facts=replace(facts, topics=topics))
@@ -562,7 +573,7 @@ async def run_checked_list(
             )
             if not proofs.mirrored:
                 proofs = None
-        output = renderer.render(ordinary, mirrored)
+        output = renderer.render(ordinary, mirrored, stop)
         lost = False
         if proofs is not None:
             try:
@@ -690,13 +701,14 @@ def _list_output(
     request: ListRequest,
     facts: ListFacts,
     living: Living | None = None,
-    stale_cursor: str | None = None,
+    short_cursor: str | None = None,
 ) -> KnowledgeListOutput:
-    """The answer for `raw_rows` (one more than a page by time); a stale_since page's
-    cursor is `stale_cursor`."""
+    """The answer for `raw_rows` (one more than a page by time); a page no longer than
+    the limit continues from `short_cursor` (a stale_since page's cursor, or where the
+    mirror was read down to)."""
     input = request.input
     page = raw_rows[: input.limit]
-    next_cursor = stale_cursor
+    next_cursor = short_cursor
     if page and len(raw_rows) > input.limit:
         next_cursor = _list_cursor(
             page[-1], input.org, list(request.namespaces), input.order, request.repo_id
@@ -836,12 +848,18 @@ def _list_cursor(
     both. By date: a bound one for any number of namespaces, whose scope names the
     order. A `repo` list's is bound to the repository (`_cursor_scope`)."""
     at: datetime = cast("dict[str, Any]", last)[list_order.keys(order)[0]]
+    return _cursor_at((at, last["namespace"], last["source_uri"]), org, namespaces, order, repo_id)
+
+
+def _cursor_at(
+    position: Position, org: str, namespaces: list[str], order: str, repo_id: str = ""
+) -> str:
+    """`_list_cursor` of the row at `position`."""
+    at, namespace, uri = position
     if order == "ingested" and len(namespaces) == 1 and not repo_id:
-        return encode_cursor(at, last["source_uri"])
+        return encode_cursor(at, uri)
     return encode_bound_cursor(
-        _cursor_scope(org, namespaces, order, repo_id),
-        at,
-        json.dumps([last["namespace"], last["source_uri"]]),
+        _cursor_scope(org, namespaces, order, repo_id), at, json.dumps([namespace, uri])
     )
 
 

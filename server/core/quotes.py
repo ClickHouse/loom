@@ -1,6 +1,6 @@
 """Whether a quoted passage is in a text a read returned, compared in a folded form that
-ignores Markdown and HTML markup, runs of whitespace and case. Pure: the app layer
-decides which text a quote is checked against."""
+ignores Markdown and HTML markup, runs of whitespace and case. Pure: the caller decides
+which text a quote is checked against."""
 
 from __future__ import annotations
 
