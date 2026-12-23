@@ -629,6 +629,35 @@ as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
 
+### Where an empty answer looked
+
+An answer that found nothing says where it looked, in one sentence in `searched`:
+"Nothing found. Searched: payments and your private notes, nothing else."
+
+- **Which answers have it.** A `memory.search` with no hit in any of its lists, a
+  `memory.get` that answers `found: false`, and a `loom_search` with no hit in any section.
+  Over MCP the text of each starts with it, and a search that abstains has it too,
+  beside the nearest memories. An answer that found something, a later `page` and a
+  `loom_search` that ran neither its memory nor its knowledge section have none.
+- **What it names.** The addressed namespace, unless `namespaces` leaves it out, then the
+  others the read was over: those `namespace_scope` or `namespaces` added, and in
+  `loom_search` those of the memory and knowledge sections. An `all_mine` search that ended
+  on a close match before it reached a namespace does not name it: search that one by name.
+  It names five and counts the others.
+- **Your private notes** are named to every person whose
+  [private notes](../../architecture/security.md#private-notes) the read looks for, whether
+  or not they have written one. A service account, a token that does not reach the person's
+  own namespace and a read at another time do not name them.
+- **What was cut.** A namespace or the private notes that failed or were not read in time
+  are in a second sentence instead: "Not searched in time: deploy." So is a taken-up
+  namespace whose matches were dropped because their rows were not read. In `loom_search` a
+  namespace that one of the two sections searched is in the first sentence, and
+  `coverage` names the section that failed.
+- **What it leaves out.** Memories the caller may not read are never counted or mentioned.
+  The sentence is the same whether or not one matched in another person's private notes or
+  in a namespace the caller does not reach. For the same reason a repository is named as
+  searched when the permission checks of its connected documents ran out of time.
+
 ### Paging
 
 `candidates_total` is the size of the fused pool, counted in rows. One key holds a row

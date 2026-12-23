@@ -1047,6 +1047,11 @@ fn memory_search() {
         "memory.search:private_results"
     );
     assert_eq!(
+        encoded["searched"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.search:searched"
+    );
+    assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.search:coverage"
@@ -4123,6 +4128,11 @@ fn memory_change_requests() {
     let value: clickhouse_loom::ChangeRequestsOutput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.change_requests:audience"
+    );
     assert_eq!(
         encoded["cards"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -15611,6 +15621,11 @@ fn search_query() {
         encoded["live"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "search.query:live"
+    );
+    assert_eq!(
+        encoded["searched"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "search.query:searched"
     );
     assert_eq!(
         encoded["applied"],
