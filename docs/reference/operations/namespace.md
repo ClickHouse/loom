@@ -650,7 +650,7 @@ Register an entity type or relation verb for a namespace.
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 | `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
 | `direction` | `str \| None` | `None` | '' (links stored as stated) or '&lt;from type>->&lt;to type>'; a link stated the other way round is stored this way. |
-| `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong` makes a declared link strong without a policy entry. |
+| `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | How far a link is trusted; left out, the relation keeps its class, and a new one follows the source's trust policy; `lead` keeps every link a lead, `strong` makes a declared link strong without a policy entry. |
 | `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:&lt;kind>, entity or entity:&lt;kind>; [] allows any. |
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |

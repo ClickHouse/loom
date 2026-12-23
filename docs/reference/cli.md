@@ -1090,6 +1090,10 @@ python scripts/codegen/docs_reference.py
 | `loom restore-cleanup` | After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. | `--apply`, `--dry-run` |
 | `loom governance-journal` | Read the governance journal: the signed, append-only record of every governance change, on the document bucket or in Postgres. |  |
 | `loom governance-journal export` | Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard… | `--out` |
+| `loom backup` | Take native ClickHouse backups of Loom's table groups to backup_destination, record each one in loom.backup_points, and restore them into a fresh database. |  |
+| `loom backup prepare` | Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. | `--group` |
+| `loom backup run` | Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. | `--group`, `--full`, `--json` |
+| `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority switch` | Switch a stopped deployment's memory authority from ClickHouse to the Postgres LOOM_PG_DSN names, copying what Postgres holds; run with LOOM_STORAGE_AUTHORITY=clickhouse. | `--threads`, `--apply`, `--abort` |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |

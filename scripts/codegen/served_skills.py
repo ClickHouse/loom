@@ -188,11 +188,7 @@ SERVED: dict[str, dict[str, Served]] = {
                     "",
                 ),
                 (
-                    " Follow this routing even\n"
-                    "without hooks. A hook may supply evidence or redirect a local lookup; "
-                    "reuse that\n"
-                    "evidence when it answers the question.\n\n"
-                    "If a hook or the current prompt",
+                    " Follow this routing even without hooks.\n\nIf a hook or the current prompt",
                     "\n\nIf the current prompt",
                 ),
                 (

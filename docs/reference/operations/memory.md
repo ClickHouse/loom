@@ -978,6 +978,7 @@ Tombstone one version of a key under this exact identity, or nothing when the ro
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key to delete, under this exact identity: another agent's row of it is never read. |
 | `version` | `int \| str` | required | The version to delete, as memory.get answered it. |
+| `withdraw_version` | `bool` | `False` | True withdraws the version: its tombstone, check, derived rows and removal record are written as for any delete, and no refusal is recorded, so the same text can be written again and the version restored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2149,7 +2150,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -2544,7 +2545,7 @@ Mark a memory as explicitly rejected (extractor / user review decided the candid
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory to mark `rejected`, matched on org, namespace, agent, user and key. |
-| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`; empty stores none. |
+| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`, at most 512 characters; empty stores none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2605,7 +2606,7 @@ Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 
 ## `memory.restore`
 
-Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
 
 `POST /v1/memory.restore` · MCP `loom_memory_restore` · role `writer` · idempotent · audited · stable
 
@@ -2939,7 +2940,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -3544,5 +3545,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `verification` | `str` | State against the live content hash: human \| process \| stale \| none. |
 | `version` | `int` | Version of the row after the call (the new row's when `changed`). |
 | `content_sha256` | `str` | Canonical hash the attestation is bound to (== the row's live hash). |
+| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, and every read now shows it as fresh until that code changes again. |
+| `attestation_kept` | `bool` | This was not a person's own call and a person's attestation binds this content: the attestation stays as it was, its time included, and the marks are cleared. |
 
 <!-- prettier-ignore-end -->

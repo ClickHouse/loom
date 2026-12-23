@@ -673,7 +673,7 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision", "links"}),
 }
 
 
@@ -789,7 +789,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
     # A call that names no kind answers the totals alone: a kind is a find when
-    # something of it waits (`event_args._found_rows`).
+    # something of it waits (`event_args.HIT_FINDS`).
     "namespace.worklist": ("kinds",),
 }
 

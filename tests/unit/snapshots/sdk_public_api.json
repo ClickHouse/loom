@@ -3984,7 +3984,8 @@
           "reply_chars",
           "include_hidden",
           "include_superseded",
-          "fresh"
+          "fresh",
+          "links"
         ],
         "get_pages": [
           "source_uri",
@@ -5253,6 +5254,7 @@
         ],
         "history": [
           "task_id",
+          "since_seq",
           "limit"
         ],
         "list": [

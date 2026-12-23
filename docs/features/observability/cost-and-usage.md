@@ -286,8 +286,8 @@ and compute section reads the last seven days by namespace when you choose **Mea
 or session: its calls, the reads among them that found nothing, the time to its first
 read that returned items, and where its time and money went.
 
-- **Turn**: the prompt id a caller declares on each call, the `X-Loom-Prompt-Id` header
-  over HTTP or `prompt_id` in an MCP call's `_meta.loom`
+- **Turn**: the prompt id a caller declares, the `X-Loom-Prompt-Id` header on an HTTP call
+  or the MCP connection, or `prompt_id` in an MCP call's `_meta.loom`, which wins
   ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
   nothing.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
@@ -519,8 +519,9 @@ so use smaller date windows when you need the full set of sessions.
 
 ### Join a turn with Loom's calls
 
-A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, or
-`prompt_id` in an MCP call's `_meta.loom`) can post the same id as each turn's `prompt_id`.
+A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, on an
+HTTP call or the MCP connection, or `prompt_id` in an MCP call's `_meta.loom`, which wins)
+can post the same id as each turn's `prompt_id`.
 `cost.agent_summary` grouped by `prompt_id` then gives the client's own turns and tokens per
 prompt, and [`cost.summary` grouped by `prompt_id`](#spend-by-turn-run-and-session) gives
 Loom's calls of the same prompt: the two rows share the key. The Claude Code plugin's `Stop`
@@ -570,9 +571,10 @@ ORDER BY cost_usd DESC
 
 A coding-agent hook's request can name what started it. Each value is a label the client
 declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
-ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` and
-neither of the other two, so the statement below returns rows only for a client that sends
-`recall_trigger`:
+ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` with
+each hook's request, `recall_trigger` with each automatic recall (a session's start, a
+prompt, a subagent's start, a file read or edit), and `recall_cause` with a file's, its
+path in the checkout:
 
 | `args` key       | Header                  | Value                                                                                                                                                     |
 | ---------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

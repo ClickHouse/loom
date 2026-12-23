@@ -8466,6 +8466,7 @@ export interface KnowledgeAddInput {
   session_id?: string;
   source_class?: string | null;
   author_kind?: "" | "bot" | "agent";
+  /** How the writer knows the text; left out, unchanged text keeps its class and new text has none; `firsthand` is seen or done, `reported` told by someone else, `in */
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
@@ -8562,6 +8563,7 @@ export interface KnowledgeBulkEntry {
   change_note?: string;
   expected_draft_sha256?: string | null;
   author_kind?: "" | "bot" | "agent";
+  /** How the writer knows the text; left out, unchanged text keeps its class and new text has none; `firsthand` is seen or done, `reported` told by someone else, `in */
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   /** An access list, refused with the whole call (422 VALIDATION_FAILED, reason `access_needs_source`): only an upload to a mirrored source stores one. An entry with */
   access?: AccessListIn | null;
@@ -8946,7 +8948,7 @@ export interface Citation {
 export interface CitationRef {
   /** What the citation points at; only `document` is checked, any other kind answers `unchecked`. */
   kind?: string;
-  /** The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's; `@me` is the caller's personal namespace. */
+  /** The namespace that holds the document: a knowledge hit's `namespace`; leave it out for the request's; `@me` is the caller's personal namespace. */
   namespace?: string;
   /** The document's address: a knowledge hit's `source_uri`. */
   key: string;
@@ -12089,6 +12091,7 @@ export interface CodeLink {
   suggestion?: string;
   was_path?: string;
   was_symbol?: string;
+  confirmed?: boolean;
 }
 
 export interface DecisionChangeOut {
@@ -15124,6 +15127,7 @@ export interface KnowledgeUpsertInput {
   session_id?: string;
   source_class?: string | null;
   author_kind?: "" | "bot" | "agent";
+  /** How the writer knows the text; left out, unchanged text keeps its class and new text has none; `firsthand` is seen or done, `reported` told by someone else, `in */
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
@@ -17330,6 +17334,7 @@ export interface MemoryDeleteVersionInput {
   run_id?: string;
   memory_key: string;
   version: number | string;
+  withdraw_version?: boolean;
 }
 
 export interface MemoryDeleteVersionOutput {
@@ -20419,6 +20424,8 @@ export interface MemoryVerifyOutput {
   verification?: string;
   version?: number;
   content_sha256?: string;
+  marks_cleared?: boolean;
+  attestation_kept?: boolean;
 }
 
 export interface MemorySchemaApproveInput {
@@ -21425,6 +21432,7 @@ export interface NamespaceRegisterOntologyInput {
   cardinality?: "" | "one" | "many";
   inverse?: string | null;
   direction?: string | null;
+  /** How far a link is trusted; left out, the relation keeps its class, and a new one follows the source's trust policy; `lead` keeps every link a lead, `strong` mak */
   authority_class?: "" | "strong" | "lead" | null;
   from_types?: string[] | null;
   to_types?: string[] | null;
@@ -25483,6 +25491,7 @@ export interface TaskHistoryInput {
   namespace: string;
   agent?: string;
   task_id: string;
+  since_seq?: number;
   limit?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -25508,6 +25517,7 @@ export interface TaskHistoryOutput {
   audience?: string | null;
   found: boolean;
   events: TaskEventPayload[];
+  truncated?: boolean;
 }
 
 export interface TaskListInput {
@@ -28270,7 +28280,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "task.fail", group: "task", method: "fail", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.get", group: "task", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "task.heartbeat", group: "task", method: "heartbeat", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "task.history", group: "task", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "task.history", group: "task", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"since_seq": "", "reply_offset": "", "audience": "audience"} },
   { name: "task.list", group: "task", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"for_me": "", "reply_offset": "", "audience": "audience"} },
   { name: "task.progress", group: "task", method: "progress", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "task.pull", group: "task", method: "pull", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 33000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },

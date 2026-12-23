@@ -184,7 +184,9 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
 - **A review list.**
   [`namespace.validate`](../reference/operations/namespace.md#namespacevalidate) lists the
   memories whose code changed, was not found again or is gone, and the dashboard shows each
-  memory's links and their state.
+  memory's links and their state. `memory.verify` takes one that is
+  [still true](../features/memory/history-and-provenance.md#still-true) off the list until
+  its code changes again.
 - **Memories a merged PR or a closed issue made out of date.** A lesson that calls a PR
   or issue unfinished ("until #4127 lands") is labelled
   `(out of date: PR #4127 merged 2026-12-09)` on every read that serves it once the item

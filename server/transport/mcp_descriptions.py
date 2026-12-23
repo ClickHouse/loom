@@ -205,7 +205,9 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
-    ("loom_fetch", "links"): "Also the document's links, in graph.",
+    ("loom_fetch", "links"): (
+        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+    ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
         "A stored result to page, as a call's next or a search's cut.next_live names it."
@@ -819,8 +821,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.verify": (
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
-        "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "fact ('yes, that's right', 'mark that as verified'). When the person "
+        "says to keep a memory, send this. Do not send it on your own "
+        "judgement. Send if_match_sha256, the content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
         "a 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "
@@ -3122,9 +3125,9 @@ def every_tag_to_document_search(text: str) -> str:
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
 # RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result rule survive
-# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{calls_max}`,
-# `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text names a value
-# of the caller's, so every caller reads the same listing.
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{seeds_max}`,
+# `{calls_max}`, `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text
+# names a value of the caller's, so every caller reads the same listing.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search.query": (
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
@@ -3144,7 +3147,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
         "RETURNS: Text with range and complete; items in the order named, those past the "
         "budget deferred.\n"
-        "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
+        "LIMITS: items at most {items_max} ({seeds_max} with links); past the reply budget, "
+        "follow cut.next.\n"
         'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
     ),
     "live.query": (

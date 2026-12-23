@@ -6,7 +6,8 @@ of the op's input is on the tool's hidden list, and so is each item field
 `CONTEXT_HIDDEN_ITEM_FIELDS` names, documented in docs/reference/mcp.md, and served when
 sent. The schemas are built from the op's input model alone, so the listing
 is the same for every caller, namespace and source (`tests/unit/test_context_fixed_sets.py`
-holds every option to one list). Pure, no I/O.
+holds every option to one list). An object option of `CONTEXT_BARE_OBJECTS` is listed as an
+object alone, its description naming its options. Pure, no I/O.
 """
 
 from __future__ import annotations
@@ -157,6 +158,12 @@ CONTEXT_HIDDEN_ITEM_FIELDS: Mapping[str, Mapping[str, frozenset[str]]] = {
 # lists each once its op takes it.
 CONTEXT_RESERVED: frozenset[str] = frozenset({"linked_to", "not_linked", "facets", "facet_counts"})
 
+# The listed object options a `context` listing shows as an object alone: the option's
+# description names the nested options a caller picks, every nested option is served when
+# sent, and docs/reference/mcp.md documents them. Each nested schema would cost the
+# listing more than its sentence does.
+CONTEXT_BARE_OBJECTS: frozenset[tuple[str, str]] = frozenset({("loom_fetch", "links")})
+
 # The order a `context` listing shows its tools in: the typed tools in the roster's order,
 # then `loom_op`.
 CONTEXT_TOOL_ORDER: tuple[str, ...] = (
@@ -187,7 +194,11 @@ def context_input_schema(op: Operation) -> dict[str, Any]:
     props = full["properties"]
     listed = {
         name: {
-            **{k: v for k, v in props[name].items() if k != "x-mcp-hidden"},
+            **(
+                {"type": "object"}
+                if (tool, name) in CONTEXT_BARE_OBJECTS
+                else {k: v for k, v in props[name].items() if k != "x-mcp-hidden"}
+            ),
             "description": CONTEXT_FIELD_DESCRIPTIONS[(tool, name)],
         }
         for name in CONTEXT_FIXED_SETS[tool]

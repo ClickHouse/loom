@@ -1506,7 +1506,7 @@ _PLACES_PER_RECORD = 6
 def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
     """`code_places` for the memories section's meta, absent when it lists nothing: by
     citation, the `path`, `name` and `code_namespace` of the code each record served is
-    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    linked to and was found at (`code_change.located`, read from the hit's `_code_links`),
     each place once, in path order. A client that holds the checkout reads from it which
     records `memory.for_file` gives it at the read of one of those files, so a place is
     listed only where that read reaches the record: `memory.for_file` reads the request's
@@ -1524,7 +1524,7 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
                     str(link["code_namespace"]),
                 )
                 for link in getattr(hit, "_code_links", None) or ()
-                if link["state"] in code_change.LOCATED
+                if code_change.located(link)
                 and link["path"]
                 and home in (namespace, link["code_namespace"])
             }

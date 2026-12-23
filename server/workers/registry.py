@@ -356,6 +356,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_enabled",
         "retention_reconcile_interval_seconds",
     ),
+    # Always on: a native backup copies no patch part, whatever wrote it. Its gauges stay
+    # current for three of these passes (`patch_fold.PASS_S`).
+    _Worker(
+        "patch_fold",
+        "server.erasure.workers.patch_fold",
+        None,
+        60,
+    ),
     _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
@@ -1423,6 +1431,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
     "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
+    "patch_fold": "folds lightweight-update patch parts into their parts within one backup "
+    "interval",
     "document_blob_gc": "deletes originals no live document names",
     "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",

@@ -59,7 +59,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.ask": ("sdk_method",),
     "code.backport_gap": ("sdk_method",),
     "code.backport_gaps": ("sdk_method",),
-    "code.bisect_candidates": ("sdk_method",),
+    "code.bisect_candidates": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.blame_range": ("sdk_method",),
     "code.branch.diff": ("sdk_method",),
     "code.calibrate": (
@@ -68,6 +71,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.callees": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "code.callers": (
@@ -121,6 +125,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.files": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "code.first_build": ("sdk_method",),
@@ -128,7 +133,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "code.history": ("sdk_method",),
+    "code.history": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.hook_events": (
         "sdk_method",
         "plugin_hook",
@@ -181,7 +189,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "code.rename_plan": ("sdk_method",),
+    "code.rename_plan": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.repo.add": (
         "sdk_method",
         "sdk_example",
@@ -272,7 +283,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "code.test_home": ("sdk_method",),
+    "code.test_home": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.tests_for": ("sdk_method",),
     "code.trace": ("sdk_method",),
     "code.verify": ("sdk_method",),
@@ -1247,7 +1261,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.delete_version": ("sdk_method",),
+    "memory.delete_version": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.demonstrate": ("sdk_method",),
     "memory.demote": (
         "sdk_method",

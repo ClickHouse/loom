@@ -3749,8 +3749,11 @@ settings:
   # `locator.authors_total` counts them all. [live]
   # knowledge_hit_authors_max: 20
 
-  # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
-  # is refused with 422 `limit_exceeded`, which names this setting. [live]
+  # The most documents, 1 to 200, one knowledge.get reads of those it names in `items`.
+  # Without `links` a call naming more is refused with 422 `limit_exceeded`, which names
+  # this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds,
+  # and those past this many are deferred under a `cap` cut whose `next` reads them.
+  # [live]
   # knowledge_fetch_max_items: 20
 
   # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their
@@ -4632,11 +4635,12 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
-  # The links one read page takes per address key of an item, past the links a read
-  # wants, 10 to 100,000: a larger page reads a busy item in fewer statements. [live]
+  # The visible links past which a node a links read reaches is a hub, listed and not
+  # walked through (an item read is always walked), and the links one read page takes
+  # per address key past the links a read wants, 10 to 100,000. [live]
   # knowledge_links_hub_degree: 200
 
-  # The most nodes one links read answers, the item read included, 100 to 20,000; past
+  # The most nodes one links read answers, the items read included, 100 to 20,000; past
   # it the graph is cut with reason `nodes` and a `next` that reads on. [live]
   # knowledge_links_traverse_max_nodes: 2500
 
@@ -4648,6 +4652,15 @@ settings:
   # Days a retired entity record still resolves its address, 1 to 3,650; a record
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
+
+  # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
+  # named in `applied`. [live]
+  # knowledge_links_traverse_max_hops: 3
+
+  # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+  # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+  # naming this setting. [live]
+  # knowledge_links_traverse_max_seeds: 50
 
   # ===== The live broker: legs read from upstreams at request time =====
 
@@ -7596,6 +7609,13 @@ settings:
   # the longest backup retention. Read at startup. [restart]
   # governance_journal_object_lock_days: 400
 
+  # --- native backups ---
+
+  # Where `loom backup run` writes: `s3:<named collection>` (the deployment's own
+  # bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup.
+  # [restart]
+  # backup_destination: ""
+
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
   # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -7691,10 +7711,6 @@ settings:
   # Lengthened namespaces of one org a table's hold list carries at once; a lengthening
   # past it answers 503 with a Retry-After until the next hold restamp. [live]
   # retention_hold_pairs_per_org: 500
-
-  # Seconds a lightweight update's patch part may stay unfolded before the restamp
-  # worker recalculates its partition, which folds it into the parts. [live]
-  # retention_patch_fold_age_s: 604800
 
   # --- storage tiering ---
   # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by

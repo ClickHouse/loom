@@ -4514,7 +4514,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.governance_journal_keys": (
         "the month data keys that seal person ids inside journal records, each sealed under "
-        "the sealing root; no tenant data."
+        "the sealing root; no tenant data. `loom backup run` deletes a month's key once no "
+        "restorable backup's replay reaches that month."
     ),
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",

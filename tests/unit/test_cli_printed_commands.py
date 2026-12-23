@@ -76,10 +76,12 @@ _HELP = "a parser's help, passed by name"
 _LABEL = "the label stored with a status row"
 _FILE = "the text of a file `loom install` writes"
 _OTHER_PROGRAM = "the words of another program's command"
+_PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
     "authority_switch.check_erasures_ended": _SENTENCE,
     "code_backfill._record_manual_pass": _LABEL,
+    "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
     "init._cmd_init": _SENTENCE,
     "init.connect_lines": _SENTENCE,
