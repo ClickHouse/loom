@@ -3603,23 +3603,28 @@ cursor restarts the listing.
 A `notion` source that holds its own integration token stops serving a page unshared from
 the integration within its unshare bound, `kind_options.unshare_bound_s`: 21,600 seconds
 (6 hours) by default, up to 604,800 (7 days). Each turn, after its own reading, goes on
-with the source's id pass once one is due, every half bound: the pass lists the page ids
-the store's search returns, fetching no page, then looks up each stored page the search
-did not return. A page the store answers not found, in the trash or archived is retired,
-its removal record decided by `lookup`; any other is kept, since the store documents its
-search as incomplete and a page's absence from it retires nothing. A lookup that fails
-decides nothing and is asked again by the next turn, and the pass is not done until each
-one is decided. A pass looks up at most 4% of the source's pages; the rest wait for a later
-pass. The passes look up the waiting pages in rounds, in id order, each starting after the
-page the last one reached: a round ends in the pass whose lookups reach the page it started
-after, and that pass starts the next. While pages wait, the bound counts from the end of
-the first pass of the last round to end, or before one has, from the end of the pass
-before the first that left pages. A rate limit, a refused token or the end of the pass's
-time stops the pass; the next turn resumes it from the search's cursor.
+with the source's id pass once one is due, half a bound after the last one started: the
+pass lists the page ids the store's search returns, fetching no page, then looks up each
+stored page the search did not return. A page the store answers not found, in the trash
+or archived is retired, its removal record decided by `lookup`; any other is kept, since
+the store documents its search as incomplete and a page's absence from it retires
+nothing. A lookup that fails decides nothing and is asked again by the next turn, and the
+pass is not done until each one is decided. A page unshared after a pass listed it is left to the next pass, so the
+bound counts from the start of the last pass to end. A pass looks up at most 4% of the
+source's pages; the rest wait for a later pass. The passes look up the waiting pages in
+rounds, in id order, each starting after the page the last one reached: a round ends in
+the pass whose lookups reach the page it started after, and that pass starts the next.
+While pages wait, the bound counts from the start of the first pass of the last round to
+end, or before one has, from the start of the pass before the first that left pages. A
+rate limit, a refused token or the end of the pass's time stops the pass; the next turn
+resumes it from the search's cursor.
 
-A pass spends one search request and one lookup for each 100 pages the source stores, and
-two passes a bound must fit in a quarter of the source's rate budget: its declared
-`default` rate, else the store's published one (about 2.9 requests a second). A pass due
+A pass spends one search request for each 100 pages the search returns and one lookup for
+each 100 pages the source stores, and two passes a bound must fit in a quarter of the
+source's rate budget: its declared `default` rate, else the store's published one (about
+2.9 requests a second). The search returns every page the integration shares, so a source
+whose items are a few pages or databases of a large workspace lists far more pages than it
+stores; the last pass's count of them is what the budget is checked against. A pass due
 runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
 plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
 turn may start its sync pass and the next end its own. So no bound below twice that holds:
@@ -3634,10 +3639,10 @@ or update that sends the option answers 503 `OVERLOADED`
 build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
-when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the `pages` the source
-stores, the `smallest_bound_s` it holds for them, the pages left to a later pass
-(`deferred`) and the pages retired past the bound (`missed`). `loom knowledge source
-inspect` prints it in hours and minutes, and the dashboard's source details show it as
+when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
+search returned (`listed`), the `pages` the source stores, the `smallest_bound_s` it holds
+for them, the pages left to a later pass (`deferred`) and the pages retired past the bound
+(`missed`). `loom knowledge source inspect` prints it in hours and minutes, and the dashboard's source details show it as
 **Unshare bound**, with a warning once the smallest bound passes the source's own. A source
 past its bound logs a WARNING naming it, never a page, and raises
 [`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed).

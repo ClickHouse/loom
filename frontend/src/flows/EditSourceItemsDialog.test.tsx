@@ -395,7 +395,7 @@ describe("EditSourceItemsDialog", () => {
         status: 422,
         code: "VALIDATION_FAILED",
         message:
-          "unshare_bound_s: an id pass runs in this source's sync turns, 900 s apart at the least, and lists its 50,000 pages within a quarter of its rate budget; set at least 2,700 s",
+          "unshare_bound_s: two id passes a bound list the 50,000 pages its integration shares within a quarter of its rate budget; set at least 2,700 s",
         detail: { reason: "cadence_unmeetable", smallest_s: 2700 },
       }),
     );

@@ -219,8 +219,10 @@ async def walk(
     except pages.TurnStop as stop:
         pages.fail_turn(result, stop.error)
     # Before the generation, whose budget would otherwise hold the source's bound back; the
-    # generation's retirement leaves the pages the pass retired.
-    await unshare.id_pass(src, token, detail, run, result)
+    # generation's retirement leaves the pages the pass retired, and they leave the map of
+    # pages, as the ones a generation finds gone do, so the next generation reads none.
+    for page_id in await unshare.id_pass(src, token, detail, run, result):
+        t.children.pop(page_id, None)
     try:
         if t.trav.phase == "listing" and _goes_on(t):
             await _advance(t)

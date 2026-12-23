@@ -2402,8 +2402,10 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
     if notion_kind.UNSHARE_BOUND.key in options:
-        # A new source stores no page yet: its sync turns' floor alone.
-        _require_unshare_held(options[notion_kind.UNSHARE_BOUND.key])
+        # A new source stores and lists no page yet: its sync turns' floor alone.
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key], notion_kind.unshare_turn_floor_s(), 0
+        )
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
@@ -3342,30 +3344,32 @@ async def _require_options_taken(
     src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
 ) -> None:
     """Refuse kind options an update `sent` until every process runs the build that reads
-    them, and a page store source's unshare bound it cannot hold for the pages it stores
-    at its rate."""
+    them, and a page store source's unshare bound it cannot hold at its rate for the pages
+    it stores and those its last id pass listed."""
     # The items a change writes are gated in `_update_plan`, after it builds them.
     await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
+        pages = await store.count_documents(src.org, *domain.home(src))
+        last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
+        rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
         _require_unshare_held(
             options[notion_kind.UNSHARE_BOUND.key],
-            await store.count_documents(src.org, *domain.home(src)),
-            source_draw.default_rps(src, notion_client.DOCUMENTED),
+            notion_kind.unshare_min_bound(pages, last.listed, rps),
+            max(pages, last.listed),
         )
 
 
-def _require_unshare_held(bound_s: int, pages: int = 0, rps: float = 0.0) -> None:
-    """Refuse a page store source's unshare bound below the smallest it holds over `pages`
-    stored pages at `rps` requests a second (`kinds.notion.unshare_min_bound`), saying
-    which binds: its sync turns, which an id pass due every half bound waits for, or its
-    rate budget, a quarter of which two passes a bound fit in."""
-    smallest = notion_kind.unshare_min_bound(pages, rps)
+def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
+    """Refuse a page store source's unshare bound below `smallest`, the smallest it holds
+    (`kinds.notion.unshare_min_bound`), saying which binds: its sync turns, which an id
+    pass due every half bound waits for, or its rate budget, a quarter of which two passes
+    a bound over `listing` page ids fit in."""
     if bound_s >= smallest:
         return
-    if smallest > notion_kind.unshare_min_bound():
+    if smallest > notion_kind.unshare_turn_floor_s():
         why = (
-            f"two id passes a bound list this source's {pages:,} pages within a quarter of "
-            "its rate budget"
+            f"two id passes a bound list the {listing:,} pages its integration shares within "
+            "a quarter of its rate budget"
         )
     else:
         why = (

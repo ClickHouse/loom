@@ -574,7 +574,7 @@ Causes and remedies:
 ## LoomUnshareBoundMissed
 
 A `notion` source that holds its own token is past its unshare bound
-(`kind_options.unshare_bound_s`), for 15 minutes: its last id pass ended more than the
+(`kind_options.unshare_bound_s`), for 15 minutes: its last id pass started more than the
 bound ago, or pages a pass left to a later one have waited past it (gauge
 `loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it of the furthest
 source), or a pass retired pages more than the bound after that time (counter
@@ -589,17 +589,19 @@ Causes and remedies:
 
 1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
    line: the bound, the last id pass's age, the smallest bound the source holds for the
-   pages it stores, and the pages left to a later pass.
-2. A source that grew past what its budget meets for the bound, or a sync interval or
-   sync pass raised past it: set the bound to at least that smallest one, or raise the
-   source's rate budget. `loom knowledge source update --kind-option unshare_bound_s=<seconds>` sets it.
+   pages it stores and the page ids its search lists, and the pages left to a later pass;
+   `--json` also answers the `listed` count.
+2. A source that grew past what its budget meets for the bound, an integration shared
+   with more pages, or a sync interval or sync pass raised past it: set the bound to at
+   least that smallest one, or raise the source's rate budget. Set the bound with
+   `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
 3. Pages left to a later pass: the search missed more of the source's pages than one pass
    looks up (4% of its pages), unshared at once or left out of the search. The passes look
    them up in rounds, each starting after the page the last one reached, and the bound
-   counts from the start of the last round to end: the more pages wait, the longer a
-   round and the further the source falls behind. It is back inside its bound once a pass
-   leaves none or the rounds are short again; pages the search keeps leaving out show as
-   `kept` on the workers' INFO line of the pass's lookups.
+   counts from the start of the first pass of the last round to end: the more pages wait,
+   the longer a round and the further the source falls behind. It is back inside its bound
+   once a pass leaves none or the rounds are short again; pages the search keeps leaving
+   out show as `kept` on the workers' INFO line of the pass's lookups.
 4. Turns of the source that end `rate_limited` or `credential_invalid` stop the pass
    until the next turn: the source's `status` and `error` in `inspect` say which. A turn
    cut short resumes the pass at the next one, and its `cut_reason` in `inspect` says what

@@ -26,8 +26,10 @@ Every shared source also keeps its id pass under `unshare` (`UnsharePass`): ids,
 times. The pass runs every half of the source's unshare bound (`UNSHARE_BOUND`): it lists
 the integration's page ids through the search, then looks up the stored pages the search
 no longer returns, so a page unshared from the integration stops being served within the
-bound. The search is documented incomplete: absence alone retires nothing. While a pass's
-listing spans turns, the stored pages it listed so far wait in the `unshare_seen` map.
+bound. The search is documented incomplete: absence alone retires nothing. A page unshared
+after a pass listed it is left to the next one, so the bound counts from the start of the
+last pass to end. While a pass's listing spans turns, the stored pages it listed so far
+wait in the `unshare_seen` map.
 """
 
 from __future__ import annotations
@@ -349,10 +351,14 @@ UNSHARE_SEEN: Final = "unshare_seen"
 UNSHARE_STEPS: Final = ("pages", "lookup", "done")
 
 
-def unshare_requests(pages: int) -> int:
-    """The requests one id pass over `pages` stored pages makes: the search's pages of ids
-    and the lookups of the pages it is expected to miss."""
-    return ceil(pages / PAGE_IDS_PER_REQUEST) + ceil(pages * LOOKUP_ALLOWANCE)
+def unshare_requests(pages: int, listed: int) -> int:
+    """The requests one id pass makes for a source that stores `pages` pages, whose
+    integration's search listed `listed` page ids to the last pass: the search's pages of
+    ids, as many as the larger of the two (the search returns every page the integration
+    shares, not only those the source stores), and the lookups of the stored pages it is
+    expected to miss."""
+    listing = max(pages, listed)
+    return ceil(listing / PAGE_IDS_PER_REQUEST) + ceil(pages * LOOKUP_ALLOWANCE)
 
 
 def unshare_turn_gap_s() -> int:
@@ -364,18 +370,27 @@ def unshare_turn_gap_s() -> int:
     return interval + 2 * settings.knowledge_source_sync_max_pass_seconds
 
 
-def unshare_min_bound(pages: int = 0, rate_rps: float = 0.0) -> int:
-    """The smallest unshare bound a source holds over `pages` stored pages at `rate_rps`
-    requests a second. A pass is due half a bound after the last one ended and runs in the
-    source's first turn from then, which may end `unshare_turn_gap_s` after the start of
-    the turn before it: the turns hold no bound below twice the gap. A pass spends
-    UNSHARE_SHARE of the rate at most, so unshare_requests(pages) * 2 / bound <= rate_rps *
-    UNSHARE_SHARE; without pages, the turns' floor alone. Rounded up to a minute, and
-    UNSHARE_BOUND_MIN_S at least."""
-    seconds = 2.0 * unshare_turn_gap_s()
-    if pages and rate_rps:
-        seconds = max(seconds, unshare_requests(pages) * 2 / (rate_rps * UNSHARE_SHARE))
+def _whole_minutes(seconds: float) -> int:
+    """`seconds` rounded up to a minute, and UNSHARE_BOUND_MIN_S at least."""
     return max(UNSHARE_BOUND_MIN_S, ceil(seconds / 60) * 60)
+
+
+def unshare_turn_floor_s() -> int:
+    """The smallest unshare bound a source's sync turns hold, whatever it stores. A pass is
+    due half a bound after the last one started and runs in the source's first turn from
+    then, which may end `unshare_turn_gap_s` after the start of the turn before it: the
+    turns hold no bound below twice the gap. Rounded up to a minute."""
+    return _whole_minutes(2 * unshare_turn_gap_s())
+
+
+def unshare_min_bound(pages: int, listed: int, rate_rps: float) -> int:
+    """The smallest unshare bound a source holds that stores `pages` pages, whose last id
+    pass listed `listed` page ids, at `rate_rps` requests a second: the turns' floor
+    (`unshare_turn_floor_s`), or more when two passes a bound need more than UNSHARE_SHARE
+    of the rate, so unshare_requests(pages, listed) * 2 / bound <= rate_rps *
+    UNSHARE_SHARE. Rounded up to a minute."""
+    budget = unshare_requests(pages, listed) * 2 / (rate_rps * UNSHARE_SHARE)
+    return max(unshare_turn_floor_s(), _whole_minutes(budget))
 
 
 def lookup_cap(pages: int) -> int:
@@ -392,7 +407,10 @@ class UnsharePass:
 
     step: str = "done"
     started_at: str = ""
-    # When the last pass ended; '' before the first did.
+    # When the last pass to end started and ended; '' before the first did. Every page
+    # unshared before its start was retired by its end: one unshared after the pass listed
+    # it is left to the next pass.
+    covered_from: str = ""
     done_at: str = ""
     cursor: str = ""
     # The stored pages the search did not list that are still to be looked up.
@@ -400,8 +418,13 @@ class UnsharePass:
     # The last page a pass looks up: the next one starts after it, so pages the search
     # keeps missing do not hold back the ones after them.
     looked_up_to: str = ""
-    # The source's stored pages, and the smallest bound it holds for them, as its last turn
-    # counted them.
+    # The page ids the search returned to the last complete listing: every page the
+    # integration shares, which can be far more than the source stores, and each listing
+    # pages through them all. `listing` counts those of the listing under way.
+    listed: int = 0
+    listing: int = 0
+    # The source's stored pages, and the smallest bound it holds for them and its listing,
+    # as its last turn counted them.
     pages: int = 0
     smallest_bound_s: int = 0
     # Stored pages the search missed past the lookups of the pass that listed last, left to
@@ -410,16 +433,15 @@ class UnsharePass:
     # While pages wait, the passes look them up in rounds: a round starts after the page
     # `round_from` and ends in the pass whose lookups reach it again, which starts the next
     # round (`starts_round`, set when its listing ends). Each page was then looked up or
-    # listed since `round_since`, the end of the round's first pass. '' with none waiting.
+    # listed since `round_since`, the start of the round's first pass. '' with none waiting.
     round_from: str = ""
     round_since: str = ""
     starts_round: bool = False
     # While pages wait, what the bound is counted from: the `round_since` of the last round
-    # to end, or before one has, the end of the pass before the first that left pages; ''
-    # with none waiting.
+    # to end, or before one has, the start of the pass before the first that left pages;
+    # '' with none waiting.
     deferred_since: str = ""
-    # Pages retired more than the bound after the pass before had ended, or after
-    # `deferred_since`, all passes counted.
+    # Pages retired more than the bound after `since`, all passes counted.
     missed: int = 0
     # When the source is past its bound (`since` plus the bound as the last turn read it);
     # '' before any pass.
@@ -427,7 +449,8 @@ class UnsharePass:
 
     @classmethod
     def of(cls, raw: Any) -> UnsharePass:
-        """A stored pass, its ids that are no text left out; a fresh one when it is not one."""
+        """A stored pass with its non-string ids dropped; a fresh pass when the value is not a
+        mapping, a field has another type, or the step is unknown."""
         if not isinstance(raw, Mapping):
             return cls()
         fresh = cls()
@@ -448,15 +471,17 @@ class UnsharePass:
 
     def since(self) -> datetime | None:
         """What the bound is counted from: `deferred_since` while pages a pass left wait,
-        else the last pass's end, else the first's start."""
-        return _parsed(self.deferred_since) or _parsed(self.done_at) or _parsed(self.started_at)
+        else the start of the last pass to end, else the first's start."""
+        return (
+            _parsed(self.deferred_since) or _parsed(self.covered_from) or _parsed(self.started_at)
+        )
 
 
 def unshare_due(p: UnsharePass, bound_s: int, now: datetime) -> bool:
     """Whether a turn at `now` goes on with the id pass: one is under way, none has ended,
-    or half the bound has passed since the last one ended."""
-    done = _parsed(p.done_at)
-    return p.step != "done" or done is None or now >= done + timedelta(seconds=bound_s / 2)
+    or half the bound has passed since the last one to end started."""
+    began = _parsed(p.covered_from)
+    return p.step != "done" or began is None or now >= began + timedelta(seconds=bound_s / 2)
 
 
 def unshare_overdue_s(p: UnsharePass, bound_s: int, now: datetime) -> int:
@@ -468,9 +493,9 @@ def unshare_overdue_s(p: UnsharePass, bound_s: int, now: datetime) -> int:
 
 def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict[str, Any] | None:
     """What a reader sees of a source's id pass: the bound, when the last pass ended and how
-    long ago (None before one did), the stored pages and the smallest bound the source holds
-    for them, the pages left to a later pass and the retirements counted past the bound;
-    None for a source with none."""
+    long ago (None before one did), the page ids its listing returned, the stored pages and
+    the smallest bound the source holds for them, the pages left to a later pass and the
+    retirements counted past the bound; None for a source with none."""
     raw = state.get(UNSHARE)
     if not isinstance(raw, Mapping):
         return None
@@ -480,6 +505,7 @@ def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict
         "bound_s": bound_s,
         "last_pass_at": p.done_at,
         "pass_age_s": max(0, int((now - done).total_seconds())) if done else None,
+        "listed": p.listed,
         "pages": p.pages,
         "smallest_bound_s": p.smallest_bound_s,
         "deferred": p.deferred,
@@ -538,5 +564,6 @@ __all__ = [
     "unshare_overdue_s",
     "unshare_requests",
     "unshare_shown",
+    "unshare_turn_floor_s",
     "unshare_turn_gap_s",
 ]

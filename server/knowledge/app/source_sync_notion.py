@@ -43,7 +43,6 @@ from server.clients._checked_access import Credential
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
 from server.knowledge.app import source_sync as sync
-from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds.notion import reads_workspace
@@ -117,6 +116,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     workspace's traversal (`source_sync_notion_workspace.walk`), which is never full.
     Either goes on with the source's id pass after its listing (`unshare.id_pass`), and a
     turn that stops before it still measures the source against its unshare bound."""
+    from server.knowledge.app import source_sync_notion_unshare as unshare  # it imports this module
+
     detail = json_object(state.get("detail", ""))
     result = await _turn(src, detail, state.get("state_value", ""), run)
     unshare.measure(src, detail, result)
@@ -182,6 +183,8 @@ async def _turn(
         if not await _sync_page(t, f, stored.get(f["id"]), run):
             break
     result.documents_seen = len(t.items)
+    from server.knowledge.app import source_sync_notion_unshare as unshare  # it imports this module
+
     # Before the full listing's retirement, which leaves the pages the pass retired.
     await unshare.id_pass(src, token, detail, run, result)
     if trusted and result.complete:

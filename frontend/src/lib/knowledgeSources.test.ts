@@ -1230,8 +1230,14 @@ describe("a page store source's unshare bound", () => {
     );
     expect(unshareLine({ sync: { unshare: { ...held, pass_age_s: null, smallest_bound_s: 10_680 } } })).toEqual({
       text: "2 h · no id pass yet",
-      warn: "The unshare bound 2 h is below the smallest this source holds for 50,000 pages (2 h 58 min).",
+      warn: "The unshare bound 2 h is below the smallest this source holds for the 50,000 pages an id pass lists (2 h 58 min).",
     });
+    // A source that stores a few of the pages its integration shares: the pass lists them all.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 1_000, listed: 500_000, smallest_bound_s: 13_380 } } })?.warn,
+    ).toBe(
+      "The unshare bound 2 h is below the smallest this source holds for the 500,000 pages an id pass lists (3 h 43 min).",
+    );
     expect(unshareLine({ sync: { unshare: null } })).toBeNull();
     expect(unshareLine({ sync: null })).toBeNull();
   });

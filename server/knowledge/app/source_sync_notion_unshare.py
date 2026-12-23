@@ -1,29 +1,29 @@
 """A page store source's id pass (`kinds.notion.UnsharePass`): what stops a page unshared
 from the integration being served past the source's unshare bound.
 
-Each turn of a source that holds its own token goes on with the pass once it is due,
-every half bound (`kinds.notion.unshare_due`), after the turn's own listing and within the
-pass's budget. The pass lists the page ids the search returns, fetching no page, then looks
-up each stored page the search did not return, at most `kinds.notion.lookup_cap` of them a
-pass, the rest left to a later pass. A page the store answers not found, in the trash or
-archived is retired, recorded as decided by `lookup`; one it answers otherwise is kept,
-since the store documents its search as incomplete: absence alone retires nothing. A lookup
-that fails decides nothing and is asked again by the next turn, and the pass is not done
-until every one is decided. The search cursor, the stored pages listed so far
-(`kinds.notion.UNSHARE_SEEN`) and the pages left to look up live in the sync state, so a
-rate limit, a refused token or the pass's budget stops the pass and the next turn resumes
-it.
+Each turn of a source that holds its own token goes on with the pass once it is due, half
+a bound after the last one started (`kinds.notion.unshare_due`), after the turn's own
+listing and within the pass's budget. The pass lists the page ids the search returns,
+fetching no page, then looks up each stored page the search did not return, at most
+`kinds.notion.lookup_cap` of them a pass, the rest left to a later pass. A page the store
+answers not found, in the trash or archived is retired, recorded as decided by `lookup`;
+one it answers otherwise is kept, since the store documents its search as incomplete:
+absence alone retires nothing. A lookup that fails decides nothing and is asked again by
+the next turn, and the pass is not done until every one is decided. The search cursor, the
+stored pages listed so far (`kinds.notion.UNSHARE_SEEN`) and the pages left to look up
+live in the sync state, so a rate limit, a refused token or the pass's budget stops the
+pass and the next turn resumes it.
 
 Pages a pass leaves to a later one are looked up in rounds, each pass starting after the
 page the last one reached: a round ends in the pass whose lookups reach the page it
 started after, and that pass starts the next. Every turn measures the source against its
-bound, whether or not the pass ran: a source is overdue once more than the bound has passed
-since its last pass ended, or, while pages wait, since the end of the first pass of the
-last round to end (before one has, of the pass before the first that left pages). A page
-retired more than the bound after that time may have been served past it. Each logs a
-WARNING naming the source, never a page, which
-`loom.knowledge.unshare_pass_overdue_seconds` and `loom.knowledge.unshare_bound_missed`
-cannot name.
+bound, whether or not the pass ran: a page unshared after a pass listed it is left to the
+next pass, so a source is overdue once more than the bound has passed since its last pass
+started, or, while pages wait, since the start of the first pass of the last round to end
+(before one has, of the pass before the first that left pages). A page retired more than
+the bound after that time may have been served past it. Each logs a WARNING naming the
+source, never a page, which `loom.knowledge.unshare_pass_overdue_seconds` and
+`loom.knowledge.unshare_bound_missed` cannot name.
 """
 
 from __future__ import annotations
@@ -70,26 +70,30 @@ async def id_pass(
     detail: Mapping[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
-) -> None:
+) -> set[str]:
     """Go on with the source's id pass when it is due and the turn has not stopped, as far
     as the pass's budget lets it, then measure the source against its bound; the pass's
-    state goes into `result.kind_state`. Needs the turn's read of every copy."""
+    state goes into `result.kind_state`. Answers the stored pages its lookups found gone
+    this turn. Needs the turn's read of every copy."""
     if not _runs(src) or result.copies is None:
-        return
+        return set()
     bound = int(kinds.option(src, kind.UNSHARE_BOUND.key))
     p = UnsharePass.of(detail.get(UNSHARE))
     stored = {d["file_id"] for d in result.copies}
     p.pages = len(stored)
     p.smallest_bound_s = kind.unshare_min_bound(
-        p.pages, source_draw.default_rps(src, notion.DOCUMENTED)
+        p.pages, p.listed, source_draw.default_rps(src, notion.DOCUMENTED)
     )
     now = _now()
+    gone: set[str] = set()
     if _fit(result) and kind.unshare_due(p, bound, now):
         t = _Go(src, token, run, result, p, bound, seen=_seen(detail.get(UNSHARE_SEEN)))
         if await _go_on(t, stored, now):
             _done(p)
         result.kind_state[UNSHARE_SEEN] = dict.fromkeys(sorted(t.seen), 1)
+        gone = {i for i, answer in t.answers.items() if answer == "gone"}
     _record(src, p, bound, result)
+    return gone
 
 
 def _seen(raw: Any) -> set[str]:
@@ -110,11 +114,11 @@ async def _go_on(t: _Go, stored: set[str], now: datetime) -> bool:
     """One turn's go at the pass, from its stored step; True once it is done. A source
     that stores no page has nothing to look up, and asks nothing."""
     p = t.p
+    if p.step == "done":
+        p.step, p.started_at, p.cursor, p.listing = "pages", _iso(now), "", 0
     if not stored:
         p.missing, p.deferred, t.seen = [], 0, set()
         return True
-    if p.step == "done":
-        p.step, p.started_at, p.cursor = "pages", _iso(now), ""
     if p.step == "pages":
         if not await _list(t, stored):
             return False
@@ -123,18 +127,19 @@ async def _go_on(t: _Go, stored: set[str], now: datetime) -> bool:
 
 
 def _done(p: UnsharePass) -> None:
-    """The pass is done: with pages left to a later pass, the one that starts a round counts
-    the bound from the round it ends (`UnsharePass.round_since`), or when it starts the
-    first, from the pass before; one that leaves none counts it from its own end."""
-    done = _iso(_now())
+    """The pass is done, and every page unshared before it started is retired: with pages
+    left to a later pass, the one that starts a round counts the bound from the round it
+    ends (`UnsharePass.round_since`), or when it starts the first, from the pass before;
+    one that leaves none counts it from its own start."""
     if not p.deferred:
         p.deferred_since = p.round_from = p.round_since = ""
     elif p.starts_round:
         before = p.since()
         p.deferred_since = p.round_since or (_iso(before) if before else "")
-        p.round_since = done
+        p.round_since = p.started_at
     p.starts_round = False
-    p.step, p.done_at, p.cursor, p.missing = "done", done, "", []
+    p.step, p.covered_from, p.done_at = "done", p.started_at, _iso(_now())
+    p.cursor, p.missing = "", []
 
 
 def _fit(result: sync.TurnResult) -> bool:
@@ -191,11 +196,13 @@ async def _list(t: _Go, stored: set[str]) -> bool:
                 pages.fail_turn(t.result, e)
                 return False
             if e.status == 400 and p.cursor:
-                p.cursor = ""  # an expired cursor: the listing starts over, its ids kept
+                # An expired cursor: the listing starts over, its ids kept, its count not.
+                p.cursor, p.listing = "", 0
                 continue
             t.result.note = t.result.note or f"unshare id pass: {sync.client_error(e)}"
             return False
         t.seen.update(i for o in found.results if (i := str(o.get("id") or "")) in stored)
+        p.listing += len(found.results)
         p.cursor = found.next_cursor
         if not p.cursor:
             return True
@@ -217,6 +224,7 @@ def _to_look_up(t: _Go, stored: set[str]) -> None:
     # The pass is not done until each of them is decided, so the next one starts after.
     p.looked_up_to = p.missing[-1] if p.missing else p.looked_up_to
     p.step, p.cursor, t.seen = "lookup", "", set()
+    p.listed, p.listing = p.listing, 0
 
 
 def _reaches(mark: str, after: str, left: str) -> bool:
@@ -238,7 +246,8 @@ async def _look_up(t: _Go) -> bool:
         (d for d in result.copies or () if d["file_id"] in rank), key=lambda d: rank[d["file_id"]]
     )
     still_stored = {d["file_id"] for d in copies}
-    # Within the turn's documents, so the lookups do not mark the turn cut.
+    # No more than the turn's remaining documents. The time budget can still cut the
+    # lookups, and when they spend the documents left, a retirement later in the turn is cut.
     judged = [] if t.run.budget.exhausted() else copies[: max(t.run.left, 0)]
     settled: set[str] = set()
     removed = result.removed
@@ -297,10 +306,10 @@ async def _gone(t: _Go, file_id: str) -> bool | None:
 
 def _count_missed(t: _Go, retired: int) -> None:
     """The pages this turn retired more than the bound after what it is counted from
-    (`UnsharePass.since`: the last pass's end, or while pages wait, the start of the last
-    round of lookups to end), which may have been served past it: counted, and logged
-    naming the source. A source's first pass counts none."""
-    since = t.p.since() if t.p.done_at else None
+    (`UnsharePass.since`: the start of the last pass to end, or while pages wait, the start
+    of the first pass of the last round to end), which may have been served past it:
+    counted, and logged naming the source. A source's first pass counts none."""
+    since = t.p.since() if t.p.covered_from else None
     if not retired or since is None:
         return
     late = int((_now() - since).total_seconds()) - t.bound

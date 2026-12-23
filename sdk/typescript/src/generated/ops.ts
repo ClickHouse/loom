@@ -12970,7 +12970,7 @@ export interface KnowledgeSourceSync {
   repositories?: KnowledgeSourceRepositoryState[];
   /** notion with a workspace item only: where its reading of the workspace stands, the generation, its phase and counters. Null for other sources and before the firs */
   traversal?: KnowledgeSourceTraversal | null;
-  /** notion holding its own token only: its id pass against its unshare bound, when the last one ended, the pages it stores, the smallest bound it holds for them and */
+  /** notion holding its own token only: its id pass against its unshare bound, when the last one ended, the page ids it listed, the pages the source stores, the smal */
   unshare?: KnowledgeSourceUnshare | null;
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
@@ -13056,6 +13056,7 @@ export interface KnowledgeSourceUnshare {
   bound_s?: number;
   last_pass_at?: string;
   pass_age_s?: number | null;
+  listed?: number;
   pages?: number;
   smallest_bound_s?: number;
   deferred?: number;

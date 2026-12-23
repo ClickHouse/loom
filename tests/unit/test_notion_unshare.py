@@ -113,12 +113,48 @@ def test_an_unshared_page_leaves_within_the_bound_decided_by_its_lookup(world: W
         _run()
         if gone in world.written():
             served_until = world.now
-    # The first pass due after t0, half a bound after the last one ended, retired it.
+    # The first pass due after t0, half a bound after the last one started, retired it.
     assert served_until == t0 + TURN
     assert served_until < t0 + timedelta(seconds=BOUND)
     assert world.written() == {ROOT, oid(2), oid(4)}
     assert [(uri, d.mechanism) for uri, d in world.removals] == [(old, "lookup")]
     assert _pass(world)["step"] == "done"
+    # It left the traversal's map of pages, so the next generation does not read it.
+    assert gone not in world.detail()["child_pages"]
+    world.ledger.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    for _ in range(10):
+        if world.detail()["traversal"]["phase"] == "done":
+            break
+        _run()
+    assert gone not in _lookups(world)
+
+
+def test_the_bound_counts_from_the_start_of_the_last_pass(world: Workspace) -> None:
+    # A pass whose lookup fails in its first turn ends in the next. A page it listed that is
+    # unshared between the two is left to the next pass: that pass is due half a bound
+    # after the last one started, and the bound counts from that start.
+    t0 = world.now
+    hidden, gone = oid(2), oid(4)
+    world.unlisted.add(hidden)
+    world.answers[f"/pages/{hidden}"] = httpx.Response(503)
+    _turns(world, 2)
+    began = world.now
+    assert (_pass(world)["step"], _pass(world)["started_at"]) == ("lookup", began.isoformat())
+    world.unshared.add(gone)
+    del world.answers[f"/pages/{hidden}"]
+    _turns(world, 1)
+    held = _pass(world)
+    assert (held["step"], held["covered_from"], held["done_at"]) == (
+        "done",
+        began.isoformat(),
+        world.now.isoformat(),
+    )
+    assert held["due_by"] == (began + timedelta(seconds=BOUND)).isoformat()
+    assert gone in world.written()
+    _turns(world, 1)
+    assert world.now == began + timedelta(seconds=BOUND // 2) == t0 + timedelta(minutes=60)
+    assert gone not in world.written() and _pass(world)["missed"] == 0
 
 
 def test_a_page_the_search_leaves_out_but_the_store_answers_is_kept(world: Workspace) -> None:
@@ -307,6 +343,8 @@ def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     assert asked == ["", "100"]
     assert _pass(world)["step"] == "done" and len(world.written()) == 154
     assert world.detail()["unshare_seen"] == {}
+    # Every page the search returned is counted, stored or not, over both turns.
+    assert (_pass(world)["listed"], _pass(world)["listing"]) == (159, 0)
 
 
 def test_a_rate_limit_on_a_lookup_ends_the_turn_and_keeps_the_rest_to_look_up(
@@ -389,15 +427,22 @@ def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retire
 def test_the_smallest_bound_two_passes_fit_in_a_quarter_of_the_rate_and_the_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert kind.unshare_min_bound(100_000, 3.0) == 5340
-    assert kind.unshare_min_bound(200_000, 3.0) == 10_680
-    assert kind.unshare_min_bound(100_000, notion.DOCUMENTED.rps) == 5640
+    assert kind.unshare_min_bound(100_000, 0, 3.0) == 5340
+    assert kind.unshare_min_bound(200_000, 0, 3.0) == 10_680
+    assert kind.unshare_min_bound(100_000, 0, notion.DOCUMENTED.rps) == 5640
+    # The search lists every page the integration shares: a source that stores 1,000 of
+    # 500,000 lists them all and looks up 10, 5,010 requests a pass.
+    assert kind.unshare_requests(1_000, 500_000) == 5010
+    assert kind.unshare_min_bound(1_000, 500_000, 3.0) == 13_380
+    # A listing shorter than the stored pages is counted as long as they are.
+    assert kind.unshare_min_bound(100_000, 50_000, 3.0) == 5340
     # A pass due runs in the source's next sync turn, which can end the 900 s interval and
     # two 600 s sync passes after the turn before it started: the bound holds twice that.
     assert kind.unshare_turn_gap_s() == 2100
-    assert kind.unshare_min_bound() == kind.unshare_min_bound(50_000, 3.0) == 4200
+    assert kind.unshare_turn_floor_s() == kind.unshare_min_bound(50_000, 0, 3.0) == 4200
+    assert kind.unshare_min_bound(0, 0, 3.0) == 4200
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 3600)
-    assert kind.unshare_min_bound(100_000, 3.0) == 9600
+    assert kind.unshare_min_bound(100_000, 0, 3.0) == 9600
     assert kind.lookup_cap(0) == 0 and kind.lookup_cap(1) == 1 and kind.lookup_cap(1000) == 40
 
 
@@ -409,10 +454,15 @@ def test_a_stored_pass_reads_back_whatever_the_state_holds() -> None:
     # A field of another type than the pass writes starts a fresh pass.
     assert UnsharePass.of({"step": "lookup", "pages": "x"}) == UnsharePass()
     now = datetime(2026, 12, 15, 12, tzinfo=UTC)
-    done = UnsharePass(done_at=(now - timedelta(minutes=29)).isoformat())
+    # Due half a bound after the last pass started, however long ago it ended.
+    done = UnsharePass(
+        covered_from=(now - timedelta(minutes=29)).isoformat(),
+        done_at=(now - timedelta(minutes=5)).isoformat(),
+    )
     assert not kind.unshare_due(done, BOUND, now)
     assert kind.unshare_due(done, BOUND, now + timedelta(minutes=1))
     assert kind.unshare_due(dataclasses.replace(done, step="pages"), BOUND, now)
+    assert kind.unshare_overdue_s(done, BOUND, now + timedelta(minutes=32)) == 60
 
 
 def test_the_option_takes_15_minutes_to_7_days_and_every_entry_answers_it() -> None:
@@ -457,8 +507,8 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
         5340,
     )
     assert detail["message"] == (
-        "unshare_bound_s: two id passes a bound list this source's 100,000 pages within a "
-        "quarter of its rate budget; set at least 5,340 s"
+        "unshare_bound_s: two id passes a bound list the 100,000 pages its integration "
+        "shares within a quarter of its rate budget; set at least 5,340 s"
     )
     assert "unshare_bound_s" not in _stored(fake).kind_options
     asyncio.run(_update(kind_options={"unshare_bound_s": 5340}))
@@ -467,6 +517,16 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     fake.documents["wiki"] = 40
     small = _refusal(_update(kind_options={"unshare_bound_s": 4140}))
     assert (small["smallest_s"], small["message"]) == (4200, TURNS_REFUSAL)
+    # Unless its last id pass listed many more pages than it stores: each pass lists them.
+    held = {"unshare": {"listed": 500_000}}
+    fake.states["wiki"] = {"state_value": "", "detail": json.dumps(held)}
+    listing = _refusal(_update(kind_options={"unshare_bound_s": 7200}))
+    assert (listing["smallest_s"], listing["message"]) == (
+        13_380,
+        "unshare_bound_s: two id passes a bound list the 500,000 pages its integration "
+        "shares within a quarter of its rate budget; set at least 13,380 s",
+    )
+    fake.states.clear()
     # Before every process runs the build that holds the bound, the option is not set.
     fleet["at"] = NOTION_UNSHARE_MIGRATION - 1
     assert _rollout(_update(kind_options={"unshare_bound_s": 7200})) == ROLLOUT
@@ -494,7 +554,9 @@ def test_an_add_below_what_the_sync_turns_hold_is_refused(
 
 
 def test_an_entry_shows_the_pass_against_the_bound(world: Workspace) -> None:
-    _run()  # a turn counts the pages it read before its writes
+    # A pass that lists the search, in a turn that counts the pages it read before its writes.
+    world.now += timedelta(seconds=BOUND // 2)
+    _run()
     src = world.sources[0]
     state = world.states["wiki"]
     detail = json.loads(state["detail"])
@@ -506,7 +568,8 @@ def test_an_entry_shows_the_pass_against_the_bound(world: Workspace) -> None:
         720,
         4,
     )
-    assert shown.unshare.smallest_bound_s == kind.unshare_min_bound()
+    assert shown.unshare.smallest_bound_s == kind.unshare_turn_floor_s()
+    assert shown.unshare.listed == 4
     other = dataclasses.replace(src, kind="gdrive", items=[])
     assert app._shown_sync(other, state, detail, later, details=True, excluded=()).unshare is None
     # A source this build does not serve shows no count of its copies.

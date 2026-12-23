@@ -989,14 +989,17 @@ export interface KnowledgeSourceUnshare {
   last_pass_at: string;
   /** Seconds since then; null before one did. */
   pass_age_s: number | null;
-  /** The pages the source stores, and the smallest bound it holds for them: its sync turns'
-   *  and its rate budget's. */
+  /** The page ids the last pass's search returned: every page the integration shares;
+   *  absent from an older server. */
+  listed?: number;
+  /** The pages the source stores, and the smallest bound it holds for them and its listing:
+   *  its sync turns' and its rate budget's. */
   pages: number;
   smallest_bound_s: number;
   /** Stored pages the search missed past the last pass's lookups, left to a later pass;
    *  absent from an older server. */
   deferred?: number;
-  /** Pages retired more than the bound after the pass before ended. */
+  /** Pages retired more than the bound after the pass before started. */
   missed: number;
 }
 
@@ -1069,9 +1072,11 @@ export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | nul
     age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`,
     ...(deferred > 0 ? [`${fmtInt(deferred)} ${deferred === 1 ? "page" : "pages"} left to a later pass`] : []),
   ].join(" · ");
+  // A pass lists every page the integration shares, which can be more than the source stores.
+  const listing = Math.max(held.pages, held.listed ?? 0);
   const warn =
     held.smallest_bound_s > held.bound_s
-      ? `The unshare bound ${hoursMinutes(held.bound_s)} is below the smallest this source holds for ${fmtInt(held.pages)} pages (${hoursMinutes(held.smallest_bound_s)}).`
+      ? `The unshare bound ${hoursMinutes(held.bound_s)} is below the smallest this source holds for the ${fmtInt(listing)} pages an id pass lists (${hoursMinutes(held.smallest_bound_s)}).`
       : "";
   return { text, warn };
 }

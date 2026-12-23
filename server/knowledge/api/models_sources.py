@@ -1061,23 +1061,26 @@ class KnowledgeSourceUnshare(BaseModel):
     bound_s: int = 0
     # When the last id pass ended, ISO UTC; '' before one did.
     last_pass_at: str = ""
-    # Seconds since the last id pass ended; null before one did. Past `bound_s`, a page
-    # unshared from the integration may be served past the bound.
+    # Seconds since the last id pass ended; null before one did. The bound counts from that
+    # pass's start: a page unshared after the pass listed it is left to the next one.
     pass_age_s: int | None = None
-    # The pages the source stores, and the smallest bound it holds for them, in seconds, as
-    # its last turn counted them: twice the sync interval plus four times the longest sync
-    # pass at the least, more when an id pass over the pages needs it of the rate budget.
-    # Above `bound_s`, the passes run as often as the turns and the budget let them, and
-    # the source falls behind its bound.
+    # The page ids the last id pass's search returned: every page the integration shares,
+    # which each pass lists again, and which can be far more than the source stores.
+    listed: int = 0
+    # The pages the source stores, and the smallest bound it holds for them and its
+    # listing, in seconds, as its last turn counted them: twice the sync interval plus four
+    # times the longest sync pass at the least, more when two id passes a bound need it of
+    # the rate budget. Above `bound_s`, the passes run as often as the turns and the budget
+    # let them, and the source falls behind its bound.
     pages: int = 0
     smallest_bound_s: int = 0
     # Stored pages the search missed past the lookups of the pass that listed last, left to
     # a later pass. The passes look them up in rounds, and while any wait the bound counts
-    # from the start of the last round that looked up each of them, so the source may be
-    # past it however recent the last pass.
+    # from the start of the first pass of the last round to end, so the source may be past
+    # it however recent the last pass.
     deferred: int = 0
-    # Pages retired more than the bound after the pass before ended, or while pages wait,
-    # after the start of the last round of lookups, every pass counted.
+    # Pages retired more than the bound after the start of the pass before, or while pages
+    # wait, after the start of the first pass of the last round to end, every pass counted.
     missed: int = 0
 
 
@@ -1717,9 +1720,10 @@ class KnowledgeSourceSync(BaseModel):
     unshare: KnowledgeSourceUnshare | None = Field(
         default=None,
         description="notion holding its own token only: its id pass against its unshare "
-        "bound, when the last one ended, the pages it stores, the smallest bound it holds "
-        "for them and the pages left to a later pass. Null for other sources, for one this "
-        "build does not serve and before the source's first turn.",
+        "bound, when the last one ended, the page ids it listed, the pages the source "
+        "stores, the smallest bound it holds for them and the pages left to a later pass. "
+        "Null for other sources, for one this build does not serve and before the source's "
+        "first turn.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2071,7 +2075,7 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "holds is refused (VALIDATION_FAILED, reason cadence_unmeetable, naming it in "
         "smallest_s): twice knowledge_source_sync_interval_seconds plus four times "
         "knowledge_source_sync_max_pass_seconds, or more when the source's rate budget needs "
-        "it for the pages it stores. "
+        "it for the pages it stores and the page ids its integration's search lists. "
         f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
         "keeps the stored value on update.",
     )
