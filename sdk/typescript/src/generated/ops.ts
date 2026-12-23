@@ -6553,6 +6553,8 @@ export interface DelegationConsentLinkInput {
   client_state?: string;
   /** The PKCE S256 challenge; the code's redemption presents the verifier. */
   code_challenge: string;
+  /** The audiences (group:<id>, everyone, public) each token of the consent is bound to one of; default none, an unbound token. */
+  audiences?: string[];
 }
 
 export interface DelegationConsentLinkOutput {
@@ -6560,6 +6562,8 @@ export interface DelegationConsentLinkOutput {
   url: string;
   /** When the link stops opening the page (UTC). */
   expires_at: string; // date-time
+  /** The audiences the link asks for, as each token will name them. */
+  audiences?: string[];
 }
 
 export interface DelegationGrantInput {
@@ -6612,6 +6616,10 @@ export interface DelegationRow {
   opted_out?: boolean;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
+  /** The audiences each token of it is bound to one of; empty: none, unbound. */
+  audiences?: string[];
+  /** Each of `audiences` in words: a group by its display name, never its id, or as `a group whose name could not be read` when the group names could not be read. */
+  audience_names?: string[];
   /** When it was approved (UTC). */
   granted_at: string; // date-time
   /** When it ends unless renewed (UTC). */
@@ -27519,7 +27527,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "delegation.admin_consent.set", group: "delegation", method: "adminConsentSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
-  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false, appliedFields: {"audiences": "audiences"} },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
