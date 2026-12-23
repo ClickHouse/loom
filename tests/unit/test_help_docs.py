@@ -202,8 +202,9 @@ def test_a_page_that_cannot_be_read_is_left_out(tmp_path: Path) -> None:
 
 
 def _reads() -> list[HelpGetInput]:
-    """A page, a section by its headings, one by its anchor, a cut read's rest, a page
-    this build does not ship, and one outside the docs."""
+    """A page, a section by its headings, one by its anchor, a cut read's rest, a
+    section the page lacks, a page this build does not ship, and a path that names a
+    shipped page only once it is joined to the docs folder."""
     page = "features/sharing.md"
     return [
         HelpGetInput(path=page),
@@ -212,7 +213,7 @@ def _reads() -> list[HelpGetInput]:
         HelpGetInput(path=page, offset=30),
         HelpGetInput(path=page, section="Sharing > Nope"),
         HelpGetInput(path="development/testing.md"),
-        HelpGetInput(path="../features/sharing.md"),
+        HelpGetInput(path="features/../features/sharing.md"),
     ]
 
 
@@ -221,13 +222,11 @@ def test_a_read_before_any_search_splits_its_page_and_builds_no_index(
 ) -> None:
     """Fails when the first help.get of a process waits for every page to be indexed, or
     answers anything a read from the index does not."""
+    builds: list[int] = []
     real = docs_index.build
-
-    def built(pages):
-        raise AssertionError("a read built the index")
-
-    monkeypatch.setattr(docs_index, "build", built)
+    monkeypatch.setattr(docs_index, "build", lambda pages: builds.append(1) or real(pages))
     alone = [asyncio.run(docs.handle_help_get(read)) for read in _reads()]
+    assert builds == []
     assert [(got.available, got.found) for got in alone] == [
         (True, True),
         (True, True),
@@ -238,10 +237,82 @@ def test_a_read_before_any_search_splits_its_page_and_builds_no_index(
         (True, False),
     ]
     assert alone[1].text.startswith("## Collections") and alone[1].sections == []
-    monkeypatch.setattr(docs_index, "build", real)
     assert asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert builds == [1]
     indexed = [asyncio.run(docs.handle_help_get(read)) for read in _reads()]
     assert indexed == alone
+
+
+def test_reads_of_one_page_split_it_once(shipped_docs, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each read of a page, with no index built, splits its file again: the
+    reads of one `--help` name one page."""
+    splits: list[str] = []
+    real = docs_index.split_page
+    monkeypatch.setattr(
+        docs_index, "split_page", lambda path, text: splits.append(path) or real(path, text)
+    )
+    for read in _reads()[:5]:
+        assert asyncio.run(docs.handle_help_get(read)).available
+    assert splits == ["features/sharing.md"]
+
+
+def test_a_read_during_the_first_build_does_not_wait_for_it(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a help.get that arrives while a search builds the index waits for the
+    build."""
+    started, release = threading.Event(), threading.Event()
+    real = docs_index.build
+
+    def slow(pages):
+        started.set()
+        release.wait(5)
+        return real(pages)
+
+    monkeypatch.setattr(docs_index, "build", slow)
+
+    async def read_meanwhile() -> tuple[bool, bool, bool]:
+        search = asyncio.create_task(docs.handle_help_search(HelpSearchInput(query="grant")))
+        await asyncio.to_thread(started.wait, 5)
+        got = await docs.handle_help_get(HelpGetInput(path="features/sharing.md"))
+        building = not search.done()
+        release.set()
+        return got.found, building, (await search).available
+
+    assert asyncio.run(read_meanwhile()) == (True, True, True)
+
+
+def test_a_read_finds_its_page_after_an_index_that_failed_to_build(
+    shipped_docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read's answer changes once a search has tried to build the index
+    and could not."""
+
+    def broken(pages):
+        raise ValueError("bad page")
+
+    monkeypatch.setattr(docs_index, "build", broken)
+    read = HelpGetInput(path="features/sharing.md")
+    before = asyncio.run(docs.handle_help_get(read))
+    assert before.found
+    assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="grant"))).available
+    assert asyncio.run(docs.handle_help_get(read)) == before
+
+
+def test_a_read_answers_the_same_after_a_search_that_found_no_page_to_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a read of docs whose every page is unreadable answers one thing before
+    a search and another after it."""
+    (tmp_path / "bad.md").write_bytes(b"# Bad\n\n\xff\xfe sharing\n")
+    monkeypatch.setattr(docs, "DOCS_DIR", tmp_path)
+    docs.reset()
+    read = HelpGetInput(path="bad.md")
+    before = asyncio.run(docs.handle_help_get(read))
+    assert (before.available, before.found) == (True, False)
+    assert not asyncio.run(docs.handle_help_search(HelpSearchInput(query="sharing"))).available
+    assert asyncio.run(docs.handle_help_get(read)) == before
+    docs.reset()
 
 
 def test_a_read_of_a_page_that_cannot_be_read_finds_nothing(shipped_docs) -> None:
@@ -282,6 +353,22 @@ def test_terms_are_counted_with_each_word_folded_and_each_identifier_whole() -> 
         "add": 1,
         "tracker.source.add": 1,
     }
+
+
+def test_a_heading_weighs_each_of_its_terms_as_often_as_it_holds_it() -> None:
+    """Fails when a term a heading repeats is weighed once, or a section's length leaves
+    out its heading's weight."""
+    ix = docs_index.build([("a.md", "# Guide\n\n## Keys and keys\n\nA key.\n")])
+    counts = {term: dict(zip(*posting, strict=True)) for term, posting in ix.postings.items()}
+    weight = docs_index._HEADING_WEIGHT
+    # The second section holds `key` three times in its text and twice in its heading,
+    # `and` once in each, and the page's title once.
+    assert counts == {
+        "guid": {0: 2 + weight, 1: 1},
+        "key": {1: 3 + 2 * weight},
+        "and": {1: 1 + weight},
+    }
+    assert list(ix.lengths) == [2 + weight, 5 + 3 * weight]
 
 
 def test_only_doc_sources_are_indexed_after_a_site_build(tmp_path: Path) -> None:

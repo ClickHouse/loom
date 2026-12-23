@@ -134,8 +134,8 @@ _STOP = frozenset(
 
 def term_counts(text: str) -> Counter[str]:
     """How often each term of `text` occurs: its words, folded, and its whole
-    identifiers. The words are counted before they are folded, so a page folds each of
-    its distinct words once."""
+    identifiers. The words are counted before they are folded, so each distinct word of
+    `text` is folded once."""
     lowered = text.lower()
     counts: Counter[str] = Counter()
     for word, n in Counter(_SPLIT.split(lowered)).items():

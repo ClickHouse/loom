@@ -1,14 +1,16 @@
 """help.search and help.get: the docs this build ships (`server.core.paths.DOCS_DIR`),
 indexed once per process.
 
-The index is built on the first search, in a worker thread so the event loop never waits
-on it, and kept for the life of the process: the docs are part of the build. A read
-before that splits its one page and builds nothing. A page that cannot be read is left
+The index is built by the first call that needs it (a search, or the assistant's check
+of the pages an answer names), in a worker thread so the event loop never waits on it,
+and kept for the life of the process: the docs are part of the build. A read without
+the index splits its one page and builds nothing. A page that cannot be read is left
 out; a build with no docs at all answers `available: false`."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import threading
 from pathlib import Path
@@ -93,25 +95,36 @@ async def index() -> docs_index.Index | None:
     return _built if _tried else await asyncio.to_thread(_build)
 
 
+# The last pages read without the index: the reads of one `--help` name one page.
+@functools.lru_cache(maxsize=8)
 def _read_page(path: str) -> list[docs_index.Section] | None:
-    """One page's sections, split from its file alone: none for a page this build does
-    not ship or cannot read, None when it ships no docs."""
+    """One page's sections, split from its file alone: an empty list for a page this
+    build does not ship or cannot read, None when it ships no docs."""
     global _files
     if _files is None:
         _files = page_files(DOCS_DIR)
+        if not _files:
+            log.warning("no documentation at %s: help answers unavailable", DOCS_DIR)
     if not _files:
         return None
     file = _files.get(path)
     text = _text(path, file) if file is not None else None
-    return docs_index.split_page(path, text) if text is not None else []
+    if text is None:
+        return []
+    try:
+        return docs_index.split_page(path, text)
+    except Exception as e:  # noqa: BLE001 — a docs fault answers not found, never a 500
+        log.warning("help cannot split %s: %s", path, e)
+        return []
 
 
-async def page(path: str) -> list[docs_index.Section] | None:
+async def page_sections(path: str) -> list[docs_index.Section] | None:
     """A page's sections, or None when this build has no docs to read. They come from
-    the index once a search has built it. Before that the one page is read and split, in
-    a worker thread, so a read never waits for every page to be indexed."""
-    if _tried:
-        return docs_index.page_sections(_built, path) if _built is not None else None
+    the index once it is built. Without one the page is read and split alone, in a
+    worker thread, so a read never waits for every page to be indexed and answers the
+    same whether or not a build was tried."""
+    if _built is not None:
+        return docs_index.page_sections(_built, path)
     return await asyncio.to_thread(_read_page, path)
 
 
@@ -120,6 +133,7 @@ def reset() -> None:
     global _built, _tried, _files
     with _build_lock:
         _built, _tried, _files = None, False, None
+    _read_page.cache_clear()
 
 
 async def handle_help_search(inp: HelpSearchInput) -> HelpSearchOutput:
@@ -146,7 +160,7 @@ async def handle_help_search(inp: HelpSearchInput) -> HelpSearchOutput:
 
 async def handle_help_get(inp: HelpGetInput) -> HelpGetOutput:
     path = inp.path.strip().removeprefix("docs/")
-    sections = await page(path)
+    sections = await page_sections(path)
     if sections is None:
         return HelpGetOutput(available=False, found=False, path=path)
     breadcrumb = docs_index.section_path(inp.section)
