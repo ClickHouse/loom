@@ -358,9 +358,8 @@ id and the target left out the chunk of one, the line names both:
 A chunk left out gets no vector, no row and no link. Each run sends it again, until
 the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
 
-The target checks each user's chunks and digests separately. If a group contains
-several items and a deletion matches any of them, the target finds all matches in
-one batch. More users or larger sets of fingerprints can require more reads.
+[Memory consent](../../architecture/memory-consent.md) describes how the target finds
+the items of a call that a deletion refuses.
 If the target does not answer within 60 seconds, the import counts every item in
 the call as failed, names no file for that call and exits 1.
 
