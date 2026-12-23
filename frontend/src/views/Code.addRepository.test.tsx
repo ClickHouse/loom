@@ -7,9 +7,10 @@
  * away and back is kept, and an add's refusal for another value is said in a toast that
  * names the value. The token step shows only while the field holds the refused value.
  * A typed token stays through every edit of that field, and goes to a remote it was not
- * first sent with only at a press. The token field takes the focus from the press of the
- * offer, from a lookup's refusal while the offer holds the focus and from an add refused
- * for a token, never from its mount; Find branches keeps the focus while its lookup runs.
+ * sent with only at a press: the field starts no lookup of its own that would take it
+ * there. The token field takes the focus from the press of the offer, from a lookup's
+ * refusal while the offer holds the focus and from an add refused for a token, never from
+ * its mount; Find branches keeps the focus while its lookup runs.
  * Under Advanced, its compiler tier select sends the producer `code.repo.add` takes.
  * The one user of a single-user server may name a checkout on the server's disk instead of
  * a remote: the form sends the path as typed, asks for no token and shows the server's
@@ -696,21 +697,25 @@ describe("Add repository — an answer goes with the value it was asked for", ()
 describe("Add repository — a token goes to a remote it was not sent with only at a press", () => {
   const repoField = () => screen.getByLabelText("Repository");
   const typeToken = (value: string) => fireEvent.change(screen.getByLabelText("Access token"), { target: { value } });
-  /** The lookup the Repository field starts as the focus leaves it: nobody pressed for it. */
+  /** The focus leaves the Repository field, which asks for the branches on its own: no press. */
   const leaveRepoField = () => fireEvent.blur(repoField());
 
   beforeEach(() => {
     vi.mocked(addCodeRepo).mockReset();
     vi.mocked(remoteBranches).mockReset();
     // Every remote here shows nothing without a token, and its branches with one.
-    vi.mocked(remoteBranches).mockImplementation(async (_org, _repo, token) => {
+    vi.mocked(remoteBranches).mockImplementation(async (_org, repo, token) => {
+      if (repo === PATH) return LOCAL;
       if (!token) throw refused("REMOTE_REFUSED", "no");
       return REMOTE;
     });
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.mocked(isSingleUser).mockReturnValue(false);
+  });
 
-  /** acme/private refused, then a token typed and sent with its next lookup. */
+  /** acme/private refused, then a token typed and sent with its next lookup: two calls. */
   const tokenSentWithPrivate = async () => {
     mount();
     await fillRepo("acme/private");
@@ -719,6 +724,7 @@ describe("Add repository — a token goes to a remote it was not sent with only 
     typeToken("github_pat_x");
     fireEvent.click(findBranches());
     await screen.findByRole("list", { name: "Branches" });
+    expect(remoteBranches).toHaveBeenCalledTimes(2);
     expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/private", "github_pat_x", "");
   };
 
@@ -726,24 +732,35 @@ describe("Add repository — a token goes to a remote it was not sent with only 
     ["Find branches", () => fireEvent.click(findBranches())],
     ["Enter in the Repository field", () => fireEvent.keyDown(repoField(), { key: "Enter" })],
   ])(
-    "keeps the token out of the lookup the field starts for another remote, and %s sends it",
+    "starts no lookup of another remote as the focus leaves the field, and %s sends the token",
     async (_press, press) => {
       await tokenSentWithPrivate();
       await fillRepo("acme/other");
       leaveRepoField();
-      await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "", ""));
-      // Asked with no token, the remote wants one: its step shows, the token still in its field.
-      expect((await screen.findByRole("alert")).textContent).toMatch(/will not show acme\/other without a token/);
+      // Nothing is asked, so nothing is refused: the token stays in its field for a press.
+      expect(remoteBranches).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(tokenField()).toHaveValue("github_pat_x");
-      expect(screen.getByRole("button", { name: /Add with token/ })).toBeEnabled();
-      // A press sends what is on screen.
       press();
-      await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "github_pat_x", ""));
-      expect(remoteBranches).toHaveBeenCalledTimes(4);
+      await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(3));
+      expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "github_pat_x", "");
     },
   );
 
-  it("sends the token with the lookup the field starts for the remote it last went to", async () => {
+  // A click takes the focus out of the Repository field before it presses. A lookup the
+  // field started there would hold the press, and the remote would be asked without the token.
+  it("sends the token with a click on Find branches that takes the focus from the Repository field", async () => {
+    const user = userEvent.setup();
+    await tokenSentWithPrivate();
+    await user.clear(repoField());
+    await user.type(repoField(), "acme/other");
+    await user.click(findBranches());
+    await screen.findByRole("list", { name: "Branches" });
+    expect(remoteBranches).toHaveBeenCalledTimes(3);
+    expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "github_pat_x", "");
+  });
+
+  it("starts the lookup of the remote the token last went to as the focus leaves the field", async () => {
     await tokenSentWithPrivate();
     await fillRepo("acme/other");
     await fillRepo("acme/private");
@@ -752,7 +769,7 @@ describe("Add repository — a token goes to a remote it was not sent with only 
     expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/private", "github_pat_x", "");
   });
 
-  it("sends a token that went to no remote yet with the lookup the field starts, and not with the next remote's", async () => {
+  it("sends a token that went to no remote yet with the lookup the field starts, and starts none for the next remote", async () => {
     mount();
     fireEvent.click(screen.getByText(TOKEN_OFFER));
     typeToken("github_pat_x");
@@ -762,15 +779,23 @@ describe("Add repository — a token goes to a remote it was not sent with only 
     await screen.findByRole("list", { name: "Branches" });
     await fillRepo("acme/other");
     leaveRepoField();
-    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "", ""));
+    expect(remoteBranches).toHaveBeenCalledTimes(1);
   });
 
-  it("sends a token typed again with the lookup the field starts for another remote", async () => {
+  it("starts the lookup of another remote once the token is typed again", async () => {
     await tokenSentWithPrivate();
     await fillRepo("acme/other");
     typeToken("github_pat_y");
     leaveRepoField();
     await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "github_pat_y", ""));
+  });
+
+  it("starts the lookup of a path, which takes no token, while a token is kept", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    await tokenSentWithPrivate();
+    await fillRepo(PATH);
+    leaveRepoField();
+    await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", PATH, "", ""));
   });
 
   it("sends the token with an add of another remote, which is then the remote it went to", async () => {

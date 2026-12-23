@@ -10,6 +10,7 @@ import {
   installApi,
   knowledgeSourcesFixture,
   NAMESPACE,
+  posted,
   sourceRateFixture,
   trackerSourcesFixture,
   TRACKER_PRIVATE_NS,
@@ -751,6 +752,64 @@ test.describe("Add repository by keyboard, a remote that asks for a token", () =
     const { dialog } = await openAddDialog(page);
     await dialog.getByRole("button", { name: TOKEN_OFFER }).press("Enter");
     await expect(dialog.getByLabel("Access token")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+});
+
+// A click takes the focus from the Repository field before it presses, and the field asks
+// for the branches as the focus leaves it. While the token on screen last went to another
+// remote the field asks nothing, so the press is not held and carries the token.
+test.describe("Add repository, a token that went to another remote", () => {
+  test("a click on Find branches from the Repository field asks the second remote once, with the token", async ({
+    page,
+  }) => {
+    const errors = collectErrors(page);
+    await installApi(page, { codeRepos: codeReposFixture() });
+    const asked: unknown[][] = [];
+    await page.route("**/v1/code.repo.remote_branches", (r) => {
+      const { repo, access_token } = posted(r);
+      asked.push([repo, access_token]);
+      if (!access_token) {
+        return r.fulfill({ status: 422, json: { detail: { code: "REMOTE_REFUSED", message: "no token" } } });
+      }
+      return r.fulfill({
+        json: {
+          org: "dev",
+          repo,
+          remote: `https://github.com/${String(repo)}.git`,
+          provider: "github",
+          warnings: [],
+          default_branch: "main",
+          branches: [{ name: "main", sha: "a" }],
+          suggested: [],
+          indexed: [],
+          cap: 5,
+          total: 1,
+          matched: 1,
+          truncated: false,
+          query: "",
+        },
+      });
+    });
+    await page.goto("/repositories");
+    await page.getByRole("button", { name: "Add repository" }).first().click();
+    const dialog = page.getByRole("dialog");
+    const find = dialog.getByRole("button", { name: "Find branches" });
+    const branches = dialog.getByRole("list", { name: "Branches" });
+    await dialog.getByLabel("Repository").fill("acme/private");
+    await find.click();
+    await dialog.getByLabel("Access token").fill("github_pat_x");
+    await find.click();
+    await expect(branches).toBeVisible();
+    await dialog.getByLabel("Repository").fill("acme/other");
+    await expect(branches).toBeHidden();
+    await find.click();
+    await expect(branches).toBeVisible();
+    expect(asked).toEqual([
+      ["acme/private", ""],
+      ["acme/private", "github_pat_x"],
+      ["acme/other", "github_pat_x"],
+    ]);
     expect(errors).toEqual([]);
   });
 });
