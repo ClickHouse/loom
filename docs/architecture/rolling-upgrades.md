@@ -15920,22 +15920,6 @@ in ClickHouse as before.
      behind. `tests/unit/test_memory_get_if_version.py` and
      `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
      check this rule.
-697. **A coded copy is clustered only while every process runs the centroids'
-     migration** (`363_vector_centroids.sql`; `ivf.CENTROIDS_MIGRATION`): the migration
-     adds `loom.vector_centroids`, which no earlier build reads or writes. N-1 reads a
-     `method` row of `ivf` as a method it does not serve and scans the namespace,
-     stores its copy rows in the fresh tier (`cid` 0), which every clustered read
-     probes, and has no erasure step for the centroids. So N runs no `ivf` build while
-     a process below migration 363 is live (`instances.read_below`), and refuses a
-     `vector_method_default_documents` of `ivf` then (`setting_gates.FLEET_GATED`):
-     N-1's field holds no `ivf`, so N-1 would ignore the override and keep its own
-     default. A copy row N-1 stored in the fresh tier is read by every clustered read,
-     and the next build's rewrite moves it into its cluster. Before a rollback, stop
-     the last process of N and empty the table
-     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
-     `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
-     does not check this rule.
-
 697. **A branch is registered from its entry as the entry reads under its account
      claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
      reads what the branch takes from its entry (classification, join rule, token, git
@@ -16007,6 +15991,22 @@ in ClickHouse as before.
      `tests/unit/test_set_access_inheritance.py` and
      `tests/unit/test_inheritance_decide.py` check N's side; the mixed-version gate does
      not check this rule.
+
+698. **A coded copy is clustered only while every process runs the centroids'
+     migration** (`363_vector_centroids.sql`; `ivf.CENTROIDS_MIGRATION`): the migration
+     adds `loom.vector_centroids`, which no earlier build reads or writes. N-1 reads a
+     `method` row of `ivf` as a method it does not serve and scans the namespace,
+     stores its copy rows in the fresh tier (`cid` 0), which every clustered read
+     probes, and has no erasure step for the centroids. So N runs no `ivf` build while
+     a process below migration 363 is live (`instances.read_below`), and refuses a
+     `vector_method_default_documents` of `ivf` then (`setting_gates.FLEET_GATED`):
+     N-1's field holds no `ivf`, so N-1 would ignore the override and keep its own
+     default. A copy row N-1 stored in the fresh tier is read by every clustered read,
+     and the next build's rewrite moves it into its cluster. Before a rollback, stop
+     the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
