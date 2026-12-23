@@ -101,10 +101,13 @@ of your own:
 A shipped rule runs at the version this server ships, so an upgrade that ships a new
 version derives the items again with it; `knowledge.source.list` names the shipped
 rules in `extractor_defaults`. An inline rule names its own `version`: raise it when
-you change the rule, so its counts and its audit labels start again. A dry run or an apply
-that changes a rule and keeps its version is refused (`extractor_version_reused`, 422),
-and so is an inline rule added back at a version whose audit samples are still stored.
-Each id is used once in the list (`extractor_duplicate`) and by no field rule
+you change the rule, so its counts and its audit labels start again. An apply that stops
+running an inline rule's version removes that version's audit samples and labels. A dry
+run or an apply that changes a rule and keeps its version is refused
+(`extractor_version_reused`, 422), and so is an inline rule added at a version whose audit
+samples are still stored, such as a shipped rule's. To put a shipped rule in place of an
+inline rule of its id at the same version, apply the profile without the inline rule
+first. Each id is used once in the list (`extractor_duplicate`) and by no field rule
 (`rule_id_shared`), and a profile runs at most `knowledge_extractors_per_source_max`
 extractors (64 by default).
 
@@ -432,8 +435,9 @@ sample is gone, leaves without a skip, and a later draw cuts a changed one again
 item's text when the match is still there. Only items you can read are sampled.
 
 Fix an extractor below the floor by narrowing its pattern or adding a validator, check
-the change with a dry run and apply it with a new `version`. The admins' worklist lists
-each version that serves leads (`loom worklist --kind extractor_audit_due`), and
+the change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
+holding it inline, under its id, at a version above the shipped one. The admins' worklist
+lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
 `knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
 `labels_to_pass` to an administrator. From a terminal, read the counts, draw five
 samples, and label one by the `sample_id` the draw answered:

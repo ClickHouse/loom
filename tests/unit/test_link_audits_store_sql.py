@@ -9,8 +9,8 @@ that is not the 16-digit hash of the link's key (or loses its leading zeros), a 
 that a sample drawn again replaces, a retired sample answered, labelled or counted, or
 one a later draw cannot take again, counts read across extractor versions or from
 unlabelled samples, a removed source's label counted for a source added again under its
-name, and an audit-table read that misses another replica's writes, or a draw that waits
-on them."""
+name, a stopped version's label counted for a rule that takes its id and version, and an
+audit-table read that misses another replica's writes, or a draw that waits on them."""
 
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ from server.core.ch import sequential_reads_active
 from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
 from server.knowledge.store import link_audits as store
 from server.knowledge.store.item_links import link_row
-from server.knowledge.store.link_audits import retire_sources  # the conftest fakes the module's
+
+# The conftest fakes the module's retirements: these are the statements.
+from server.knowledge.store.link_audits import retire_sources, retire_versions
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.item_link_rows import AT, ORG, insert, writer
 
@@ -260,6 +262,41 @@ async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> Non
     above = int(rows["00000000000000a1"]["version"])
     await store.insert_samples([sample("00000000000000a1", retired=above)], ch=ch)
     assert await store.label_counts(*audit, ch=ch) == (0, 0, 1)
+
+
+async def test_a_stopped_version_leaves_no_sample_or_label(tmp_path: Path) -> None:
+    """The versions a profile stops running are retired, their labeller kept for a user
+    erasure; the source's other versions and another source's same version stay."""
+    ch = item_link_rows.kept(tmp_path)
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await store.insert_samples(
+        [
+            sample("00000000000000a1"),
+            sample("00000000000000a2", version=3),
+            {**sample("00000000000000b1"), "source_name": "wiki"},
+        ],
+        ch=ch,
+    )
+    row = await store.sample(*audit, "00000000000000a1", ch=ch)
+    assert row is not None
+    await store.insert_label(
+        store.label_row(
+            row, "correct", agent="-", user_id="ops@acme.com", session_id="-", actor="human:ops"
+        ),
+        ch=ch,
+    )
+
+    await retire_versions(ORG, NS, "tickets", [("ticket_refs", 2), ("other", 2)], ch=ch)
+
+    assert await store.label_counts(*audit, ch=ch) == (0, 0, 0)
+    assert await store.label_counts(ORG, NS, "tickets", "ticket_refs", 3, ch=ch) == (0, 0, 1)
+    assert await store.label_counts(ORG, NS, "wiki", "ticket_refs", 2, ch=ch) == (0, 0, 1)
+    [retired] = await store.samples(*audit, ch=ch)
+    assert (retired["removed"], retired["label"], retired["user_id"]) == (
+        1,
+        "correct",
+        "ops@acme.com",
+    )
 
 
 class Consistency:

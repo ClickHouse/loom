@@ -454,13 +454,11 @@ async def _label(
     was cut at, the text the caller was shown; a sample it may not read is answered as a
     missing one."""
     row = await store.sample(*audit, str(input.sample_id))
-    if row is None or not (
-        read := await _readable(
-            await item_links_read.scope_for(src.org, src.namespace),
-            str(row["owner_namespace"]),
-            [row],
-        )
-    ).shows(row):
+    read = None
+    if row is not None:
+        scope = await item_links_read.scope_for(src.org, src.namespace)
+        read = await _readable(scope, str(row["owner_namespace"]), [row])
+    if row is None or read is None or not read.shows(row):
         raise NotFoundError("no such audit sample")
     if int(read.heads[str(row["owner_uri"])].get("revision") or 0) != int(row["owner_revision"]):
         raise PreconditionFailedError(

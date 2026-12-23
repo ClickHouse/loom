@@ -1085,14 +1085,19 @@ with `strong` leaves it out, and `all` answers it as `lead`. An earlier version 
 the profile no longer runs serves leads until the backfill derives its owners again.
 
 **A version names one rule.** A version's links and labels are told apart by the source,
-the extractor id and the version alone, so `source_profile.check_versions` refuses an
-apply or a dry run that gives an id and version to another rule
-(`extractor_version_reused`, 422): one the stored profile runs with other text, or an
-inline rule the stored profile does not run at a version that still holds samples or
-labels (one read of the table's key, only for such a rule). Removing a source, or retiring
-it when its namespace goes away or its owner's authority ends, retires its samples and
-labels in one statement (`link_audits.retire_sources`), so a source added again under the
-name, whose asserters are the old one's, starts from no label.
+the extractor id and the version alone, whichever origin the rule has, so
+`source_profile.check_versions` refuses an apply or a dry run that gives an id and version
+to another rule (`extractor_version_reused`, 422): one the stored profile runs with other
+text, or an inline rule the stored profile does not run at a version that still holds
+samples or labels (one read of the table's key, only for such a rule). An apply that stops
+running an inline version retires its samples and labels in one statement
+(`link_audits.retire_versions`), before it writes the profile rows, so the shipped rule of
+that id and version reads none of them, whether the profile names it next or a later
+release ships it at that version. A shipped rule names one text at each version, so its
+labels stay when the profile drops it. Removing a source, or retiring it when its
+namespace goes away or its owner's authority ends, retires its samples and labels in one
+statement (`link_audits.retire_sources`), so a source added again under the name, whose
+asserters are the old one's, starts from no label.
 
 **Serving index.** `serving_index` reads every current extractor version of an org's
 active sources with its labels: the sources in one statement over the org's whole
@@ -1183,8 +1188,9 @@ the last one ages out
 `extractor_version_not_current` for an earlier one). `label` takes only a sample whose
 owner is still at the revision its span was cut at, the text the labeller was shown (409
 `audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
-there); `status` reads any version up to the current one. A version above it, or an id the
-profile does not run, answers 404.
+there); `status` reads any version up to the current one, and an earlier inline version
+reads no label, since the apply that stopped it retired them. A version above it, or an id
+the profile does not run, answers 404.
 
 ## Reading links
 
@@ -1946,9 +1952,12 @@ it. The divergence ends when the last earlier replica stops, and errs only towar
 links an audit has not yet passed. Nothing is written for it, so a rollback leaves only
 the samples and labels in `link_audit_labels`, which the earlier build neither reads nor
 needs. `sample` and `label` write those rows, so they wait for the link writers' gate
-(`links_open`), as every link write does; `status` reads them at any time. The census and
-the erasure steps already cover the table, so a label a later build writes is erased by
-this one.
+(`links_open`), as every link write does; `status` reads them at any time. A replica of the
+earlier build neither checks a profile's extractor versions nor retires audit rows: a
+profile it applies can give a version to another rule, or stop an inline version and
+leave its labels, and a source it removes leaves its labels to a source added again under
+the name. The census and the erasure steps already cover the table, so a label a later
+build writes is erased by this one.
 
 ## Source entry points
 

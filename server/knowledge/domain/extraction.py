@@ -231,7 +231,10 @@ def reused_version(
     """The first of `after` whose id and version name another rule than they did, since
     a version's links and audit labels are told apart by those alone: one `before` runs
     with other text, or an inline rule `before` does not run whose id and version hold
-    audit rows (`audited`). None when each names the rule it named."""
+    audit rows (`audited`). None when each names the rule it named. A shipped rule is not
+    checked against `audited`: an apply retires an inline version's rows when it stops
+    running it (`stopped_inline`), so the rows left at a shipped id and version are that
+    shipped rule's own."""
     ran = {(s.rule.id, s.rule.version): s.rule_json for s in before}
     for s in after:
         at = (s.rule.id, s.rule.version)
@@ -241,6 +244,20 @@ def reused_version(
         elif s.origin == "deployment" and at in audited:
             return s
     return None
+
+
+def stopped_inline(
+    before: Sequence[ExtractorSpec], after: Sequence[ExtractorSpec]
+) -> list[tuple[str, int]]:
+    """The id and version of each inline rule `before` runs that `after` runs at neither
+    origin: an apply retires their audit rows, so no rule that takes one later, a shipped
+    rule of a later release included, reads the inline rule's labels."""
+    runs = {(s.rule.id, s.rule.version) for s in after}
+    return [
+        at
+        for s in before
+        if s.origin == "deployment" and (at := (s.rule.id, s.rule.version)) not in runs
+    ]
 
 
 def item_facts(inp: DeriveInput, container: ContainerSpec) -> ItemFacts:

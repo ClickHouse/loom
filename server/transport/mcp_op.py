@@ -353,13 +353,14 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str = "") -> str:
+def person_decision(place: str, command: str = "", *, shows: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
-    only a page in the person's browser finishes."""
-    if not command:
-        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
-    return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
+    its dedicated one or "the CLI's `loom call` with this operation", then `shows`, a
+    sentence on where its result is shown, if any. No command for an op only a page in
+    the person's browser finishes."""
+    where = f"{place}, or {_names_no_op(command)}" if command else place
+    shown = f" {shows}." if shows else ""
+    return f"{PERSON_DECISION}: {where}.{shown} {_TELL_THE_USER}"
 
 
 def operator_read(place: str, command: str) -> str:
@@ -663,10 +664,10 @@ _INSTEAD: dict[str, str] = {
     # The op's own role refusal, so this answer and the HTTP one cannot drift, then the
     # page that shows an extractor's serving state.
     "knowledge.links.audit": person_decision(
-        f"{OPERATIONS_BY_NAME['knowledge.links.audit'].refused_instead} Library → Sources → "
-        "a source's details → Content shows each extractor's serving state; a namespace "
-        "admin labels its samples on that Review queue tab",
+        OPERATIONS_BY_NAME["knowledge.links.audit"].refused_instead.removesuffix("."),
         "the CLI's `loom call` with this operation",
+        shows="Each extractor's serving state shows under Library → Sources → a source's "
+        "details → Content",
     ),
 }
 

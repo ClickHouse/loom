@@ -464,16 +464,55 @@ async def test_a_rule_changed_at_its_version_is_refused(profile_world: ProfileWo
         )
         assert e.value.extra["extractor"] == "ticket_refs" and "above 1" in e.value.message
     assert profile_world.inserts == [] and profile_world.audits == []
+    assert profile_world.retired == []
     answer = await source_profile.apply(SOURCE, _profile(extractors=[{**NARROWED, "version": 2}]))
     assert answer.changed
+    # The version it stopped running goes before the profile rows that stop it.
+    assert profile_world.retired == [("ticket_refs", 1)]
+    assert profile_world.order[-3:] == ["audit", "retire", "rows"]
 
 
-async def test_an_inline_rule_back_at_an_audited_version_is_refused(
+async def test_an_inline_rule_s_audits_go_with_the_apply_that_stops_it(
     profile_world: ProfileWorld,
 ) -> None:
-    """A rule the profile dropped leaves its samples and labels: an inline rule brought
-    back at a version that holds them is refused, above them it applies, and a shipped
-    rule, which names one text at each version, is not asked."""
+    """An apply that stops running an inline version retires its samples and labels, so
+    the shipped rule of its id and version, this release's or a later one's, reads none
+    of them; a shipped rule dropped keeps its own. The shipped rule put in the inline
+    one's place at that version is refused, with a fix that leaves its version alone."""
+    url = reference_rules.default_rule("url_references")
+    inline = {
+        **url.model_dump(mode="json"),
+        "pattern": r"https?://example\.com/(?P<owner>\w+)/(?P<repo>\w+)/issues/(?P<number>\d+)",
+    }
+    profile_world.store(_profile(extractors=[inline]), 1)
+    profile_world.audited = {("url_references", url.version)}
+    shipped = _profile(extractors=[{"default": "url_references"}])
+    with pytest.raises(ValidationError) as e:
+        await source_profile.apply(SOURCE, shipped)
+    assert (e.value.extra["reason"], e.value.extra["field"]) == (
+        "extractor_version_reused",
+        "profile.extractors[0]",
+    )
+    assert "without the inline rule first" in e.value.message
+    assert profile_world.retired == [] and profile_world.inserts == []
+
+    assert (await source_profile.apply(SOURCE, _profile(extractors=[]))).changed
+    assert profile_world.retired == [("url_references", url.version)]
+    assert profile_world.audited == set()
+    assert (await source_profile.apply(SOURCE, shipped)).changed
+    profile_world.audited = {("url_references", url.version)}  # the shipped rule's own
+    assert (await source_profile.apply(SOURCE, _profile(extractors=[]))).changed
+    assert profile_world.retired == [("url_references", url.version)]
+    assert profile_world.audited == {("url_references", url.version)}
+
+
+async def test_an_inline_rule_at_a_version_that_holds_audits_is_refused(
+    profile_world: ProfileWorld,
+) -> None:
+    """Samples and labels outlive a rule the profile dropped when it was a shipped rule,
+    or an inline one a build before their retirement dropped: an inline rule added at a
+    version that holds them is refused, above them it applies, and a shipped rule, which
+    names one text at each version, is not asked."""
     profile_world.store(_profile(extractors=[{"default": "url_references"}]), 1)
     profile_world.audited = {("ticket_refs", 1), ("ticket_refs", 3), ("url_references", 1)}
     with pytest.raises(ValidationError) as e:

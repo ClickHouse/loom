@@ -750,9 +750,11 @@ labels or is below the floor, with its source, id and version, for a namespace a
 Causes and remedies:
 
 - **The pattern matches more than it should.** Open the samples on Review queue → Link
-  audits and read the incorrect ones. Narrow the rule's pattern or add a validator, then
-  apply the profile: the new version starts with no labels and serves as its origin's
-  default until it is audited.
+  audits and read the incorrect ones. Narrow the rule's pattern or add a validator and
+  raise its `version`, then apply the profile; an apply that keeps the version is refused
+  (`extractor_version_reused`). A shipped rule is narrowed by holding it inline, under its
+  id, at a version above the shipped one. The new version starts with no labels and, as
+  an inline rule, serves leads until its audit passes.
 - **Too few labels for the bound.** An extractor with few labels and some incorrect ones
   has a wide interval. Label more samples; each correct label raises the bound.
 

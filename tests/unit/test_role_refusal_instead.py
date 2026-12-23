@@ -87,5 +87,9 @@ async def test_a_writer_or_viewer_is_told_where_admins_audit_links() -> None:
         assert said.endswith(f" {AUDIT.refused_instead}"), said
     hidden = mcp_op.hidden_refusal(AUDIT.name, None)
     assert hidden is not None
-    assert AUDIT.refused_instead in hidden["instead"]
-    assert "a source's details → Content shows each extractor's serving state" in hidden["instead"]
+    # The tab, the command that also labels, then where the serving state shows.
+    tab = AUDIT.refused_instead.removesuffix(".")
+    assert (
+        f"{tab}, or the CLI's `loom call` with this operation. Each extractor's serving state "
+        "shows under Library → Sources → a source's details → Content."
+    ) in hidden["instead"]
