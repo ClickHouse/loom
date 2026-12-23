@@ -94,7 +94,7 @@ PERSON_SOURCES_MIGRATION = 327
 # parser refuses: such a build would run the saga with those versions left and its census
 # blind to them. tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a
 # setting.
-MIRROR_VERSIONS_MIGRATION = 368
+MIRROR_VERSIONS_MIGRATION = 369
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).

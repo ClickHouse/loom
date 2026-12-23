@@ -2601,7 +2601,9 @@ each text, not the text.
 
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
-Only automatic retirement without permanent refusal has a restore window. Physical removal
+Only a removal that recorded no permanent refusal has a restore window: an automatic
+retirement, or a version withdrawn by `memory.delete_version` with `withdraw_version`.
+Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older

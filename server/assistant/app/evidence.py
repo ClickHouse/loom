@@ -158,7 +158,11 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             if _memory_node(citation, node, key):
                 return node
         if citation.kind == "doc" and op in ("knowledge.search", "knowledge.get"):
-            if op == "knowledge.get" and result.get("found") is not True:
+            # A read that names `fields`, a links read's `next` that asks for the graph
+            # alone, holds no text of its document to cite.
+            if op == "knowledge.get" and (
+                result.get("found") is not True or "fields" in receipt.arguments
+            ):
                 continue
             if _doc_node(citation, node, result):
                 # A read's sections carry no fields of their document: its result does.

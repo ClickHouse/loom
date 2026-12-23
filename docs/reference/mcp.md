@@ -576,6 +576,10 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   name: the continuation fields `reply_offset`, `reply_item_offset` and
   `reply_set` appear only inside a cut reply's rendered `next`
   ([continuing a cut answer](read-envelope.md#continuing-a-cut-answer)).
+  An input schema never lists the empty string as a value, since some model APIs
+  refuse a tool whose schema does; the server accepts it (`without_empty_values` in
+  `server/transport/schema_empty.py`). An output schema lists it, because answers
+  hold it.
   `audience`, who will read the answer of a content read, is the caller's
   to name, not the model's: the content tools (`loom_search`, `loom_fetch`,
   `loom_context_pack` and the content ops `loom_op` routes) take it by name, and
@@ -894,7 +898,7 @@ does.
 | `fresh`              | yes    | Also each document as its source holds it now, stored nowhere.                                  |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
-| `links`              | yes    | The document's links in `graph`, by relation and direction, a page at a time.                   |
+| `links`              | yes    | Walks the document's links into `graph`; strong links unless `authority` says otherwise.        |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
 | `reply_offset`       | hidden | Sent only by a `cut.next`.                                                                      |
 | `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                                      |
@@ -910,6 +914,13 @@ does.
 | `draft_id`           | hidden | Read this draft of the document.                                                                |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits. |
 | `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                          |
+
+`links` is listed as an object alone (`CONTEXT_BARE_OBJECTS` in
+`server/transport/mcp_context.py`): its sentence names `depth`, `relations`, `direction`
+and `limit`, since listing each nested option's schema would cost the tool more than the
+sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `derived`
+included, is served when sent, and a value past a bound is refused by name. A read serves
+strong links unless `authority` is `all`.
 
 #### `loom_query` on `context`
 
@@ -945,9 +956,10 @@ absence is there on every profile. `loom_search` sends the reader to `coverage.s
 `loom_fetch` says that `found: false` means missing or not readable by the caller, since a
 document read's `coverage` is its extraction report; `loom_query` says that a call holds
 every row only with `status: ok` and `truncated: false`. The `LIMITS` line names the live
-values of `search_top_k_max`, `knowledge_fetch_max_items`, `live_query_max_calls`,
-`live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as numbers, never the
-settings' names. The other tools of a union keep their own roster's texts.
+values of `search_top_k_max`, `knowledge_fetch_max_items`,
+`knowledge_links_traverse_max_seeds` (the items a read with `links` may name),
+`live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
+numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
 `loom_op` there names the help call, routes a count of documents matching text to
 `insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
@@ -956,10 +968,11 @@ first 280 characters, then the empty-result sentence. It names no write op.
 
 `tests/unit/test_docs_tool_examples.py` checks every example call marked
 `<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in
-[unified search](../features/unified-search.md) and in
-[the read envelope](read-envelope.md) against the listing: each argument is a listed
-option of the tool, or a hidden one the marker names in `hidden=`, and the call is one
-the tool's op takes, hidden option values included.
+[unified search](../features/unified-search.md), in [the read envelope](read-envelope.md)
+and in [the read-only block](../features/integrations/agent-instructions.md#the-read-only-block)
+against the listing: each argument is a listed option of the tool, or a hidden one the
+marker names in `hidden=`, and the call is one the tool's op, or the op a `loom_op` call
+names, takes, hidden option values included.
 
 A search of the documents alone, each hit holding the exact text `ERR_QUOTA`:
 
@@ -1002,7 +1015,7 @@ the session never calls.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists 9 tools: the `core` roster plus `loom_search`,
-`loom_activate` and `loom_op`. The array is 21,741 bytes (21.7 KB) and 5,435 tokens.
+`loom_activate` and `loom_op`. The array is 21,739 bytes (21.7 KB) and 5,434 tokens.
 
 Bytes are the UTF-8 length of that array as compact JSON (`,` and `:` separators,
 non-ASCII left as characters), the encoding of the HTTP body. The KB column is that
@@ -1012,7 +1025,7 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` applies that estimate to
 [`loom.mcp.listing_tokens`](../features/observability/telemetry.md#requests-and-cost)
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. The default
-listing is 5,776 on that estimate. These figures are the listing the server builds.
+listing is 5,775 on that estimate. These figures are the listing the server builds.
 The budget test fails when a roster grows past its ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
@@ -1022,37 +1035,37 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 | Listing                                        | Tools |   Bytes |    KB | Tokens |
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
-| Default: `core`, `standard`                    |     9 |  21,741 |  21.7 |  5,435 |
-| `core`, `compact`                              |     9 |  13,424 |  13.4 |  3,356 |
-| `core`, `full`                                 |     9 |  99,887 |  99.9 | 24,971 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  35,606 |  35.6 |  8,901 |
-| `coding`, `standard`                           |    24 |  42,312 |  42.3 | 10,578 |
-| `coding`, `compact`                            |    24 |  29,655 |  29.7 |  7,413 |
+| Default: `core`, `standard`                    |     9 |  21,739 |  21.7 |  5,434 |
+| `core`, `compact`                              |     9 |  13,414 |  13.4 |  3,353 |
+| `core`, `full`                                 |     9 | 100,080 | 100.1 | 25,020 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  35,604 |  35.6 |  8,901 |
+| `coding`, `standard`                           |    24 |  42,310 |  42.3 | 10,577 |
+| `coding`, `compact`                            |    24 |  29,645 |  29.6 |  7,411 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
-| `coding`, `plugin`                             |    21 |  26,764 |  26.8 |  6,691 |
-| `coding`, `plugin`, `mode=memory`              |     7 |  10,446 |  10.4 |  2,611 |
+| `coding`, `plugin`                             |    21 |  26,754 |  26.8 |  6,688 |
+| `coding`, `plugin`, `mode=memory`              |     7 |  10,436 |  10.4 |  2,609 |
 | `coding`, `plugin`, `mode=code`                |    14 |  16,185 |  16.2 |  4,046 |
-| `atomic`, `standard`                           |    11 |  23,404 |  23.4 |  5,851 |
-| `tasks`, `standard`                            |    16 |  19,429 |  19.4 |  4,857 |
-| `tracker`, `standard`                          |    16 |  24,449 |  24.4 |  6,112 |
-| `readonly`, `standard`                         |    47 |  55,948 |  55.9 | 13,987 |
-| `assistant`, `standard`                        |    36 |  59,147 |  59.1 | 14,786 |
-| `all`, `standard`                              |    80 | 116,526 | 116.5 | 29,131 |
+| `atomic`, `standard`                           |    11 |  23,387 |  23.4 |  5,846 |
+| `tasks`, `standard`                            |    16 |  19,434 |  19.4 |  4,858 |
+| `tracker`, `standard`                          |    16 |  24,454 |  24.5 |  6,113 |
+| `readonly`, `standard`                         |    47 |  55,944 |  55.9 | 13,986 |
+| `assistant`, `standard`                        |    36 |  59,123 |  59.1 | 14,780 |
+| `all`, `standard`                              |    80 | 117,197 | 117.2 | 29,299 |
 | `context`, `standard`                          |     4 |  12,499 |  12.5 |  3,124 |
-| `core+context`, `standard`                     |    11 |  29,583 |  29.6 |  7,395 |
-| `coding+context`, `standard`                   |    26 |  51,206 |  51.2 | 12,801 |
+| `core+context`, `standard`                     |    11 |  29,581 |  29.6 |  7,395 |
+| `coding+context`, `standard`                   |    26 |  51,204 |  51.2 | 12,801 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
-without a `compact` row, `compact` is `atomic` 18,492 bytes, `tasks` 14,129,
-`tracker` 14,586, `readonly` 43,478, `assistant` 47,459, `all` 86,511, `context` 10,649,
-`core+context` 21,151 and `coding+context` 39,257. `full` on `all` is 497,154 bytes
-(124,288 tokens).
+without a `compact` row, `compact` is `atomic` 18,467 bytes, `tasks` 14,126,
+`tracker` 14,583, `readonly` 43,466, `assistant` 47,435, `all` 86,875, `context` 10,649,
+`core+context` 21,141 and `coding+context` 39,247. `full` on `all` is 498,568 bytes
+(124,642 tokens).
 
 What selects the array:
 
 - `?toolset=` on the URL, or `LOOM_MCP_TOOLSET` when the URL names none. The rosters
   are [above](#toolsets). `?toolset=coding+tracker` at `standard` is 34 tools,
-  53,370 bytes, 13,342 tokens.
+  53,368 bytes, 13,342 tokens.
 - `?schema_profile=` or `LOOM_MCP_SCHEMA_PROFILE`: `standard` (the default),
   `compact` or `full`. `compact` on a `coding` URL, together with
   `X-Loom-Code-Scope`, is the 14-tool row. The same compact profile set only by
@@ -1065,16 +1078,16 @@ What selects the array:
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
-  139,290 bytes, 34,822 tokens, `readonly` 64 tools, 78,712 bytes, 19,678 tokens, and
-  `core+context` 19 tools, 43,448 bytes, 10,862 tokens. `coding` and `tracker` already
+  139,961 bytes, 34,990 tokens, `readonly` 64 tools, 78,708 bytes, 19,677 tokens, and
+  `core+context` 19 tools, 43,446 bytes, 10,861 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
-  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 140,325
-  bytes, 35,081 tokens). No curated roster lists them.
+  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 140,996
+  bytes, 35,249 tokens). No curated roster lists them.
 - `X-Loom-Tool-Loading: on-demand` and `LOOM_MCP_ALWAYS_LOAD_TOOLS` change which
   schemas a client is asked to load up front. The listed tools stay the same. On the 21-tool
-  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,650 bytes,
-  6,662 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
+  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,640 bytes,
+  6,660 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
   memory listing has no such marks. The Claude Code plugin sends the header outside
   memory mode.
 - Loom Lite (`loom lite`, `LOOM_STORAGE=chdb`) serves the listing above. It has no

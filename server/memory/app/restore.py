@@ -688,14 +688,17 @@ def _deleted(tombstoned_at: Any, status: Any) -> bool:
 
 
 async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutput:
-    """Reverse an automatic tombstone or supersession when consent permits it.
+    """Reverse an automatic tombstone, a withdrawal or a supersession when consent permits
+    it.
 
     Within the 14-day grace window, a restorable tombstone is copied forward with
     a higher version and tombstoned_at=NULL on memory and its search mirror, at the
     status it held before its delete (`_status_before_delete`); so is a live head still
     at `tombstoned` (`_deleted`), at any age.
     An older tombstone answers expired=True. Explicit deletion or clearing leaves
-    permanent refusal, so its content cannot be republished.
+    permanent refusal, so its content cannot be republished; a version withdrawn by
+    memory.delete_version (`withdraw_version`) left none, and comes back as an
+    automatic tombstone does.
 
 
     A retired (`superseded`) row is served again by `_restore_superseded`, whose two

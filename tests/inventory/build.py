@@ -131,6 +131,9 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/injection_corpus/", "unit"),
     # the op answers the assistant journey unit tests replay
     ("tests/fixtures/journeys/", "unit"),
+    # the speech-to-text outputs the transcript recipe unit tests read; the transcript
+    # upload integration tests post them too
+    ("tests/fixtures/transcripts/", "unit"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/checkout_compare/", "fixtures"),
     ("tests/fixtures/rename/", "fixtures"),
