@@ -744,14 +744,14 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
     )
     assert status_w["saved"] == [], status_w
     said = f"{seed.entity} saved the vault code {seed.nonce_v}"
-    assert _saved_message(ch_client, seed, msg["message_id"]) == [(V, said, True, True)]
+    assert _saved_message_rows(ch_client, seed, msg["message_id"]) == [(V, said, True, True)]
 
 
-def _saved_message(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
+def _saved_message_rows(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
     """The message's rows as (user, text, saved by that user, live), its saved state read
     where its authority holds it: ClickHouse's row alone, or under Postgres its head,
-    whose user is the saver, beside the ClickHouse row that keeps the text under its
-    writer and the stamp of its liveness."""
+    whose user is the saver, beside the ClickHouse row that keeps the text under its user
+    and the stamp of its liveness."""
     rows = [
         tuple(r)
         for r in ch.query(
@@ -772,9 +772,9 @@ def _saved_message(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
     head = _in_process.run(lambda: pg_conversation_states.read_by_keys([key])).get(key)
     if head is None:
         return []
-    (writer, content, _saved, live) = rows[0]
-    saved = head.is_saved and head.user_id == writer
-    return [(writer, content, saved, live and head.tombstoned_at is None)]
+    user, content, _, live = rows[0]
+    saved = head.is_saved and head.user_id == user
+    return [(user, content, saved, live and head.tombstoned_at is None)]
 
 
 @pytest.mark.parametrize("other_user", ["*", V])
