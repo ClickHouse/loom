@@ -216,8 +216,9 @@ class _Server:
             return TaskGetOutput(found=held is not None, task=TaskPayload(**held) if held else None)
         if op == HISTORY:
             asked = TaskHistoryInput.model_validate(body)
-            events = [TaskEventPayload(**e) for e in self.events[: asked.limit]]
-            return TaskHistoryOutput(found=True, events=events)
+            after = [e for e in self.events if e["seq"] > asked.since_seq]
+            events = [TaskEventPayload(**e) for e in after[: asked.limit]]
+            return TaskHistoryOutput(found=True, events=events, truncated=len(after) > asked.limit)
         if op == INBOXES:
             listed = InboxListInput.model_validate(body)
             rows = [*self.inboxes, *(self.elsewhere if listed.mine_everywhere else [])]
@@ -698,21 +699,39 @@ def test_show_history_prints_one_line_an_event_and_json_adds_the_events(
     assert code == 0 and out.split("\n")[-3:] == ["  history", "    no event", ""]
 
 
-def test_show_history_says_when_the_events_listed_are_the_ops_most(
+def test_show_history_reads_on_from_the_last_seq_while_the_answer_says_there_is_more(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    beats = [_event(n, "heartbeat", AT) for n in range(1, cli_tasks.HISTORY_LIMIT + 2)]
+    limit = cli_tasks.HISTORY_LIMIT
+    beats = [_event(n, "heartbeat", AT) for n in range(1, 2 * limit + 2)]
     server = _wired(monkeypatch, tmp_path, _Server([_task()], beats))
-    cut = "loom tasks show: the first 1000 events are listed; the task may have more\n"
     code, out, err = _run(capsys, "show", TID, "--history")
-    assert (code, err) == (0, cut)
-    assert len(out.split("\n")[out.split("\n").index("  history") + 1 : -1]) == 1000
-    # The answer has no field that says it was cut, so the line is printed with --json too.
-    code, out, err = _run(capsys, "show", TID, "--history", "--json")
-    assert (code, err) == (0, cut) and len(json.loads(out)["events"]) == 1000
-    server.events = beats[:999]
-    code, _, err = _run(capsys, "show", TID, "--history")
     assert (code, err) == (0, "")
+    assert len(out.split("\n")[out.split("\n").index("  history") + 1 : -1]) == len(beats)
+    asked = {**SCOPE, "task_id": TID, "limit": limit}
+    assert server.calls[1:] == [
+        (HISTORY, asked),
+        (HISTORY, {**asked, "since_seq": limit}),
+        (HISTORY, {**asked, "since_seq": 2 * limit}),
+    ]
+    code, out, err = _run(capsys, "show", TID, "--history", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["events"] == beats
+    # The notes of every page are printed.
+    server.extra = {HISTORY: {"degraded": ["events: partial"]}}
+    code, _, err = _run(capsys, "show", TID, "--history")
+    assert (code, err) == (0, "degraded: events: partial\n" * 3)
+    # A page that fills the limit and says no more is the last one read.
+    server.calls.clear()
+    server.extra = {}
+    server.events = beats[:limit]
+    code, out, err = _run(capsys, "show", TID, "--history")
+    assert (code, err) == (0, "") and server.ops() == [GET, HISTORY]
+    # An answer that says there is more but lists nothing past the seq sent ends the read.
+    for listed in ([], beats[:2]):
+        server.calls.clear()
+        server.extra = {HISTORY: {"truncated": True, "events": listed}}
+        code, out, err = _run(capsys, "show", TID, "--history")
+        assert code == 0 and server.ops() == [GET, HISTORY, *[HISTORY] * bool(listed)]
 
 
 def test_show_of_an_id_that_is_not_found_exits_1(

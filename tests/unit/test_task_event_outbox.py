@@ -251,8 +251,11 @@ async def test_history_reads_the_tasks_unsent_events(monkeypatch: pytest.MonkeyP
     [row] = await pg_task_outbox.history(ORG, str(uuid.UUID(int=4)), limit=5)
     assert row["seq"] == 4
     [(sql, args)] = fake.sent
-    assert "org = $1 AND task_id = $2 ORDER BY seq LIMIT $3" in sql
-    assert args == (ORG, str(uuid.UUID(int=4)), 5)
+    assert "org = $1 AND task_id = $2 AND seq > $3 ORDER BY seq LIMIT $4" in sql
+    assert args == (ORG, str(uuid.UUID(int=4)), 0, 5)
+    # A seq past bigint's range reads past every event.
+    await pg_task_outbox.history(ORG, str(uuid.UUID(int=4)), since=2**70, limit=5)
+    assert fake.sent[-1][1] == (ORG, str(uuid.UUID(int=4)), 2**63 - 1, 5)
 
 
 async def test_the_backlog_counts_waiting_and_parked_and_ages_the_oldest_waiting(
@@ -596,7 +599,7 @@ async def test_history_serves_an_unsent_event_once(monkeypatch: pytest.MonkeyPat
     task = str(uuid.UUID(int=1))
     order: list[str] = []
 
-    async def history(org: str, task_id: str, *, limit: int) -> list[Any]:
+    async def history(org: str, task_id: str, *, since: int, limit: int) -> list[Any]:
         order.append("outbox")
         return [_event(5, task_id=task), _event(7, task_id=task)]
 
@@ -611,6 +614,33 @@ async def test_history_serves_an_unsent_event_once(monkeypatch: pytest.MonkeyPat
     got = await repo.task_history(ORG, task, limit=3, ch=ch)
     assert [r["seq"] for r in got] == [2, 5, 7]
     assert order == ["outbox", "clickhouse"]  # one deleted after the first read landed
+
+
+async def test_history_merges_up_to_where_a_full_read_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ClickHouse read that filled its limit with two copies of one event says nothing of
+    the events after it: an unsent later event joins the page once ClickHouse's read has
+    reached it, so a page read on from the last seq skips no event."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    task = str(uuid.UUID(int=1))
+    stored = [_event(3, task_id=task), _event(3, task_id=task), _event(5, task_id=task)]
+    unsent = [_event(7, task_id=task)]
+
+    async def history(org: str, task_id: str, *, since: int, limit: int) -> list[Any]:
+        return [r for r in unsent if r["seq"] > since][:limit]
+
+    def landed(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [r for r in stored if r["seq"] > params["since"]][: params["limit"]]
+
+    monkeypatch.setattr(pg_task_outbox, "history", history)
+    ch = RecordingCH()
+    ch.on("FROM loom.task_events", landed)
+    first = await repo.task_history(ORG, task, limit=2, ch=ch)
+    assert [r["seq"] for r in first] == [3, 5]
+    assert [s.params["since"] for s in ch.statements("FROM loom.task_events")] == [0, 3]
+    rest = await repo.task_history(ORG, task, since_seq=first[-1]["seq"], limit=2, ch=ch)
+    assert [r["seq"] for r in rest] == [7]
 
 
 # ---------------------------------------------------------------- the erasure step

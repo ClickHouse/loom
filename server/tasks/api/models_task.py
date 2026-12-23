@@ -648,6 +648,9 @@ class TaskCountsOutput(BaseModel):
 class TaskHistoryInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
     # The task whose events to read.
     task_id: str
+    # Return the events after this seq: pass the last seq of the previous page; 0 starts
+    # at the task's first event.
+    since_seq: int = Field(default=0, ge=0)
     # At most this many events, 1-1000, oldest first.
     limit: int = Field(default=200, ge=1, le=1000)
 
@@ -657,6 +660,9 @@ class TaskHistoryOutput(AudienceEcho):
     found: bool
     # The task's events in seq order.
     events: list[TaskEventPayload]
+    # True when the task has events after the last one listed: pass its seq as
+    # `since_seq` to read them.
+    truncated: bool = False
 
 
 class TaskUpdatesInput(_Caller, ReplyResume, PerItemInput, AudienceInput):

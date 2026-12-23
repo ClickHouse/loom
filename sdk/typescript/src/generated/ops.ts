@@ -25154,6 +25154,7 @@ export interface TaskHistoryInput {
   namespace: string;
   agent?: string;
   task_id: string;
+  since_seq?: number;
   limit?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -25179,6 +25180,7 @@ export interface TaskHistoryOutput {
   audience?: string | null;
   found: boolean;
   events: TaskEventPayload[];
+  truncated?: boolean;
 }
 
 export interface TaskListInput {

@@ -241,6 +241,9 @@ if upd["events"]:
 A crash between the read and the save replays events, so `reconcile` must tolerate repeats. The cursor stays about
 3 s behind the newest events so a row still landing on another replica is not skipped.
 
+`task.history` reads one task's events, oldest first, at most 1000 a call. `truncated` says the task has more:
+`since_seq` set to the last event's `seq` reads the events after it.
+
 ### Operations
 
 | Group                     | Ops                                                                                                                      |

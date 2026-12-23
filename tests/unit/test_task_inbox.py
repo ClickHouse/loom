@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import pg
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.tasks.api import models_task as wire
 from server.tasks.api import ops_task
@@ -28,6 +29,7 @@ from server.tasks.store import repo as repo
 from server.tasks.store import rows
 from server.tasks.store.repo import ClaimResult, KeeperLeases, resolve_policy
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.claims_fake import memory_claims
 
 ORG = "acme"
@@ -308,8 +310,12 @@ class FakeRepo:
     async def insert_event(self, row):
         self.events.append(dict(row))
 
-    async def task_history(self, org, task_id, *, limit=500, consistent=False):
-        return [e for e in self.events if e["org"] == org and e["task_id"] == str(task_id)][:limit]
+    async def task_history(self, org, task_id, *, since_seq=0, limit=500, consistent=False):
+        return [
+            e
+            for e in self.events
+            if e["org"] == org and e["task_id"] == str(task_id) and e["seq"] > since_seq
+        ][:limit]
 
     async def events_since(
         self,
@@ -1135,6 +1141,36 @@ async def test_reads_answer_found_false_out_of_scope_and_the_cursor_advances(
 
 
 @pytest.mark.asyncio
+async def test_history_reads_a_task_past_one_calls_limit_from_since_seq(fake: FakeRepo) -> None:
+    """A task holds more events than one call serves: the page says so, and `since_seq`
+    set to the last seq a page listed reads the events after it."""
+    await _register(fake)
+    t = (await _post(fake)).task
+    [created] = fake.events
+    fake.events += [
+        {**created, "event": "progress", "seq": created["seq"] + n, "note": f"step {n}"}
+        for n in range(1, 1500)
+    ]
+    ask = {**_caller("private"), "task_id": t.task_id, "limit": 1000}
+    first = await reads.handle_task_history(wire.TaskHistoryInput(**ask))
+    assert len(first.events) == 1000 and first.truncated
+    rest = await reads.handle_task_history(
+        wire.TaskHistoryInput(**ask, since_seq=first.events[-1].seq)
+    )
+    assert len(rest.events) == 500 and not rest.truncated
+    assert [e.seq for e in [*first.events, *rest.events]] == [e["seq"] for e in fake.events]
+    # A page that fills its limit with the task's last event says there is no more.
+    full = await reads.handle_task_history(
+        wire.TaskHistoryInput(**ask, since_seq=fake.events[-1001]["seq"])
+    )
+    assert len(full.events) == 1000 and not full.truncated
+    past = await reads.handle_task_history(
+        wire.TaskHistoryInput(**ask, since_seq=fake.events[-1]["seq"])
+    )
+    assert past.found and past.events == [] and not past.truncated
+
+
+@pytest.mark.asyncio
 async def test_inbox_list_and_policy_list(fake: FakeRepo) -> None:
     await _register(fake)
     await inboxes.handle_inbox_policy_set(
@@ -1436,6 +1472,65 @@ async def test_fetch_task_and_history_skip_clickhouse_for_a_non_uuid() -> None:
     assert await repo.fetch_task(ORG, "nope", ch=ch) is None
     assert await repo.task_history(ORG, "nope", ch=ch) == []
     assert ch.execute_calls == [] and ch.insert_calls == []
+
+
+TASK = "3862f1e8-b0aa-485f-aa34-1dabf2668fc8"
+
+
+def _stored_events(*kinds: tuple[int, str]) -> RecordingCH:
+    """A ClickHouse holding one task's events, (seq, event) each, that answers the
+    history read (`seq > since`, by seq, up to its limit) and the count of created
+    events at or before a seq."""
+    held = [{"org": ORG, "inbox": "work", "task_id": TASK, "seq": s, "event": e} for s, e in kinds]
+    ch = RecordingCH()
+
+    def created(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"n": sum(r["event"] == "created" and r["seq"] <= params["seq"] for r in held)}]
+
+    def page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        after = [r for r in held if r["seq"] > params["since"]]
+        return after[: params["limit"]]
+
+    ch.on("SELECT count() AS n FROM loom.task_events", created)
+    ch.on("FROM loom.task_events", page)
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_history_reads_after_since_seq_with_only_the_tasks_first_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pages of a task's history, each read from the last seq of the one before, hold
+    what one read of the whole history holds: a second created event a backfill stored is
+    left out of every page, and a page that lost it is read on to its limit."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    held = [(1, "created"), (2, "accepted"), (3, "created"), (4, "claimed"), (5, "progress")]
+    ch = _stored_events(*held)
+    whole = await repo.task_history(ORG, TASK, ch=ch)
+    assert [r["seq"] for r in whole] == [1, 2, 4, 5]
+    [read] = ch.statements("FROM loom.task_events")
+    assert "seq > {since:UInt64}" in read.sql and read.params["since"] == 0
+    # The first page lost seq 3 and read on from there to fill its limit.
+    ch.calls.clear()
+    first = await repo.task_history(ORG, TASK, limit=3, ch=ch)
+    assert [r["seq"] for r in first] == [1, 2, 4]
+    assert [s.params["since"] for s in ch.statements("FROM loom.task_events")] == [0, 3]
+    rest = await repo.task_history(ORG, TASK, since_seq=4, ch=ch)
+    assert [r["seq"] for r in [*first, *rest]] == [r["seq"] for r in whole]
+    # A page that starts past the first creation leaves out the second.
+    ch.calls.clear()
+    after = await repo.task_history(ORG, TASK, since_seq=2, ch=ch)
+    assert [r["seq"] for r in after] == [4, 5]
+    [count] = ch.statements("SELECT count() AS n")
+    assert count.params == {"org": ORG, "tid": TASK, "seq": 2}
+    # One that starts before the task's first event keeps its created event.
+    later = _stored_events(*((s + 10, e) for s, e in held))
+    from_before = await repo.task_history(ORG, TASK, since_seq=5, ch=later)
+    assert [r["seq"] for r in from_before] == [11, 12, 14, 15]
+    # A page that holds no created event asks no count.
+    ch.calls.clear()
+    assert [r["seq"] for r in await repo.task_history(ORG, TASK, since_seq=3, ch=ch)] == [4, 5]
+    assert ch.statements("SELECT count() AS n") == []
 
 
 @pytest.mark.asyncio

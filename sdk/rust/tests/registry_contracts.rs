@@ -22162,6 +22162,11 @@ fn task_history() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.history:audience"
     );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "task.history:truncated"
+    );
 }
 #[test]
 fn task_updates() {

@@ -812,18 +812,15 @@ def _first_copies(rows: list[TaskEventRow]) -> list[TaskEventRow]:
     return out
 
 
-def _first_created_only(history: list[TaskEventRow]) -> list[TaskEventRow]:
-    """A task's `history` in seq order, without any created event after its first: past
-    the dedup window, a create's own event and its backfill can both be stored."""
-    out = []
-    created = False
-    for r in history:
-        if r["event"] == "created":
-            if created:
-                continue
-            created = True
-        out.append(r)
-    return out
+async def _created_by(org: str, task_id: str, seq: int, *, ch: _CHClient) -> bool:
+    """Whether the task has a created event at or before `seq`. Only ClickHouse-only
+    backfills a created event, so a task with two has both in ClickHouse."""
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.task_events WHERE org = {org:String} "
+        "AND task_id = {tid:UUID} AND event = 'created' AND seq <= {seq:UInt64}",
+        params={"org": org, "tid": task_id, "seq": int(seq)},
+    )
+    return bool(row and int(row["n"]))
 
 
 def _backfilled(row: TaskEventRow) -> bool:
@@ -861,32 +858,58 @@ async def task_history(
     org: str,
     task_id: str,
     *,
+    since_seq: int = 0,
     limit: int = 500,
     consistent: bool = False,
     ch: _CHClient | None = None,
 ) -> list[TaskEventRow]:
-    """The task's events in order. `consistent` reads every acknowledged insert, for a
-    caller that writes an event only when the read finds none."""
+    """At most `limit` of the task's events after `since_seq`, in seq order, without a
+    created event after the task's first: past the dedup window, a create's own event and
+    its backfill can both be stored. It reads on until it keeps `limit` events or none is
+    left, so fewer than `limit` means the task has no more. `consistent` reads every
+    acknowledged insert, for a caller that writes an event only when the read finds none."""
     if not is_uuid(task_id):
         return []
     ch = ch or _default_client()
     sql = (
         f"SELECT {EVENT_COLS} FROM loom.task_events "
-        "WHERE org = {org:String} AND task_id = {tid:UUID} ORDER BY seq LIMIT {limit:UInt32}"
+        "WHERE org = {org:String} AND task_id = {tid:UUID} AND seq > {since:UInt64} "
+        "ORDER BY seq LIMIT {limit:UInt32}"
     )
     if consistent:
         sql += " SETTINGS select_sequential_consistency = 1"
-    # Under the Postgres authority, the events the send pass has not sent, read before
-    # ClickHouse's: one deleted after this read landed before its delete.
     under_pg = pg.enabled()
-    unsent = await pg_task_outbox.history(org, task_id, limit=limit) if under_pg else []
-    rows = cast(
-        "list[TaskEventRow]",
-        await ch.query_all(sql, params={"org": org, "tid": task_id, "limit": int(limit)}),
-    )
-    if under_pg:
-        rows = _first_copies(sorted([*rows, *unsent], key=lambda r: int(r["seq"])))
-    return _first_created_only(rows)[: int(limit)]
+    since = int(since_seq)
+    # Whether a created event was kept or precedes `since_seq`; None until a read holds one.
+    created: bool | None = False if since == 0 else None
+    kept: list[TaskEventRow] = []
+    while True:
+        # Under the Postgres authority, the events the send pass has not sent, read before
+        # ClickHouse's: one deleted after this read landed before its delete.
+        unsent = (
+            await pg_task_outbox.history(org, task_id, since=since, limit=limit) if under_pg else []
+        )
+        params = {"org": org, "tid": task_id, "since": since, "limit": int(limit)}
+        read = cast("list[TaskEventRow]", await ch.query_all(sql, params=params))
+        rows = read
+        if under_pg:
+            rows = _first_copies(sorted([*read, *unsent], key=lambda r: int(r["seq"])))
+        # A read that filled its limit says nothing of the events past its last seq, where
+        # the other read may hold later ones: the merge stops at the lowest such seq.
+        end = min((int(p[-1]["seq"]) for p in (read, unsent) if len(p) >= limit), default=None)
+        for r in rows:
+            if end is not None and int(r["seq"]) > end:
+                break
+            if r["event"] == "created":
+                if created is None:
+                    created = await _created_by(org, task_id, int(since_seq), ch=ch)
+                if created:
+                    continue
+                created = True
+            kept.append(r)
+        if end is None or len(kept) >= limit:
+            return kept[: int(limit)]
+        since = end
 
 
 async def events_since(
