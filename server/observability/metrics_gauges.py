@@ -509,6 +509,28 @@ def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) 
         "newest restorable backup may lose",
         unit="s",
     )
+    meter.create_observable_gauge(
+        name="loom.restore_drill.failed",
+        callbacks=[_cached_series(cache, "restore_drill_failed")],
+        description="1 when the newest restore drill recorded in loom.backup_points failed, "
+        "0 when it passed; no point while none is recorded",
+        unit="1",
+    )
+
+
+def _register_replica_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The ClickHouse replicas that are not active, which `LoomReplicaDown` reads. No
+    probe, no gauge. Cached 30 seconds."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.clickhouse.replicas_inactive",
+        callbacks=[_cached_series(_TTLCache(30.0, probe), "replicas_inactive")],
+        description="ClickHouse replicas of the read receipts' table that Keeper does not "
+        "count active: 0 on one server and on shared storage; no point when the layout "
+        "cannot be read",
+        unit="{replica}",
+    )
 
 
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
@@ -2035,6 +2057,7 @@ def register_state_gauges(
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
     backup_probe: Callable[[], CodeSeries] | None = None,
+    replicas_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2054,8 +2077,11 @@ def register_state_gauges(
     `permission_recheck_probe` feeds the share of permission rechecks that failed, by
     source kind, from the rechecks' audit rows, on the lease holder.
 
-    `backup_probe` feeds each table group's backup age and recovery point, from one read
-    of `loom.backup_points` on the lease holder.
+    `backup_probe` feeds each table group's backup age and recovery point, and whether
+    the newest restore drill failed, from `loom.backup_points` on the lease holder.
+
+    `replicas_probe` feeds the ClickHouse replicas that are not active, from
+    `system.replicas` on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2072,6 +2098,7 @@ def register_state_gauges(
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backup_gauges(meter, backup_probe)
+        _register_replica_gauges(meter, replicas_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)

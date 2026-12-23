@@ -373,6 +373,41 @@ GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
 A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
 left, before the call or while it ran, which the alert leaves out.
 
+## LoomReplicaDown
+
+For 2 minutes, a ClickHouse replica of the deployment's tables has not been active: Keeper
+holds no session for it. The workers-lease holder reads `system.replicas` for the read
+receipts' table and exports `loom.clickhouse.replicas_inactive`; one server and shared
+storage always read 0. While one replica is down, restrictive changes and removals are in
+force on the live one: a removal's mutations wait for every active replica, and a quorum
+insert on two replicas waits for both, so reads that must commit their receipts are refused
+until it returns ([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+1. Note when the replica stopped: the alert's start less its 2 minutes, less the replica's
+   last `absolute_delay` in `system.replicas`. An earlier time only makes more again in step
+   3.3.
+2. Bring the stopped replica back as usual. It catches up from the live one, and nothing
+   else is needed.
+3. If the live replica is lost before the stopped one returns:
+   1. Start the returning replica. Start one Loom process against it with
+      `LOOM_BACKGROUND_WORKERS=off`, on an address no client uses.
+   2. On it, for each replicated table, run
+      `SYSTEM DROP REPLICA '<lost replica>' FROM TABLE <table>`, and wait until
+      `system.replication_queue` holds no fetch of a part only the lost replica had. The
+      replica refuses its own name, so a mistyped name fails rather than dropping the live
+      replica's metadata.
+   3. Run `loom reconcile --restored clickhouse --point <time from step 1> --report r.json`,
+      read the report, then run it again with `--apply`
+      ([replaying the governance journal](backup-and-recovery.md#replaying-the-governance-journal)).
+   4. In the report, `journal.last_record_committed_at` marks where the journal ends. A
+      change committed after it and before the loss was not drained and is lost: issue it
+      again from the checklist. Under the Postgres authority its outbox row is in Postgres
+      and was replayed.
+   5. Once the reconcile exits 0, or 3 with the checklist done, start the workers and serve.
+   6. Add a new replica in place of the lost one.
+
+The alert clears once every replica is active again.
+
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
@@ -1888,6 +1923,33 @@ partition, such as an erasure's, runs once that ends; until then a `loom backup 
 table's group fails at once and names the mutation, and the restamp writes no patch part
 into that partition. Otherwise `loom backup run` folds the group's tables itself before it
 backs them up, so the backups stay whole while the worker is behind.
+
+## LoomRestoreDrillFailed
+
+The newest restore drill that `loom restore-drill record` wrote to `loom.backup_points`
+failed ([the restore drill](backup-and-recovery.md#the-restore-drill)): a restore of the
+deployment's backups at its capacity class would not be back in service within the recovery
+time, or would serve something it should not. A deployment that never recorded a drill has
+no series.
+
+First step: run `loom doctor` and read its `restore_drill` line, which names each reason
+from the drill's report; the report file and its `.reconcile.json` hold the step times.
+
+- `total … is past the … recovery time`: the restore, the reconcile, the index rebuild or
+  the warm-up took too long. The report's `timings` names the step: a slow restore wants
+  a faster path to the backup destination, a slow rebuild a larger
+  `vector_index_builds_in_flight` on the drill deployment.
+- `the reconcile exited …`: read the `.reconcile.json` report's reasons, then fix and run
+  the drill again.
+- `the erasure residue census found … rows in scope`: an erasure run again left rows; a
+  real restore would serve them. File it as a bug with the report.
+- `… reset scopes not rebuilt` or `… failed their build`: the build's status on the drill
+  deployment names why (`loom knowledge vector-search status`).
+- `a ready vector index did not load its graphs or reads past the rescoring bound`: the
+  drill's output names the index whose load failed; otherwise a graph index's files did not
+  restore with its parts. Check that the backup destination keeps every file of a part.
+
+The alert clears once a passing drill is recorded.
 
 ## LoomUpstreamThrottled
 

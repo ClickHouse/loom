@@ -1,0 +1,77 @@
+name: ClickHouse nightly
+
+# A rolling ClickHouse upgrade's mixed pair: one replica on the newest patch of the
+# oldest minor Loom runs on, the other on the release CI tests, each reading what the
+# other wrote, then the roll (dev/clickhouse_mixed_pair.sh).
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clickhouse-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  clickhouse:
+    name: the ClickHouse releases this run tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+      oldest_image: ${{ steps.resolve.outputs.oldest_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Assigned first: a failed lookup then fails the step instead of writing "image=".
+      - id: resolve
+        run: |
+          image=$(bash dev/clickhouse_release.sh)
+          oldest_image=$(bash dev/clickhouse_release.sh oldest)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "oldest_image=$oldest_image" >> "$GITHUB_OUTPUT"
+
+  mixed-versions:
+    name: a mixed-version replica pair reads every part the other writes
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_ENV_FILE: ""
+      LOOM_SETTINGS_FILE: ""
+      LOOM_CH_IMAGE_A: ${{ needs.clickhouse.outputs.oldest_image }}
+      LOOM_CH_IMAGE_B: ${{ needs.clickhouse.outputs.image }}
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_BACKGROUND_WORKERS: "off"
+      # A process outside the compose deployment must say who launched it.
+      LOOM_INSTANCE_LABEL: "ci:clickhouse-nightly"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Start the mixed pair
+        run: bash dev/clickhouse_mixed_pair.sh up
+      - name: Read across the releases, then roll
+        run: .venv/bin/python -m pytest tests/integration/test_clickhouse_mixed_versions.py -q -rs
+      - name: Stop the mixed pair
+        if: always()
+        run: bash dev/clickhouse_mixed_pair.sh down

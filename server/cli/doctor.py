@@ -1176,6 +1176,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "settings_notices",
                     "governance_journal",
                     "backups",
+                    "restore_drill",
                     "vector_copy",
                 )
             ),
@@ -1197,6 +1198,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_settings_notices_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
+        _doctor_restore_drill_check(settings),
         _doctor_vector_copy_check(settings),
     ]
 
@@ -1219,6 +1221,45 @@ def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
     status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
     text = f"{detail}: {repair}" if repair else detail
     return ("backups", _DOCTOR_GRADE[status], text)
+
+
+def _doctor_restore_drill_check(settings: Any) -> tuple[str, str, str]:
+    """The `restore_drill` doctor line: the newest drill `loom restore-drill record` wrote,
+    its class, its total against the recovery time and the indexes it built again."""
+    from datetime import UTC, datetime, timedelta
+
+    from server.core import backup_points
+    from server.core.backup_groups import duration_text
+
+    try:
+        rows = _doctor_ch_query(
+            settings, backup_points.LATEST_DRILL_SQL + " FORMAT JSONEachRow", {}
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("restore_drill", WARN, f"could not read loom.backup_points: {e}")
+    drill = backup_points.drill_of(rows)
+    if drill is None:
+        return (
+            "restore_drill",
+            WARN,
+            "none recorded: run loom restore-drill each release; see "
+            "docs/operations/backup-and-recovery.md#the-restore-drill",
+        )
+    d = drill.detail
+    timings = d.get("timings") or {}
+    rebuilt = sum(int(r.get("rebuilt") or 0) for r in (d.get("index_rebuild") or {}).values())
+    age = duration_text(datetime.now(UTC).replace(tzinfo=None) - drill.finished_at)
+    total = duration_text(timedelta(seconds=float(timings.get("total_s") or 0)))
+    bound = duration_text(timedelta(seconds=float(d.get("bound_s") or 0)))
+    rebuild = duration_text(timedelta(seconds=float(timings.get("index_rebuild_s") or 0)))
+    text = (
+        f"{'passed' if drill.passed else 'failed'} {age} ago ({d.get('capacity_class')}, "
+        f"{total} of {bound}, {rebuilt} index scopes rebuilt in {rebuild})"
+    )
+    if drill.passed:
+        return ("restore_drill", PASS, text)
+    reasons = "; ".join(str(r) for r in d.get("reasons") or ())
+    return ("restore_drill", FAIL, f"{text}: {reasons}" if reasons else text)
 
 
 _GOVERNANCE_JOURNAL_READ_S = 30.0  # not a setting: a bound on one diagnostic read

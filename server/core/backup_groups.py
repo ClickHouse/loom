@@ -42,6 +42,13 @@ RECOVERY_POINT: Final[Mapping[Group, timedelta]] = {
     "memory": timedelta(hours=1),
     "content": timedelta(hours=24),
 }
+# How long a restore of every group may take, by the capacity class the deployment is
+# sized for: from an empty ClickHouse to the last reset vector index built again
+# (`loom restore-drill run` measures it).
+RECOVERY_TIME: Final[Mapping[str, timedelta]] = {
+    "10m": timedelta(hours=4),
+    "100m": timedelta(hours=24),
+}
 # How often each group is backed up, half its recovery point or less, so one failed
 # 30-minute backup stays inside it.
 BACKUP_INTERVAL: Final[Mapping[Group, timedelta]] = {
@@ -356,6 +363,19 @@ def _span(t: timedelta) -> str:
     if seconds < 3600:
         return f"{seconds // 60}m"
     return f"{seconds // 3600}h" if seconds < 48 * 3600 else f"{seconds // 86400}d"
+
+
+def duration_text(t: timedelta) -> str:
+    """`45m`, `5h12m`, `4h`, `9d3h`: minutes below an hour, hours and minutes below two
+    days, days and hours from there."""
+    minutes = max(0, int(t.total_seconds())) // 60
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, minute = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours}h{minute:02d}m" if minute else f"{hours}h"
+    days, hour = divmod(hours, 24)
+    return f"{days}d{hour}h" if hour else f"{days}d"
 
 
 def backups_check(reading: RestorableSet, now: datetime) -> tuple[CheckStatus, str, str]:

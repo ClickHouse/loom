@@ -110,7 +110,8 @@ checkout.
 
 Loom runs on ClickHouse 26.8.66.20 or later: the 26.8 line from that patch, and any later
 line from its first patch ([ClickHouse requirements](./deployment.md#clickhouse-requirements)).
-Upgrade ClickHouse on every replica first, then roll Loom. While any replica is below the
+Upgrade ClickHouse on every replica first ([upgrading ClickHouse](#upgrading-clickhouse)),
+then roll Loom. While any replica is below the
 floor, a server refuses to start and `loom migrate` and `loom ch-setup` refuse to run, each
 naming the version and the floor; the build already running keeps serving meanwhile.
 `loom doctor` compares the oldest replica's version with the floor on its
@@ -1726,6 +1727,89 @@ While a migration applies, the old build keeps serving: every migration is addit
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
 
+### Upgrading ClickHouse
+
+ClickHouse upgrades go forward only. For 24 hours after the last replica runs a new
+release, a binary downgrade loses nothing while the settings profile Loom's user reads pins
+`compatibility` to the older release line; after that, a downgrade is a restore of the
+native backups ([rollback](#rollback)). On a self-hosted ClickHouse, Loom checks an upgrade
+before it starts and keeps that window:
+
+1. On staging, run `loom upgrade soak-record --record soak.json` every hour against
+   staging's own ClickHouse. Each run appends every replica's release and uptime to the
+   file, naming each replica by a hash of its host name, and prints how long the release
+   all of them run has soaked. The file is yours: Loom keeps no copy of it, and the command
+   refuses a file another deployment wrote. A CronJob does it on Kubernetes:
+
+   ```yaml
+   apiVersion: batch/v1
+   kind: CronJob
+   metadata:
+     name: loom-soak-record
+   spec:
+     schedule: "0 * * * *"
+     concurrencyPolicy: Forbid
+     jobTemplate:
+       spec:
+         backoffLimit: 0
+         template:
+           spec:
+             restartPolicy: Never
+             containers:
+               - name: soak-record
+                 image: <staging's Loom image>
+                 command: [loom, upgrade, soak-record, --record, /soak/soak.json]
+                 envFrom:
+                   - secretRef:
+                       name: <staging's secret>
+                 volumeMounts:
+                   - name: soak
+                     mountPath: /soak
+             volumes:
+               - name: soak
+                 persistentVolumeClaim:
+                   claimName: loom-soak-record
+   ```
+
+2. On production, before the upgrade, with a copy of the soak record:
+
+   ```bash
+   loom upgrade check --target <release> --soak-record soak.json
+   ```
+
+   It prints `soak period: 7 days` (`--soak-days N` sets another), then one `ok` or
+   `FAILED` line for each check, and exits 0 when every line is ok, 1 when one failed and 2
+   for a bad argument or a record it cannot read:
+   - the target is at or above [the ClickHouse floor](#the-clickhouse-floor);
+   - no replica runs a newer release than the target: a downgrade is a restore. When every
+     replica already runs the target it answers `already running` and exits 0;
+   - every table group has a completed backup no more than 24 hours old, all at the one
+     migration head a restore takes ([native backups](./backup-and-recovery.md#native-backups)).
+     A failed or missing backup does not count; run `loom backup run --group <group>` for
+     each group it names;
+   - the soak record is another deployment's, and shows the target on every staging replica
+     for at least the soak period, from the start of the last replica to start, with no two
+     observations more than 25 hours apart.
+
+   On success it prints the `compatibility` value to pin: the line of the oldest release
+   the replicas run, such as `26.8`.
+
+3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
+   on every replica, before the first one restarts on the new release. Set it in the
+   profile, not per query: `loom upgrade window` reads each replica's stored profile.
+4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
+   fails for each replica whose profile lacks the pin. Parts written during the roll stay
+   readable by both releases.
+5. Keep the pin for 24 hours after the last replica restarted: `loom upgrade window`
+   answers `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted
+   inside the window, after which a rollback is a restore. Once it answers
+   `lift compatibility now`, remove the setting from the profile. A replica restarted on
+   the same release only moves the end of the window later.
+
+On a managed ClickHouse service the provider sets the release, and none of these commands
+applies. Where the provider offers an earlier release channel, put staging on it, so staging
+meets each release before production does.
+
 ## The full stop from 1.4
 
 Upgrading from 1.4 to the first release after it stops every process of the old build before
@@ -2416,6 +2500,15 @@ tree, stop every process of the newer build and delete from each Python tier che
 `// written by run_python_delta.sh for one window and removed when the pass ends`: a
 pass killed by its timeout leaves one, and the older build reads it and indexes only
 that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rule 715).
+
+A ClickHouse release rolls back by binary only inside its compatibility window: until 24
+hours after the last replica ran it, while the profile Loom's user reads pins
+`compatibility` to the older line (`loom upgrade window` says which). Restart each replica
+on the older release, and keep the pin until every replica runs it. Past the
+window, or after the pin was lifted, parts may use what the older release cannot read: a
+rollback is a restore of the native backups into a ClickHouse on the older release
+([restoring native backups](./backup-and-recovery.md#restoring-native-backups)), which
+`loom upgrade check` made sure exist from the day before the upgrade.
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until

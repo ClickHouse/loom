@@ -1094,6 +1094,13 @@ python scripts/codegen/docs_reference.py
 | `loom backup prepare` | Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. | `--group` |
 | `loom backup run` | Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. | `--group`, `--full`, `--json` |
 | `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
+| `loom restore-drill` | Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production. |  |
+| `loom restore-drill run` | On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only… | `--capacity-class`, `--from`, `--report` |
+| `loom restore-drill record` | On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read. | `--report` |
+| `loom upgrade` | Check an upgrade of a self-hosted ClickHouse: record a staging soak, refuse the upgrade without a recent backup and that soak, and keep the compatibility window. |  |
+| `loom upgrade soak-record` | On staging, hourly: append each replica's release and uptime to the soak record FILE (owner-only, replicas named by a hash), then print the span the release every replica runs has soaked. | `--record` |
+| `loom upgrade check` | On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak… | `--target`, `--soak-record`, `--soak-days` |
+| `loom upgrade window` | During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started)… |  |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |

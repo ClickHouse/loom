@@ -285,6 +285,68 @@ and a backup of every group
 (`loom backup run --group governance --group memory --group content`): `LoomBackupOld` reads
 the restored rows until each group has a backup taken after the restore.
 
+### The restore drill
+
+Each release, time a restore of the deployment's own native backups at the size it runs
+at, on a drill deployment, against the recovery time of its capacity class: 4 hours for
+`10m` (up to 10 million vectors) and 24 hours for `100m` (up to 100 million). The recovery
+time runs from an empty ClickHouse to the last vector index the reconcile reset built
+again.
+
+The drill deployment holds a copy of production's data, erased people's rows included
+until the reconcile erases them again. Give it:
+
+- a ClickHouse of its own, empty, whose Keeper or `keeper_map_path_prefix` is its own, with
+  `LOOM_CH_DATABASE` equal to production's: `RESTORE` finds each table under the name it
+  was backed up with, and that name also gives it production's KeeperMap paths, which on a
+  shared Keeper its migrate and rebuild would read and write;
+- production's `backup_destination`, governance journal store (with read-only credentials;
+  the drill never appends to it), sealing root and embedder;
+- under the Postgres authority, a Postgres of its own restored from production's to the
+  content backup's point: the drill refuses a Postgres whose leases a running process keeps;
+- every worker off (`LOOM_BACKGROUND_WORKERS=off`) and no client on its address.
+
+Then, on the drill deployment, with the paths `loom backup run` printed for each group:
+
+```bash
+loom restore-drill run --capacity-class 10m \
+  --from governance=<path> --from memory=<path> --from content=<path> \
+  --report drill.json
+```
+
+It runs and times each step:
+
+1. the restore of every group ([restoring native backups](#restoring-native-backups)),
+   which refuses a database that holds a table and KeeperMap paths a running deployment
+   heartbeats on, so a drill never touches a deployment that serves;
+2. `loom reconcile --restored clickhouse` from each group's point with the governance
+   journal read only, its report written to `drill.json.reconcile.json`;
+3. the build of every vector index the reconcile left to build again, by the build passes
+   run in the command itself, until each is ready or failed or the recovery time is spent;
+4. the load of each ready index's graphs, as a replica's first search does, and a check that
+   each still reads within the rescoring bound its build was called ready under: a part
+   whose graph files did not restore is scanned whole;
+5. the erasure residue census of each erasure the reconcile ran again.
+
+The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
+census finds no row, every reset index is ready again and every ready index kept its
+graphs. The report (`drill.json`, owner-only) holds each step's seconds, the rebuild per
+vector class with the count of indexes the reconcile reset, ids and the verdict with a
+reason for each failed condition; it never holds a value. The command exits 0 when the
+drill passed and 1 when it failed. Tear the drill deployment down afterwards.
+
+On production, record the report:
+
+```bash
+loom restore-drill record --report drill.json
+```
+
+`loom doctor`'s `restore_drill` line then reads
+`passed 2h ago (10m, 2h41m of 4h, 41 index scopes rebuilt in 1h05m)`, and
+[`LoomRestoreDrillFailed`](./alerts.md#loomrestoredrillfailed) fires while the newest drill
+recorded failed. The row holds the report without its per-scope warm-up times, which stay in
+your file.
+
 ## The portable dump
 
 `dev/backup_loom.py` writes one `JSONEachRow` file per table, then a `manifest.json`

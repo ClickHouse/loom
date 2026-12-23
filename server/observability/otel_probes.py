@@ -879,15 +879,40 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
 
 
 def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
-    """Each table group's age from its newest restorable backup, and its recovery point:
-    one read of loom.backup_points (`backup_groups.restorable_set`)."""
+    """Each table group's age from its newest restorable backup, and its recovery point
+    (`backup_groups.restorable_set`); and whether the newest restore drill failed, no
+    point while none is recorded. Two reads of loom.backup_points."""
     from server.core import backup_groups, backup_points
     from server.core.datetimes import naive_utc_now
 
-    result = _probe_client().query(backup_points.RESTORABLE_SQL)
-    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
-    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
-    return backup_groups.age_series(reading, naive_utc_now())
+    client = _probe_client()
+
+    def rows(sql: str) -> list[dict[str, Any]]:
+        result = client.query(sql)
+        return [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows(backup_points.RESTORABLE_SQL)))
+    series = backup_groups.age_series(reading, naive_utc_now())
+    drill = backup_points.drill_of(rows(backup_points.LATEST_DRILL_SQL))
+    series["restore_drill_failed"] = [] if drill is None else [(float(not drill.passed), {})]
+    return series
+
+
+def _probe_replicas() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The ClickHouse replicas of the read receipts' table that are not active
+    (`replica_shape`): 0 on one server and on shared storage, no point when the shape
+    cannot be told."""
+    from server.core import replica_shape
+    from server.core.ch_names import database
+
+    result = _probe_client().query(replica_shape.SHAPE_SQL, parameters={"db": database()})
+    shape = replica_shape.classify(
+        [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    )
+    if shape.kind == "unknown":
+        return {"replicas_inactive": []}
+    inactive = 0 if shape.kind in ("single_server", "shared_storage") else shape.replicas - shape.active
+    return {"replicas_inactive": [(float(max(0, inactive)), {})]}
 
 
 def _state_gauge_probes() -> dict[str, Any]:
@@ -905,6 +930,7 @@ def _state_gauge_probes() -> dict[str, Any]:
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
         "backup_probe": _census_only(_probe_backups),
+        "replicas_probe": _census_only(_probe_replicas),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
         "slack_follow_probe": (

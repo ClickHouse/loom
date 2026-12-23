@@ -94,3 +94,31 @@ tests:
       - eval_time: 15m
         alertname: LoomSearchScanPoolHeld
         exp_alerts: []
+  - name: one replica inactive for two minutes
+    interval: 1m
+    input_series:
+      - series: loom_clickhouse_replicas_inactive{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0 0 1 1 1 1 1
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoomReplicaDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LoomReplicaDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: loom/loom.loom
+            exp_annotations:
+              summary: A ClickHouse replica is not active
+              description: "1 ClickHouse replicas are inactive. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomreplicadown
+  - name: every replica active
+    interval: 1m
+    input_series:
+      - series: loom_clickhouse_replicas_inactive{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x20
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomReplicaDown
+        exp_alerts: []

@@ -33,3 +33,16 @@ groups:
           summary: "{{ $labels.table }}: patch rows unfolded for more than one backup interval"
           description: "A lightweight-update patch part of {{ $labels.table }} has not been folded for {{ $value | humanizeDuration }}. A backup taken now copies no patch part. Look for a failing APPLY PATCHES in system.mutations."
           runbook_url: __RUNBOOK_URL__#loompatchfoldbehind
+      # `loom restore-drill record` writes each drill's verdict on production: the newest
+      # drill failed its recovery time, its reconcile, its index rebuild, its census or its
+      # graphs. A deployment that never recorded a drill has no series.
+      - alert: LoomRestoreDrillFailed
+        expr: max(loom_restore_drill_failed_ratio{job="__JOB__"}) > 0
+        for: 1m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The last restore drill did not meet its recovery time"
+          description: "The newest drill recorded in loom.backup_points failed. Its detail names each reason: the recovery time, the reconcile, the index rebuild, the census or the graphs."
+          runbook_url: __RUNBOOK_URL__#loomrestoredrillfailed

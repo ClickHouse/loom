@@ -79,3 +79,31 @@ tests:
               summary: "loom.memory: patch rows unfolded for more than one backup interval"
               description: "A lightweight-update patch part of loom.memory has not been folded for 33m 20s. A backup taken now copies no patch part. Look for a failing APPLY PATCHES in system.mutations."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompatchfoldbehind
+  - name: a failed restore drill fires, and a passed one after it clears
+    interval: 1m
+    input_series:
+      - series: loom_restore_drill_failed_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 1x10 0x10
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoomRestoreDrillFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "The last restore drill did not meet its recovery time"
+              description: "The newest drill recorded in loom.backup_points failed. Its detail names each reason: the recovery time, the reconcile, the index rebuild, the census or the graphs."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrestoredrillfailed
+      - eval_time: 15m
+        alertname: LoomRestoreDrillFailed
+        exp_alerts: []
+  - name: a passed restore drill stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_restore_drill_failed_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x20
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomRestoreDrillFailed
+        exp_alerts: []
