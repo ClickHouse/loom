@@ -1244,32 +1244,26 @@ async def _backfill_batch_rounds(
 async def _first_index_commit(
     repo: Any, cfg: Any, org: str, ns: str, head: str, *, chosen: bool
 ) -> str:
-    """The commit a run builds a first index at, pinned so that a worker resumes the
-    cursor on the tree it counted. A cursor beside another pin resumes at that commit
-    while the branch contains it, and the index starts over at the tip after a
-    force-push (`bootstrap.first_index_head`). A cursor that counted another tree (one
-    an N-1 build left with no pin, or another pin's on a commit the run was given)
-    starts it over at `head`. A pin with no cursor beside it counts no file. A pin beside
-    a watermark is one a finished index left, stopped before it cleared them: the pin and
-    its cursor, which counted the pinned tree's files, are dropped, so that the run
-    indexes every file of `head` and a cursor it leaves resumes as any rerun's. The
-    watermark is read with the pin and the cursor. A run git cannot answer for, about the
-    pin's place on the branch, prints why and returns "": it indexes nothing."""
+    """The commit a live run indexes, pinned so that its cursor names the tree it
+    counted: a worker, or a rerun at that commit, resumes it there. Before the
+    watermark, a cursor beside another pin resumes at that commit while the branch
+    contains it, and the index starts over at the tip after a force-push
+    (`bootstrap.first_index_head`). A cursor that counted another tree (one an N-1 build
+    left with no pin, another pin's on a commit the run was given, or any pin's but
+    `head` beside a watermark) is dropped and the run starts over at `head`. A pin with
+    no cursor beside it counts no file. A finished index stopped before it cleared its
+    pin and cursor leaves both: a rerun at that commit resumes at the end and publishes
+    again. The watermark is read with the pin and the cursor. A run git cannot answer
+    for, about the pin's place on the branch, prints why and returns "": it indexes
+    nothing."""
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     with sequential_reads():
         indexed = await repo.get_state(org, ns, "git_head")
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
-    if indexed:
-        if pinned:
-            # the cursor counted the pinned tree; a run stopped from here resumes on `head`
-            if cursor:
-                await repo.set_state(org, ns, CURSOR_KEY, "")
-            await repo.set_state(org, ns, HEAD_KEY, "")
-        return head
     if pinned != head and cursor:
-        if pinned and not chosen:
+        if pinned and not chosen and not indexed:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
             try:
@@ -1287,7 +1281,7 @@ async def _run_head(
     repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, live: bool
 ) -> str:
     """The commit the run indexes; a run that builds the `live` index, not a repair or a
-    twin label, resumes a first index at the commit it is pinned to; "" refuses the run."""
+    twin label, pins it and resumes only the cursor of that pin; "" refuses the run."""
     head = await _backfill_head(cfg.git_dir, cfg, args)
     if not live:
         return head

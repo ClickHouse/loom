@@ -602,7 +602,8 @@ edges of every file again (`code/app/index/edge_pass.py`). `loom code backfill` 
 one run and the ingest worker in slices, whose position is in `code_index_state`
 (`backfill_edges_owed:index`). Every slice of the worker's first index, of the files and of
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
-commit walk then takes what the branch gained meanwhile. A commit a force-push dropped is
+commit walk then takes what the branch gained meanwhile. A full `loom code backfill` pins
+its commit there too, beside a watermark as well, and resumes a cursor only at its pin. A commit a force-push dropped is
 replaced by the new tip, and the first index starts over from its first file, as it does
 from a cursor no pinned commit names. Rows of files only the dropped tree had stay live
 through that index's edge pass, which can bind to their symbols, until content

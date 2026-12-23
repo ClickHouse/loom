@@ -493,7 +493,7 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
     watermark would make the run resume the pinned commit, and the cursor, which counted
     the pinned tree, would skip every file of the tip. The run indexes the tip's files,
     the first one included, before it publishes the tip, and a run stopped on the way
-    resumes its own cursor."""
+    pins the tip, so the next run resumes its own cursor."""
     from server.code.app.index import gitrepo
     from server.core.ch import sequential_reads_active
 
@@ -528,7 +528,7 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
     with pytest.raises(_Interrupted):
         _backfill()
     assert indexed[0] == ("f0.py", tip, pinned)  # read at the tip, before it is published
-    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_head:index"] == tip
     assert store.state["backfill_cursor:index"] == "113"
     plan["fail_batch"] = None
     assert _backfill() == 0
@@ -536,15 +536,19 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
     assert store.state["git_head"] == tip
 
 
+@pytest.mark.parametrize("before", ["", "e" * 40], ids=["first-index", "later-run"])
 def test_a_run_indexes_the_tip_beside_a_full_run_stopped_after_its_watermark(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, before: str
 ) -> None:
-    """A full run wrote `git_head` and stopped before it cleared its cursor, which counted
-    the pinned tree's files. The pin stays beside them until the cursor is gone, so the
-    next run, at a tip with more files, drops both and indexes every file of the tip."""
+    """A full run, the first or one beside an earlier watermark, wrote `git_head` and
+    stopped before it cleared its cursor, which counted the pinned tree's files. The pin
+    stays beside them until the cursor is gone, so the next run, at a tip with more
+    files, drops both and indexes every file of the tip."""
     from server.code.app.index import bootstrap
 
     store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
+    if before:
+        store.state["git_head"] = before
     pinned, tip = "a" * 40, "f" * 40
     grown = [*_PATHS, *(f"g{i}.py" for i in range(200))]
     run: dict[str, Any] = {"head": pinned, "paths": _PATHS}
@@ -584,13 +588,48 @@ def test_a_run_indexes_the_tip_beside_a_full_run_stopped_after_its_watermark(
     assert store.state["backfill_cursor:index"] == ""
 
 
+@pytest.mark.parametrize(
+    ("rerun", "batches"),
+    [("a" * 40, ["f226.py", "f339.py"]), ("f" * 40, _ALL)],
+    ids=["same-commit", "another-commit"],
+)
+def test_a_later_full_run_stopped_in_its_index_resumes_only_on_its_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, rerun: str, batches: list[str]
+) -> None:
+    """A full run beside an earlier watermark pins its commit before its first batch, so
+    its cursor names the tree it counted: a rerun at that commit resumes it, and a rerun
+    at another commit drops it and indexes every file."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state["git_head"] = "e" * 40
+    run = {"head": "a" * 40}
+
+    async def _head(*_a: object) -> str:
+        return run["head"]
+
+    monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    plan["fail_batch"] = "f226.py"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert store.state["backfill_cursor:index"] == "226"
+    assert store.state["backfill_head:index"] == "a" * 40
+    assert store.state["git_head"] == "e" * 40
+    plan.update(fail_batch=None, batches=[])
+    run["head"] = rerun
+    assert _backfill() == 0
+    assert plan["batches"] == batches
+    assert store.state["git_head"] == rerun
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == ""
+
+
 @pytest.mark.parametrize("watermark", ["c" * 40, "f" * 40], ids=["moved-on", "at-the-pin"])
-def test_a_run_given_the_pin_beside_a_watermark_indexes_every_file(
+def test_a_run_given_the_pin_beside_a_watermark_resumes_at_the_end(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, watermark: str
 ) -> None:
-    """A finished index left the pin and its total cursor, and the commit walk may have
-    moved the watermark past the pin since. A run given the pinned commit indexes every
-    file of it and drops the pin and the cursor, which belong to a finished index."""
+    """A full run stopped in its cleanup left the pin and its total cursor, and the commit
+    walk may have moved the watermark past the pin since. The cursor counted the pinned
+    tree's files, so a run given the pinned commit resumes it at the end, publishes the
+    commit and drops the pin and the cursor."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     pinned = "f" * 40  # the commit the run is given
     store.state |= {
@@ -599,7 +638,7 @@ def test_a_run_given_the_pin_beside_a_watermark_indexes_every_file(
         "backfill_cursor:index": "450",
     }
     assert _backfill(commit=pinned) == 0
-    assert plan["batches"] == _ALL
+    assert plan["batches"] == []
     assert store.state["backfill_head:index"] == ""
     assert store.state["backfill_cursor:index"] == ""
     assert store.state["git_head"] == pinned

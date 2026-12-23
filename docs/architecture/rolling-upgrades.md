@@ -16009,7 +16009,9 @@ in ClickHouse as before.
      added since the pin keep their pinned content or stay out until content reconciliation
      re-ingests them. A cursor N-1 left with no pin counted a tree no row names: N's worker
      and N's `loom code backfill` start that first index over at the tip rather than resume
-     it. While both builds serve, an N-1 slice beside N's pin still advances the cursor on
+     it. N's full `loom code backfill` also pins its commit beside a watermark; N-1 reads
+     no pin there and resumes such a cursor on whatever tree it runs at, as N-1 resumes any
+     later backfill's cursor, so a stopped N run is best rerun from N. While both builds serve, an N-1 slice beside N's pin still advances the cursor on
      the tip's files; files it leaves out of the pinned tree are re-ingested by content
      reconciliation after the watermark.
 
