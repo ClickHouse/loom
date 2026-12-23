@@ -116,9 +116,6 @@ async def _served(
     input: MemorySearchInput, hits: list[_MemorySearchHit], output: MemorySearchOutput
 ) -> list[_MemorySearchHit]:
     rows = await taken_up.current_rows(input, hits)
-    line, listed = input._serve_line, output.results
-    if line is not None:  # a pack lists no note its search ranked among the results
-        listed = private_notes.team_rows(listed, input.namespace)
-    kept = taken_up.answered(hits, listed, rows, line, input._repo_tags)
+    kept = taken_up.answered(hits, output.results, rows, input._serve_line, input._repo_tags)
     mark_hits(input.org, kept, await current_serve_line(input.org, input.namespace))
     return kept

@@ -212,7 +212,9 @@ async def test_a_report_cut_with_labels_unsent_is_not_to_be_sent_again(
         out = await _complete(team)
     assert "run.complete: private_labels_pending" in out["degraded"]
     assert any("private_notes_unread" in told for told in out["degraded"])
-    await usage.drain()
+    # The flush loop may have taken the label to the refusing store once more: the first
+    # wait then ends with the label held again, and the second lands it.
+    assert await usage.labels_landed(10) or await usage.labels_landed(10)
     assert "private_used" not in await _complete(team)
 
 

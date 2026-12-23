@@ -1169,7 +1169,8 @@ trimmed to the answer (`server/transport/lean_results.py`): hits with their
 key, content, namespace, dates, similarity, source and status, plus counts,
 paging and abstain fields. The text of an answer that carries a `coverage` block (a read at
 another time) starts with the block's `summary` sentence, on its own line before
-the JSON. Score components, explanations, retrieval plans and
+the JSON. The text of a read that found nothing starts with its `searched` sentence, on
+its own line before the rest. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.

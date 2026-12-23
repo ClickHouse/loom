@@ -1140,8 +1140,9 @@ async def _credit_private(
     and only `out`, which the caller reads, counts them. `degraded` says
     `private_notes_unread` when this part of the report was cut, for the caller to send
     again, and `private_labels_pending` when this process still holds the labels and sends
-    them itself: a report sent again before they land counts the notes twice. A report cut
-    after its first labels can have both, and is not to be sent again."""
+    them itself: a report sent again before they land counts the notes twice. With both, the
+    labels still held may be the notes' or only the team's, so the report is not to be sent
+    again: a note may miss its credit, and none counts twice."""
     credit = await private_notes.beside(
         "run.complete",
         partial(
@@ -1158,7 +1159,8 @@ async def _credit_private(
     counts = credit.counts if credit else run_feedback.ReportCounts()
     labelled = counts.used_keys or counts.misled_keys or counts.likely_keys
     # The labels alone say what the run reported of a note: a report sent again and
-    # `run.get` find them only once they landed. A cut report may have recorded some.
+    # `run.get` find them only once they landed. A cut report may have recorded some, which
+    # the wait cannot tell from the team's.
     if (labelled or credit is None) and not await run_feedback.labels_landed("run.complete"):
         degradations.partial("run.complete", "private_labels_pending")
     if counts.used:

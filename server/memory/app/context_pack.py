@@ -2116,8 +2116,8 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # Marks a pack's search: it drops the undecided hits before its verdict, and a taken-up
-    # hit off the line before it cuts those.
+    # Marks a pack's search: it drops the undecided hits and the private notes among its
+    # results before its verdict, and a taken-up hit off the line before it cuts those.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
     # A row of another repository leaves in each leg's statement, whatever its rank.
     search_input._repo_tags = repo_tags = current_request_repos()
@@ -2135,8 +2135,7 @@ async def _pack_memories(st: _PackState) -> None:
     _put_private_hits(st, out)
     if not memories:
         return
-    # A deployment whose default scope is `all_mine` ranks private notes among the results.
-    found = private_notes.team_rows(out.results, input.namespace)
+    found = list(out.results)
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
         # A refuted or set-aside memory answers queries, never the primer: the memories and
