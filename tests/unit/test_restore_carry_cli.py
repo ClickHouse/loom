@@ -1267,6 +1267,68 @@ def test_an_unproven_delete_after_a_proven_one_of_its_key_counts_what_it_alone_r
     assert asked == [*first, (10, False), (8, False)]
 
 
+def test_the_floor_of_an_unproven_delete_counts_by_the_proven_delete_s_own_chunk_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A memory.delete_version the record proves retired only the removed value's chunks,
+    and a memory.delete it does not prove every chunk of the user's key: what the proven
+    carry retires is counted by its own rule, so the rows only the unproven delete removed
+    are the difference, and the apply exits 3 naming its line."""
+    from server.memory.app import handlers
+
+    asked: list[tuple[int, bool]] = []
+
+    async def retire(key: Any, kinds: Any, *, version: int, checked: bool, **_: Any) -> int:
+        asked.append((version, checked))
+        return 1 if checked else 2  # a delete_version's bound keeps a live head's chunk
+
+    made = {"first": _iso(AFTER - timedelta(hours=1))}
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = _copy(RecordingCH().on("parent_memory_key AS memory_key", [key | made]))
+    copy = _Copy(monkeypatch, ch)
+    copy.heads = {"k1": None}
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    proven = _delete(AFTER, "k1", version=8) | {"checked": 7}
+    unproven = _delete(AFTER + timedelta(seconds=5), "k1", version=10) | {"unproven": True}
+    rc = _run(_record(tmp_path, proven, unproven), apply=False, ch=copy.ch)
+    out = capsys.readouterr().out
+    assert rc == restore_carry.UNCARRIED_EXIT, out
+    assert asked == [(8, True), (10, False), (8, True)]
+    later = next(x for x in out.splitlines() if " v10 at " in x)
+    assert "not carried: " in later and "line 3 of the record" in later
+
+
+@pytest.mark.parametrize("head", ["none", "older"])
+def test_a_proven_later_delete_of_another_type_leaves_an_unproven_procedure_s_runs_counted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], head: str
+) -> None:
+    """k1 was a procedure with a run, deleted at version 8, a delete the record does not
+    prove; then a note written and deleted at 10, which it proves and which removed no
+    procedure. The copy holds no row of k1, or the procedure's older head, and the run:
+    the later delete does not carry the earlier one's runs, so the unproven entry counts
+    them, names its line, and the apply exits 3."""
+    from server.memory.app import handlers
+
+    asked: list[tuple[int, tuple[str, ...]]] = []
+
+    async def retire(key: Any, kinds: Any, *, version: int, **_: Any) -> int:
+        asked.append((version, tuple(sorted(kinds))))
+        return 1 + ("procedural" in kinds)  # a search row, and the run by a procedure's
+
+    ran = {"namespace": "n", "memory_key": "k1", "first": _iso(AFTER - timedelta(hours=1))}
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.procedure_runs", [ran])))
+    copy.heads = {"k1": _head(7) if head == "older" else None}
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    unproven = _delete(AFTER, "k1", version=8) | {"memory_type": "procedural", "unproven": True}
+    proven = _delete(AFTER + timedelta(seconds=5), "k1", version=10)
+    rc = _run(_record(tmp_path, unproven, proven), apply=True, ch=copy.ch)
+    out = capsys.readouterr().out
+    assert rc == restore_carry.UNCARRIED_EXIT, out
+    first = next(x for x in out.splitlines() if " v8 at " in x)
+    assert "not carried: " in first and "line 2 of the record" in first, first
+    assert (8, ("procedural",)) in asked and (10, ()) in asked
+
+
 def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

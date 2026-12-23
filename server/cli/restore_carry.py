@@ -2884,8 +2884,9 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
     `_deletes_of_keys`). Under a later live head (`_later_head`): the entry's own delete,
     below the head's version, since a write a memory.delete_version did not see is put
     back above its tombstone. An entry the record does not prove has its own, unless a
-    proven delete of the key is as late, which carries it: under any head but one older
-    than it that no proven delete removes, which it leaves (`_memory_delete`)."""
+    proven delete of the key is as late and their carry retires all it would
+    (`_covers`): under any head but one older than it that no proven delete removes,
+    which it leaves (`_memory_delete`)."""
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
@@ -2900,7 +2901,7 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
         own = own._replace(version=min(own.version, below), types=types)
     if e.get("unproven"):
         newest = run.newest.get(key)
-        if newest is not None and newest[0] >= own.version:
+        if newest is not None and newest[0] >= own.version and _covers(run, key, own):
             return None
         if head is None or head.tombstoned_at is not None or later:
             return own
@@ -2910,6 +2911,25 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
         version, checked = run.newest[key]
         return _Bound(version, checked is not None, *run.deleted[key], _cleared_only(run, key))
     return own if later else None
+
+
+def _covers(run: _Apply, key: tuple[str, ...], own: _Bound) -> bool:
+    """Whether the carry of the record's proven deletes of `key` retires every row an
+    entry it does not prove, bounded by `own`, would: by a chunk rule and a time no
+    narrower, and of each of its types by a delete no earlier. A later delete of another
+    type leaves a procedure's runs, or a kind's records, that only the earlier one
+    removed, which the entry counts (`_floor`)."""
+    before, proven = run.deleted[key]
+    if own.cleared:
+        return True
+    if _cleared_only(run, key) or before < own.before:
+        return False
+    if run.newest[key][1] is not None and not own.checked:
+        return False  # a memory.delete_version kept the chunks of the key's other heads
+    return all(
+        t in proven and proven[t].version >= d.version and proven[t].at >= d.at
+        for t, d in own.types.items()
+    )
 
 
 def _cleared_only(run: _Apply, key: tuple[str, ...]) -> bool:
@@ -2926,10 +2946,10 @@ def _as_entry(newest: tuple[int, int | None]) -> dict[str, Any]:
 
 def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
     """What an entry the record does not prove counts is above the bound of the record's
-    proven deletes of its key, which their carry retires: `derived` at their version and
-    time, of its types each at their last delete of it, and of none they did not remove,
-    else None. Counted at both bounds, the rows only its own delete removed are the
-    difference, in the dry run as in the apply."""
+    proven deletes of its key, which their carry retires: `derived` at their version,
+    chunk rule and time, of its types each at their last delete of it, and of none they
+    did not remove, else None. Counted at both bounds, the rows only its own delete
+    removed are the difference, in the dry run as in the apply."""
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
@@ -2937,8 +2957,14 @@ def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
         return None
     before, proven = run.deleted[key]
     types = {t: proven[t] for t in derived.types if t in proven}  # of what `derived` counts
+    version, checked = run.newest[key]
+    # By the proven carry's own chunk rule, a memory.delete_version's when its newest is.
     return derived._replace(
-        version=run.newest[key][0], before=before, types=types, cleared=_cleared_only(run, key)
+        version=version,
+        checked=checked is not None,
+        before=before,
+        types=types,
+        cleared=_cleared_only(run, key),
     )
 
 
@@ -3384,7 +3410,7 @@ async def _unproven_rows(
             bound.types,
             version=bound.version,
             before=bound.before,
-            checked=derived.checked,
+            checked=bound.checked,
             apply=False,
             head=head,
             summaries=False,
