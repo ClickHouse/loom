@@ -15640,7 +15640,22 @@ in ClickHouse as before.
      `audience_bound` for another audience on a token N bound, as after a rollback that
      starts N-1 again while such a token lives.
 
-684. **An org admin change and an org's default retention say whether the call changed
+684. **Over MCP no call starts an erasure wider than a session** (no migration, no stored
+     form; wire change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for
+     an `erasure.request` whose `scope_type` is `user_id`, `namespace`, `namespace_list` or
+     `speaker`, after the op's role check and before the handler runs; it serves
+     `scope_type` `session` as N-1 does. N neither lists nor calls `collection.delete` and
+     `code.repo.remove` over MCP, each of which erases the namespace it removes, and
+     answers `OP_NOT_ON_MCP` for them too. N-1 serves the four scopes and the two ops over
+     MCP until it is replaced, so a call is answered by the replica that takes it, and one
+     N refused is admitted when its retry lands on N-1. HTTP serves every scope and both
+     ops on both builds, and the SDKs, the CLI and the dashboard send what they send on
+     N-1. Nothing is stored and no fleet gate holds the refusal, so a rollback leaves
+     nothing behind. `tests/unit/test_erasure_request_over_mcp.py` and
+     `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
+     gate does not check this rule.
+
+685. **An org admin change and an org's default retention say whether the call changed
      anything** (no migration; no stored form but keys of an audit row's subject; wire
      change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
      `org.retention`). N answers `changed` on the first three: false when the account

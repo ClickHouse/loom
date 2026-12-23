@@ -4717,6 +4717,102 @@ def test_a_request_whose_first_checkpoint_fails_closes_its_ledger_row(
     assert calls == ["record", "forget"]
 
 
+def test_a_request_whose_ledger_write_raises_closes_its_ledger_row(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One statement sent alone reports a commit whose answer was lost as not committed,
+    so the registration deletes the row whichever of its two writes raised."""
+    from server.core import pg
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+    from tests.unit.pg_pool_fake import LostAnswers, pooled
+
+    class _Kept(LostAnswers):
+        """Each `execute`'s statement with its first two arguments, and the error each
+        raised, in the order sent."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.sent: list[tuple[str, Any, Any]] = []
+            self.lost: list[TimeoutError] = []
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            self.sent.append((sql, args[0], args[1]))
+            try:
+                return await super().execute(sql, *args)
+            except TimeoutError as lost:
+                self.lost.append(lost)
+                raise
+
+    checkpoints: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(kw)
+
+    conn = _Kept()
+    pooled(monkeypatch, conn)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    with (
+        caplog.at_level("WARNING", logger=saga.log.name),
+        pytest.raises(pg.PostgresUnavailableError) as raised,
+    ):
+        asyncio.run(
+            saga.begin_erasure(
+                ErasureRequestInput(
+                    org="org-a", scope_type="user_id", scope_value="u", requester="r"
+                )
+            )
+        )
+    assert raised.value.extra["outcome_unknown"] is False
+    # The error raised is the ledger write's own, not the delete's.
+    assert raised.value.__cause__ is conn.lost[0]
+    assert [sql.partition(" loom.erasure_ledger ")[0] for sql, _, _ in conn.sent] == [
+        "INSERT INTO",
+        "DELETE FROM",
+    ]
+    assert conn.landed == [sql for sql, _, _ in conn.sent]
+    (_, org, erasure_id), (_, deleted_org, deleted_id) = conn.sent
+    assert org == "org-a" and (deleted_org, deleted_id) == (org, erasure_id)
+    assert checkpoints == []
+    # The delete's answer is lost on this connection too: one line with the erasure's id
+    # and the error's summary, which holds nothing of the statement or its arguments.
+    (warning,) = [r for r in caplog.records if r.name == saga.log.name]
+    assert warning.levelname == "WARNING"
+    assert warning.getMessage() == (
+        f"erasure {erasure_id}: ledger row of a failed request not closed: "
+        "PostgresUnavailableError status 503"
+    )
+
+
+def test_a_request_that_fails_before_its_ledger_write_sends_no_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record of the removal is written before the ledger row: a request that fails
+    there has written no row of its own, so it sends no delete."""
+    from server.core import governance_journal, pg
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+    from tests.unit.pg_pool_fake import LostAnswers, pooled
+
+    async def record(change: Any) -> None:
+        raise RuntimeError("no record")
+
+    conn = LostAnswers()
+    pooled(monkeypatch, conn)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(governance_journal, "record", record)
+    with pytest.raises(RuntimeError, match="no record"):
+        asyncio.run(
+            saga.begin_erasure(
+                ErasureRequestInput(
+                    org="org-a", scope_type="user_id", scope_value="u", requester="r"
+                )
+            )
+        )
+    assert conn.landed == []
+
+
 def test_a_replay_runs_nothing_for_an_erasure_the_restored_row_completed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -103,6 +103,11 @@ _BODIES: dict[str, dict[str, Any]] = {
     "code.session_timeline": {"session_id": "s"},
     "code.paths_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # MCP serves the session scope alone, so the positive control sends that one.
+    "erasure.request": {
+        "scope_type": "session",
+        "scope_value": '{"namespace": "n", "session_id": "s"}',
+    },
     # A speaker preview names one identifier of the person at least.
     "erasure.speaker_preview": {"namespaces": ["n"], "identifiers": {"emails": ["a@b.c"]}},
     # A words-kept-out entry is `sx_` and 12 hex characters.
