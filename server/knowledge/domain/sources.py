@@ -181,6 +181,11 @@ LINEAR_APP_CREDENTIAL_MIGRATION = 348
 # from one as followed ones or retires their copies, and clears `follow_confirmed` on a
 # source that holds a propose item but no follow item.
 SLACK_NAME_RULES_MIGRATION = 352
+# The migration whose build first holds a Slack channel's documents back from mining until
+# its members were told that a model reads them (`slack.mining_hold`). A source's mining
+# is turned on only once every live process runs it: an older build's mining leg would
+# mine every read channel at once, whatever its notice said.
+SLACK_MINING_NOTICE_MIGRATION = 355
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -2106,6 +2111,7 @@ __all__ = [
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
+    "SLACK_MINING_NOTICE_MIGRATION",
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",

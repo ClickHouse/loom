@@ -3467,6 +3467,35 @@ build's rewrite of the row leaves in place (`slack_sources.config_of`). With no 
 in either, a turn takes the workspace of the documents stored, and the token's only when
 none is stored, so another workspace's token is never recorded as the source's.
 
+#### The mining notice
+
+A read channel's entry records whether the notice its members were last told named
+decision mining (`mining_notice`: `named`, `not_named`, or `pending` once the source's
+mining was turned on over it). The call that confirms a notice sets it: an add, an update
+naming channels to add or read again, from the notice it attested; an entry a sync turn
+places, from the source's mining, which its confirmation's notice named; a member-access
+source's turn, `not_named`, since nothing of the mirror is mined. An entry an older build
+wrote holds none, and a turn writes `named` for it on a source that mines and `not_named`
+otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's mining.
+An entry that holds no walk keeps none: it is set again when the channel is read.
+
+Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
+every read entry not `named` as `pending` under the namespace's sources lease and records
+when (`mining_on_at`). A turn already running writes its entries back as it read them, so
+the waiting state is derived rather than stored: a channel of a source that mines whose
+entry is not `named` shows status `mining_pending_notice` (`slack_sources.mining_waiting`),
+whichever of `pending` and `not_named` it holds. `confirm_channels` takes such a channel
+and stores its confirmation in `mining_confirmed` ({channel id: `at`, `notice_sha256`}),
+which no turn writes; the next turn marks the entry `named` when the confirmation is not
+older than the entry's `read_from`, keeping its walk. Answers, the work list and the
+mining leg count an untaken confirmation at once.
+
+The extraction leg skips a Slack document whose channel the source records no entry for
+(`no_entry`) or whose entry is not `named` (`notice`; `slack.mining_hold`), leaving its
+`mined` revision unset so it is mined once confirmed, and counts the documents it held
+(`mining_held_notice`, `mining_held_no_entry` in the pass outcome,
+`loom.knowledge.source.mining_held`). Its `pending_extract` counts only what it may mine.
+
 ### The follow item
 
 A follow item (`{type: follow, include: [...], exclude: [...]}`, one per source, counted

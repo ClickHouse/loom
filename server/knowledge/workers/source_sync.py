@@ -76,6 +76,8 @@ def outcome(result: PassResult) -> dict[str, int | bool | str]:
         "flagged_pinned": result.flagged_pinned,
         "unextracted": result.unextracted,
         "extract_deferred": result.extract_deferred,
+        "mining_held_notice": result.mining_held_notice,
+        "mining_held_no_entry": result.mining_held_no_entry,
         "cut": result.cut,
         "cut_reason": result.cut_reason,
         "held": held.get("dependency", ""),

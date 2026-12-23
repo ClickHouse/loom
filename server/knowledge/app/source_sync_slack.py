@@ -124,6 +124,7 @@ from server.knowledge.domain.sources import (
     follow_item,
     home,
     json_object,
+    mines,
     mirror_uri_suffix,
     private_slack,
     propose_item,
@@ -462,18 +463,30 @@ class _Listed:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """One turn: the token and channels checked, then the legs; each channel's entry
-    written as the sync state keeps it (`slack_domain.stored_entry`). A member-access
-    source's runs in its namespace's mirror (`_mirrored_turn`)."""
+    written as the sync state keeps it (`_kept`). A member-access source's runs in its
+    namespace's mirror (`_mirrored_turn`)."""
     if slack_mirrored(src):
         return await _mirrored_turn(src, state, run)
     result, _ = await _turn(src, state, run)
-    return _kept(result)
+    return _kept(result, src, json_object(state.get("detail", "")))
 
 
-def _kept(result: sync.TurnResult) -> sync.TurnResult:
+def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any]) -> sync.TurnResult:
+    """`result` with each channel's entry as the sync state keeps it
+    (`slack_domain.stored_entry`), a read channel's mining notice settled from whether
+    the source mines and the mining confirmations `detail` holds
+    (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        stored = {cid: slack_domain.stored_entry(e) for cid, e in entries.items()}
+        mining = mines(src)
+        confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+        stored = {}
+        for cid, entry in entries.items():
+            at = c.at if (c := confirmed.get(cid)) is not None else ""
+            settled = slack_domain.settled_mining_notice(
+                entry, source_mines=mining, confirmed_at=at
+            )
+            stored[cid] = slack_domain.stored_entry(settled)
         result.kind_state["slack_channels"] = stored
     return result
 
@@ -502,7 +515,7 @@ async def _mirrored_turn(
             await source_sync_mirror.write_listing(
                 t.src, t.cycle, result, owed=owed, vouched=t.vouched
             )
-    return _kept(result)
+    return _kept(result, src, detail)
 
 
 async def _turn(

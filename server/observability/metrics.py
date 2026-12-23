@@ -160,6 +160,7 @@ _embed_reuse: Any = None
 _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
+_mining_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
@@ -265,6 +266,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
+        _init_mining_held_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_code_audience_instruments(meter)
@@ -1004,6 +1006,17 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
     _knowledge_windows = meter.create_counter(
         name="loom.knowledge.windows",
         description="Document windows of each stored document version, by content class",
+        unit="1",
+    )
+
+
+def _init_mining_held_instruments(meter: Any) -> None:
+    """Unmined chat documents the source sync's extraction leg held back, by why."""
+    global _mining_held
+    _mining_held = meter.create_counter(
+        name="loom.knowledge.source.mining_held",
+        description="Unmined chat documents the extraction leg held back, by reason "
+        "(notice, no_entry)",
         unit="1",
     )
 
@@ -3468,6 +3481,18 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_mining_held(reason: str, n: int) -> None:
+    """`n` unmined documents of a chat source the extraction leg held back in one pass,
+    by `reason`: `notice` (their channel's members were not told that a model reads it)
+    or `no_entry` (the source records no entry for their channel)."""
+    if _mining_held is None or not n:
+        return
+    try:
+        _mining_held.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

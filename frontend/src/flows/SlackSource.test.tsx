@@ -450,6 +450,50 @@ describe("editing a slack source's channels", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when turning mining on says nothing of the channels it holds unmined, or offers
+  // no way to the list of them.
+  it("says how many read channels wait for the mining notice after mining is turned on", async () => {
+    const hint = "Post this notice in each listed channel, then confirm them.";
+    const waiting = {
+      ...channel(DESIGN, "design", "mining_pending_notice"),
+      pending_since: "2026-12-02T00:00:00+00:00",
+    };
+    const answer = {
+      ...UPDATED,
+      notice: `${NOTICE} A language model reads the messages to record decisions.`,
+      hint,
+      channels: [waiting, { ...waiting, id: "C0000ENG1", name: "eng-api" }],
+    };
+    vi.mocked(updateKnowledgeSource).mockResolvedValue(answer as never);
+    const onShowWaiting = vi.fn();
+    render(
+      <EditSourceItemsDialog
+        {...NS}
+        source={{ ...SOURCE, mine_decisions: false }}
+        canManage
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+        onShowWaiting={onShowWaiting}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(hint);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ mine_decisions: true });
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "2 channels wait for the mining notice" }));
+    expect(onShowWaiting).toHaveBeenCalledOnce();
+    cleanup();
+
+    // Without a list to open, the count is plain text.
+    editSlack({ ...SOURCE, mine_decisions: false });
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(`${hint} 2 channels wait for the mining notice.`);
+    expect(screen.queryByRole("button", { name: /wait for the mining notice/ })).toBeNull();
+  });
+
   // Fails when the last channel of a source that keeps its follow item cannot be removed,
   // or when removing every channel of a source without one is offered.
   it("removes the last channel of a source that keeps its follow item", async () => {
@@ -895,7 +939,7 @@ describe("a slack source's stopped channels", () => {
     documents: [],
   };
 
-  function details(caller: SourceCaller = ADMIN, focusChannels = false) {
+  function details(caller: SourceCaller = ADMIN, focusChannels = false, focusWaiting = false) {
     const onChanged = vi.fn();
     render(
       <SourceDetailsDialog
@@ -907,6 +951,7 @@ describe("a slack source's stopped channels", () => {
         onChanged={onChanged}
         onClose={() => {}}
         focusChannels={focusChannels}
+        focusWaiting={focusWaiting}
       />,
     );
     return { onChanged };
@@ -987,6 +1032,22 @@ describe("a slack source's stopped channels", () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
     details(ADMIN, true);
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
+  });
+
+  // Fails when the list the mining switch's answer opens lands anywhere but the channels
+  // waiting for the mining notice.
+  it("focuses the channels waiting for the mining notice when opened to list them", async () => {
+    const unmined = {
+      ...channel(DESIGN, "design", "mining_pending_notice", "2026-11-01T00:00:00+00:00"),
+      pending_since: "2026-12-02T00:00:00+00:00",
+    };
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue({
+      ...STOPPED,
+      channels: [unmined, ...STOPPED.channels!.slice(1)],
+    });
+    details(ADMIN, false, true);
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Waiting for the mining notice/));
+    expect(screen.getByRole("checkbox", { name: `#design (${DESIGN})` })).toBeInTheDocument();
   });
 
   it("says up to when Slack's deletions and edits are reflected", async () => {

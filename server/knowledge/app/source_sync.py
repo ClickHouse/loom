@@ -745,6 +745,11 @@ class PassResult:
     flagged_pinned: int = 0
     unextracted: int = 0
     extract_deferred: int = 0
+    # Unmined Slack documents the extraction leg held back: their channel's members were
+    # not told that a model reads it (`notice`), or the source records no entry for it
+    # (`no_entry`; `slack.mining_hold`). Counted once a pass, whatever their quiet time.
+    mining_held_notice: int = 0
+    mining_held_no_entry: int = 0
     # Sources whose turn ended with a status other than ok or failed outright, plus one
     # for each document's failed extraction try.
     failed: int = 0
@@ -4421,13 +4426,58 @@ def _unmined(
     return sorted(todo, key=order)
 
 
-def _ripe_of(src: KnowledgeSource, now: datetime) -> Callable[[dict[str, str]], bool] | None:
+def _ripe_of(
+    src: KnowledgeSource, now: datetime, detail: dict[str, Any]
+) -> Callable[[dict[str, str]], bool] | None:
     """Which of a source's documents may be mined now: a Slack thread or channel-day only
     once its last message is six hours old, so a conversation still going is mined once
-    it settles. None for every other kind: all of them."""
+    it settles, and only while its channel's members were told that a model reads it
+    (`_mining_hold_of`, from the sync state's `detail`). None for every other kind: all of
+    them."""
+    hold = _mining_hold_of(src, detail)
+    if hold is None:
+        return None
+    return lambda d: not hold(d) and slack_domain.quiet_enough(d["source_revision"], now)
+
+
+def _mining_hold_of(
+    src: KnowledgeSource, detail: dict[str, Any]
+) -> Callable[[dict[str, str]], str] | None:
+    """Why a Slack source's document must not be mined now (`slack.mining_hold`), from its
+    channel entries in the sync state's `detail`; a mining confirmation no sync turn has
+    taken yet (`slack.MINING_CONFIRMED`) counts at once. None for every other kind."""
     if src.kind != "slack":
         return None
-    return lambda d: slack_domain.quiet_enough(d["source_revision"], now)
+    raw = detail.get("slack_channels")
+    entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
+    taken = {
+        cid: slack_domain.settled_mining_notice(
+            slack_domain.channel_entry(entries[cid]), source_mines=True, confirmed_at=c.at
+        )
+        for cid, c in confirmed.items()
+        if isinstance(entries.get(cid), dict)
+    }
+    entries = {**entries, **taken}
+    return lambda d: slack_domain.mining_hold(entries, slack_domain.channel_of(d["source_uri"]))
+
+
+def _count_held(
+    src: KnowledgeSource, docs: list[dict[str, str]], detail: dict[str, Any], result: PassResult
+) -> None:
+    """Count, on `result` and its metric, the source's unmined documents the extraction leg
+    holds back (`_mining_hold_of`)."""
+    hold = _mining_hold_of(src, detail)
+    if hold is None:
+        return
+    mined = _mined_of(detail)
+    held = Counter(
+        why for d in docs if mined.get(d["source_uri"]) != _mined_revision(d) and (why := hold(d))
+    )
+    result.mining_held_notice += held["notice"]
+    result.mining_held_no_entry += held["no_entry"]
+    for why, n in held.items():
+        metrics.record_mining_held(why, n)
 
 
 @dataclass
@@ -4484,7 +4534,8 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
                 result.failed += 1
                 result.mining.handled(src, kind=type(e).__name__, failed_whole=True)
                 continue
-            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC)))
+            _count_held(src, docs, detail, result)
+            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), detail))
             # A source with nothing to mine and no stale count to clear needs no write.
             if todo or detail.get("pending_extract"):
                 queues.append((src, docs, todo))
@@ -4594,7 +4645,7 @@ async def _extract_source(
                     )
                 detail = json_object((states.get(src.name) or {}).get("detail", ""))
                 mined.waits = _extract_waits(detail)
-                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC)))
+                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), detail))
 
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()

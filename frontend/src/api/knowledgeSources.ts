@@ -142,6 +142,9 @@ export interface KnowledgeSourceUpdateResult {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** A slack source whose mining this call turned on while read channels wait for the
+   *  notice that names it: the step left; "" or absent otherwise. */
+  hint?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
   /** A shared source of a native kind: its options and author-tagged types as stored. */

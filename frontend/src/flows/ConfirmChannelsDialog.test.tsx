@@ -12,14 +12,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { updateKnowledgeSource, type KnowledgeSourceUpdateResult } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import {
+  MINING_PENDING_NOTICE,
+  MINING_WAIT_NOTE,
+  SETTLE_UNMINED,
   SETTLE_WITHOUT_READING,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { ConfirmChannelsDialog } from "./ConfirmChannelsDialog";
-import { WaitingChannels } from "./sourceDetail/WaitingChannels";
+import { ConfirmChannelsDialog, confirmWords, MINING_GROUP, WAITING_GROUP } from "./ConfirmChannelsDialog";
+import { MINING_GROUP_ID, UNREAD_GROUP, WaitingChannels } from "./sourceDetail/WaitingChannels";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
@@ -294,5 +297,84 @@ describe("confirming waiting channels", () => {
       expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("channels waiting for the mining notice", () => {
+  const unmined = (n: number): KnowledgeSourceChannel => ({
+    id: `C0000MIN${n}`,
+    name: `ops-${n}`,
+    status: MINING_PENDING_NOTICE,
+    read_from: "2026-11-01T09:00:00+00:00",
+    pending_since: "2026-12-02T09:00:00+00:00",
+  });
+
+  // Fails when a channel waiting for the mining notice is not grouped apart, is said to be
+  // settled by removing the app, or is confirmed without the notice's hash.
+  it("groups them apart from the channels not read yet and confirms them with the notice's hash", async () => {
+    vi.mocked(updateKnowledgeSource).mockImplementation(async (_id, _name, body) =>
+      answer(body.confirm_channels ?? []),
+    );
+    confirmDialog([waiting(1), unmined(1), unmined(2)]);
+    const section = screen.getByRole("region", { name: "Channels to confirm" });
+    const headings = within(section)
+      .getAllByRole("heading")
+      .map((h) => h.textContent);
+    expect(headings).toEqual([WAITING_GROUP, MINING_GROUP]);
+    expect(section).toHaveTextContent(SETTLE_UNMINED);
+    expect(screen.getByRole("dialog", { name: "Confirm channels" })).toHaveAccessibleDescription(
+      confirmWords("eng-slack", true, true),
+    );
+    tick();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm 3 channels" }));
+    expect(await screen.findByText("Batch 1 of 1: 3 confirmed.")).toBeInTheDocument();
+    expect(sent()).toEqual([
+      {
+        confirm_channels: ["C00000001", "C0000MIN1", "C0000MIN2"],
+        members_notified: true,
+        expected_notice_sha256: NOTICE_SHA256,
+      },
+    ]);
+  });
+
+  it("says a confirmed channel is mined, not read from now, when every chosen one is read already", () => {
+    confirmDialog([unmined(1)]);
+    expect(screen.getByRole("dialog", { name: "Confirm channels" })).toHaveAccessibleDescription(
+      confirmWords("eng-slack", false, true),
+    );
+    const section = screen.getByRole("region", { name: "Channels to confirm" });
+    expect(section).toHaveTextContent(SETTLE_UNMINED);
+    expect(section).not.toHaveTextContent(SETTLE_WITHOUT_READING);
+  });
+
+  // Fails when the waiting list leaves them out, mixes them with the channels not read
+  // yet, or offers no checkbox for them.
+  it("lists them in a group of their own in the waiting list, each choosable", async () => {
+    const detail = {
+      name: "eng-slack",
+      kind: "slack",
+      notice: NOTICE,
+      backfill_days: 0,
+      channels: [unmined(1), waiting(1), { ...unmined(2), follow: "reading" }],
+    } as KnowledgeSourceDetail;
+    render(
+      <WaitingChannels
+        org="acme"
+        namespace="eng"
+        detail={detail}
+        expired={false}
+        focusAfterId="channels"
+        onChanged={vi.fn()}
+      />,
+    );
+    const group = document.getElementById(MINING_GROUP_ID);
+    expect(group).toHaveTextContent(MINING_GROUP);
+    const headings = screen.getAllByRole("heading", { level: 5 }).map((h) => h.textContent);
+    expect(headings).toEqual([UNREAD_GROUP, MINING_GROUP]);
+    expect(screen.getByRole("checkbox", { name: "#ops-1 (C0000MIN1)" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "#ops-2 (C0000MIN2)" })).toBeInTheDocument();
+    expect(document.body).toHaveTextContent(MINING_WAIT_NOTE);
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 });

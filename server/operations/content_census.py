@@ -1094,6 +1094,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.config": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.confirmed": "own_name",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.copies": "enum",
+    "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.hint": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.include": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.items": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.labels_without_bot": "config",

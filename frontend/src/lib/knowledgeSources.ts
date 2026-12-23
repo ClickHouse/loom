@@ -340,8 +340,10 @@ export interface KnowledgeSourceChannel {
   id: string;
   /** Its name without '#'; "" before a probe or a sync read it. */
   name: string;
-  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found;
-   *  a later build may answer another. */
+  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found,
+   *  or mining_pending_notice for a channel read and not mined until an admin confirms a
+   *  notice that says a model reads it (`MINING_PENDING_NOTICE`); a later build may answer
+   *  another. */
   status: string;
   /** When reading started, ISO UTC; "" in a probe's answer. */
   read_from: string;
@@ -2174,7 +2176,7 @@ export function noticeChangedLead(names: readonly string[]): string {
  *  followed channel it does not read. */
 export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
   return (channels ?? [])
-    .filter((c) => (!c.status || c.status === "ok") && (!c.follow || c.follow === "reading"))
+    .filter((c) => (!c.status || c.status === "ok" || miningPending(c)) && (!c.follow || c.follow === "reading"))
     .map((c) => c.name || c.id);
 }
 
@@ -3261,10 +3263,32 @@ export function slackFollowOnly(f: SourceForm): boolean {
  *  app. */
 export const WAITING_STATES: readonly string[] = ["pending_notice", "proposed", "awaiting_member"];
 
+/** The status of a read channel of a source that mines whose members were not told that a
+ *  model reads it: it is read, and none of its documents is mined until an admin confirms
+ *  the notice, which now says so. */
+export const MINING_PENDING_NOTICE = "mining_pending_notice";
+
+/** Whether a read channel waits for the notice that names decision mining. */
+export function miningPending(c: Pick<KnowledgeSourceChannel, "status">): boolean {
+  return c.status === MINING_PENDING_NOTICE;
+}
+
 /** The waiting channels a confirmation takes: all but a confirmed offer, which waits for
  *  a person to add the app. */
-export function confirmable(c: Pick<KnowledgeSourceChannel, "follow">): boolean {
-  return c.follow === "pending_notice" || c.follow === "proposed";
+export function confirmable(c: Pick<KnowledgeSourceChannel, "follow" | "status">): boolean {
+  return c.follow === "pending_notice" || c.follow === "proposed" || miningPending(c);
+}
+
+/** What a channel waiting for the mining notice means, wherever such channels are listed. */
+export const MINING_WAIT_NOTE =
+  "A channel waiting for the mining notice is read, and none of its documents is mined until you post the notice, which now says a model reads it, and confirm it.";
+
+/** How to settle a channel waiting for the mining notice without mining it. */
+export const SETTLE_UNMINED = "Not to be mined? Turn the source's decision mining off: the channel is read either way.";
+
+/** How many read channels wait for the mining notice, as the mining switch's answer says it. */
+export function miningWaitLine(n: number): string {
+  return n === 1 ? "1 channel waits for the mining notice" : `${fmtInt(n)} channels wait for the mining notice`;
 }
 
 /** The waiting list's heading in a source's details, which the form, the work list and the
@@ -3295,11 +3319,11 @@ function waitingSince(c: KnowledgeSourceChannel): string {
   return c.pending_since || c.proposed_since || "";
 }
 
-/** A source's channels waiting for their notice or offered by its propose item, the longest
- *  waiting first. */
+/** A source's channels waiting for their notice, offered by its propose item or waiting for
+ *  the mining notice, the longest waiting first. */
 export function waitingChannels(source: Pick<KnowledgeSource, "channels">): KnowledgeSourceChannel[] {
   return (source.channels ?? [])
-    .filter((c) => WAITING_STATES.includes(c.follow ?? ""))
+    .filter((c) => WAITING_STATES.includes(c.follow ?? "") || miningPending(c))
     .sort((a, b) => waitingSince(a).localeCompare(waitingSince(b)) || a.name.localeCompare(b.name));
 }
 
@@ -3681,6 +3705,7 @@ export const CHANNEL_SHORT: Record<string, string> = {
   archived: "archived",
   not_in_channel: "the app is not in it",
   channel_not_found: "deleted in Slack",
+  mining_pending_notice: "waiting for the mining notice",
 };
 
 /** A channel as a line names it: "#design", else its id. */
@@ -3819,6 +3844,8 @@ export function channelStatusWords(status: string, name: string): string {
       return `The app was removed from ${c}. Nothing was deleted. Invite it back, then read the channel again.`;
     case "channel_not_found":
       return `${c} was deleted in Slack. Loom removes the threads it read from it.`;
+    case MINING_PENDING_NOTICE:
+      return `${c} is read, and none of its threads is mined until an admin confirms the notice that says a model reads it.`;
     default:
       return `${c}: ${status}`;
   }

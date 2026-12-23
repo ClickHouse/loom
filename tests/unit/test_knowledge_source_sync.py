@@ -5054,14 +5054,21 @@ def test_grant_retries_moves_only_spent_entries_it_accepts() -> None:
 
 def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> None:
     now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
-    young = {"source_uri": "u1", "source_revision": "2026-12-14T07:00:00.000Z"}
-    old = {"source_uri": "u2", "source_revision": "2026-12-14T05:00:00.000Z"}
+    young_uri, old_uri = (
+        "slack://T0ACME01/C0GENERAL/1765695600.000100",
+        "slack://T0ACME01/C0GENERAL/1765688400.000100",
+    )
+    young = {"source_uri": young_uri, "source_revision": "2026-12-14T07:00:00.000Z"}
+    old = {"source_uri": old_uri, "source_revision": "2026-12-14T05:00:00.000Z"}
+    detail = {
+        "slack_channels": {"C0GENERAL": {"read_from": "2026-12-01T00:00:00Z", "status": "ok"}}
+    }
     slack_src = KnowledgeSource(ORG, NS, "chat", "slack", "id-chat")
-    ripe = source_sync._ripe_of(slack_src, now)
-    assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
+    ripe = source_sync._ripe_of(slack_src, now, detail)
+    assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == [old_uri]
     assert len(source_sync._unmined([young, old], {})) == 2
     gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
-    assert source_sync._ripe_of(gdrive, now) is None
+    assert source_sync._ripe_of(gdrive, now, {}) is None
 
 
 class _QueuedLease:
@@ -5158,7 +5165,7 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
     now = datetime.now(UTC)
 
     def _thread(ts: str, last: datetime) -> str:
-        uri = f"slack://T1/C1/{ts}"
+        uri = f"slack://T0ACME01/C1/{ts}"
         world.docs[uri] = {
             "actor": SYNC_WORKER_ACTOR,
             "tags": [source_tag("chat")],
@@ -5172,6 +5179,10 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
 
     settled = _thread("1765700000.000100", now - timedelta(hours=7))
     going = _thread("1765710000.000100", now - timedelta(hours=1))
+    # Its channel's members were told that a model reads it.
+    entry = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok", "mining_notice": "named"}
+    detail = {"slack_channels": {"C1": entry}}
+    world.states["chat"] = {"state_value": "", "detail": json.dumps(detail)}
     asyncio.run(source_sync.run_sync())
     mined = [uri for uri, _, _ in world.mined]
     assert settled in mined and DOC1 in mined and going not in mined
