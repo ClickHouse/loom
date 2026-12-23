@@ -2447,16 +2447,18 @@ for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
       [ -e "var/steps/$chain/$arm-$repetition" ] && continue
       python bench/session_steps/run.py session --chain "$chain" --arm "$arm" \
         --repetition "$repetition" --out var/steps --baseline-plugin <released plugin> \
-        --max-usd <cap> --api-key-file var/key.txt || [ $? -eq 2 ] || break 3
+        --max-usd <cap> --api-key-file var/key.txt || break 3
     done
   done
 done
 ```
 
-Ctrl-C ends the loop, and so does a session that exits 1. Start the same loop again to go on: it
-skips each session that has a folder. One that a crash of the machine cut has a folder and no row,
-so `--max-usd` does not count its dollars. When every session has run, or `--max-usd` refused one,
-grade the patches and compare the arms:
+Ctrl-C ends the loop, and so does a session that is not valid, since what made it so (a refused key,
+a plugin whose hooks fail) can meet the next one, and no session runs twice. Read its `reason` in
+`var/steps/sessions.tsv`, then start the same loop again to go on: it skips each session that has a
+folder. One that a crash of the machine cut has a folder and no row, so `--max-usd` does not count
+its dollars. When every session has run, or `--max-usd` refused one, grade the patches and compare
+the arms:
 
 ```bash
 python bench/session_steps/run.py grade --out var/steps
@@ -2465,13 +2467,12 @@ python bench/session_steps/run.py report --out var/steps
 
 - `session` adds one row to `<out>/sessions.tsv` and keeps the five prompts, the stream and the
   patch in `<out>/<chain>/<arm>-<repetition>/` (`prompts.json`, `stream.jsonl`, `patch.diff`). It
-  exits 2 for a session that is not valid. It exits 1 when a turn ended in an error, since a refused
-  key or a provider that is down fails the next session as well, and when it starts no session: the
-  folder exists, or the arm's expected cost is more than what `--max-usd` has left. That cost is the
-  mean of the arm's sessions that ended all five turns, or 3 dollars before the first. A session
-  that ended inside a turn counts as at least that much, since the client states no dollars for the
-  turn. `session` passes what is left to the client as its budget. Ctrl-C keeps the row, as one that
-  is not valid. One `session` at a time for an `<out>`.
+  exits 2 for a session that is not valid, and 1 when it starts none: the folder exists, or the
+  arm's expected cost is more than what `--max-usd` has left. That cost is the mean of the arm's
+  sessions that ended all five turns, or 3 dollars before the first. A session that ended inside a
+  turn counts as at least that much, since the client states no dollars for the turn. `session`
+  passes what is left to the client as its budget. Ctrl-C keeps the row, as one that is not valid
+  when it came before the client's end. One `session` at a time for an `<out>`.
 - `grade` applies each valid session's patch and the hidden tests in a new container. No test of
   a fix is ever in a container that an agent runs in. It exits 1 when it could not grade a session,
   after it graded the others; the next `grade` tries that session again.

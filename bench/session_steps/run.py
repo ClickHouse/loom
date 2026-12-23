@@ -45,6 +45,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -351,16 +352,19 @@ def deciding(
     before: Mapping[str, str], alone: Mapping[str, Mapping[str, str]], together: Mapping[str, str]
 ) -> dict[str, list[str]]:
     """By task, the hidden tests that fail at the base and pass with the task's own fix. `alone`
-    has the outcomes with each task's fix, `together` with both. A task with no such test is
-    refused, since nothing tells its fix from none, and so is one whose tests import a name that
-    the fix adds, which no bug report tells, and fixes that break one another."""
+    has the outcomes with each task's fix, `together` with both. A test that `before`, the run at
+    the base, does not name was skipped there or cut by the time limit: it did not fail. A task
+    with no test that did is refused, since nothing tells its fix from none, and so is one whose
+    tests import a name that the fix adds, which no bug report tells, and fixes that break one
+    another."""
     found = {}
     for task, after in alone.items():
-        tests = [t for t, o in after.items() if o == "PASSED" and before.get(t) != "PASSED"]
+        passed = [test for test, outcome in after.items() if outcome == "PASSED"]
+        if any(before.get(test.split("::")[0]) == "ERROR" for test in passed):
+            sys.exit(f"{task}: a file of its hidden tests cannot be imported without the fix")
+        tests = [test for test in passed if before.get(test) in ("FAILED", "ERROR")]
         if not tests:
             sys.exit(f"{task}: no hidden test fails at the base and passes with the fix")
-        if any(before.get(test.split("::")[0]) == "ERROR" for test in tests):
-            sys.exit(f"{task}: a file of its hidden tests cannot be imported without the fix")
         lost = [test for test in tests if together.get(test) != "PASSED"]
         if lost:
             sys.exit(f"{task}: with both fixes {len(lost)} tests fail, {lost[0]} first")
@@ -632,6 +636,18 @@ def converse(
     client.wait()
 
 
+@contextlib.contextmanager
+def ctrl_c(how: int) -> Iterator[None]:
+    """Inside, a Ctrl-C waits for the end of the block (`SIG_BLOCK`) or is raised at once
+    (`SIG_UNBLOCK`). Where it waits, it does not end a command started there either."""
+    outside = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        signal.pthread_sigmask(how, {signal.SIGINT})  # raises one that waited
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, outside)
+
+
 def play(
     sandbox: Box,
     chain: Chain,
@@ -663,11 +679,12 @@ def play(
         ) as client,
     ):
         try:
-            converse(client, prompts, stream, before)
-            # Against the base commit, so a fix the agent committed is in the patch too. `grade`
-            # leaves the hidden test files out by name, and a rename goes by its new name alone.
-            diff = f"git diff --cached --binary --no-renames {chain['base_commit']}"
-            patch = sandbox.sh(f"git add -A && {diff}")
+            with ctrl_c(signal.SIG_UNBLOCK):
+                converse(client, prompts, stream, before)
+                # Against the base commit, so a fix the agent committed is in the patch too. `grade`
+                # leaves the hidden test files out by name, and a rename goes by its new name alone.
+                diff = f"git diff --cached --binary --no-renames {chain['base_commit']}"
+                patch = sandbox.sh(f"git add -A && {diff}")
         except (KeyboardInterrupt, SystemExit) as e:  # what it spent still has to be in a row
             client.terminate()  # or its `docker exec`: the client then ends with the container
             stopped = e
@@ -684,9 +701,8 @@ def network_of(args: argparse.Namespace) -> str:
 
 def session(args: argparse.Namespace) -> int:
     """One session and its row, which whatever ended it holds the dollars the client last stated:
-    a turn that was cut has none. Exits 2 when the session is not valid, but 1 when a turn ended in
-    an error: a refused key, a provider that is down or a spent budget meets the next session too.
-    Ctrl-C is raised again once the row is kept, so that it also ends a loop over sessions."""
+    a turn that was cut has none. Exits 2 when the session is not valid. Ctrl-C is raised again once
+    the row is kept, so that it also ends a loop over sessions."""
     out = Path(args.out)
     row: dict[str, Any] = {name: getattr(args, name) for name in ("chain", "arm", "repetition")}
     cell = cell_of(out, row)
@@ -719,32 +735,38 @@ def session(args: argparse.Namespace) -> int:
                     *(("--max-budget-usd", f"{left:.2f}") if left else ()),
                 ]
                 env = CLIENT | model_env | loom_env | OPTIONS.get(args.arm, {})
-                cell.mkdir(parents=True)  # nothing before this leaves one, so a failed start reruns
-                # The code host gives a bug report as it is at this moment.
-                (cell / "prompts.json").write_text(json.dumps(prompts, indent=2), encoding="utf-8")
-                seconds, stopped = play(sandbox, chain, prompts, command, env, cell)
-            with (cell / "stream.jsonl").open(encoding="utf-8") as stream:
-                said = read.rows_of(stream)
-            why = (str(stopped) or "Ctrl-C").splitlines()[0]
-            row |= read.session_row(
-                said,
-                arm=args.arm,
-                version=version(plugin) if plugin else "",
-                turns=len(prompts),
-                memories=chain["memories"],
-                signature=chain["signature"],
-                answered=answered(),
-                capped=seconds >= long_task.WALL_CAP_S,
-                stopped=f"the runner stopped it: {why}" if stopped else "",
-            )
-            row |= {"repository": chain["repository"], "wall_seconds": f"{seconds:.1f}"}
-            # Before the erasure, whose failure must not lose the bill.
-            keep(out, [*kept(out), row])
+                # Nothing before this leaves a folder, so a failed start reruns. From here on a
+                # Ctrl-C waits for the row: a folder without one hides what the session cost.
+                with ctrl_c(signal.SIG_BLOCK):
+                    cell.mkdir(parents=True)
+                    # The code host gives a bug report as it is at this moment.
+                    asked = json.dumps(prompts, indent=2)
+                    (cell / "prompts.json").write_text(asked, encoding="utf-8")
+                    seconds, stopped = play(sandbox, chain, prompts, command, env, cell)
+                    with (cell / "stream.jsonl").open(encoding="utf-8") as stream:
+                        said = read.rows_of(stream)
+                    why = ""
+                    if stopped:
+                        first = (str(stopped) or "Ctrl-C").splitlines()[0]
+                        why = f"the runner stopped it: {first}"
+                    row |= read.session_row(
+                        said,
+                        arm=args.arm,
+                        version=version(plugin) if plugin else "",
+                        turns=len(prompts),
+                        memories=chain["memories"],
+                        signature=chain["signature"],
+                        # A session the runner stopped is invalid whatever the ledger says.
+                        answered=bool(stopped) or answered(),
+                        capped=seconds >= long_task.WALL_CAP_S,
+                        stopped=why,
+                    )
+                    row |= {"repository": chain["repository"], "wall_seconds": f"{seconds:.1f}"}
+                    # Before the erasure, whose failure must not lose the bill.
+                    keep(out, [*kept(out), row])
     print(json.dumps(row))
     if isinstance(stopped, KeyboardInterrupt):
         raise stopped
-    if any(map(read.in_error, read.results(said))):
-        return 1
     return 2 if row["state"] == "invalid" else 0
 
 

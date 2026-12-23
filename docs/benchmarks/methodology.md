@@ -947,8 +947,10 @@ of those the bounds are not measured. With few chains they are too narrow
 
 Limits: a released plugin of another version can also differ from `program` in what is not an
 option, so `today` measures the release and not one switch. The client tells the model how much
-of its budget is left, and that shrinks over a run. The container is on the server's Docker
-network. The agent's token names one session's namespace and the chain's code.
+of its budget is left, and that shrinks over a run. Each hook of `irrelevant` that can print a note
+starts a shell and a second Node process, so its seconds are a little higher than those of `program`
+for the same work. The container is on the server's Docker network. The agent's token names one
+session's namespace and the chain's code.
 
 ## The measured-goal report
 

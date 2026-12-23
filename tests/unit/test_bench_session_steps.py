@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -197,30 +198,45 @@ def test_grading_goes_on_after_a_patch_that_does_not_apply(
     assert found == [("none", ""), ("today", "yes"), ("program", "")]
 
 
-@pytest.mark.parametrize("ends", ["Ctrl-C", "a refused key"])
+@pytest.mark.parametrize(
+    ("ends", "reason"),
+    [
+        ("Ctrl-C twice", "the runner stopped it: Ctrl-C; the client ended in turn 1 of 5"),
+        ("Ctrl-C after the client", ""),
+        ("a refused key", "turn 1 ended in an error: a refused key; the client ended in turn 2"),
+    ],
+)
 def test_a_session_that_ends_the_loop_keeps_its_row(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ends: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ends: str, reason: str
 ) -> None:
     shutil.which("node") or pytest.skip("needs node")
+    rows_of = read.rows_of
 
     def converse(_client: Any, _prompts: Any, stream: io.TextIOBase, _before: Any) -> None:
         run.keep(tmp_path, [_kept("today", "a", 1)])  # what `grade` writes meanwhile
-        if ends == "Ctrl-C":
-            raise KeyboardInterrupt
-        stream.write(json.dumps(_result(0) | {"is_error": True, "result": ends}) + "\n")
+        if ends == "Ctrl-C twice":
+            signal.raise_signal(signal.SIGINT)
+        refused = _result(0) | {"is_error": True, "result": ends}
+        said = [refused] if ends == "a refused key" else _session(version="", turns=run.TURNS)
+        stream.writelines(json.dumps(row) + "\n" for row in said)
+
+    def before_the_row(stream: io.TextIOBase) -> list[dict[str, Any]]:
+        if "Ctrl-C" in ends:
+            signal.raise_signal(signal.SIGINT)
+        return rows_of(stream)
 
     monkeypatch.setattr(run, "converse", converse)
+    monkeypatch.setattr(read, "rows_of", before_the_row)
     command = "run.py session --fake --chain shop-1-2 --arm none --claude true --out"
     monkeypatch.setattr(sys, "argv", [*command.split(), str(tmp_path)])
-    if ends == "Ctrl-C":
+    if "Ctrl-C" in ends:
         with pytest.raises(KeyboardInterrupt):  # which ends the shell's loop over sessions
             run.main()
     else:
-        assert run.main() == 1
+        assert run.main() == 2
     graded, row = run.kept(tmp_path)
-    assert (graded["resolved"], row["state"]) == ("yes", "invalid")
-    said = "the runner stopped it: " if ends == "Ctrl-C" else "turn 1 ended in an error: "
-    assert row["reason"].startswith(said + ends)
+    assert (graded["resolved"], row["state"]) == ("yes", "invalid" if reason else "valid")
+    assert row["reason"].startswith(reason)
     prompts = json.loads((run.cell_of(tmp_path, row) / "prompts.json").read_text(encoding="utf-8"))
     assert len(prompts) == run.TURNS and "leaves out the first book" in prompts[0]
 
@@ -372,7 +388,7 @@ def test_an_agent_that_reads_a_memory_itself_leaves_the_irrelevant_arm() -> None
 
 
 def test_a_chain_without_failing_tests_is_refused() -> None:
-    before = {"a": "FAILED", "b": "PASSED"}
+    before = {"a": "FAILED", "b": "PASSED", "c": "FAILED"}
     alone = {"one": {"a": "PASSED", "b": "PASSED"}, "two": {"c": "PASSED"}}
     assert run.deciding(before, alone, {"a": "PASSED", "c": "PASSED"}) == {
         "one": ["a"],
@@ -380,6 +396,9 @@ def test_a_chain_without_failing_tests_is_refused() -> None:
     }
     with pytest.raises(SystemExit, match="two: no hidden test fails"):
         run.deciding(before, alone | {"two": {"b": "PASSED"}}, {"a": "PASSED"})
+    # The base run can skip a test, and the time limit can cut the run: neither is a failure.
+    with pytest.raises(SystemExit, match="one: no hidden test fails"):
+        run.deciding({}, alone, {"a": "PASSED", "c": "PASSED"})
     with pytest.raises(SystemExit, match="two: a file of its hidden tests cannot be imported"):
         two = {"new.py::c": "PASSED"}
         run.deciding(before | {"new.py": "ERROR"}, alone | {"two": two}, {"a": "PASSED"} | two)
