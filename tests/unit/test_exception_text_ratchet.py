@@ -86,11 +86,15 @@ BASELINE = {
     "server/code/app/index/tier_checkout.py": 1,
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
+    # parse's AudienceGrantsError: Loom-written, it quotes only the caller's own grant.
+    "server/code/app/repo_audience.py": 1,
     "server/code/app/search/handler.py": 1,
     # _compiled_globs' reason a glob of the operator's code_search_generated_globs is
     # refused: kept in a list that is only logged
     "server/code/app/search/priors.py": 1,
     "server/code/domain/index/instruction_sync.py": 2,
+    # an operator entry's AudienceGrantsError: only its reason, a fixed word, is kept.
+    "server/code/domain/index/repos.py": 1,
     "server/code/workers/backport_gaps.py": 2,
     "server/code/workers/coverage_import.py": 1,
     "server/code/workers/crossref.py": 1,
