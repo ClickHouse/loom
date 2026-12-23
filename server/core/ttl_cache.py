@@ -262,6 +262,7 @@ CACHE_NAMES = frozenset(
         "memory.key_axis_shares",
         "memory.keyed_update_fleet",
         "memory.list_counts",
+        "memory.names_replaced",
         "memory.namespace_calibrations",
         "memory.namespace_health",
         "memory.own_namespace",

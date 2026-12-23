@@ -7,13 +7,18 @@ The stored form is `lemma_relation`'s: `founded_by` and `founded by` are both `f
 A stored form two verbs claim, or one verb in both orientations, is a collision: it is
 left out of the map, so neither verb reads it and its triples are read as stored.
 
+A register checks a new spelling against `spelling_claims` instead: every accepted or
+pending verb's spellings by stored form, collisions included, since a pending verb's facts
+would share the form once it is accepted.
+
 Pure. `namespace_ontology` builds one map per ontology snapshot from the namespace's own
-relation verbs, so a seed relation counts only once the namespace registers it.
+relation verbs, so a seed relation counts only once the namespace registers it, and the
+register builds the claims from the rows it read under the scope's claim.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from types import MappingProxyType
@@ -21,6 +26,10 @@ from typing import Literal
 
 from server.identity.domain.relations import RelationDef
 from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE, lemma_relation
+
+Role = Literal["name", "alias", "inverse"]
+# A verb's spelling with what it is to that verb: (verb name, spelling, role).
+Spelled = tuple[str, str, Role]
 
 
 @lru_cache(maxsize=65_536)
@@ -38,6 +47,20 @@ class Resolved:
     inverse: str  # the registered inverse name; "" for none
     is_inverse: bool  # the spelling reads the relation from its other end
     via: Literal["name", "alias", "inverse"]
+
+
+@dataclass(frozen=True, slots=True)
+class Collision:
+    """Why a register refuses a relation verb's spelling (`SpellingClaims.collides`)."""
+
+    reason: Literal["relation_spelling_taken", "relation_name_unstorable"]
+    spelling: str  # the spelling refused
+    field: str  # where the request holds it: name, inverse or aliases[i]
+    stored: str  # the form the triple writer would store it in
+    # relation_spelling_taken: the verb that holds the form, and its spelling stored so
+    other: str = ""
+    other_spelling: str = ""
+    role: Role | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +94,57 @@ class RelationMap:
         aliases. An inverse form is left out: cardinality holds per stored subject, and a
         triple stored under the inverse has the other end as its subject."""
         return self._cardinality
+
+
+@dataclass(frozen=True, slots=True)
+class SpellingClaims:
+    """The stored forms a register's new spelling may not take (`spelling_claims`)."""
+
+    # stored form -> the spellings of accepted or pending verbs stored so, collisions included
+    by_stored: Mapping[str, tuple[Spelled, ...]]
+
+    def collides(self, candidate: RelationDef, *, known: Collection[str] = ()) -> Collision | None:
+        """Why `candidate`, as the registry serves it, may not be stored, or None: a spelling
+        stored as one character or none (the writer keeps no such verb), as a form another
+        accepted or pending verb holds, or as a form `candidate` reads from both ends. The
+        spellings in `known`, those the stored term already spells, are not checked again,
+        so a collision stored before this check never blocks an edit of the term."""
+        spelled = _fields(candidate)
+        forms: dict[str, list[tuple[str, bool, str]]] = {}
+        for spelling, is_inverse, at in spelled:
+            forms.setdefault(stored_form(spelling), []).append((spelling, is_inverse, at))
+        for spelling, is_inverse, at in spelled:
+            if spelling in known:
+                continue
+            stored = stored_form(spelling)
+            if len(stored) <= 1:
+                return Collision("relation_name_unstorable", spelling, at, stored)
+            # Read as stated and from the other end at once, the form has no orientation.
+            twin = next((o for o in forms[stored] if o[1] != is_inverse), None)
+            others = (c for c in self.by_stored.get(stored, ()) if c[0] != candidate.name)
+            taken = (
+                (candidate.name, twin[0], _role_at(twin[2]))
+                if twin is not None
+                else min(others, default=None)
+            )
+            if taken is not None:
+                verb, other, role = taken
+                return Collision("relation_spelling_taken", spelling, at, stored, verb, other, role)
+        return None
+
+
+def _fields(rel: RelationDef) -> list[tuple[str, bool, str]]:
+    """(spelling, is_inverse, request path) of each of `rel`'s spellings, in the order of
+    `RelationDef.spellings`: the name, the inverse when it has one of its own, then each
+    alias."""
+    spelled = rel.spellings()
+    paths = ["name", "inverse"][: len(spelled) - len(rel.aliases)]
+    paths += (f"aliases[{i}]" for i in range(len(rel.aliases)))
+    return [(s, is_inverse, at) for (s, is_inverse), at in zip(spelled, paths, strict=True)]
+
+
+def _role_at(at: str) -> Role:
+    return "name" if at == "name" else "inverse" if at == "inverse" else "alias"
 
 
 def build(defs: Iterable[RelationDef]) -> RelationMap:
@@ -108,3 +182,16 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
         collisions=MappingProxyType(collisions),
         _cardinality=MappingProxyType(declared),
     )
+
+
+def spelling_claims(defs: Iterable[RelationDef]) -> SpellingClaims:
+    """The forms the accepted and pending definitions among `defs` claim; the others claim
+    none."""
+    spelled: dict[str, list[Spelled]] = {}
+    for d in defs:
+        if d.status in ("accepted", "pending"):
+            for spelling, _is_inverse, at in _fields(d):
+                spelled.setdefault(stored_form(spelling), []).append(
+                    (d.name, spelling, _role_at(at))
+                )
+    return SpellingClaims(MappingProxyType({k: tuple(v) for k, v in spelled.items()}))

@@ -546,11 +546,25 @@ def _legs(
 
         return run
 
+    async def none_overdue(**_: Any) -> int:
+        return 0
+
     monkeypatch.setattr(source_governance, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+    monkeypatch.setattr(
+        source_governance.revocation_purge,
+        "run_leg",
+        leg("revocation", source_governance.revocation_purge.Tally()),
+    )
+    monkeypatch.setattr(source_governance.revocation_queue, "overdue", none_overdue)
     monkeypatch.setattr(
         source_governance.source_governance,
         "run_once",
         leg("sources", source_governance.source_governance.Tally()),
+    )
+    monkeypatch.setattr(
+        source_governance.rolling_sweep,
+        "run_once",
+        leg("rolling", source_governance.rolling_sweep.Tally()),
     )
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg("release", _Release()))
     monkeypatch.setattr(
@@ -572,7 +586,15 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
 ) -> None:
     order = _legs(monkeypatch, mode_advice.Tally(1, 2))
     counts = asyncio.run(source_governance.run_pass())
-    assert [name for name, _ in order] == ["sources", "release", "catalog", "optout", "advice"]
+    assert [name for name, _ in order] == [
+        "revocation",
+        "sources",
+        "rolling",
+        "release",
+        "catalog",
+        "optout",
+        "advice",
+    ]
     # Four statement deadlines in turn and a margin before the pass's end.
     assert order[-1] == ("advice", 1000.0 + 600 - 300)
     assert counts["advice_namespaces"] == 1 and counts["advice_moves"] == 2

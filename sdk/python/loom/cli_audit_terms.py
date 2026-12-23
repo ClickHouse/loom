@@ -120,6 +120,10 @@ def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
             return f"Checked {term}: nothing was stale"
         return f"Confirmed {term} still holds"
     if event_type == REGISTER_OP:
+        # A save of the term as it stood writes nothing but its row; a row an earlier build
+        # wrote has no `written`, and its save wrote.
+        if subject.get("written") is False:
+            return f"Saved {term}: nothing changed"
         return f"{_register_verb(subject.get('before'), subject.get('after'))} {term}"
     return None
 

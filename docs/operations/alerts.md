@@ -1195,6 +1195,14 @@ A retention sweep's backlog has been older than `sweepBehindSeconds` (900 s) for
 minutes: caught up it reads about one pass and its interval. The runbook is in
 [monitoring](monitoring.md#retention-sweeps).
 
+## LoomContentKeyRetireBehind
+
+Content key retirement work has been past due for longer than
+`contentKeyRetireBehindSeconds` (86,400 s) for 30 minutes: an org owed a retirement and not
+claimed, a retirement not finished, or a key table's rewrite not done. Until it is done, the
+keys an erasure deleted stay readable in Postgres's files, and the erasures' `keys_retired`
+stays false. The runbook is in [monitoring](monitoring.md#content-key-retirement).
+
 ## LoomSweepRescanStale
 
 A retention sweep has not completed a walk from the head of its index in twice

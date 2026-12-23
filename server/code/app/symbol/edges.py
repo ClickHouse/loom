@@ -13,7 +13,7 @@ from server.code.app.symbol.resolve import _seed_ids_of
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
-from server.core.errors import ValidationError
+from server.core.errors import ValidationError, WrongRepositoryError
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -298,13 +298,16 @@ def _with_overlay_seeds(
 
 
 async def _pr_overlay(repo: CodeRepo, org: str, ns: str, pr_number: int) -> Any:
-    """The PR's overlay, or one whose `reason` says why it is off; a failed load is
-    `overlay_note: error` and the read continues on the index alone."""
+    """The overlay of the request's working tree or of the PR, or one whose `reason` says
+    why it is off; a failed load is `overlay_note: error` and the read continues on the
+    index alone. A working tree of another repository is refused."""
 
     from server.code.app.index import pr_overlay as po
 
     try:
         return await po.overlay_for_namespace(repo, org, ns, pr_number)
+    except WrongRepositoryError:
+        raise
     except Exception as e:  # noqa: BLE001 — the overlay is additive; the index answers
         degradations.partial("code_index", "pr_overlay_unread", e)
         logger.warning("code overlay for PR %s failed: %s", pr_number, e)

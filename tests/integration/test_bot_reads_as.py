@@ -64,7 +64,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app.include_router(org_router)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="https://loom.example.com", timeout=60.0
+            transport=transport, base_url="http://test", timeout=60.0
         ) as client:
             yield ch, client
     set_current_auth(None)

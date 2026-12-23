@@ -185,6 +185,8 @@ _stats_reads: dict[str, tuple[None, float]] = {}
 _unconfirmed: dict[str, tuple[tuple[int, float | None], float]] = {}
 _lane_checks: dict[str, tuple[LaneCheck, float]] = {}
 _journal: dict[str, tuple[Journal, float]] = {}
+# The content key retirement's last reading: (overdue_s, suspended_overdue_s).
+_content_keys: dict[str, tuple[tuple[float, float], float]] = {}
 _lock = threading.Lock()
 
 
@@ -246,6 +248,12 @@ def set_lane_check(check: LaneCheck) -> None:
 
 def set_journal(reading: Journal) -> None:
     _put(_journal, "", reading)
+
+
+def set_content_keys(overdue_s: float, suspended_overdue_s: float) -> None:
+    """The content key retirement's reading: how long the oldest work it owes has been past
+    due, over the orgs it takes and over the suspended orgs."""
+    _put(_content_keys, "", (overdue_s, suspended_overdue_s))
 
 
 def fresh_readings() -> dict[str, tuple[Backlog, float]]:
@@ -488,6 +496,22 @@ def _register_publication(meter: Any) -> None:
         "s",
         "Seconds from now to the first hour with no memory journal partition",
         lambda: [(j.ahead_s, {}) for j in journals()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.content_keys.overdue_s",
+        "s",
+        "Seconds the oldest content key retirement or key table rewrite owed has been past "
+        "due, over the orgs the retirement takes, at its last pass; 0 for none",
+        lambda: [(r[0], {}) for r, _ in _fresh(_content_keys).values()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.content_keys.suspended_overdue_s",
+        "s",
+        "Seconds the oldest content key retirement owed by a suspended org has been past due, "
+        "at the retirement's last pass; 0 for none",
+        lambda: [(r[1], {}) for r, _ in _fresh(_content_keys).values()],
     )
     _gauge(
         meter,
