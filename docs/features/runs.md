@@ -65,9 +65,10 @@ recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client
 is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
 does not prove that the server wrote it: a build that does not reserve the key stores a
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-The server also writes `begun_over_mcp` (`true` when the run's last `run.begin` came over
-MCP with a coding plugin's `environment`, so the agent [closes it](#one-close-a-run), not
-the plugin; one a client sends is dropped), `role`
+The server also writes `begun_over_mcp`, which says who [closes](#one-close-a-run) a run
+with a coding plugin's `environment` (`true` when an agent began it over MCP; `false` once
+a `run.begin` is sent again on a run the plugin's hook began; a later begin changes neither,
+and one a client sends is dropped), `role`
 (from `run.begin`), `recalled_keys` (from `run.complete`), `retain` (on every close: the
 mode that close applied, which [rows written later
 take](#what-happens-to-the-rows-a-run-wrote)), `closed_by` (on a close the server makes
@@ -99,7 +100,7 @@ Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are 
 first, then the last `memories_likely_used`, then the last `memories_misled`. If the text
 is still over, a marker (`_truncated`, `_bytes`) replaces it, which
 keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` when it has
-the session-run form, `begun_over_mcp` when it is `true`, the two lists, cut the same way,
+the session-run form, `begun_over_mcp`, the two lists, cut the same way,
 and a coding-agent plugin's off-the-record mark: `off_record` when it is `true` and
 `off_record_spans` when it is an integer from 0 to 1,000. A key cut from a list keeps its
 usage events, so a report sent again does not count it twice. The marker also keeps what a
@@ -1166,7 +1167,8 @@ The labels `memory.outcome` and `memory.outcome_run` wrote under the run count t
 in `memories_used` that has a `used` event under the run gets no second one, and one that
 has an `evidence` or a `harm` event is not judged again; the event it lacks is written. A
 key in `memories_used` that `memory.outcome` judged `negative` under the run joins `misled`
-instead and gets no event.
+instead and gets no event; one an earlier call put in the run's `memories_used` stays there
+too.
 
 `memory.outcome` with `negative` judges the memory itself, so it writes `misled` beside
 `harm`; `memory.outcome_run`, which grades every key of a run alike, writes `harm` alone. A
@@ -2218,9 +2220,10 @@ twice credits nothing the second time.
   `run_scope` around an agent that has Loom's tools, or an orchestrator that set the header
   for a subagent. A call that names that run in `run_id` closes it, but for a plugin's.
 - The run is a coding plugin's, whether the call names it or not. The Claude Code and Codex
-  plugins begin a session's run over HTTP and end it with the session: its `environment` is
-  `claude-code` or `codex`, and its `metadata` has neither `begun_over_mcp` nor
-  `session_run`, which mark a run the agent opened itself.
+  plugins begin a session's run over HTTP, with `claude-code` or `codex` as its
+  `environment`, and end it with the session. A `run.begin` an agent sends over MCP on that
+  run keeps its `environment` and leaves it the plugin's to close. A run the agent began
+  itself is the agent's to close, whatever `environment` it names.
 
 A report credits the memories it names, as its own `status` or `outcome` says the work
 went, adds the keys to the run's lists, and stores its checks, commits and reflection. It

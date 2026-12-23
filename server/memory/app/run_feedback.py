@@ -51,7 +51,8 @@ REPORT_KINDS: tuple[str, ...] = (MISLED_EVENT, USED_EVENT, LIKELY_USED_EVENT)
 @dataclass(frozen=True, slots=True)
 class ReportRun:
     """The run a report is on, and how its credit counts: `outcome` judges the memories it
-    used, `weight` is their events' count, and only rows inside `scope` take a label."""
+    used, `weight` is their events' count, and only rows inside `scope` take a label.
+    `used_keys`, `misled_keys` and `likely_keys` are those the run's row holds as reported."""
 
     org: str
     namespace: str
@@ -60,12 +61,16 @@ class ReportRun:
     outcome: Outcome
     weight: int
     scope: ReadFilters
+    used_keys: set[str]
+    misled_keys: set[str]
+    likely_keys: set[str]
 
 
 @dataclass(frozen=True, slots=True)
 class ReportCounts:
-    """What a report named that holds a live memory, each key under one kind, and how many
-    memories got each event. A key the run reported before is listed and gets none.
+    """What a report adds to the lists of the run's row, each key that holds a live memory
+    under one kind, and how many memories got each event. A key whose label the run already
+    has, and its row does not hold, is listed and gets none.
     `id_rows`: the used rows this report credited."""
 
     used_keys: list[str] = field(default_factory=list)
@@ -107,11 +112,18 @@ async def record_report(
     caller's principal, so `run.retract_credit` can cancel the labels. A memory used gets
     `used`, and `evidence` or `harm` as the run ended; one that misled gets `misled` and
     `harm` however the run ended; one likely used gets `likely_used` alone. A key goes
-    under the strongest kind it is named for, in this report or by a label the run already
-    has (`memory.outcome` writes them too), and one with no live memory in scope is
-    dropped. At most `room` used keys are taken.
+    under the strongest kind it is named for, in this report, by the run's row or by a label
+    the run already has (`memory.outcome` writes them too). One the row holds under that kind
+    adds nothing: the row can know more than the usage events, which another process may
+    still be holding. One with no live memory in scope is dropped. At most `room` used keys
+    are taken.
     Best effort past the reads: a label that fails never fails the close."""
     lists = {MISLED_EVENT: misled, USED_EVENT: used, LIKELY_USED_EVENT: likely_used}
+    held = {
+        MISLED_EVENT: run.misled_keys,
+        USED_EVENT: run.used_keys,
+        LIKELY_USED_EVENT: run.likely_keys,
+    }
     kinds: dict[str, str] = {}
     for kind in REPORT_KINDS:
         for key in lists[kind]:
@@ -137,8 +149,8 @@ async def record_report(
             continue
         memory_id = str(row["memory_id"])
         counted = before.get(memory_id, set())
-        kind = next(k for k in REPORT_KINDS if k == named or k in counted)
-        if kind == USED_EVENT and len(keys[kind]) >= room:
+        kind = next(k for k in REPORT_KINDS if k == named or k in counted or key in held[k])
+        if key in held[kind] or (kind == USED_EVENT and len(keys[kind]) >= room):
             continue
         keys[kind].append(key)
         # A label the run already has is stronger than this report's: it stands alone.

@@ -1711,7 +1711,12 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
-    fake.all.append([{"memory_id": "id-b", "memory_key": "ci:flaky"}])
+    fake.all.append(
+        [
+            {"memory_id": "id-a", "memory_key": "auth.login.timeout"},
+            {"memory_id": "id-b", "memory_key": "ci:flaky"},
+        ]
+    )
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1731,8 +1736,6 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
     assert (out.status, out.retain) == ("completed", "demote") and out.duration_ms > 5
     # Only the memory no close reported is credited, as used: the first close said how
     # the run ended. This close ends the run, its live state with it.
-    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
-    assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
     assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-b", "used")]
     assert [sql for _, sql, _ in fake.calls if "FROM loom.run_state" in sql]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
@@ -1798,6 +1801,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
+    fake.all.append([{"memory_id": "id-a", "memory_key": "auth.login.timeout"}])
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1810,7 +1814,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
         )
     )
     assert out.already_closed is True and (out.used_applied, out.evidence_applied) == (0, 0)
-    assert events == [] and not [sql for _, sql, _ in fake.calls if "memory_key IN" in sql]
+    assert events == []
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
     assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
 

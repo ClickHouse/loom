@@ -17,7 +17,7 @@ import pytest
 
 from server.memory.api.models_temporal import MemoryOutcomeInput
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
-from server.observability import invocation
+from server.observability import invocation, run_context
 from server.observability.consumer import UI_CONSUMER, current_consumer, set_current_consumer
 from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunRelianceInput
 from server.tasks.app import run as h
@@ -38,7 +38,10 @@ class _Ledger(RecordingCH):
         self.versions: list[dict[str, Any]] = [{**_run_row(**run), "version": 100}]
         self.events: list[dict[str, Any]] = []
         self.events_landed = True
-        self.on("FROM loom.agent_runs FINAL", lambda sql, params: [dict(self.row)])
+        self.on(
+            "FROM loom.agent_runs FINAL",
+            lambda sql, params: [dict(self.row)] if self.versions else [],
+        )
         self.on("memory_key IN {keys:Array(String)}", self._live)
         self.on("FROM loom.memory_usage_events", self._reported)
 
@@ -111,6 +114,22 @@ def _complete(transport: str = "http", **body: Any) -> Any:
         return asyncio.run(
             h.handle_run_complete(RunCompleteInput(org="o", namespace="n", run_id="r1", **body))
         )
+
+
+def _begin(transport: str = "http", *, session_run: str = "", **body: Any) -> None:
+    body = {"environment": "claude-code", **body}
+    session = run_context.set_session_run(session_run)
+    try:
+        with invocation.bind({"transport": transport}):
+            asyncio.run(
+                h.handle_run_begin(
+                    RunBeginInput(
+                        org="o", namespace="n", agent="claude", run_id="r1", goal="fix CI", **body
+                    )
+                )
+            )
+    finally:
+        run_context.session_run_var.reset(session)
 
 
 def test_a_close_keeps_what_was_used_likely_used_and_misleading_apart(ledger) -> None:
@@ -246,6 +265,26 @@ def test_a_label_posted_under_the_run_before_its_close_counts_as_the_runs(
     assert recorded == ["proc"] * procedure_runs == ["proc"] * out.procedure_runs_recorded
 
 
+@pytest.mark.parametrize("named", ["memories_used", "memories_likely_used"])
+def test_a_key_the_row_holds_joins_misled_once_memory_outcome_judged_it(ledger, named: str) -> None:
+    ch = ledger()
+    _complete("mcp", **{named: ["a"]}, memories_misled=["b"])
+    ch.events += [
+        {"memory_id": "id-a", "event_type": label, "event_count": 1, "run_id": "r1"}
+        for label in ("harm", "misled")
+    ]
+    before = list(ch.events)
+    # The report that names it again, and the close after that, write no event.
+    for transport in ("mcp", "http"):
+        out = _complete(transport, **{named: ["a"]})
+        assert (out.used_applied, out.misled_applied, out.likely_used_applied) == (0, 0, 0)
+        assert ch.events == before
+        run = h._row_to_model(ch.row)
+        lists = {"memories_used": run.memories_used, "memories_likely_used": run.likely_used}
+        assert lists == {"memories_used": [], "memories_likely_used": [], named: ["a"]}
+        assert run.misled == ["b", "a"]
+
+
 def test_an_agents_report_adds_keys_and_the_hooks_close_keeps_them(ledger) -> None:
     ch = ledger(goal="fix CI")
     before = dict(ch.row)
@@ -336,28 +375,45 @@ def test_only_an_mcp_call_on_a_plugins_run_is_a_report(
     assert (ch.row["status"] == "completed") is ends
 
 
+@pytest.mark.parametrize("again", [None, "mcp", "http"])
 @pytest.mark.parametrize(("transport", "ends"), [("mcp", True), ("http", False)])
 def test_a_run_begun_over_mcp_is_its_agents_to_close_whatever_environment_it_says(
-    ledger, transport: str, ends: bool
+    ledger, transport: str, ends: bool, again: str | None
 ) -> None:
-    """In a connection with no session run the begin's transport alone tells an agent's run
-    from a hook's. Only the server says it, and a cut of the metadata keeps it."""
+    """In a connection with no session run the first begin's transport alone tells an agent's
+    run from a hook's, whoever begins it again. Only the server says it, and a cut of the
+    metadata keeps it."""
     ch = ledger()
-    begin = RunBeginInput(
-        org="o",
-        namespace="n",
-        agent="claude",
-        run_id="r1",
-        goal="fix CI",
-        environment="claude-code",
-        metadata={"begun_over_mcp": not ends, "notes": "x" * h._METADATA_LIMIT},
-    )
-    with invocation.bind({"transport": transport}):
-        asyncio.run(h.handle_run_begin(begin))
+    ch.versions.clear()
+    metadata = {"begun_over_mcp": not ends, "notes": "x" * h._METADATA_LIMIT}
+    _begin(transport, metadata=metadata)
+    if again:
+        _begin(again, metadata=metadata)
     assert ch.metadata["_truncated"] is True and ch.metadata.get("begun_over_mcp", False) is ends
     _complete("mcp", final_response="Done.", memories_used=["a"])
     closed = ("completed", "Done.") if ends else ("active", "")
     assert (ch.row["status"], ch.row["final_response"]) == closed
+
+
+@pytest.mark.parametrize("session_run", ["", SESSION_RUN])
+@pytest.mark.parametrize("environment", ["claude-code", "codex", "mcp", ""])
+def test_an_agents_begin_on_a_plugins_run_leaves_it_the_plugins(
+    ledger, environment: str, session_run: str
+) -> None:
+    """The Codex primer gives the agent the run's id, and an agent may begin it before it
+    reports on it. The session run stays on the row, for `run.reliance`."""
+    ch = ledger()
+    ch.versions.clear()
+    _begin("http")
+    _begin("mcp", environment=environment, session_run=session_run)
+    assert ch.row["environment"] == ch.inserted("run_state")[-1]["client"] == "claude-code"
+    assert ch.metadata.get("session_run", "") == session_run
+    # A cut of the metadata, and the hook's begin of a resumed session, change neither.
+    _begin("http", metadata={"notes": "x" * h._METADATA_LIMIT})
+    assert ch.metadata["_truncated"] is True
+    assert ch.metadata.get("session_run", "") == session_run
+    assert _complete("mcp", memories_used=["a"]).status == ch.row["status"] == "active"
+    assert _complete("http").status == ch.row["status"] == "completed"
 
 
 def test_a_resumed_run_keeps_its_report_and_counts_none_of_it_again(ledger) -> None:
@@ -366,16 +422,7 @@ def test_a_resumed_run_keeps_its_report_and_counts_none_of_it_again(ledger) -> N
     _complete(used_versions=[9], **report)
     ch.events.clear()
     ch.events_landed = False
-    begin = RunBeginInput(
-        org="o",
-        namespace="n",
-        agent="claude",
-        run_id="r1",
-        goal="again",
-        environment="claude-code",
-        metadata={"memories_misled": ["forged"]},
-    )
-    asyncio.run(h.handle_run_begin(begin))
+    _begin(metadata={"memories_misled": ["forged"]})
     assert ch.row["status"] == "active"
     out = _complete(**report)
     assert ch.events == [] and out.already_closed is False

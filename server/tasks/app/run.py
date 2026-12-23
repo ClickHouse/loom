@@ -128,8 +128,9 @@ _RECALL_LABELS: Final = {
 # `likely_used`.
 MISLED = "memories_misled"
 LIKELY_USED = "memories_likely_used"
-# The metadata key, true, of a run begun over MCP with a coding plugin's `environment`: its
-# agent opened it and closes it. The plugin's hook begins its run over HTTP.
+# The metadata key that says who ends a run with a coding plugin's `environment`
+# (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
+# sent again on it, the plugin, whose hook began it over HTTP.
 BEGUN_OVER_MCP = "begun_over_mcp"
 # What a client's metadata cannot set on a run.
 _SERVER_KEYS = frozenset({SESSION_RUN, BEGUN_OVER_MCP, CLOSED_BY, CLOSES, MISLED, LIKELY_USED})
@@ -195,9 +196,9 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     close, `closes` when it holds a count, which the run's page reads, `retain` when it
     holds a mode, the one a close applied and a row a deferred
     extraction inserts under the run later takes, `session_run` in its session-run form, which
-    ties a run to the reads of the session it was opened in, `begun_over_mcp`, by which its
-    agent's `run.complete` closes it, the keys its client reported as misleading and as likely
-    used, a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
+    ties a run to the reads of the session it was opened in, `begun_over_mcp`, by which an
+    agent's `run.complete` closes it or not, the keys its client reported as misleading and as
+    likely used, a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
     run.list never folds the run, and what the plugin says of its own recall: the labels, how
     often it stayed silent and why (`recall_gate`), and the `subagents` it started, null when it
     does not know. Every other key goes, `role` and `recalled_keys` included, which the server
@@ -210,8 +211,8 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
         kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
-    if meta.get(BEGUN_OVER_MCP) is True:
-        kept[BEGUN_OVER_MCP] = True
+    if isinstance(meta.get(BEGUN_OVER_MCP), bool):
+        kept[BEGUN_OVER_MCP] = meta[BEGUN_OVER_MCP]
     kept.update(_reported_lists(meta))
     # The mark only in the shapes the plugin sends.
     if meta.get("off_record") is True:
@@ -243,12 +244,12 @@ def _client_closes(meta: dict[str, Any]) -> int:
 
 
 def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
-    """The metadata a begin stores: the client's, with its role, the session run, the mark of
-    an agent's own run (`BEGUN_OVER_MCP`) and the keys the run's row holds as reported. A key
-    only the server writes is dropped from the client's: `session_run` is the run of the MCP
-    session the call came in, else the one the run's row already names (a begin re-sent outside
-    the session keeps it). Store-write counts are a close's (`run_privacy`): a begin's are
-    dropped."""
+    """The metadata a begin stores: the client's, with its role, the session run, who began
+    the run (`BEGUN_OVER_MCP`), which a begin sent again never changes, and the keys the run's
+    row holds as reported. A key only the server writes is dropped from the client's:
+    `session_run` is the run of the MCP session the call came in, else the one the run's row
+    already names (a begin re-sent outside the session keeps it). Store-write counts are a
+    close's (`run_privacy`): a begin's are dropped."""
     metadata = {
         k: v for k, v in input.metadata.items() if k not in _SERVER_KEYS and k != STORE_WRITES
     }
@@ -258,7 +259,11 @@ def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]
     session_run = current_session_run() or session_run_of(stored)
     if session_run:
         metadata[SESSION_RUN] = session_run
-    if call_transport() == "mcp" and input.environment in PLUGIN_HOOK_CLIENTS:
+    if _hook_began(prior):
+        metadata[BEGUN_OVER_MCP] = False
+    elif stored.get(BEGUN_OVER_MCP) is True or (
+        call_transport() == "mcp" and input.environment in PLUGIN_HOOK_CLIENTS
+    ):
         metadata[BEGUN_OVER_MCP] = True
     return metadata | _reported_lists(stored)
 
@@ -740,6 +745,9 @@ async def _open_run(
     # A re-sent begin that names no session or budget keeps the run's. A cost
     # budget belongs to its session, so it is kept only while the session is.
     prior = existing or {}
+    if _hook_began(prior):
+        # The run stays in its plugin's session, whatever an agent's begin names.
+        input = input.model_copy(update={"environment": prior["environment"]})
     prior_session = str(prior.get("session_id") or SENTINEL)
     session_id = input.session_id if names_session(input.session_id) else prior_session
     prior_usd = float(prior.get("budget_usd") or 0.0)
@@ -845,8 +853,8 @@ async def _credit_used(
     """Label the memories the report names (`run_feedback.record_report`), what a failed
     run used and what misled it charged, never what it merely recalled.
     With `memories_delivered`, a used key the client never put in front of the model earns
-    nothing: the agent cannot have relied on it. At most `room` used keys that resolve are
-    credited: the run's row holds no more than one report may name."""
+    nothing: the agent cannot have relied on it. At most `room` more used keys that resolve
+    are credited: the run's row holds no more than one report may name."""
     used = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
     undelivered = 0
     if input.memories_delivered is not None:
@@ -862,6 +870,7 @@ async def _credit_used(
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
         return _UsageCredit(undelivered=undelivered)
+    stored = _parse_metadata(existing.get("metadata"))
     counts = await run_feedback.record_report(
         run_feedback.ReportRun(
             org=input.org,
@@ -871,6 +880,9 @@ async def _credit_used(
             outcome=outcome,
             weight=int(input.weight),
             scope=scope,
+            used_keys=set(existing.get("memories_used") or []),
+            misled_keys=set(_key_list(stored, MISLED)),
+            likely_keys=set(_key_list(stored, LIKELY_USED)),
         ),
         used=used,
         misled=input.memories_misled,
@@ -885,17 +897,21 @@ async def _credit_used(
     )
 
 
+def _hook_began(run: RunLedgerRow) -> bool:
+    """Whether a coding plugin's hook began `run`, and so ends it with the session."""
+    if run.get("environment") not in PLUGIN_HOOK_CLIENTS:
+        return False
+    metadata = _parse_metadata(run.get("metadata"))
+    # A row begun once by its hook, or by an earlier build, has no `begun_over_mcp`: a
+    # session run then says that its agent began it.
+    return not metadata.get(BEGUN_OVER_MCP, session_run_of(metadata))
+
+
 def _is_report(run: RunLedgerRow) -> bool:
     """Whether a `run.complete` on `run` is an agent's report, which closes nothing: one
     that named no run and was given the one its connection claims, whoever began that run,
-    or one over MCP on a run a coding plugin's hook began and will end with the session."""
-    if claim_stamped():
-        return True
-    if call_transport() != "mcp" or run.get("environment") not in PLUGIN_HOOK_CLIENTS:
-        return False
-    # A row an earlier build began has no `begun_over_mcp`: its session run says it.
-    metadata = _parse_metadata(run.get("metadata"))
-    return not (metadata.get(BEGUN_OVER_MCP) or session_run_of(metadata))
+    or one over MCP on a run a coding plugin's hook began."""
+    return claim_stamped() or (call_transport() == "mcp" and _hook_began(run))
 
 
 async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
@@ -944,32 +960,6 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     return out
 
 
-def _unreported(input: RunCompleteInput, existing: RunLedgerRow) -> RunCompleteInput:
-    """`input` without the memories the run's row holds as reported in the same list or a
-    stronger one, each version with its key: a memory is credited once a run. The row can
-    know more than the usage events, which another process may still be holding."""
-    stored = _parse_metadata(existing.get("metadata"))
-    misled = set(_key_list(stored, MISLED))
-    used = misled.union(existing.get("memories_used") or [])
-    likely_used = used.union(_key_list(stored, LIKELY_USED))
-    if not likely_used:
-        return input
-    versions = input.used_versions or [0] * len(input.memories_used)
-    pairs = [
-        (k, v) for k, v in zip(input.memories_used, versions, strict=True) if k.strip() not in used
-    ]
-    return input.model_copy(
-        update={
-            "memories_used": [k for k, _ in pairs],
-            "used_versions": [v for _, v in pairs] if input.used_versions else [],
-            "memories_misled": [k for k in input.memories_misled if k.strip() not in misled],
-            "memories_likely_used": [
-                k for k in input.memories_likely_used if k.strip() not in likely_used
-            ],
-        }
-    )
-
-
 def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
     """The memories the run's row then holds as used, with their versions: those it holds,
     then those this report credited; no versions when neither named one."""
@@ -982,8 +972,7 @@ def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
 
 
 def _add_reported(meta: dict[str, Any], counts: run_feedback.ReportCounts) -> None:
-    """Add the keys the report credited to the run's stored `meta` (`_unreported` took out
-    those it holds)."""
+    """Add the keys the report added (`record_report`) to the run's stored `meta`."""
     for name, keys in ((MISLED, counts.misled_keys), (LIKELY_USED, counts.likely_keys)):
         if keys:
             meta[name] = _key_list(meta, name) + keys
@@ -1034,7 +1023,7 @@ async def _take_report(
     if duration_ms <= 0 and isinstance(started, datetime):
         duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
     room = MEMORIES_USED_MAX - len(existing.get("memories_used") or [])
-    credit = await _credit_used(ch, _unreported(input, existing), existing, outcome, room=room)
+    credit = await _credit_used(ch, input, existing, outcome, room=room)
     counts = credit.counts
 
     # A procedure the agent relied on is a procedure the agent ran: the same report that

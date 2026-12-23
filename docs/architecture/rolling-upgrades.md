@@ -16608,12 +16608,15 @@ in ClickHouse as before.
      at the session's end then lands as a later one, as on a deployment of N-1 alone. On
      a run N took a report for, N-1's first close credits and stores the `memories_used`
      it was sent in place of the reported ones and keeps the two lists; its begin sent
-     again, and its cut of metadata over the limit, drop them. The usage events stay in
-     each case, so N credits none of those keys again. N-1 stores a client's metadata
-     under the three names as sent, and N answers a value that is no list as no keys. A run
-     N-1 began carries no `begun_over_mcp`, so N takes one an agent opened over MCP with a
-     plugin's `environment` in a connection with no session run for the plugin's: the
-     agent's `run.complete` leaves it open, and the idle sweep closes it.
+     again, and its cut of metadata over the limit, drop them and the mark. The usage
+     events stay in each case, so N credits none of those keys again. N-1 stores a
+     client's metadata under the three names as sent, and N answers a value that is no
+     list as no keys. A run N-1 began carries no `begun_over_mcp`, so N takes one an agent
+     opened over MCP with a plugin's `environment` in a connection with no session run for
+     the plugin's: the agent's `run.complete` leaves it open, and the idle sweep closes it.
+     A plugin's run on which N-1 took an agent's `run.begin` over MCP names the MCP
+     session's run and no mark, so N takes it for the agent's, whose `run.complete` closes
+     it, as on N-1.
      Neither build's totals count the two event types, so neither label ranks a memory
      on either; N-1's `run.retract_credit` leaves them, and N's, run later, cancels them.
      A usage fold pass of N-1 takes a cancelled `likely_used` for a retraction: the
