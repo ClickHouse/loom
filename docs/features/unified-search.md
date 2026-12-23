@@ -219,15 +219,14 @@ and the text summary names them; a held-back memory row leaves the reader block 
    vector) has nothing to be judged by: this step and the next keep it.
 2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
    home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first; no fact is lifted
-   over a lead, or by a similarity, that was not measured. The response then
-   drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
-   knowledge hits and the past-session turns after the best two, which quote why the fact holds (`recipe`
-   `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
-   similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
-   its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
-   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included. A
-   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
-   recall or as Loom's output.
+   over a lead, or by a similarity, that was not measured. The response then drops foreign memory hits more than 0.03
+   below it, home hits more than 0.15 below it, quoted Loom recalls, foreign knowledge hits and the past-session turns
+   after the best two, which quote why the fact holds (`recipe` `verbatim` keeps every turn). At most one transcript
+   chunk stays as evidence. The comparison uses similarity, not rank, because rank includes recency and reinforcement
+   boosts. A fact the search ranks down because its code changed (moved, or left in place with nothing below it to
+   pass) never leads, even from the top, where another home fact within 0.03 of it may lead instead; it withholds
+   nothing, transcript chunks included. A session's hint note (`hint:<session>`) holds several claims: it never leads,
+   and it is not dropped as a quoted recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 

@@ -10,8 +10,8 @@ bound, and the words of each head's text. Their orders are fused by reciprocal r
 and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
 erasure fence, the rule and the refusal probe. A hit's text, version, writer and
-validity come from the version row. A served hit only the words leg returned whose text has its stored vector
-is given that vector's similarity (`_stored_vectors`).
+validity come from the version row. A served hit only the words leg returned whose
+text has its stored vector is given that vector's similarity (`_stored_vectors`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
@@ -339,8 +339,9 @@ def seats(
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
-    """One hit, every field from the version served, scored as the place it holds
-    (`seat`). A refused text is a hit with no text. A key only the words leg returned
+    """One hit, its text, version, writer and validity from the version served and what
+    happened to the key since from `answer`, scored as the place it holds (`seat`). A
+    refused text is a hit with no text. A key only the words leg returned
     has no vector distance: it carries the distance of no similarity until
     `_stored_vectors` finds the stored vector of its text."""
     decision = answer.decision

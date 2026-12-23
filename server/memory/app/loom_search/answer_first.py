@@ -13,11 +13,10 @@ question is answered by a row the caller wrote; the other namespaces' rows
 add cost, not information. `answer_first` withholds: memory hits from other
 namespaces whose similarity is not within `margin` of the lead (and home rows
 not within `HOME_MARGIN`; a hit with no measured similarity, `similarity_unmeasured`,
-stays), knowledge hits from other namespaces, and the
-past-session turns after the first `TURNS_BESIDE_A_LEAD`, which quote why
-the fact holds. It never withholds the caller's own private note about the home
-namespace: a note is shown beside that namespace's rows. The counts, per section
-and reason, ride under `HELD_BACK` until
+stays), knowledge hits from other namespaces, and the past-session turns after
+the first `TURNS_BESIDE_A_LEAD`, which quote why the fact holds. It never withholds
+the caller's own private note about the home namespace: a note is shown beside that
+namespace's rows. The counts, per section and reason, ride under `HELD_BACK` until
 `search_sections` moves them into the coverage legs (`held_back_of`), and the text
 summary names them (`held_back_note`); `explain=true` keeps everything.
 Pure; no I/O.
