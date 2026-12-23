@@ -108,6 +108,7 @@ from server.memory.domain.conflicts import (
     kept_versions,
 )
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
@@ -164,24 +165,25 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
 async def _kept_scope_holders(
     ch: Any, writer: Identity, input: MemoryBulkSetInput, held: Iterable[MemoryRow]
 ) -> dict[tuple[str, str], PinnedHolder]:
-    """The pinned rows that hold the batch's keys in the scopes its repeats keep: an entry
-    that names no scope and repeats the text of a scoped row (one of `held`) lands in that
-    row's (`bulk_rows._scoped_tags`), which no entry's tags name."""
-    if input._states_scope:
-        return {}
+    """The pinned rows that hold the batch's keys in the scopes its entries take from the
+    rows they revise (`held`), which no entry's tags name: an entry over a private note keeps
+    the note's team (`bulk_rows._carried_tags`), and one that names no scope and repeats the
+    text of a scoped row lands in that row's (`bulk_rows._scoped_tags`)."""
     judged = protection_gate.judges()  # an agent's pinning entry asks too
-    keys = {
-        e.memory_key
-        for e in input.entries
-        if (judged or not e.pinned) and not fact_scope.is_scoped(e.tags)
-    }
-    kept = {
-        r.memory_key: fact_scope.scope_id(r.tags, r.session_id)
-        for r in held
-        if r.memory_key in keys and fact_scope.is_scoped(r.tags)
-    }
+    rows = {r.memory_key: r for r in held}
+    kept: set[tuple[str, str]] = set()
+    for e in input.entries:
+        row = rows.get(e.memory_key)
+        if row is None or (e.pinned and not judged):
+            continue
+        carried = fact_scope.scope_id(carry_state(e.tags, row.tags), input.session_id)
+        if carried != fact_scope.scope_id(e.tags, input.session_id):
+            kept.add((e.memory_key, carried))
+        states_scope = input._states_scope or fact_scope.is_scoped(e.tags)
+        if fact_scope.is_scoped(row.tags) and not states_scope:
+            kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(
-        ch, writer, kept.keys(), kept.values(), others=True
+        ch, writer, {key for key, _ in kept}, {scope for _, scope in kept}, others=True
     )
 
 
@@ -1729,7 +1731,7 @@ async def handle_memory_bulk_set(
     ontology notes are read before the batch writes anything, or taken from the entry an
     extraction noted, and answered and counted on its result once its row states its
     facts. A dry run states none, so it reads none."""
-    if any(e.stage or e.only_for for e in input.entries):
+    if any(e.stage or e.only_for or any(map(is_reserved, e.tags)) for e in input.entries):
         said = [
             e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
         ]

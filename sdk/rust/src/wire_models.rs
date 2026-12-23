@@ -151,6 +151,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
     ),
+    (
+        "memory.move_to_team",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("memory.clear", true, false, &["namespace", "org"], &[]),
     ("memory.keys", true, true, &["namespace", "org"], &[]),
     (
@@ -3313,6 +3320,22 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "knowledge.vector_search_set",
+        &[
+            ("scope", ""),
+            ("vector_class", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
+        "knowledge.vector_search_status",
+        &[
+            ("vector_class", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
         "memory.export_evidence",
         &[
             ("own", "own"),
@@ -3814,7 +3837,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("audience", "audience")],
     ),
     ("knowledge.suites.get", &[("audience", "audience")]),
-    ("knowledge.vector_search_status", &[("reply_offset", "")]),
     (
         "learnings.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -13784,6 +13806,12 @@ pub struct MemorySetOutput {
     pub chunks_written: Integer,
     #[serde(default = "default_memory_set_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
+    #[serde(default = "default_memory_set_output_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_set_output_private_to")]
+    pub private_to: String,
+    #[serde(default = "default_memory_set_output_recorded_conversation_note")]
+    pub recorded_conversation_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14016,6 +14044,12 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -14166,6 +14200,7 @@ impl MemorySetInput {
             tags: None,
             stage: None,
             only_for: None,
+            private: None,
             entities: None,
             relations: None,
             files: None,
@@ -14237,6 +14272,10 @@ impl MemorySetInput {
     }
     pub fn only_for(mut self, only_for: MemorySetInputOnlyFor) -> Self {
         self.only_for = Some(only_for);
+        self
+    }
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = Some(private);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -80086,86 +80125,7 @@ impl KnowledgeUpsertInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum VectorSearchSetOutputMethod {
-    #[serde(rename = "brute_force")]
-    BruteForce,
-    #[serde(rename = "hnsw")]
-    Hnsw,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchSetOutputState {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "ready")]
-    Ready,
-    #[serde(rename = "failed")]
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchSetOutputReason {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "merging")]
-    Merging,
-    #[serde(rename = "page_size")]
-    PageSize,
-    #[serde(rename = "filtered")]
-    Filtered,
-    #[serde(rename = "unverified")]
-    Unverified,
-    #[serde(rename = "erasure")]
-    Erasure,
-    #[serde(rename = "fleet_upgrading")]
-    FleetUpgrading,
-    #[serde(rename = "recall_check_failed")]
-    RecallCheckFailed,
-    #[serde(rename = "queued")]
-    Queued,
-    #[serde(rename = "held")]
-    Held,
-    #[serde(rename = "disabled")]
-    Disabled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchSetOutputMemoryCountedBy {
-    #[serde(rename = "observed")]
-    Observed,
-    #[serde(rename = "block_capacity")]
-    BlockCapacity,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VectorSearchEstimate {
-    pub storage_bytes: Integer,
-    pub memory_bytes: Integer,
-    pub build_seconds: Integer,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VectorSearchReference {
-    pub chunks: Integer,
-    pub dims: Integer,
-    pub recall_hnsw: f64,
-    pub recall_brute_force: f64,
-    pub p95_hnsw_ms: f64,
-    pub p95_brute_force_ms: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorClassDefaultVectorClass {
+pub enum ClassStatusVectorClass {
     #[serde(rename = "documents")]
     Documents,
     #[serde(rename = "memory")]
@@ -80184,7 +80144,7 @@ pub enum VectorClassDefaultVectorClass {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum VectorClassDefaultMethod {
+pub enum ClassStatusDefault {
     #[serde(rename = "exact")]
     Exact,
     #[serde(rename = "codes_first")]
@@ -80193,42 +80153,6 @@ pub enum VectorClassDefaultMethod {
     Hnsw,
     #[serde(rename = "ivf")]
     Ivf,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VectorClassDefault {
-    pub vector_class: VectorClassDefaultVectorClass,
-    pub method: VectorClassDefaultMethod,
-    #[serde(default = "default_vector_class_default_exact_tables")]
-    pub exact_tables: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct VectorIvfStatus {
-    #[serde(default = "default_vector_ivf_status_generation")]
-    pub generation: Integer,
-    #[serde(default = "default_vector_ivf_status_clusters")]
-    pub clusters: Option<Integer>,
-    #[serde(default = "default_vector_ivf_status_clusters_capped_by")]
-    pub clusters_capped_by: String,
-    #[serde(default = "default_vector_ivf_status_probes")]
-    pub probes: Integer,
-    #[serde(default = "default_vector_ivf_status_codes_multiplier")]
-    pub codes_multiplier: Integer,
-    #[serde(default = "default_vector_ivf_status_fresh_rows")]
-    pub fresh_rows: Integer,
-    #[serde(default = "default_vector_ivf_status_recentre_due")]
-    pub recentre_due: bool,
-    #[serde(default = "default_vector_ivf_status_checked_recall")]
-    pub checked_recall: Option<f64>,
-    #[serde(default = "default_vector_ivf_status_checked_recall_strict")]
-    pub checked_recall_strict: Option<f64>,
-    #[serde(default = "default_vector_ivf_status_phase")]
-    pub phase: String,
-    #[serde(default = "default_vector_ivf_status_detail")]
-    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80262,62 +80186,305 @@ pub struct VectorCopyStatus {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusConfigured {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusServing {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusPhase {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "verifying")]
+    Verifying,
+    #[serde(rename = "held")]
+    Held,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "clustering")]
+    Clustering,
+    #[serde(rename = "warming")]
+    Warming,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusSource {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "override")]
+    Override,
+    #[serde(rename = "upgrade")]
+    Upgrade,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScopeStatusMemoryCountedBy {
+    #[serde(rename = "observed")]
+    Observed,
+    #[serde(rename = "block_capacity")]
+    BlockCapacity,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorIvfStatus {
+    #[serde(default = "default_vector_ivf_status_clusters_capped_by")]
+    pub clusters_capped_by: String,
+    #[serde(default = "default_vector_ivf_status_probes")]
+    pub probes: Integer,
+    #[serde(default = "default_vector_ivf_status_codes_multiplier")]
+    pub codes_multiplier: Integer,
+    #[serde(default = "default_vector_ivf_status_checked_recall_strict")]
+    pub checked_recall_strict: Option<f64>,
+    #[serde(default = "default_vector_ivf_status_band")]
+    pub band: Integer,
+    #[serde(default = "default_vector_ivf_status_band_held_by")]
+    pub band_held_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScopeWarning {
+    pub code: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScopeStatus {
+    pub scope: String,
+    #[serde(default = "default_scope_status_label")]
+    pub label: String,
+    pub configured: ScopeStatusConfigured,
+    pub serving: ScopeStatusServing,
+    pub phase: ScopeStatusPhase,
+    pub source: ScopeStatusSource,
+    #[serde(default = "default_scope_status_reason")]
+    pub reason: String,
+    #[serde(default = "default_scope_status_detail")]
+    pub detail: String,
+    #[serde(default = "default_scope_status_progress")]
+    pub progress: Option<Integer>,
+    #[serde(default = "default_scope_status_recall")]
+    pub recall: Option<f64>,
+    #[serde(default = "default_scope_status_clusters")]
+    pub clusters: Option<Integer>,
+    #[serde(default = "default_scope_status_generation")]
+    pub generation: Option<Integer>,
+    #[serde(default = "default_scope_status_fresh_rows")]
+    pub fresh_rows: Option<Integer>,
+    #[serde(default = "default_scope_status_recentre_due")]
+    pub recentre_due: bool,
+    #[serde(default = "default_scope_status_rows")]
+    pub rows: Option<Integer>,
+    #[serde(default = "default_scope_status_indexed_rows")]
+    pub indexed_rows: Option<Integer>,
+    #[serde(default = "default_scope_status_dead_share")]
+    pub dead_share: Option<f64>,
+    #[serde(default = "default_scope_status_parts")]
+    pub parts: Option<Integer>,
+    #[serde(default = "default_scope_status_partitions")]
+    pub partitions: Option<Integer>,
+    #[serde(default = "default_scope_status_memory_bytes")]
+    pub memory_bytes: Option<Integer>,
+    #[serde(default = "default_scope_status_memory_counted_by")]
+    pub memory_counted_by: Option<ScopeStatusMemoryCountedBy>,
+    #[serde(default = "default_scope_status_storage_bytes")]
+    pub storage_bytes: Option<Integer>,
+    #[serde(default = "default_scope_status_budget_limit")]
+    pub budget_limit: String,
+    #[serde(default = "default_scope_status_built_at")]
+    pub built_at: Option<String>,
+    #[serde(default = "default_scope_status_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_scope_status_ivf")]
+    pub ivf: Option<VectorIvfStatus>,
+    #[serde(default = "default_scope_status_refused")]
+    pub refused: std::collections::HashMap<String, String>,
+    #[serde(default = "default_scope_status_warnings")]
+    pub warnings: Vec<ScopeWarning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ClassStatus {
+    pub vector_class: ClassStatusVectorClass,
+    pub default: ClassStatusDefault,
+    #[serde(default = "default_class_status_exact_tables")]
+    pub exact_tables: Vec<String>,
+    pub embedding_model: String,
+    pub embedding_dim: Integer,
+    #[serde(default = "default_class_status_vector_copy")]
+    pub vector_copy: Option<VectorCopyStatus>,
+    #[serde(default = "default_class_status_scopes")]
+    pub scopes: Vec<ScopeStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgBudget {
+    #[serde(default = "default_org_budget_memory_share")]
+    pub memory_share: Option<f64>,
+    #[serde(default = "default_org_budget_parts_share")]
+    pub parts_share: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DryRunMethod {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DryRunWarningCode {
+    #[serde(rename = "below_min_size")]
+    BelowMinSize,
+    #[serde(rename = "budget_share")]
+    BudgetShare,
+    #[serde(rename = "org_share")]
+    OrgShare,
+    #[serde(rename = "part_budget")]
+    PartBudget,
+    #[serde(rename = "scoped_graph")]
+    ScopedGraph,
+    #[serde(rename = "cold_load")]
+    ColdLoad,
+    #[serde(rename = "no_reference")]
+    NoReference,
+    #[serde(rename = "one_cluster")]
+    OneCluster,
+    #[serde(rename = "default_not_built")]
+    DefaultNotBuilt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DryRunWarning {
+    pub code: DryRunWarningCode,
+    #[serde(default = "default_dry_run_warning_setting")]
+    pub setting: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DryRun {
+    pub method: DryRunMethod,
+    pub partitions: Integer,
+    pub parts: Integer,
+    pub table_parts: Integer,
+    pub part_budget: Integer,
+    pub memory_bytes: Integer,
+    pub storage_bytes: Integer,
+    pub build_seconds: Integer,
+    pub rebuild_seconds: Integer,
+    pub cold_load_seconds: Integer,
+    #[serde(default = "default_dry_run_dead_row_rebuild_seconds")]
+    pub dead_row_rebuild_seconds: Option<Integer>,
+    #[serde(default = "default_dry_run_p95_ms")]
+    pub p95_ms: Option<f64>,
+    #[serde(default = "default_dry_run_cpu_ms_per_search")]
+    pub cpu_ms_per_search: Option<f64>,
+    #[serde(default = "default_dry_run_org_share")]
+    pub org_share: Option<f64>,
+    #[serde(default = "default_dry_run_deployment_share")]
+    pub deployment_share: Option<f64>,
+    #[serde(default = "default_dry_run_clusters")]
+    pub clusters: Option<Integer>,
+    #[serde(default = "default_dry_run_warnings")]
+    pub warnings: Vec<DryRunWarning>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
-    pub method: VectorSearchSetOutputMethod,
-    pub state: VectorSearchSetOutputState,
-    pub serving: bool,
-    #[serde(default = "default_vector_search_set_output_reason")]
-    pub reason: VectorSearchSetOutputReason,
-    #[serde(default = "default_vector_search_set_output_detail")]
-    pub detail: String,
-    pub embedding_model: String,
-    pub embedding_dim: Integer,
-    pub chunks_live: Integer,
-    #[serde(default = "default_vector_search_set_output_chunks_indexed")]
-    pub chunks_indexed: Integer,
-    #[serde(default = "default_vector_search_set_output_dead_share")]
-    pub dead_share: f64,
-    #[serde(default = "default_vector_search_set_output_parts")]
-    pub parts: Integer,
-    #[serde(default = "default_vector_search_set_output_checked_recall")]
-    pub checked_recall: Option<f64>,
-    #[serde(default = "default_vector_search_set_output_built_at")]
-    pub built_at: Option<String>,
-    #[serde(default = "default_vector_search_set_output_verified_at")]
-    pub verified_at: Option<String>,
-    #[serde(default = "default_vector_search_set_output_index_bytes")]
-    pub index_bytes: Integer,
-    #[serde(default = "default_vector_search_set_output_memory_bytes")]
-    pub memory_bytes: Integer,
-    #[serde(default = "default_vector_search_set_output_memory_counted_by")]
-    pub memory_counted_by: VectorSearchSetOutputMemoryCountedBy,
-    #[serde(default = "default_vector_search_set_output_budget_limit")]
-    pub budget_limit: String,
-    pub estimate: VectorSearchEstimate,
-    #[serde(default = "default_vector_search_set_output_reference")]
-    pub reference: Option<VectorSearchReference>,
-    pub eligible: bool,
-    #[serde(default = "default_vector_search_set_output_refusal")]
-    pub refusal: String,
-    #[serde(default = "default_vector_search_set_output_class_defaults")]
-    pub class_defaults: Vec<VectorClassDefault>,
-    #[serde(default = "default_vector_search_set_output_ivf")]
-    pub ivf: Option<VectorIvfStatus>,
-    #[serde(default = "default_vector_search_set_output_vector_copy")]
-    pub vector_copy: Option<VectorCopyStatus>,
+    #[serde(default = "default_vector_search_set_output_classes")]
+    pub classes: Vec<ClassStatus>,
+    #[serde(default = "default_vector_search_set_output_can_change_defaults")]
+    pub can_change_defaults: bool,
+    #[serde(default = "default_vector_search_set_output_org_budget")]
+    pub org_budget: Option<OrgBudget>,
+    pub dry_run: DryRun,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
+    #[serde(default = "default_vector_search_set_output_applied")]
+    pub applied: Vec<Applied>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetInputVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum VectorSearchSetInputMethod {
-    #[serde(rename = "brute_force")]
-    BruteForce,
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
     #[serde(rename = "hnsw")]
     Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+    #[serde(rename = "brute_force")]
+    BruteForce,
+    #[serde(rename = "default")]
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80335,6 +80502,18 @@ pub struct VectorSearchSetInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vector_class: Option<VectorSearchSetInputVectorClass>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scope: Option<String>,
     pub method: VectorSearchSetInputMethod,
     #[serde(
         default,
@@ -80348,6 +80527,8 @@ impl VectorSearchSetInput {
         Self {
             org: None,
             namespace: None,
+            vector_class: None,
+            scope: None,
             method,
             dry_run: None,
         }
@@ -80358,6 +80539,14 @@ impl VectorSearchSetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn vector_class(mut self, vector_class: VectorSearchSetInputVectorClass) -> Self {
+        self.vector_class = Some(vector_class);
+        self
+    }
+    pub fn scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = Some(scope.into());
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -80375,111 +80564,34 @@ impl VectorSearchSetInput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputMethod {
-    #[serde(rename = "brute_force")]
-    BruteForce,
-    #[serde(rename = "hnsw")]
-    Hnsw,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputState {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "ready")]
-    Ready,
-    #[serde(rename = "failed")]
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputReason {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "building")]
-    Building,
-    #[serde(rename = "merging")]
-    Merging,
-    #[serde(rename = "page_size")]
-    PageSize,
-    #[serde(rename = "filtered")]
-    Filtered,
-    #[serde(rename = "unverified")]
-    Unverified,
-    #[serde(rename = "erasure")]
-    Erasure,
-    #[serde(rename = "fleet_upgrading")]
-    FleetUpgrading,
-    #[serde(rename = "recall_check_failed")]
-    RecallCheckFailed,
-    #[serde(rename = "queued")]
-    Queued,
-    #[serde(rename = "held")]
-    Held,
-    #[serde(rename = "disabled")]
-    Disabled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum VectorSearchStatusOutputMemoryCountedBy {
-    #[serde(rename = "observed")]
-    Observed,
-    #[serde(rename = "block_capacity")]
-    BlockCapacity,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchStatusOutput {
-    pub method: VectorSearchStatusOutputMethod,
-    pub state: VectorSearchStatusOutputState,
-    pub serving: bool,
-    #[serde(default = "default_vector_search_status_output_reason")]
-    pub reason: VectorSearchStatusOutputReason,
-    #[serde(default = "default_vector_search_status_output_detail")]
-    pub detail: String,
-    pub embedding_model: String,
-    pub embedding_dim: Integer,
-    pub chunks_live: Integer,
-    #[serde(default = "default_vector_search_status_output_chunks_indexed")]
-    pub chunks_indexed: Integer,
-    #[serde(default = "default_vector_search_status_output_dead_share")]
-    pub dead_share: f64,
-    #[serde(default = "default_vector_search_status_output_parts")]
-    pub parts: Integer,
-    #[serde(default = "default_vector_search_status_output_checked_recall")]
-    pub checked_recall: Option<f64>,
-    #[serde(default = "default_vector_search_status_output_built_at")]
-    pub built_at: Option<String>,
-    #[serde(default = "default_vector_search_status_output_verified_at")]
-    pub verified_at: Option<String>,
-    #[serde(default = "default_vector_search_status_output_index_bytes")]
-    pub index_bytes: Integer,
-    #[serde(default = "default_vector_search_status_output_memory_bytes")]
-    pub memory_bytes: Integer,
-    #[serde(default = "default_vector_search_status_output_memory_counted_by")]
-    pub memory_counted_by: VectorSearchStatusOutputMemoryCountedBy,
-    #[serde(default = "default_vector_search_status_output_budget_limit")]
-    pub budget_limit: String,
-    pub estimate: VectorSearchEstimate,
-    #[serde(default = "default_vector_search_status_output_reference")]
-    pub reference: Option<VectorSearchReference>,
-    pub eligible: bool,
-    #[serde(default = "default_vector_search_status_output_refusal")]
-    pub refusal: String,
-    #[serde(default = "default_vector_search_status_output_class_defaults")]
-    pub class_defaults: Vec<VectorClassDefault>,
-    #[serde(default = "default_vector_search_status_output_ivf")]
-    pub ivf: Option<VectorIvfStatus>,
-    #[serde(default = "default_vector_search_status_output_vector_copy")]
-    pub vector_copy: Option<VectorCopyStatus>,
+    #[serde(default = "default_vector_search_status_output_classes")]
+    pub classes: Vec<ClassStatus>,
+    #[serde(default = "default_vector_search_status_output_can_change_defaults")]
+    pub can_change_defaults: bool,
+    #[serde(default = "default_vector_search_status_output_org_budget")]
+    pub org_budget: Option<OrgBudget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusInputVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80521,6 +80633,12 @@ pub struct VectorSearchStatusInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub vector_class: Option<Option<VectorSearchStatusInputVectorClass>>,
 }
 impl Default for VectorSearchStatusInput {
     fn default() -> Self {
@@ -80536,6 +80654,7 @@ impl VectorSearchStatusInput {
             reply_set: None,
             org: None,
             namespace: None,
+            vector_class: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -80576,6 +80695,14 @@ impl VectorSearchStatusInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn vector_class(mut self, vector_class: VectorSearchStatusInputVectorClass) -> Self {
+        self.vector_class = Some(Some(vector_class));
+        self
+    }
+    pub fn vector_class_null(mut self) -> Self {
+        self.vector_class = Some(None);
         self
     }
     pub async fn send(
@@ -99286,6 +99413,69 @@ impl MemoryMoveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryMoveToTeamOutput {
+    pub moved: bool,
+    #[serde(default = "default_memory_move_to_team_output_already_there")]
+    pub already_there: bool,
+    pub version: Integer,
+    pub memory_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryMoveToTeamInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub new_key: Option<String>,
+}
+impl MemoryMoveToTeamInput {
+    pub fn new(memory_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            new_key: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn new_key(mut self, new_key: impl Into<String>) -> Self {
+        self.new_key = Some(new_key.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryMoveToTeamOutput>, crate::CallFailure> {
+        client.call("memory.move_to_team", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryOutcomeOutput {
     pub recorded: bool,
     pub evidence_count_after: Integer,
@@ -100117,6 +100307,12 @@ pub struct MemoryPinInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -100267,6 +100463,7 @@ impl MemoryPinInput {
             tags: None,
             stage: None,
             only_for: None,
+            private: None,
             entities: None,
             relations: None,
             files: None,
@@ -100338,6 +100535,10 @@ impl MemoryPinInput {
     }
     pub fn only_for(mut self, only_for: MemoryPinInputOnlyFor) -> Self {
         self.only_for = Some(only_for);
+        self
+    }
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = Some(private);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -146336,6 +146537,15 @@ fn default_ontology_note_suggest() -> String {
 fn default_memory_set_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_set_output_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_set_output_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_recorded_conversation_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_ops_capabilities_output_build_commit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -157252,89 +157462,8 @@ fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
 fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_detail() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_chunks_indexed() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_dead_share() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_vector_search_set_output_parts() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_checked_recall() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_built_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_verified_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_index_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_memory_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_set_output_memory_counted_by() -> VectorSearchSetOutputMemoryCountedBy {
-    serde_json::from_str("\"block_capacity\"").expect("schema default")
-}
-fn default_vector_search_set_output_budget_limit() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_reference() -> Option<VectorSearchReference> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_set_output_refusal() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_class_default_exact_tables() -> Vec<String> {
+fn default_class_status_exact_tables() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_vector_search_set_output_class_defaults() -> Vec<VectorClassDefault> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_vector_ivf_status_generation() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_ivf_status_clusters() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_ivf_status_clusters_capped_by() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_ivf_status_probes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_ivf_status_codes_multiplier() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_ivf_status_fresh_rows() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_ivf_status_recentre_due() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_vector_ivf_status_checked_recall() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_ivf_status_checked_recall_strict() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_ivf_status_phase() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_ivf_status_detail() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_set_output_ivf() -> Option<VectorIvfStatus> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_copy_status_copied() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -157354,62 +157483,151 @@ fn default_vector_copy_status_ready_at() -> Option<String> {
 fn default_vector_copy_status_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_vector_search_set_output_vector_copy() -> Option<VectorCopyStatus> {
+fn default_class_status_vector_copy() -> Option<VectorCopyStatus> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_progress() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_recall() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_clusters() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_generation() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_fresh_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_recentre_due() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_scope_status_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_indexed_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_dead_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_parts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_partitions() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_memory_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_memory_counted_by() -> Option<ScopeStatusMemoryCountedBy> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_storage_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_budget_limit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_built_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_ivf_status_clusters_capped_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_ivf_status_probes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_codes_multiplier() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_checked_recall_strict() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_ivf_status_band() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_ivf_status_band_held_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_scope_status_ivf() -> Option<VectorIvfStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_refused() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_scope_status_warnings() -> Vec<ScopeWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_class_status_scopes() -> Vec<ScopeStatus> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_classes() -> Vec<ClassStatus> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_can_change_defaults() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_budget_memory_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_budget_parts_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_org_budget() -> Option<OrgBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_dead_row_rebuild_seconds() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_p95_ms() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_cpu_ms_per_search() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_org_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_deployment_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_clusters() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_warning_setting() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_warnings() -> Vec<DryRunWarning> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_vector_search_status_output_reason() -> VectorSearchStatusOutputReason {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_detail() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_chunks_indexed() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_dead_share() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_vector_search_status_output_parts() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_checked_recall() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_built_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_verified_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_index_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_memory_bytes() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_vector_search_status_output_memory_counted_by() -> VectorSearchStatusOutputMemoryCountedBy
-{
-    serde_json::from_str("\"block_capacity\"").expect("schema default")
-}
-fn default_vector_search_status_output_budget_limit() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_reference() -> Option<VectorSearchReference> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_vector_search_status_output_refusal() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefault> {
+fn default_vector_search_set_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_vector_search_status_output_ivf() -> Option<VectorIvfStatus> {
-    serde_json::from_str("null").expect("schema default")
+fn default_vector_search_status_output_classes() -> Vec<ClassStatus> {
+    serde_json::from_str("[]").expect("schema default")
 }
-fn default_vector_search_status_output_vector_copy() -> Option<VectorCopyStatus> {
+fn default_vector_search_status_output_can_change_defaults() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_vector_search_status_output_org_budget() -> Option<OrgBudget> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_learnings_list_output_audience() -> Option<String> {
@@ -160109,6 +160327,9 @@ fn default_memory_move_output_old_edges_kept() -> bool {
 }
 fn default_memory_move_output_rows_sharing_edges() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_move_to_team_output_already_there() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_outcome_output_quarantined() -> bool {
     serde_json::from_str("false").expect("schema default")

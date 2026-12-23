@@ -171,7 +171,9 @@ def _record(
     decision: policy_rules.PolicyDecision,
     enforced: bool,
 ) -> None:
-    """Append the decision to the ledger and tick the counter. Fire-and-forget."""
+    """Append the decision to the ledger and tick the counter. Fire-and-forget. The row is
+    filed where the call's other rows are (`request_work.filed_in`): the team whose rule
+    judged a private note's move reads its own decisions."""
     try:
         from server.observability import metrics as _metrics
 
@@ -185,9 +187,10 @@ def _record(
     try:
         from server.identity.store import policy as policy_repo
 
+        org, namespace = request_work.filed_in() or (ctx.org, ctx.namespace)
         row = policy_repo.decision_row(
-            org=ctx.org,
-            namespace=ctx.namespace,
+            org=org,
+            namespace=namespace,
             agent=ctx.agent,
             user_id=ctx.user_id,
             session_id=ctx.session_id,

@@ -464,6 +464,9 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// ClassStatus is a model used by Loom operations.
+type ClassStatus = wire.ClassStatus
+
 // CleanUpGroup is a model used by Loom operations.
 type CleanUpGroup = wire.CleanUpGroup
 
@@ -1840,6 +1843,12 @@ type DraftReviewOut = wire.DraftReviewOut
 
 // DraftTarget is a model used by Loom operations.
 type DraftTarget = wire.DraftTarget
+
+// DryRun is a model used by Loom operations.
+type DryRun = wire.DryRun
+
+// DryRunWarning is a model used by Loom operations.
+type DryRunWarning = wire.DryRunWarning
 
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
@@ -3935,6 +3944,12 @@ type MemoryMoveInput = wire.MemoryMoveInput
 // MemoryMoveOutput is the response from memory.move.
 type MemoryMoveOutput = wire.MemoryMoveOutput
 
+// MemoryMoveToTeamInput is the request to memory.move_to_team.
+type MemoryMoveToTeamInput = wire.MemoryMoveToTeamInput
+
+// MemoryMoveToTeamOutput is the response from memory.move_to_team.
+type MemoryMoveToTeamOutput = wire.MemoryMoveToTeamOutput
+
 // MemoryOutcomeInput is the request to memory.outcome.
 type MemoryOutcomeInput = wire.MemoryOutcomeInput
 
@@ -4681,6 +4696,9 @@ type OrgAdminRemoveInput = wire.OrgAdminRemoveInput
 
 // OrgAdminRemoveOutput is the response from org.admin.remove.
 type OrgAdminRemoveOutput = wire.OrgAdminRemoveOutput
+
+// OrgBudget is a model used by Loom operations.
+type OrgBudget = wire.OrgBudget
 
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed = wire.OrgClaimed
@@ -5696,6 +5714,12 @@ type SchemaFieldInput = wire.SchemaFieldInput
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
 
+// ScopeStatus is a model used by Loom operations.
+type ScopeStatus = wire.ScopeStatus
+
+// ScopeWarning is a model used by Loom operations.
+type ScopeWarning = wire.ScopeWarning
+
 // ScopedEnded is a model used by Loom operations.
 type ScopedEnded = wire.ScopedEnded
 
@@ -6584,9 +6608,6 @@ type ValidBasis = wire.ValidBasis
 // Validity is a model used by Loom operations.
 type Validity = wire.Validity
 
-// VectorClassDefault is a model used by Loom operations.
-type VectorClassDefault = wire.VectorClassDefault
-
 // VectorCopyStatus is a model used by Loom operations.
 type VectorCopyStatus = wire.VectorCopyStatus
 
@@ -6598,12 +6619,6 @@ type VectorIvfStatus = wire.VectorIvfStatus
 
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
-
-// VectorSearchEstimate is a model used by Loom operations.
-type VectorSearchEstimate = wire.VectorSearchEstimate
-
-// VectorSearchReference is a model used by Loom operations.
-type VectorSearchReference = wire.VectorSearchReference
 
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput
@@ -11969,6 +11984,20 @@ func (s MemoryService) Move(ctx context.Context, in MemoryMoveInput) (*MemoryMov
 	return callOperation[MemoryMoveOutput](s.client, ctx, "memory.move", in)
 }
 
+// MoveToTeam calls memory.move_to_team.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) MoveToTeam(ctx context.Context, memoryKey string, opts ...Option[MemoryMoveToTeamInput]) (*MemoryMoveToTeamOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryKey = memoryKey
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryMoveToTeamOutput](s.client, ctx, "memory.move_to_team", in)
+}
+
 // Outcome calls memory.outcome.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Outcome(ctx context.Context, outcome string, opts ...Option[MemoryOutcomeInput]) (*MemoryOutcomeOutput, error) {
@@ -15357,6 +15386,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.list":                            {idempotent: true, readOnly: true, replays: true},
 	"memory.lock":                            {idempotent: false, readOnly: false, replays: true},
 	"memory.move":                            {idempotent: false, readOnly: false, replays: true},
+	"memory.move_to_team":                    {idempotent: true, readOnly: false, replays: true},
 	"memory.outcome":                         {idempotent: false, readOnly: false, replays: true},
 	"memory.outcome_run":                     {idempotent: false, readOnly: false, replays: true},
 	"memory.outline":                         {idempotent: true, readOnly: true, replays: true},
@@ -15702,6 +15732,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}, {"audience", "audience"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
+	"knowledge.vector_search_set":            {{"scope", ""}, {"vector_class", ""}, {"audience", "audience"}},
+	"knowledge.vector_search_status":         {{"vector_class", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.demonstrate":                     {{"page", ""}, {"audience", "audience"}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -15863,7 +15895,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.source.worker_capabilities":   {{"reply_offset", ""}},
 	"knowledge.source.worker_resources":      {{"audience", "audience"}},
 	"knowledge.suites.get":                   {{"audience", "audience"}},
-	"knowledge.vector_search_status":         {{"reply_offset", ""}},
 	"learnings.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"learnings.quality":                      {{"reply_offset", ""}},
 	"live.query":                             {{"audience", "audience"}},

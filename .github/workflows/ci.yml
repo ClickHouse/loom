@@ -1508,6 +1508,8 @@ jobs:
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
           tests/integration/test_compliance_export.py
+          tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
+          tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1976,6 +1978,7 @@ jobs:
           tests/integration/test_okf_sync.py::test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_rejected
           tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
           tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
+          tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
           tests/integration/test_memory_get.py
           tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
@@ -1998,6 +2001,7 @@ jobs:
           tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
           tests/integration/test_memory_protection.py
+          tests/integration/test_private_notes.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py

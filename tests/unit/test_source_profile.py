@@ -11,11 +11,13 @@ import asyncio
 import json
 import re
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core import request_tail
 from server.core.ch_errors import retry_may_pass
 from server.core.errors import (
     AuthInsufficientError,
@@ -24,6 +26,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -36,9 +39,13 @@ from server.knowledge.app import (
     item_links_read,
     item_links_write,
     key_outputs,
+    source_corpus,
     source_profile,
+    source_publication,
     sources,
 )
+from server.knowledge.app.item_links_read import LinkScope
+from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import (
     PROFILE_RULE_KINDS,
@@ -579,6 +586,10 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     assert noted[1:] == [("knowledge.source.inspect", "profile_unread")]
 
 
+# A removal a head row carries that the preview caller's label scope leaves out.
+_LAPSED = "finance#0:default_label"
+
+
 def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
     """A stored item of the `tickets` source in `eng`."""
     row = links_doc(uri, tags=("source:tickets",), content=content)
@@ -586,32 +597,62 @@ def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
 
 
 def _sampling(
-    monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow], hidden: frozenset[str] = frozenset()
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[DocumentRow],
+    hidden: frozenset[str] = frozenset(),
+    unread: frozenset[str] = frozenset(),
+    rewritten: frozenset[str] = frozenset(),
 ) -> None:
-    """The preview's sample is `rows` in order, `hidden` among them unreadable to the
-    caller; a read of a hidden row's text fails the test."""
+    """The preview's sample is `rows` in order, `hidden` among them carrying a removal
+    the caller's label scope leaves out; a read of the text of a hidden row, or of one in
+    `unread`, fails the test, and the text read of one in `rewritten` answers a newer
+    version that carries that removal. The head read answers what `documents.head_columns`
+    selects, the columns asked and no other, for the addresses that hold a row, and the
+    visibility check of a links read runs over those rows; the caller's reach holds
+    every address in these cases."""
+    by_uri = {
+        r.source_uri: r.model_copy(update={"reach_removed": [_LAPSED]})
+        if r.source_uri in hidden
+        else r
+        for r in rows
+    }
 
     async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
         assert (namespace, tag, n) == ("eng", "source:tickets", 400)
         return [r.source_uri for r in rows]
 
-    async def scope(org: str, namespace: str, **_: Any) -> Any:
-        return object()
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        labels = LabelScope(targets=("eng",), unheld={"eng": (_LAPSED,)})
+        return LinkScope(org, ("eng",), 0, None, (), labels)  # type: ignore[arg-type]
 
-    async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
-        return {u: {"namespace": "eng", "source_uri": u, "superseded_at": None} for u in uris}
+    async def heads(
+        org: str, ns: str, uris: list[str], columns: Any, *, deleted: bool, **_: Any
+    ) -> dict[str, Any]:
+        selected = ("source_uri", "version", "superseded_at", *columns)
+        return {
+            u: {c: getattr(by_uri[u], c) for c in selected}
+            for u in uris
+            if u in by_uri and (deleted or by_uri[u].superseded_at is None)
+        }
 
-    async def visible(org: str, scope: Any, owners: Any, ends: Any = ()) -> set[tuple[str, str]]:
-        return {(r["namespace"], r["source_uri"]) for r in owners if r["source_uri"] not in hidden}
+    async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
+        return set(targets)
 
     async def got(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
-        assert not hidden & set(uris)
-        return [r for r in rows if r.source_uri in uris]
+        assert not (hidden | unread) & set(uris)
+        again = {"reach_removed": [_LAPSED], "title": "written again"}
+        return [
+            r.model_copy(update=again | {"version": r.version + 1})
+            if r.source_uri in rewritten
+            else r
+            for r in rows
+            if r.source_uri in uris
+        ]
 
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
-    monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
-    monkeypatch.setattr(item_links_read, "visible", visible)
+    monkeypatch.setattr(item_links_read.documents, "head_columns", heads)
+    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
     monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
 
@@ -638,11 +679,149 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
     assert hidden not in got.model_dump_json()
 
 
+async def test_preview_leaves_out_an_item_deleted_since_the_sample(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled item whose head is deleted by the time the heads are read is not listed,
+    and its text is not read."""
+    kept, gone = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    live = _ticket(kept, "no URL", parent="40")
+    deleted = _ticket(gone, "no URL", parent="40")
+    deleted = deleted.model_copy(update={"superseded_at": deleted.ingested_at})
+    _sampling(monkeypatch, [live, deleted], unread=frozenset({gone}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+
+
+async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled item written again after its head was read, with a removal the caller's
+    label scope leaves out, is neither listed nor counted: the text read keeps to the
+    version the visibility check read."""
+    kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, moved)]
+    _sampling(monkeypatch, rows, rewritten=frozenset({moved}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert moved not in got.model_dump_json() and "written again" not in got.model_dump_json()
+
+
+def _mirror(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[DocumentRow],
+    admitted: set[str],
+    ahead: frozenset[str] = frozenset(),
+) -> SimpleNamespace:
+    """The sampled `rows` are copies in a mirror, which `eng` stands for: the plan admits
+    a copy for as long as its address is in `admitted`, so a proof checked again after an
+    address leaves it fails. For a copy in `ahead` the plan checks the access list of a
+    row one version past the head the preview read."""
+    by_uri = {r.source_uri: r for r in rows}
+
+    def document(uri: str) -> dict[str, Any]:
+        row = by_uri[uri]
+        return row.model_dump() | {"version": row.version + (uri in ahead)}
+
+    async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+        return [
+            Admitted(c["namespace"], c, document(c["source_uri"]))
+            for c in candidates
+            if c["source_uri"] in admitted
+        ]
+
+    plan = SimpleNamespace(
+        check=check,
+        failed=False,
+        unread=False,
+        current=lambda _item: True,
+        current_evidence=lambda _evidence: True,
+    )
+
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        return LinkScope(org, (), 0, plan, ("eng",), LabelScope(targets=()))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(item_links_read, "scope_for", scope)
+    return plan
+
+
+async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copies in a mirror are checked by their access list: a copy the plan does not
+    admit is not listed and its text is not read, and the answer retains one proof over
+    every copy the plan admits, those past the items it lists and reads too."""
+    copies = [f"https://tracker.example.com/acme/{n}" for n in range(100, 302)]
+    refused = "https://tracker.example.com/acme/secret"
+    rows = [_ticket(u, "no URL", parent="40") for u in (copies[0], refused, *copies[1:])]
+    _sampling(monkeypatch, rows, unread=frozenset({refused}))
+    plan = _mirror(monkeypatch, rows, set(copies))
+    retained: list[Any] = []
+    monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == source_profile.PREVIEW_ITEMS
+    assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
+    ((held, items),) = retained
+    assert held is plan and [a.candidate["source_uri"] for a in items] == copies
+
+
+async def test_preview_leaves_out_a_copy_whose_checked_row_is_not_the_one_it_reads(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan admits a copy on the access list of a newer row than the text read
+    answers: the copy is neither listed nor counted, since the list that admitted the
+    caller is not the list of the text."""
+    kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, moved)]
+    _sampling(monkeypatch, rows)
+    _mirror(monkeypatch, rows, {kept, moved}, ahead=frozenset({moved}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert moved not in got.model_dump_json()
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_previewed_copy_is_proved_again_before_the_answer_is_sent(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """Fails when the preview keeps no proof of a mirrored copy it read: access to the
+    copy that ends between the preview's check and the answer would still send its
+    address, title and links."""
+    uri = "https://tracker.example.com/acme/1"
+    rows = [_ticket(uri, "no URL", parent="40")]
+    _sampling(monkeypatch, rows)
+    admitted = {uri}
+    _mirror(monkeypatch, rows, admitted)
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+        assert [i.source_uri for i in got.items] == [uri]
+        if ended:  # the copy's access list no longer admits the caller
+            admitted.clear()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": got.model_dump_json().encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    answer = request_tail.RequestTailMiddleware(app)({"type": "http"}, None, deliver)
+    if not ended:
+        await answer
+        assert uri.encode() in sent[-1]["body"]
+        return
+    with pytest.raises(request_tail.RequiredTailError):
+        await answer
+    assert sent == []
+
+
 async def test_preview_plans_each_chunk_before_reading_the_next(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sample's heads and visibility take one read each, and each chunk of texts is
-    planned before the next is read, so a preview holds one chunk's texts at a time."""
+    """The heads of this sample fit one read and its visibility takes one check, and each
+    chunk of texts is planned before the next is read, so a preview holds one chunk's
+    texts at a time."""
     rows = [
         _ticket(f"https://tracker.example.com/acme/{n}", "no URL", parent="40")
         for n in range(100, 145)
@@ -659,7 +838,7 @@ async def test_preview_plans_each_chunk_before_reading_the_next(
 
         monkeypatch.setattr(owner, name, call)
 
-    spy(source_profile.documents_store, "head_columns")
+    spy(item_links_read.documents, "head_columns")
     spy(item_links_read, "visible")
     spy(source_profile.documents_store, "get_many_by_uris")
     spy(item_links_write, "preview_plan")

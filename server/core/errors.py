@@ -325,6 +325,39 @@ class ScopeUnknownError(ValidationError):
     status_code = 422
 
 
+class PrivateUnavailableError(LoomServerError):
+    """403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the
+    person's own namespace or anywhere else. `why` says what is missing: `no_person` (the
+    token is not a person's), `no_reach` (the person's own namespace is outside the token's
+    reach, or they have none), `no_sign_in` (a server without sign-in keeps nothing private)
+    or `not_addressed` (the call names no team namespace). The message names the step. Do
+    not save the note to the team instead: tell the user."""
+
+    code = "PRIVATE_UNAVAILABLE"
+    status_code = 403
+
+
+class KeyInUseError(LoomServerError):
+    """409 — a `memory.set` or `memory.pin` with `private: true` names a key that the person's
+    own namespace already holds for something else: a memory of their own, or a private note
+    about another team. Nothing was saved: choose another key."""
+
+    code = "KEY_IN_USE"
+    status_code = 409
+
+
+class KeyTakenError(LoomServerError):
+    """409 — `memory.move_to_team` moved nothing: the team holds another text under the key,
+    or the same text for another repository, session, branch or person, or in a row no read
+    serves. Such a row is a proposal, a redirect or an ended memory. `private` and `team` hold
+    both, each with its `key` and `value`, and `team` its `memory_id`; the team's `value` is
+    null for a high-sensitivity memory. Move the note under another key with `new_key`, or
+    change the team's memory."""
+
+    code = "KEY_TAKEN"
+    status_code = 409
+
+
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or
@@ -913,8 +946,10 @@ class PreconditionFailedError(LoomServerError):
     stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
     a request on a restricted namespace with no admin, which nobody could approve: ask
     again once the namespace has an admin. `knowledge.vector_search_set` answers it with
-    `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
-    is the sentence `knowledge.vector_search_status` answers as `refusal`.
+    `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
+    deployment state, or for `ivf` a graph still in place): the message is the sentence
+    a namespace admin's `knowledge.vector_search_status` answers for the method in the
+    scope's `refused`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.

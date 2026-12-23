@@ -16,7 +16,12 @@ from server.core import label_scope, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    KeyInUseError,
+    PrivateUnavailableError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.nesting import MAX_NESTING, nests_past
@@ -36,6 +41,7 @@ from server.memory.app import (
     kind_status,
     pg_admission,
     pin_guard,
+    private_notes,
     scan_ceiling,
     write_notes,
 )
@@ -68,7 +74,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
-from server.memory.domain.record_kinds import carry_state
+from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
 from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import (
@@ -152,6 +158,20 @@ async def _key_holder(
         ch, _writer(input), guarded, [scope_id], others=pins
     )
     return holders.get((key, scope_id))
+
+
+async def _over_note(
+    input: MemorySetInput, existing: MemoryRow | None, holder: PinnedHolder | None, ch: Any
+) -> tuple[MemorySetInput, PinnedHolder | None]:
+    """A write over a private note with the tags its version stores, and the pinned row that
+    holds the key in their scope, which the note's team is part of: `holder` was read for
+    the tags the write names. Over any other row, both as they are."""
+    if existing is None or not private_notes.private_to(existing):
+        return input, holder
+    tags = carry_state(input.tags, existing.tags)
+    if tags == input.tags:
+        return input, holder
+    return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
 
 
 async def _guard_existing_row(
@@ -291,7 +311,7 @@ async def handle_memory_set(
         count_write("rejected")
         e.mark_value_carried()
         raise
-    except ValidationError:
+    except (ValidationError, PrivateUnavailableError, KeyInUseError):
         count_write("rejected")  # a body the write refuses is the caller's to fix
         raise
     except Exception:
@@ -808,8 +828,13 @@ async def _handle_memory_set(
     """memory.set; a conditional write and a pin hold the key's write lock from their read
     to their insert, as a resolver write does, so a retirement never lands between them
     unseen: under Postgres, one on another replica sends the write back at its commit."""
-    if input.stage or input.only_for:
-        input = input.model_copy(update={"tags": said_tags(input, input.session_id)})
+    if input.private:
+        note, addressed = await private_notes.as_note(input)
+        # About the person's own namespace it is a plain save: a note under its key stays one.
+        with state_writer((PRIVATE_TO,) if addressed.home != addressed.team else ()):
+            out = await _handle_memory_set(note, op=op, retry_what=retry_what)
+        return await private_notes.told(out, addressed)
+    input = input.model_copy(update={"tags": said_tags(input, input.session_id)})
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
     if input.citations:
@@ -927,6 +952,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder = await _set_fetch_existing(input, ch)
     existing = head if head is not None and head.tombstoned_at is None else None
+    input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)

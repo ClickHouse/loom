@@ -66,7 +66,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   `loom.memory_refusals`, where each capture page also writes them (`copy_refusals`): a
   capture run again reads only what ClickHouse still holds, and a replay runs none.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
-  erasure-re-verify` owns it.
+  erasure-re-verify` owns it. After a Postgres restore the reconcile lists those
+  abandoned since the point (`abandoned_since`), and a run again reads the steps the
+  ledger row records and runs the Postgres steps it does not (`saga._run_steps`).
 - On a deployment with no Postgres authority the governance journal is the other store
   (`entry_from_journal`): an erasure whose completion record (`erasure.receipt`) the
   journal holds runs again under the receipt's requester and times, and one with none is
@@ -161,6 +163,7 @@ from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_saga
 from server.erasure.app.saga import (
+    PG_STEPS,
     RECOVERY_WORKER_ACTOR,
     audit_actor,
     audit_namespace,
@@ -222,16 +225,15 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
     return await erasure_ledger.still_open()
 
 
-# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
-# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
-# head), which a Postgres restore undoes, and a speaker saga's that write through the
-# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
-# authority runs the two named here, and neither marks the ledger row.
-PG_STEPS = (
-    PG_ONLY_STEPS
-    | {"idempotency.delete", "namespaces.forget_optout_adder"}
-    | speaker_saga.SPEAKER_PG_STEPS
-)
+async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str, Any]]:
+    """The erasures ClickHouse records as abandoned (out of attempts) since `point`,
+    oldest first, which the reconcile lists after a Postgres restore and its erasure
+    steps do not run; the replay of a governance journal makes again the record of one
+    it selects. None after a ClickHouse restore, which reads no such list."""
+    if restored == "clickhouse":
+        return []
+    return await erasure_ledger.abandoned_since(point)
+
 
 # The refusal captures. Under the Postgres authority their rows are Postgres rows, one
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
