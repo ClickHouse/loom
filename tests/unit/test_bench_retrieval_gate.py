@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from bench.retrieval_gate import by_class, gate, main
+from bench.retrieval_gate import LEG_RUNS, by_class, gate, main
+from server.settings.catalog import FUSION_LEGS
 
 INSTRUMENT = {"embedding_model": "acme-embed", "embedding_dim": 8, "fixture": "f1"}
 
@@ -243,6 +244,36 @@ RERANK_NOTHING_TIMEOUT = (
 )
 FIELD_ARM = "measure the leg as a field arm, --arm-field rewrite, on a deployment that turns it on$"
 NO_RUN = "so the leg is served off and the run fails: no harness run measures it$"
+ONE_LEG = "only a fused ranking reads it: run each arm in search_mode hybrid, the default$"
+PRIORS_UNASKED = (
+    "run each arm with --param prefer naming current or authoritative, over documents that a"
+    " source grade, a replacement or an archive tells apart$"
+)
+RECENT_UNASKED = "run each arm with --param prefer naming recent, over passages of different ages$"
+HALF_LIFE_ONE_LEG = (
+    "above 0, and their requests rank by one leg: run each arm with search_mode hybrid, over"
+    " passages of different ages$"
+)
+HALF_LIFE_ONE_LEG_UNASKED = (
+    "above 0, and their requests do not ask for it; their requests rank by one leg: run each"
+    " arm with --param prefer naming recent and search_mode hybrid, over passages of"
+    " different ages$"
+)
+HALF_LIFE_UNWEIGHED = (
+    "above 0, and their recorded search_fusion_weights weighs the leg 0: run each arm with a"
+    " recency weight above 0, over passages of different ages$"
+)
+HALF_LIFE_NONE_MET = (
+    "above 0, and their requests do not ask for it; their requests rank by one leg; their"
+    " recorded search_fusion_weights weighs the leg 0: run each arm with --param prefer"
+    " naming recent and search_mode hybrid and a recency weight above 0, over passages of"
+    " different ages$"
+)
+HALF_LIFE_UNASKED_UNWEIGHED = (
+    "above 0, and their requests do not ask for it; their recorded search_fusion_weights"
+    " weighs the leg 0: run each arm with --param prefer naming recent and a recency weight"
+    " above 0, over passages of different ages$"
+)
 
 
 @pytest.mark.parametrize(
@@ -298,6 +329,90 @@ NO_RUN = "so the leg is served off and the run fails: no harness run measures it
         ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, FIELD_ARM),
         ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, NO_RUN),
         ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rewrite": "on"}, {}, NO_RUN),
+        ("search_prior_max_boost", (0.1, 0.3), {"rerank": "none"}, {}, PRIORS_UNASKED),
+        ("search_prior_max_boost", (0.1, 0.3), {"prefer": ["recent"]}, {}, PRIORS_UNASKED),
+        ("search_prior_max_boost", (0.1, 0.3), {"prefer": ["current"]}, {}, None),
+        (
+            "search_prior_max_boost",
+            (0.1, 0.3),
+            {"prefer": ["authoritative"], "search_mode": "lexical"},
+            {},
+            None,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["current"]},
+            {},
+            RECENT_UNASKED,
+        ),
+        ("search_prior_recent_half_life_days", (30.0, 7.0), {"prefer": ["recent"]}, {}, None),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["recent"], "search_mode": "lexical"},
+            {},
+            HALF_LIFE_ONE_LEG,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["current"], "search_mode": "semantic"},
+            {},
+            HALF_LIFE_ONE_LEG_UNASKED,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["recent"], "search_mode": "semantic", "rewrite": "on"},
+            {},
+            None,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["recent"]},
+            {"search_fusion_weights": '{"recency": 0}'},
+            HALF_LIFE_UNWEIGHED,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["current"]},
+            {"search_fusion_weights": '{"recency": 0}'},
+            HALF_LIFE_UNASKED_UNWEIGHED,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["current"], "search_mode": "lexical"},
+            {"search_fusion_weights": '{"recency": 0}'},
+            HALF_LIFE_NONE_MET,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["recent"]},
+            {"search_fusion_weights": '{"recency": 0.5}'},
+            None,
+        ),
+        (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["recent"]},
+            {"search_fusion_weights": '{"lexical": 2}'},
+            None,
+        ),
+        (
+            "search_fusion_weights",
+            ("", '{"lexical": 1.2}'),
+            {"rerank": "none", "search_mode": "lexical"},
+            {},
+            ONE_LEG,
+        ),
+        ("search_fusion_rrf_k", (60, 30), {"search_mode": "semantic"}, {}, ONE_LEG),
+        ("search_fusion_rrf_k", (60, 30), {"search_mode": "semantic", "rewrite": "on"}, {}, None),
+        ("search_fusion_rrf_k", (60, 30), {"rerank": "none"}, {}, None),
     ],
     ids=[
         "default-sent",
@@ -314,6 +429,24 @@ NO_RUN = "so the leg is served off and the run fails: no harness run measures it
         "rewrite-asked",
         "hyde-timeout-not-asked",
         "hyde-timeout-asked",
+        "boost-prefer-left-out",
+        "boost-prefer-recent",
+        "boost-prefer-current",
+        "boost-prefer-authoritative-one-leg",
+        "half-life-prefer-current",
+        "half-life-prefer-recent",
+        "half-life-one-leg",
+        "half-life-one-leg-prefer-current",
+        "half-life-semantic-rewrite",
+        "half-life-recency-weight-0",
+        "half-life-prefer-current-recency-weight-0",
+        "half-life-no-condition-met",
+        "half-life-recency-weighed",
+        "half-life-recency-unnamed",
+        "weights-lexical-mode",
+        "k-semantic-mode",
+        "k-semantic-rewrite",
+        "k-hybrid",
     ],
 )
 def test_a_setting_arm_the_reports_cannot_measure_is_refused(
@@ -328,9 +461,15 @@ def test_a_setting_arm_the_reports_cannot_measure_is_refused(
     reranker's setting in runs that rerank nothing (sent `none`, or a `search.query` run
     whose recorded default is unset), its timeout under an operator endpoint, sent or the
     recorded default, which may set its own `timeout_s`, the rewrite switch, which a run
-    served off fails on, so only a field arm measures it, and the rewrite leg's model
-    timeout, which no harness run measures, since a run whose call it cuts off fails. Runs
-    that read the setting are judged, and a refusal comes before the one that asks a run to
+    served off fails on, so only a field arm measures it, the rewrite leg's model
+    timeout, which no harness run measures, since a run whose call it cuts off fails, the
+    bound of the priors when `prefer` names neither `current` nor `authoritative`, the
+    fusion's weights and k in a ranking of one leg (lexical, or semantic without the
+    rewrite leg), and the recency half-life when `prefer` does not name `recent`, in a
+    ranking of one leg, which serves the recency leg off, or under a recorded recency
+    weight of 0, which scales the leg's term to nothing, each of these unmet conditions
+    named in one refusal. Runs that read the setting are judged, the priors' bound in a
+    ranking of one leg included, and a refusal comes before the one that asks a run to
     record the setting, so no run is repeated for it."""
     reports = [
         _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
@@ -345,6 +484,306 @@ def test_a_setting_arm_the_reports_cannot_measure_is_refused(
         return
     (verdict,) = gate(*reports, arm_setting=setting)
     assert verdict.verdict == "pass"
+
+
+SEARCH_QUERY = {**INSTRUMENT, "op": "search.query"}
+
+
+@pytest.mark.parametrize(
+    ("values", "params", "instrument", "why"),
+    [
+        pytest.param(
+            ("", '{"live": 2}'),
+            {"rerank": "none"},
+            INSTRUMENT,
+            r"\(live\): no document search fuses live, so no harness run measures it$",
+            id="live",
+        ),
+        pytest.param(
+            ("", '{"recency": 2}'),
+            {"rerank": "none", "prefer": ["current"]},
+            INSTRUMENT,
+            r"\(recency\): run each arm with --param prefer naming recent$",
+            id="recency-not-asked",
+        ),
+        pytest.param(
+            ('{"rewrite": 1}', '{"rewrite": 2, "live": 0}'),
+            {"rerank": "none"},
+            INSTRUMENT,
+            r"\(live, rewrite\): run each arm with --param rewrite=on, on a deployment that"
+            " turns the leg on$",
+            id="rewrite-off-and-live",
+        ),
+        pytest.param(
+            ("", '{"literal": 2}'),
+            {"rerank": "none"},
+            INSTRUMENT,
+            r"\(literal\): run each arm with --param literal=auto$",
+            id="literal-off-by-default",
+        ),
+        pytest.param(
+            ('{"lexical": 1.2}', '{"lexical": 0.8}'),
+            {"rerank": "none", "lexical_weight": 0},
+            INSTRUMENT,
+            r"\(lexical\): run each arm with a lexical_weight above 0$",
+            id="lexical-scaled-to-nothing",
+        ),
+        pytest.param(
+            ("", '{"lexical": 1.2}'),
+            {"search_mode": "semantic", "rewrite": "on"},
+            SEARCH_QUERY,
+            r"\(lexical\): run each arm with search_mode hybrid$",
+            id="lexical-semantic-rewrite",
+        ),
+        pytest.param(
+            ("", '{"lexical": 1.2, "literal": 2}'),
+            {"search_mode": "semantic", "rewrite": "on"},
+            SEARCH_QUERY,
+            r"\(lexical, literal\): run each arm with search_mode hybrid$",
+            id="lexical-and-literal-need-one-condition",
+        ),
+        pytest.param(
+            ("", '{"lexical": 1.2}'),
+            {"search_mode": "semantic", "rewrite": "on", "lexical_weight": 0},
+            SEARCH_QUERY,
+            r"\(lexical\): run each arm with search_mode hybrid and a lexical_weight above 0$",
+            id="lexical-needs-both-conditions",
+        ),
+        pytest.param(
+            ("", '{"keys": 2, "literal": 2}'),
+            {"search_mode": "semantic", "rewrite": "on"},
+            INSTRUMENT,
+            r"\(keys, literal\): run each arm with search_mode hybrid$",
+            id="keys-and-literal-one-run-enough",
+        ),
+        pytest.param(
+            ("", '{"literal": 2, "recency": 2}'),
+            {"rerank": "none"},
+            INSTRUMENT,
+            r"\(literal, recency\): run each arm with one of: --param literal=auto; --param"
+            " prefer naming recent$",
+            id="literal-and-recency-either-run",
+        ),
+        pytest.param(
+            ("", '{"recency": 2}'), {"prefer": ["recent"]}, INSTRUMENT, None, id="recency"
+        ),
+        pytest.param(("", '{"literal": 2}'), {}, SEARCH_QUERY, None, id="literal-auto-by-default"),
+        pytest.param(("", '{"literal": 2}'), {"literal": "auto"}, INSTRUMENT, None, id="literal"),
+        pytest.param(("", '{"rewrite": 2}'), {"rewrite": "on"}, INSTRUMENT, None, id="rewrite"),
+        pytest.param(("", '{"keys": 2}'), {"rerank": "none"}, INSTRUMENT, None, id="keys"),
+        pytest.param(
+            ("", '{"live": 2, "lexical": 1.2}'), {"rerank": "none"}, INSTRUMENT, None, id="lexical"
+        ),
+        pytest.param(
+            ("", '{"semantic": 2}'),
+            {"search_mode": "semantic", "rewrite": "on"},
+            INSTRUMENT,
+            None,
+            id="semantic-semantic-rewrite",
+        ),
+    ],
+)
+def test_a_weight_arm_that_changes_only_legs_the_runs_do_not_fuse_is_refused(
+    values: tuple[str, str],
+    params: dict[str, Any],
+    instrument: dict[str, Any],
+    why: str | None,
+) -> None:
+    """Fails when two runs pass as an arm of `search_fusion_weights` though every leg the
+    change weighs is one their requests do not fuse, so no hit moved: `live`, which no
+    document search fuses, recency without `prefer` `recent`, rewrite without `rewrite:
+    "on"`, literal without `literal: "auto"` (the default of `search.query`, not of
+    `knowledge.search`), lexical under a `lexical_weight` of 0 or outside hybrid mode. A
+    change that weighs a leg the runs may fuse is judged. The refusal names only the
+    conditions the runs do not already meet, and reads the two recorded values, so it comes
+    after the one that asks a run to record the setting."""
+    reports = [
+        _report(_scores(300, 0.5), params=params, instrument=instrument, settings=_weights(v))
+        for v in values
+    ]
+    if why:
+        refusal = f"^the reports cannot measure {WEIGHTS}: they change only legs.* {why}"
+        with pytest.raises(SystemExit, match=refusal):
+            gate(*reports, arm_setting=WEIGHTS)
+        unrecorded = _report(_scores(300, 0.5), params=params, instrument=instrument)
+        with pytest.raises(SystemExit, match=f"^baseline: no recorded {WEIGHTS}"):
+            gate(unrecorded, reports[1], arm_setting=WEIGHTS)
+        return
+    (verdict,) = gate(*reports, arm_setting=WEIGHTS)
+    assert verdict.verdict == "pass"
+
+
+@pytest.mark.parametrize(
+    "values", [("", '{"lexical": 1}'), ('{"lexical": 1.2}', '{"keys": 1.0, "lexical":1.2}')]
+)
+def test_two_weight_values_that_serve_the_same_weights_are_one_arm(
+    values: tuple[str, str],
+) -> None:
+    """Fails when two spellings of one set of weights pass as two arms: a leg not named
+    weighs 1, so `""` and `{"lexical": 1}` fuse alike, and so do two objects that differ
+    in spacing or in a leg weighed 1."""
+    reports = [_report(_scores(300, 0.5), settings=_weights(v)) for v in values]
+    with pytest.raises(SystemExit, match=f"^the arms do not differ in {WEIGHTS}$"):
+        gate(*reports, arm_setting=WEIGHTS)
+
+
+@pytest.mark.parametrize(
+    ("record", "refusal"),
+    [
+        (None, "is not the string settings.list serves: None$"),
+        ({"recency": 0}, "is not the string settings.list serves: {'recency': 0}$"),
+        (
+            '{"bogus": 1}',
+            "is not one the server serves: '{\"bogus\": 1}' \\('bogus' is no fusion leg",
+        ),
+        ("null", "is not one the server serves: 'null' \\("),
+    ],
+    ids=["null", "object", "unknown-leg", "json-null"],
+)
+@pytest.mark.parametrize("arm", [WEIGHTS, "search_prior_recent_half_life_days"])
+def test_a_weight_record_the_server_would_not_serve_is_refused_by_name(
+    record: Any, refusal: str, arm: str
+) -> None:
+    """Fails when a report whose recorded weights the server would not serve, as only a
+    hand-edited one holds, is judged or ends in a traceback, as the weights arm or as the
+    recency weight a half-life arm reads: `settings.list` serves this setting as a string
+    the server parsed."""
+    if arm == WEIGHTS:
+        settings = [{WEIGHTS: record}, {WEIGHTS: '{"lexical": 1.2}'}]
+    else:
+        settings = [{WEIGHTS: record, arm: v} for v in (30.0, 7.0)]
+    reports = [
+        _report(_scores(300, 0.5), params={"prefer": ["recent"]}, settings=one) for one in settings
+    ]
+    with pytest.raises(SystemExit, match=f"^a recorded {WEIGHTS} {refusal}"):
+        gate(*reports, arm_setting=arm)
+
+
+@pytest.mark.parametrize(
+    ("setting", "values", "params", "why"),
+    [
+        (WEIGHTS, ("", '{"lexical": 1}'), {"search_mode": "lexical"}, ONE_LEG),
+        ("search_fusion_rrf_k", (60, 60), {"search_mode": "lexical"}, ONE_LEG),
+        ("memory_search_hyde_timeout_s", (5.0, 5.0), {}, NO_RUN),
+        ("search_fusion_rrf_k", (60, 60), {}, None),
+    ],
+    ids=["weights-one-leg", "k-one-leg", "hyde-timeout", "k-hybrid"],
+)
+def test_runs_of_one_recorded_value_are_refused_with_what_they_cannot_measure(
+    setting: str, values: tuple[Any, Any], params: dict[str, Any], why: str | None
+) -> None:
+    """Fails when two runs that recorded one value of a setting are refused for one reason
+    alone though they also cannot measure it, so the rerun the refusal asks for is refused
+    in turn for the other; a pair they can measure is refused as one arm alone."""
+    reports = [_report(_scores(300, 0.5), params=params, settings={setting: v}) for v in values]
+    same = f"^the arms do not differ in {setting}"
+    refusal = f"{same}, and the reports cannot measure it: .*{why}" if why else f"{same}$"
+    with pytest.raises(SystemExit, match=refusal):
+        gate(*reports, arm_setting=setting)
+
+
+@pytest.mark.parametrize(
+    ("values", "params", "instrument", "why"),
+    [
+        (
+            ("", '{"live": 2}'),
+            {"search_mode": "lexical"},
+            INSTRUMENT,
+            r"\(live\): no document search fuses live, so no harness run measures it$",
+        ),
+        (
+            ("", '{"literal": 2}'),
+            {"search_mode": "lexical"},
+            INSTRUMENT,
+            r"\(literal\): run each arm in search_mode hybrid with --param literal=auto$",
+        ),
+        (("", '{"lexical": 2}'), {"search_mode": "lexical"}, INSTRUMENT, None),
+        (
+            ("", '{"rewrite": 2}'),
+            {"search_mode": "semantic"},
+            INSTRUMENT,
+            r"\(rewrite\): run each arm in search_mode hybrid with --param rewrite=on, on a"
+            " deployment that turns the leg on$",
+        ),
+        (("", '{"literal": 2}'), {"search_mode": "lexical"}, SEARCH_QUERY, None),
+    ],
+    ids=["live", "literal", "lexical", "semantic-rewrite", "literal-auto-no-pass-ran"],
+)
+def test_a_one_leg_weight_refusal_names_what_a_hybrid_rerun_still_needs(
+    values: tuple[str, str], params: dict[str, Any], instrument: dict[str, Any], why: str | None
+) -> None:
+    """Fails when two runs of one leg whose weights change only legs a hybrid run would
+    not fuse either are sent to rerun in hybrid mode alone, or to a run that leaves out
+    hybrid mode, a pair the gate refuses in turn; a change a hybrid run fuses names hybrid
+    mode alone, even when no literal pass ran, as none does in a run of one leg."""
+    reports = [
+        {
+            **_report(
+                _scores(300, 0.5), params=params, instrument=instrument, settings=_weights(v)
+            ),
+            "literal_ran": 0,
+        }
+        for v in values
+    ]
+    head = f"^the reports cannot measure {WEIGHTS}: their requests rank by one leg, and only a fused ranking reads it"
+    tail = (
+        f", and in search_mode hybrid they change only legs.* {why}"
+        if why
+        else ": run each arm in search_mode hybrid, the default$"
+    )
+    with pytest.raises(SystemExit, match=head + tail):
+        gate(*reports, arm_setting=WEIGHTS)
+
+
+@pytest.mark.parametrize(
+    ("ran", "params", "why"),
+    [
+        ((0, 0), {}, r"\(literal\): run each arm with queries that name an identifier$"),
+        (
+            (0, 0),
+            {"literal": "off"},
+            r"\(literal\): run each arm with --param literal=auto$",
+        ),
+        (
+            (0, 0),
+            {"search_mode": "semantic", "rewrite": "on"},
+            r"\(literal\): run each arm with search_mode hybrid$",
+        ),
+        ((0, 4), {}, None),
+        ((4, 4), {}, None),
+        ((None, None), {}, None),
+    ],
+    ids=["none-ran", "passes-off", "fused-not-hybrid", "one-ran", "both-ran", "unrecorded"],
+)
+def test_a_literal_weight_arm_whose_queries_ran_no_literal_pass_is_refused(
+    ran: tuple[int | None, int | None], params: dict[str, Any], why: str | None
+) -> None:
+    """Fails when two `search.query` runs that change only the literal weight pass as an
+    arm though neither ran a literal pass (`literal_ran` 0 in both reports), so no literal
+    pool reached the fusion; or when one that ran a pass, or that did not record the count,
+    is refused, or when runs whose knobs keep the passes off are asked for other queries."""
+    reports = []
+    for value, count in zip(("", '{"literal": 2}'), ran, strict=True):
+        report = _report(
+            _scores(300, 0.5), params=params, instrument=SEARCH_QUERY, settings=_weights(value)
+        )
+        if count is not None:
+            report["literal_ran"] = count
+        reports.append(report)
+    if why:
+        refusal = f"^the reports cannot measure {WEIGHTS}: they change only legs.* {why}"
+        with pytest.raises(SystemExit, match=refusal):
+            gate(*reports, arm_setting=WEIGHTS)
+        return
+    (verdict,) = gate(*reports, arm_setting=WEIGHTS)
+    assert verdict.verdict == "pass"
+
+
+def test_the_gate_names_every_fusion_leg_the_server_weighs() -> None:
+    """Fails when the server weighs a fusion leg the gate does not know: a weights arm
+    that changes only that leg would be judged as fused, whether or not a run fires it.
+    `semantic` is in every fusion and `live` in none."""
+    assert {*LEG_RUNS, "semantic", "live"} == set(FUSION_LEGS)
 
 
 def test_a_setting_arm_prints_the_value_each_run_recorded(

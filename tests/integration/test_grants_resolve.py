@@ -1,0 +1,383 @@
+"""`grants.resolve` on the stores a server uses, through the real routes in this process.
+Each spelling sent is answered with the live grant on the namespace it folds onto, as
+`grants.list` lists it: an email or a handle folds by the account whose handle or verified
+email it is, an unverified email ties nothing, a revoked grant covers no one, a grant made
+to a verified alias's address is found by that address under the person's handle, and a
+row stored under an address before its person proved it lists as theirs but, as the gate
+reads no alias, admits them nowhere and sets no role. A bot
+registered grants-only that holds admin on the namespace calls it after granting an email,
+and finds the grant under the subject it was stored as, given by its own `sa:` subject. A
+caller below admin gets the refusal `grants.create` gets, and an admin of another org is
+answered as for an org nobody uses. The file runs under each memory authority."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from server.auth import alias_rows
+from server.auth.jwt import mint_token
+from server.core import grant_cache
+from server.core.ch import get_client, set_query_tag
+from tests.integration import _in_process
+from tests.integration._resources import grant_rows, register_rows, unique_org
+
+pytestmark = pytest.mark.asyncio
+
+OP = "grants.resolve"
+
+
+@pytest_asyncio.fixture
+async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
+    """The real operations, gates and handlers on a server that requires a token."""
+    set_query_tag("test.grants_resolve")
+    async with _in_process.served(monkeypatch) as client:
+        yield client
+
+
+async def _post(client: httpx.AsyncClient, bearer: str, op: str, body: dict[str, Any]) -> Any:
+    return await client.post(
+        f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"}, timeout=60.0
+    )
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+async def _account(org: str, handle: str, email: str, *, password_hash: str = "") -> None:
+    """An account that signs in by single sign-on, whose email the identity provider
+    verified; with a `password_hash`, a password account no link vouches for, whose email
+    is one its owner typed."""
+    now = _now()
+    await register_rows(
+        get_client(),
+        [
+            {
+                "org": org,
+                "namespace": f"home-{handle}",
+                "owner_email": handle,
+                "contact_email": email,
+                "password_hash": password_hash,
+                "description": "",
+                "tags": [],
+                "active": True,
+                "visibility": "private",
+                "created_at": now,
+                "updated_at": now,
+            }
+        ],
+    )
+
+
+def _grant(
+    org: str,
+    namespace: str,
+    subject: str,
+    role: str,
+    at: datetime,
+    *,
+    by: str = "ops",
+    revoked: bool = False,
+    status: str = "active",
+) -> dict[str, Any]:
+    """A grant row on `namespace` to `subject`, as stored."""
+    return {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": role,
+        "granted_at": at,
+        "granted_by": by,
+        "revoked_at": at if revoked else None,
+        "version": 1,
+        "status": status,
+    }
+
+
+async def _proved(org: str, person: str, address: str) -> None:
+    """`address` entered as `person`'s alias and proved, as the proof's callback proves it."""
+    row, _ = await alias_rows.claim(org, person, address, entered_by="ops")
+    proved = await alias_rows.prove(org, person, row.alias_id, address)
+    assert proved is not None and proved.state == alias_rows.VERIFIED
+
+
+def _admin(org: str, namespace: str, subject: str = "ops") -> str:
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=[namespace],
+        roles=["admin"],
+        ttl_seconds=600,
+    )
+
+
+def _granter(org: str, namespace: str, subject: str) -> str:
+    """A bot registered grants-only, holding admin on `namespace` and nothing else."""
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=[namespace],
+        roles=[],
+        ns_roles={namespace: "admin"},
+        ttl_seconds=600,
+        is_service_account=True,
+        bot_flags={"grants_only": True},
+    )
+
+
+def _rows(r: httpx.Response) -> list[dict[str, Any]]:
+    assert r.status_code == 200, r.text[:400]
+    return list(r.json()["rows"])
+
+
+_FIELDS = ("subject", "role", "status", "granted_at", "granted_by")
+
+
+async def test_each_spelling_answers_the_live_grant_it_folds_onto(
+    served: httpx.AsyncClient,
+) -> None:
+    org, ns = unique_org("grants-resolve"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "ada", f"ada@{d}")
+    await _account(org, "bo", f"bo@{d}")
+    await _account(org, "cy", f"cy@{d}")
+    await _account(org, "una", f"una@{d}", password_hash="x")
+    t0, bot = _now() - timedelta(minutes=10), f"sa:sync-{uuid.uuid4().hex[:6]}"
+    await grant_rows(
+        get_client(),
+        [
+            _grant(org, ns, "ada", "admin", t0),
+            _grant(org, ns, f"bo@{d}", "writer", t0 + timedelta(seconds=1), by=bot),
+            _grant(org, ns, "cy", "viewer", t0 + timedelta(seconds=2), revoked=True),
+            _grant(org, ns, f"una@{d}", "viewer", t0 + timedelta(seconds=3)),
+            _grant(org, ns, f"dee@{d}", "writer", t0 + timedelta(seconds=4), status="pending"),
+        ],
+    )
+    admin, at = _admin(org, ns), {"org": org, "namespace": ns}
+    asked = [
+        f"ADA@{d}",  # a handle's row, asked by email in another case
+        "bo",  # an email's row, asked by handle
+        "una",  # an unverified email ties nothing
+        f"una@{d}",
+        f"cy@{d}",  # revoked
+        f"dee@{d}",  # a request not yet approved
+        f"nobody@{d}",
+        "ada",
+        "bo",
+    ]
+
+    rows = _rows(await _post(served, admin, OP, {**at, "subjects": asked}))
+    listed = {g["subject"]: g for g in _rows(await _post(served, admin, "grants.list", at))}
+
+    assert [(r["asked"], r["subject"]) for r in rows] == [
+        (f"ADA@{d}", "ada"),
+        ("bo", f"bo@{d}"),
+        ("una", None),
+        (f"una@{d}", f"una@{d}"),
+        (f"cy@{d}", None),
+        (f"dee@{d}", f"dee@{d}"),
+        (f"nobody@{d}", None),
+        ("ada", "ada"),
+        ("bo", f"bo@{d}"),
+    ]
+    for r in rows:
+        if r["subject"] is None:
+            assert {r[f] for f in _FIELDS} == {None}, r
+        else:
+            assert {f: r[f] for f in _FIELDS} == {f: listed[r["subject"]][f] for f in _FIELDS}
+    by_subject = {r["subject"]: r for r in rows}
+    assert (by_subject["ada"]["role"], by_subject[f"bo@{d}"]["granted_by"]) == ("admin", bot)
+    assert (by_subject[f"dee@{d}"]["status"], by_subject[f"dee@{d}"]["role"]) == (
+        "pending",
+        "writer",
+    )
+
+
+async def test_a_grant_made_to_an_alias_address_is_found_by_that_address(
+    served: httpx.AsyncClient,
+) -> None:
+    """grants.create writes a grant to a verified alias's address under the person's login
+    handle: the address, in any case, is answered with that row, as the person's other
+    spellings are, so a reconciler holding the address does not grant it again."""
+    org, ns = unique_org("grants-resolve-alias"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "lee", f"lee@{d}")
+    alias = f"lee@old-{d}"
+    await _proved(org, "lee", alias)
+    admin, at = _admin(org, ns), {"org": org, "namespace": ns}
+
+    created = await _post(
+        served, admin, "grants.create", {**at, "subject": alias, "role": "writer"}
+    )
+    assert created.status_code == 200, created.text[:400]
+    (listed,) = _rows(await _post(served, admin, "grants.list", at))
+    assert listed["subject"] == "lee"
+
+    asked = [alias, alias.upper(), f"lee@{d}", "lee"]
+    rows = _rows(await _post(served, admin, OP, {**at, "subjects": asked}))
+    assert [(r["asked"], r["subject"], r["role"]) for r in rows] == [
+        (a, "lee", "writer") for a in asked
+    ]
+    for r in rows:
+        assert {f: r[f] for f in _FIELDS} == {f: listed[f] for f in _FIELDS}
+
+
+async def test_a_row_under_an_address_proved_later_lists_and_resolves_as_its_person(
+    served: httpx.AsyncClient,
+) -> None:
+    """A row stored under an address is a person of its own until the address is proved as
+    an alias of an account, and the account's person from then on, in grants.list and in
+    grants.resolve alike, as grants.revoke of the person reaches it; the person's row the
+    gate reads answers for them."""
+    org, ns = unique_org("grants-resolve-proved"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "lee", f"lee@{d}")
+    old, t0 = f"lee@old-{d}", _now() - timedelta(minutes=5)
+    await grant_rows(
+        get_client(),
+        [
+            _grant(org, ns, old, "viewer", t0),
+            _grant(org, ns, "lee", "writer", t0 + timedelta(seconds=1)),
+        ],
+    )
+    admin, at = _admin(org, ns), {"org": org, "namespace": ns}
+    body = {**at, "subjects": [old, "lee"]}
+
+    before = _rows(await _post(served, admin, "grants.list", at))
+    assert sorted(r["subject"] for r in before) == sorted([old, "lee"])
+    assert [r["subject"] for r in _rows(await _post(served, admin, OP, body))] == [old, "lee"]
+
+    await _proved(org, "lee", old)
+    (listed,) = _rows(await _post(served, admin, "grants.list", at))
+    assert (listed["subject"], listed["role"], listed["also"]) == ("lee", "writer", [old])
+    rows = _rows(await _post(served, admin, OP, body))
+    assert [(r["asked"], r["subject"], r["role"]) for r in rows] == [
+        (old, "lee", "writer"),
+        ("lee", "lee", "writer"),
+    ]
+
+
+async def test_a_row_the_gate_does_not_read_answers_for_no_one(
+    served: httpx.AsyncClient,
+) -> None:
+    """A row stored under an address before its person proved it as an alias admits nobody,
+    as the gate's grant map reads no alias: alone it covers no spelling of the person, and
+    beside a row the gate reads it sets no role, in grants.resolve as at the gate."""
+    org, ns = unique_org("grants-resolve-unread"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "kim", f"kim@{d}")
+    await _account(org, "pia", f"pia@{d}")
+    kim_old, pia_old, t0 = f"kim@old-{d}", f"pia@old-{d}", _now() - timedelta(minutes=5)
+    await grant_rows(
+        get_client(),
+        [
+            _grant(org, ns, kim_old, "viewer", t0),
+            _grant(org, ns, "pia", "viewer", t0 + timedelta(seconds=1)),
+            _grant(org, ns, pia_old, "admin", t0 + timedelta(seconds=2)),
+        ],
+    )
+    await _proved(org, "kim", kim_old)
+    await _proved(org, "pia", pia_old)
+    admin, at = _admin(org, ns), {"org": org, "namespace": ns}
+    asked = [kim_old, "kim", f"kim@{d}", pia_old, "pia", f"pia@{d}"]
+
+    rows = _rows(await _post(served, admin, OP, {**at, "subjects": asked}))
+    listed = {g["subject"]: g for g in _rows(await _post(served, admin, "grants.list", at))}
+
+    assert [(r["asked"], r["subject"], r["role"]) for r in rows] == [
+        (kim_old, None, None),
+        ("kim", None, None),
+        (f"kim@{d}", None, None),
+        (pia_old, "pia", "viewer"),
+        ("pia", "pia", "viewer"),
+        (f"pia@{d}", "pia", "viewer"),
+    ]
+    assert (listed[kim_old]["role"], listed[kim_old]["also"]) == ("viewer", [])
+    assert (listed["pia"]["role"], listed["pia"]["also"]) == ("viewer", [pia_old])
+    assert not (await grant_cache._read(org, "kim")).rank(ns)
+    assert (await grant_cache._read(org, "pia")).rank(ns) == 1
+
+
+async def test_a_grants_only_bot_finds_the_grant_it_gave_an_email(
+    served: httpx.AsyncClient,
+) -> None:
+    """A reconciler's bot grants a person by email, then asks for that email: the answer is
+    the grant under the subject it was stored as, given by the bot."""
+    org, ns = unique_org("grants-resolve-bot"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "ada", f"ada@{d}")
+    bot = f"sa:sync-{uuid.uuid4().hex[:6]}"
+    granter, at = _granter(org, ns, bot), {"org": org, "namespace": ns}
+
+    before = _rows(await _post(served, granter, OP, {**at, "subjects": [f"ada@{d}"]}))
+    assert before == [{"asked": f"ada@{d}", **dict.fromkeys(_FIELDS)}]
+    created = await _post(
+        served, granter, "grants.create", {**at, "subject": f"ada@{d}", "role": "viewer"}
+    )
+    assert created.status_code == 200, created.text[:400]
+
+    asked = [f"ada@{d}", "ada", f"Ada@{d}"]
+    rows = _rows(await _post(served, granter, OP, {**at, "subjects": asked}))
+    (listed,) = _rows(await _post(served, granter, "grants.list", at))
+    assert [r["asked"] for r in rows] == asked
+    for r in rows:
+        assert {f: r[f] for f in _FIELDS} == {f: listed[f] for f in _FIELDS}
+        assert (r["role"], r["status"], r["granted_by"]) == ("viewer", "active", bot)
+
+
+async def test_a_caller_below_admin_gets_the_refusal_grants_create_gets(
+    served: httpx.AsyncClient,
+) -> None:
+    org, ns = unique_org("grants-resolve-role"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "ada", f"ada@{d}")
+    await grant_rows(get_client(), [_grant(org, ns, "ada", "viewer", _now())])
+    at = {"org": org, "namespace": ns}
+    for role in ("viewer", "writer"):
+        token = mint_token(
+            subject=f"{role}-caller",
+            org=org,
+            namespaces=[ns],
+            roles=[role],
+            ttl_seconds=600,
+        )
+        resolved = await _post(served, token, OP, {**at, "subjects": [f"ada@{d}"]})
+        created = await _post(
+            served, token, "grants.create", {**at, "subject": f"ada@{d}", "role": "viewer"}
+        )
+        assert resolved.status_code == created.status_code == 403, resolved.text[:400]
+        assert resolved.json()["detail"]["code"] == created.json()["detail"]["code"]
+        assert resolved.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+        assert '"ada"' not in resolved.text and f"ada@{d}" not in resolved.text
+
+
+async def test_grants_resolve_out_of_reach_answers_as_missing(served: httpx.AsyncClient) -> None:
+    """Another org's admin asking about this org's namespace is answered as for an org
+    nobody uses, and the answer names no spelling it sent."""
+    org, ns = unique_org("grants-resolve-leak"), f"team-{uuid.uuid4().hex[:6]}"
+    d = f"{uuid.uuid4().hex[:8]}.example.com"
+    await _account(org, "ada", f"ada@{d}")
+    await grant_rows(get_client(), [_grant(org, ns, "ada", "admin", _now())])
+    other, nobody = unique_org("grants-resolve-other"), unique_org("grants-resolve-nobody")
+    theirs_admin = mint_token(
+        subject="ops",
+        org=other,
+        namespaces=["*"],
+        roles=["org_admin"],
+        ttl_seconds=600,
+    )
+    body = {"namespace": ns, "subjects": [f"ada@{d}", "ada"]}
+
+    theirs = await _post(served, theirs_admin, OP, {"org": org, **body})
+    absent = await _post(served, theirs_admin, OP, {"org": nobody, **body})
+
+    assert theirs.status_code == absent.status_code and theirs.status_code >= 400
+    assert theirs.text.replace(org, "<org>") == absent.text.replace(nobody, "<org>")
+    assert f"ada@{d}" not in theirs.text and '"subject"' not in theirs.text

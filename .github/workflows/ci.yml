@@ -1865,6 +1865,7 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_grant_cache_spellings.py
+          tests/integration/test_grants_resolve.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py

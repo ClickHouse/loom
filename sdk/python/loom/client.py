@@ -1663,6 +1663,14 @@ class GrantsOps:
             await self._agent.call("grants.pending_for_me", body, **options),
         )
 
+    async def resolve(
+        self, body: _ops.GrantsResolveBody | None = None, /, **options: Any
+    ) -> _ops.GrantsResolveOutput:
+        """`grants.resolve`."""
+        return cast(
+            "_ops.GrantsResolveOutput", await self._agent.call("grants.resolve", body, **options)
+        )
+
     async def revoke(
         self, body: _ops.GrantsRevokeBody | None = None, /, **options: Any
     ) -> _ops.GrantsRevokeOutput:

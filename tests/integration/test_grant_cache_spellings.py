@@ -270,7 +270,7 @@ async def _check_the_public_principal(org: str) -> None:
     assert tied.ranks["m-ns"] == 2 and "public" in tied.held
     principal = await grant_cache._read(org, "public")
     assert principal.ranks == {"col-pub": 2, "col-two": 2}, "it holds no row of the person"
-    listed = await grants_repo.people_page(org, "col-two", after=None, limit=10)
+    listed = await grants_repo.people_page(org, "col-two", after=None, limit=10, held={})
     assert sorted(p.subject for p in listed) == ["p@x", "public"]
 
 
