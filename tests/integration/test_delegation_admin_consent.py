@@ -310,16 +310,20 @@ async def test_delegation_admin_consent_list_out_of_reach_answers_as_missing(
     world: World,
 ) -> None:
     """Only an org admin of the org lists its group consents: another org's admin lists
-    none of them, and a person or the bot's own token is refused."""
+    none of them, and a person or the bot's own token is refused. The bot's token holds a
+    role per namespace and the op names none, so the gate answers it 400
+    IDENTITY_INCOMPLETE before any role check."""
     w = world
     bot, key, _, _ = await _consented(w)
     other = unique_org("delegation-other")
     theirs = await _op(w, _admin(w, other), "delegation.admin_consent.list", {"org": other})
     assert theirs.status_code == 200, theirs.text[:300]
     assert [c for c in theirs.json()["consents"] if c["bot"] == bot] == []
-    for refused in (w.session(w.ada), await w.bot_token(bot)):
-        r = await _op(w, refused, "delegation.admin_consent.list", {"org": w.org})
-        assert r.status_code == 403, r.text[:300]
+    r = await _op(w, w.session(w.ada), "delegation.admin_consent.list", {"org": w.org})
+    assert r.status_code == 403, r.text[:300]
+    r = await _op(w, await w.bot_token(bot), "delegation.admin_consent.list", {"org": w.org})
+    assert r.status_code == 400, r.text[:300]
+    assert r.json()["detail"]["code"] == "IDENTITY_INCOMPLETE", r.text[:300]
     token = (await _member_exchange(w, bot, key, w.ada)).json()["access_token"]
     r = await _op(w, token, "delegation.admin_consent.list", {"org": w.org})
     assert r.status_code == 403, r.text[:300]
