@@ -69,11 +69,17 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 
 1. **Resolve the type** (`_set_resolve_type`). The namespace's type configuration may
    retype the row; the response names `retyped_from`.
-2. **Fetch the live row** (`_set_fetch_existing`) and the namespace's write
-   configuration.
+2. **Fetch the live row** (`_set_fetch_existing`), beside it the pinned row that holds the
+   key and scope under any agent or session (`conflict_candidates.pinned_key_holders`), and
+   the namespace's write configuration.
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
-   the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too).
+   the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
+   row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead.
+   A revision, a copy and a restore ask the same before they write
+   (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
+   between the read and the insert is missed, as by the close-peer check.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -1768,10 +1774,14 @@ and shared duplicate selection by phrase completion.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,
-   soft tags, categories) and the correctness tail (demotions, reinforcement,
-   provenance trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic
-   orders by reciprocal rank instead. Reinforcement is read from `memory_reinforcement`
-   after the fetch. A configured reranker reorders the pool and fails open:
+   soft tags, categories) and the correctness tail (demotions, reinforcement, provenance
+   trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic orders by
+   reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
+   fetch, and is not read at all for a query that takes no priors
+   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and
+   attestations are read beside it when the pool has a free slot, for at most 0.25 s;
+   without them every row is boosted and decays, and `degraded` names
+   `reinforcement_unread`. A configured reranker reorders the pool and fails open:
    identifier-pinned rows keep their slots and are not sent to it, and a changed order
    hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
@@ -1934,8 +1944,9 @@ the hash binds it, so a rotated secret makes every earlier preview read as `chan
 cluster whose summary is stored, at the previewed key or the cluster's own, with the
 previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
 other members are gone; members still as previewed are retired and no second summary is
-written. The members that are gone are read in one read (`memory_repo.heads_by_ids`), and
-one that is live and not as previewed makes the cluster `changed`. A member that is itself
+written. The members that are gone are read in one read over every row
+(`memory_repo.heads_by_ids_for_write`): a write must see each member whatever its labels,
+and one that is live and not as previewed makes the cluster `changed`. A member that is itself
 such a summary and is still as previewed, beside every other member as previewed, is taken
 as a first apply: the cluster is written, as a new version of that row. A call cut off
 before its tombstones leaves the same state, and its resend writes one more version of
@@ -3314,6 +3325,25 @@ person. Tags match as stored, case-sensitively.
   fact, keeps one that changes how later work in that session or on that branch is
   done and drops one that is the task itself, and never folds a fact into one of
   another scope label.
+- **Direct saves.** `memory.set`, `memory.pin` and each `memory.bulk_set` entry take
+  `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
+  every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
+  from the request's line, the call's `session_id` standing in for a lineage; a call that
+  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
+  but the request's (MCP adds the one of the connection's indexed repository), and a
+  restatement of the same bytes that names no scope keeps the row's and loses its own
+  `repo:`, `branch:` and `lineage:` tags (`fact_scope.restated_tags`). So no direct save
+  lifts a scope, `memory.apply_everywhere` does; one that names another scope or stage is
+  a revision, in a batch too (`bulk_rows._says_otherwise`), where each entry is settled
+  over what its key holds by then (`bulk_rows._row_tags`; its stage as `memory_stage`
+  reads it, a pin aside) and, when that moves it to another scope, judged again on the
+  peers there (`bulk_set._judge_again`). A capture and the write of `memory.move` say in
+  full where their row applies (`_states_scope`), so the same bytes with no scope apply
+  everywhere. Every version of a
+  key's life keeps `created_at`, the key's first write, so a row narrowed to a branch, or
+  replaced by another text for one, has ended when the branch merged after that write. The
+  caller names the key of a direct save, so reserved keys do not apply to it.
 - **Reserved keys.** A scoped fact never takes the key of a row of another scope its
   writer holds, since bulk_set would write it as a new version of that row
   (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,

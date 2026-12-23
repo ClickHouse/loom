@@ -3,7 +3,8 @@
 Loom uses pluggable embedders and model clients configured through server settings.
 The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
 client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
-configured workload-token credentials still apply. Native Bedrock uses deployment AWS
+configured workload-token credentials still apply. An embedder without its key never
+falls back: the server and workers refuse to start. Native Bedrock uses deployment AWS
 credentials and Vertex AI uses Google Application Default Credentials. Both propagate
 credential failures. The native assistant uses a separate
 streaming tool contract and refuses missing provider credentials. Operator setup is in
@@ -40,7 +41,7 @@ cutover limits.
 | Goals                                                                                       | Non-goals                                                                           |
 | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Authorization and direct memory-write admission work without an LLM.                        | A general LLM gateway. Loom calls models for its own features only.                 |
-| A keyless install boots and says clearly that it runs on fakes.                             | Provider-agnostic prompts. Prompts are tuned to a model and re-benched on a change. |
+| A keyless install boots on keyless providers and says clearly where it runs on fakes.       | Provider-agnostic prompts. Prompts are tuned to a model and re-benched on a change. |
 | Swapping the embedder does not silently miscalibrate recall.                                | Mixing vector spaces. Vectors from different models are never compared.             |
 | Every provider call is attributed to its op or worker pass, with usage and cost when known. | Runtime prompt management. Prompts are code.                                        |
 
@@ -50,7 +51,9 @@ cutover limits.
 
 `server/embedding/embedder.py` (`provider_for`, `get_embedder`) selects and caches the
 served embedder from the active settings. Applying or clearing dashboard provider
-configuration resets that cache. Changing the embedding space requires the
+configuration resets that cache, except a served local embedder the new settings still
+name (`reset(keep_local=True)`), which stays loaded and serves the next check
+(`built_embedder`). Changing the embedding space requires the
 [rebuild procedure](#changing-the-embedder).
 
 Selection follows this order:
@@ -64,14 +67,78 @@ Selection follows this order:
    is Bedrock. Any other name raises `unknown embedding model`; a compatible endpoint
    needs an explicit provider.
 
-| Provider     | Module                           | Model names                                                                | Needs                                                                                           | Notes                                                                                                                    |
-| ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `fake`       | `server/embedding/fake.py`       | `fake-ngram-<dim>`                                                         | nothing                                                                                         | Hashed character trigrams, L2-normalised. Deterministic; the dev default.                                                |
-| `local`      | `server/embedding/local.py`      | `local` (`bge-small`), `local:bge-small`, `local:bge-base`, `local:minilm` | the `local-embedder` extra (`fastembed`)                                                        | CPU ONNX; 384, 768 and 384 dimensions. Inference is local; missing model files download on first use.                    |
-| `openai`     | `server/embedding/openai.py`     | `text-embedding-3-small`, `text-embedding-3-large`                         | `OPENAI_API_KEY`                                                                                | Requests `dimensions=LOOM_EMBEDDING_DIM`.                                                                                |
-| `gemini`     | `server/embedding/gemini.py`     | `gemini-embedding-001`                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                            | Requests `outputDimensionality=LOOM_EMBEDDING_DIM` (up to 3072).                                                         |
-| `compatible` | `server/embedding/compatible.py` | the endpoint's embedding model ID                                          | `LOOM_EMBEDDING_BASE_URL`, `LOOM_EMBEDDING_API_KEY` or configured workload-token authentication | [OpenAI-compatible embeddings](../getting-started/models-and-keys.md#claude-for-the-llm); optional dimensions parameter. |
-| `bedrock`    | `server/embedding/bedrock.py`    | Cohere Embed v4 model or inference-profile ID                              | deployment AWS credentials                                                                      | [Native Bedrock](#native-bedrock); no API-key fallback.                                                                  |
+**Missing key.** A provider that needs a key (`openai`, `gemini`) and has none, saved in
+Settings → Models & keys or in the environment, raises `EmbedderKeyMissing`, answered as
+`PROVIDER_REFUSED`; an OpenAI model behind a keyless inference gateway needs none. Nothing
+else is built in its place, and a knowledge ingest job or document sync that meets it
+waits as through an embedder outage (`failure_dependency`), charging no item;
+`loom knowledge sync` refuses before its pass instead. `boot.require_embedder` runs right
+after the saved configuration loads, in the server's lifespan and in the workers child, so
+such a process refuses to start and names the missing key; it refuses a `local` model
+without `fastembed` the same way (`local_embedder_extra_missing` in `/v1/health` and
+`loom doctor`). Where it applied a saved configuration, with an LLM in it or without one
+(`settings.dashboard_embedding()`), the refusal, an embedding call's `EmbedderKeyMissing`
+(in a server and in an embedding command such as `loom reembed`), `/v1/health` and the
+`session_search` line of `ops.health` name that configuration with the cause and fix
+`loom doctor` prints (`embedder.applied_saved_embedder`), as the environment's key does
+not replace a key it saves empty.
+
+Where the environment's embedder cannot embed, the server reads the configurations before
+it enrolls as a provider participant and refuses there with what
+`boot.load_model_configuration` would raise once they load
+(`boot.require_embedder_before_enrolling`): a boot refused once enrolled cannot certify
+its retirement, and its participant row would block every later reconfiguration's drain.
+Where no saved configuration is committed, or a reset to the environment's is, the
+environment's embedder is refused, unless that reset recorded other embedding settings
+than the environment's: the load refuses to start on such a reset before any embedder
+check, so the check refuses with the load's own message
+(`provider_runtime.committed_setup`). Where a saved one is committed, the check opens its
+envelope in memory with the process's sealing roots, as `load_active_configuration` does,
+first asking the key manager to unwrap a root set as `LOOM_SEALING_KMS_KEY`
+(`sealing.unwrap_once`), and refuses, naming that configuration, where its embedder cannot
+embed with the keys it holds and then the environment's
+(`provider_runtime.setup_embedder`); an envelope no root opens refuses with the load's own
+message, one sealed under a sealing root this process does not hold leaves the
+decision to the load, and a configuration the gateway check refuses goes on, as its load
+lets the process start. `boot.require_embedder` stays the authority: rows the check cannot
+read, and a configuration committed after its read, are decided once the configuration
+loads. The check reads nothing where the environment's embedder can embed, so a saved
+configuration whose embedder cannot embed beside an environment embedder that can is
+refused only once it loads, after the process enrolled. The check reads the configurations
+where the migration fence does, and `loom doctor` does the same
+(`boot.held_configurations`): under the Postgres authority, ClickHouse's rows until the
+upgrade's one-time copy into Postgres has passed. Before that read the boot checks that
+`LOOM_PG_DSN` names the deployment ClickHouse records
+(`pg_profile.check_recorded_deployment`), so another deployment's configurations never
+decide the refusal; under the ClickHouse authority a ClickHouse that records another
+authority refuses first (`pg_profile.recorded_authority`), since its rows are then a copy
+no server reads, and the doctor reports them unread. Where a saved configuration is
+committed, the doctor opens its envelope with its own roots and grades its embedder the
+same way, whatever the environment's embedder is; the rows record no key outside the
+envelope. `boot.require_embedder` is skipped while the gateway check refuses the saved
+configuration (`model_configuration_refused`): its keys are not installed and model work
+is held, so nothing embeds, and the process starts for the dashboard that saves a
+replacement. It is skipped too while the committed configuration is sealed under a sealing
+root the process does not hold, as the key manager has not unwrapped it or the root it
+answered is refused (`provider_runtime.sealed_configuration_held`): its load holds model
+work, and the configuration refresh applies it once the root opens, with no embedder
+check: model work resumes, and an embedder of it without its key answers each call
+`PROVIDER_REFUSED` until a restart's check refuses it. Where the root that answers opens
+no envelope (`provider_runtime.held_configuration_unopened`), model work stays held:
+`/v1/health` grades a saved configuration that does not open, as `loom doctor` does, and
+the `session_search` line of `ops.health` names the hold and the roots tried
+(`ops.unopened_hold_gap`), whose fix ends with a restart. A reset of a saved configuration
+to the environment's is refused with 409 while the environment's embedder lacks its key in
+that server's environment, or is a `local` model and that server lacks `fastembed`.
+
+| Provider     | Module                           | Model names                                                                                                         | Needs                                                                                                                               | Notes                                                                                                                    |
+| ------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `fake`       | `server/embedding/fake.py`       | `fake-ngram-<dim>`                                                                                                  | nothing                                                                                                                             | Hashed character trigrams, L2-normalised. Deterministic; the catalog and test default.                                   |
+| `local`      | `server/embedding/local.py`      | `local` (`bge-small`), `local:bge-small`, `local:bge-base`, `local:minilm`, `local:arctic-m-v2`, `local:qwen3-0.6b` | the `local-embedder` extra (`fastembed`, `onnxruntime`)                                                                             | CPU ONNX; 384, 768, 384, 768 and 1024 dimensions. Inference is local; missing model files download on first use.         |
+| `openai`     | `server/embedding/openai.py`     | `text-embedding-3-small`, `text-embedding-3-large`                                                                  | `OPENAI_API_KEY`                                                                                                                    | Requests `dimensions=LOOM_EMBEDDING_DIM`.                                                                                |
+| `gemini`     | `server/embedding/gemini.py`     | `gemini-embedding-001`                                                                                              | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                                                                | Requests `outputDimensionality=LOOM_EMBEDDING_DIM` (up to 3072).                                                         |
+| `compatible` | `server/embedding/compatible.py` | the endpoint's embedding model ID                                                                                   | `LOOM_EMBEDDING_BASE_URL`; `LOOM_EMBEDDING_API_KEY` or configured workload-token authentication only if the endpoint asks for a key | [OpenAI-compatible embeddings](../getting-started/models-and-keys.md#claude-for-the-llm); optional dimensions parameter. |
+| `bedrock`    | `server/embedding/bedrock.py`    | Cohere Embed v4 model or inference-profile ID                                                                       | deployment AWS credentials                                                                                                          | [Native Bedrock](#native-bedrock); no API-key fallback.                                                                  |
 
 **Width.** The served width is `LOOM_EMBEDDING_DIM` (default 3072, or 1536 for native
 Bedrock when unset). OpenAI and Gemini are asked for that width; choose a model that
@@ -89,21 +156,119 @@ Local ONNX inference uses `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` texts per batch
 memory together; every input still receives a vector in input order. Larger batches
 use more memory. The batch size changes neither the model nor the embedding space.
 
+A model whose activations grow fast with its input also pins a token budget
+(`PinnedModel.max_batch_tokens`, 2048 for `qwen3-0.6b`). Its texts are sorted by token
+count and split into batches that each hold at most that many padded tokens and at most
+`LOOM_LOCAL_EMBEDDING_BATCH_SIZE` texts, and the vectors are written back in input
+order.
+
+One inference of such a model runs at a time in a process, on a thread kept for that
+model, whichever embedder instance or event loop asks: two at once would hold two
+budgets' activations. A query (`embed`) within the pin's `query_lane_tokens`, 96 for
+`qwen3-0.6b`, its prefix counted, runs on a second thread kept for the model's queries
+instead, beside that inference. A long document holds that inference for seconds on a
+CPU, longer than a search allows its query embed (`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`).
+
+A search cuts its query to the lane first (`fit_search_query`, through the embedder's
+`fit_search`), so a long one searches by its head. `bounded_embed` cuts it for
+`memory.search`, `memory.search_trace`, `knowledge.search` and the catalogue section of
+`loom_search`. Each other leg that embeds a search's query cuts it before `embed`:
+
+- the conversation leg of `conversation.search` and `loom_search`;
+- the profile leg of `loom_search`;
+- the knowledge leg of `memory.stack` and `context.pack`;
+- `memory.ask`'s identifier and mention reads;
+- `procedure.match`'s goal;
+- `namespace.search_categories`.
+
+The legs of one search that embed the same text (`memory.search` may add the dates a
+query names, a respelled identifier or a HyDE passage) share one vector: the one cached
+for the org, or, under [private work](live-broker.md#private-work), which caches none,
+on a model with a query lane (`local:qwen3-0.6b`), the inference another leg of the
+request has queued or is running, or one a caller left without its vector. That vector
+stays until one search bound after the inference's last caller left, and a caller that
+takes it does not extend that. It leaves memory within a bound of that or of the
+inference's end, whichever is later, whether or not another query comes. None waits
+behind a document (`SEARCH_QUERY_CALLS` in `tests/unit/test_embed_purpose_census.py`).
+
+Every other query keeps the input limit: `code.ask`'s question, `code.search`'s query (an
+issue body it embeds by its first 512 words) and hypothetical passage,
+`tracker.similar`'s pasted text, the duplicate check's draft, a bisect's report and
+extraction's context, and the queries no request waits on: the curator's question
+searched against the shared documents, calibration's query side and the backfill's
+credential check. One past the lane takes its turn with the documents.
+
+The lane is as long as a query that still answers inside that bound beside a document at
+the input limit, since both share the session's threads
+([deployment guide](../operations/deployment.md#local-embedding-models)). It holds at
+most an eighth of one budget's activations, since they grow with the input and its
+square.
+
+A model pinned with serial batches (`PinnedModel.serial_batches`, `arctic-m-v2`) runs its
+document batches one at a time in a process on such a thread too, each on every thread
+the process has, since a batch of long texts holds over a gigabyte beside the model. Its
+queries, one text each, run beside them.
+
+On either kind of model, a batch embedded while serving a request takes its turn with
+the documents, one turn per batch of its own: a knowledge search's `narrow_spans`, the
+profile section's vectors for values with none yet, `memory.instructions_plan`'s
+close-match check, `tracker.similar` or `tracker.duplicate_check` given an
+`issue_number` whose item has no stored vector, and the description
+`namespace.register_category` embeds. The lanes are per process, and each document embed
+in flight keeps one batch queued at a time, so before each batch of its own the request
+waits for the batches already queued in its process, one for each document embed in
+flight there: other requests' writes and request-time batches, and the background
+workers' only where they run in the serving process (Loom Lite,
+`LOOM_WORKERS_PROCESS=inline` or `LOOM_BACKGROUND_WORKERS=on`). The profile section and
+the close-match check fall back at their own timeouts; the others have none, so a page
+of hits waits that long once per batch of its sentence windows, and each of the other
+two requests waits it once.
+
+A call waiting its turn holds no thread of the loop's default executor. Each embedder
+loads its session once, however many callers wait for it and whichever of them a
+search's bound cancels meanwhile. The callers of one org, or of one request under private
+work, that send the same query to the query lane share one inference, so a search's
+retry after its bound takes the vector of the inference its cancelled try started, and
+an inference whose callers have all been gone for one search bound
+(`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`) when its turn comes does not run (`_on_query_lane`
+in `server/embedding/local.py`).
+
 `loom code backfill --embed` is the one caller that does not batch. Each of its
 processes embeds one text per inference, each inference on one thread, as many side by
 side as its share of the CPUs, and every file in flight feeds them
-([code index operations](../operations/code-index-operations.md#first-index)). A server
-process keeps one session whose inference holds every thread the process has.
+([code index operations](../operations/code-index-operations.md#first-index)). A model
+with a token budget declines those streams and keeps one inference at a time, on the
+process's share of the CPUs, and a backfill that names no worker count starts no worker
+for it. A server process keeps one session whose inference holds every thread the
+process has.
 
 ### Protocol and paths
 
 The `Embedder` protocol is `model_name`, `dim`, `max_input_tokens`, `count_tokens(text)`,
-`async embed(text)` and `async embed_many(texts)`.
+`async embed(text)` and `async embed_many(texts)`. The local embedder also has
+`async fit_search(text)`, the cut a search applies to its query before `embed`, to the
+query lane where the pin sets one (`fit_search_query` in `server/embedding/bound.py`,
+[selection](#selection)).
 
-| Path                 | Sends                      | Used by                                                                  |
-| -------------------- | -------------------------- | ------------------------------------------------------------------------ |
-| `embed` (query)      | Whitespace-normalised text | Search. Cached.                                                          |
-| `embed_many` (write) | Raw text                   | Every stored vector: `memory.set`, extraction, ingest, recovery workers. |
+| Path                 | Sends                                                      | Used by                                                                                                                                       |
+| -------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `embed` (query)      | Whitespace-normalised text, after the model's query prefix | Search, and the two stored query vectors: `code_answers` and `query_nodes`. Cached.                                                           |
+| `embed_many` (write) | Raw text                                                   | Every other stored vector: `memory.set`, extraction, ingest, code summaries, namespace categories, tracker items, recovery workers, rebuilds. |
+
+- **Query and document vectors.** An asymmetric model embeds a query and a document
+  differently, and a search compares a query's vector with stored documents' vectors. A
+  local pin names the query prefix its model card gives (`PinnedModel.query_prefix`):
+  `qwen3-0.6b` an instruction ending `Query:`, `arctic-m-v2` `query: `; the other local
+  models have none, and every model's documents are sent raw. `embed` cuts the query
+  with the prefix counted, normalises its whitespace, and sends it after the prefix, so
+  a newline in the prefix stays; the cache key does not name the prefix, since a pin's
+  prefix never changes. Bedrock sends the same split as
+  Cohere's `search_query` and `search_document` input types. A rebuild re-embeds each
+  table with its purpose: `code_answers` and `query_nodes` as queries, every other table
+  as documents. `tests/unit/test_embed_purpose_census.py` fails on a function under
+  `server/`, outside `server/embedding/`, that calls a method named `embed` and is not
+  listed with its reason. It lists functions, not calls, so another call inside a listed
+  function passes; a call through another name, or inside an embedder, is not checked.
 
 - **Cache** (`server/embedding/_cache.py`). A query is served from the per-process LRU
   (`LOOM_EMBEDDING_CACHE_SIZE`, `LOOM_EMBEDDING_CACHE_TTL_S`), then an in-flight call for
@@ -117,8 +282,8 @@ The `Embedder` protocol is `model_name`, `dim`, `max_input_tokens`, `count_token
   Batch entries use a separate key over the raw text, so the paths never serve each
   other. A cache failure falls through to the provider. The local embedder reads it too:
   an inference holds every ONNX thread the process has, so the sections of one
-  `context.pack` and the legs of one search, which embed the same query at the same
-  moment, run one. Its entries are keyed by the model's alias and pinned revision. With
+  `context.pack` and the legs of one search that embed the same query at the same
+  moment run one. Its entries are keyed by the model's alias and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
@@ -128,27 +293,32 @@ The `Embedder` protocol is `model_name`, `dim`, `max_input_tokens`, `count_token
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in
   `LOOM_CODE_SEARCH_VECTOR_MODELS`. A secondary embedder never falls back to the fake; a
-  missing key raises.
+  missing key raises. A prefix keeps its model's quality only at a width the model was
+  trained for: 32 to 1024 for `local:qwen3-0.6b`, 256 for `local:arctic-m-v2`, none for
+  `local:bge-small`, `local:bge-base` and `local:minilm`.
 
 ### Input limits
 
 Every embedder counts an input's tokens its own way (`count_tokens`) and states the most
 one input may hold (`max_input_tokens`). Nothing past the limit is cut silently:
 
-| Embedder   | Counts with                                        | Limit                                                                                                   |
-| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| local      | the model's own tokenizer, special tokens counted  | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small` and `bge-base`, 256 for `minilm` |
-| openai     | cl100k (tiktoken), else about 4 characters a token | 8191, the stated limit: cl100k is the model's own tokenizer                                             |
-| gemini     | the same                                           | 0.8 of the stated 2048                                                                                  |
-| bedrock    | the same                                           | 0.8 of the stated 128,000                                                                               |
-| compatible | the same                                           | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                             |
-| fake       | the same                                           | 8191                                                                                                    |
+| Embedder   | Counts with                                                                  | Limit                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| local      | the model's own tokenizer, special tokens counted; a query counts its prefix | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small`, `bge-base` and `arctic-m-v2`, 256 for `minilm`, 2048 for `qwen3-0.6b` |
+| openai     | cl100k (tiktoken), else about 4 characters a token                           | 8191, the stated limit: cl100k is the model's own tokenizer                                                                                   |
+| gemini     | the same                                                                     | 0.8 of the stated 2048                                                                                                                        |
+| bedrock    | the same                                                                     | 0.8 of the stated 128,000                                                                                                                     |
+| compatible | the same                                                                     | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                                                                   |
+| fake       | the same                                                                     | 8191                                                                                                                                          |
 
 The 0.8 is a class constant (`COUNT_SHARE`): a provider whose tokenizer is not cl100k can
 count more tokens than Loom does for the same text, and every reader of the limit keeps
 that margin. The image build checks each local pin against the model's tokenizer files
-(`python -m server.embedding.local_models fetch`); the limit is known without the files,
-which only a count reads.
+(`python -m server.embedding.local_models fetch`) and fails on a pin above the limit the
+files state; a pin may sit below it. `qwen3-0.6b`'s files state 32,768, and its pin is
+2048: attention memory grows with the square of the input, about 0.9 GB of activations
+for one 2048-token text on a CPU and about 11 GB for one of 8192. The limit is known
+without the files, which only a count reads.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose
@@ -159,17 +329,23 @@ which only a count reads.
   keeps none of the provider's words, so for `bedrock` the check before the call is the
   only refusal. Each refusal counts `loom.embed.inputs_refused{model}`.
 - **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt, a
-  catalogue index line and a knowledge-gap head are cut to the limit before they are
-  sent: the longest head that holds the mark `…[truncated for embedding]` within the
-  limit by the embedder's own count (`server/core/token_counter.py`, `fit_text`). The
-  sentence window a search narrows a hit to, cut from a stored chunk that another
-  embedder or window setting sized, takes the same cut. A document window is sized in
-  the embedder's tokens, its context included, so it fits and is never cut
-  ([chunking](chunking.md)). A cut counts its text many times, so a batch is cut on a
-  worker thread, off the event loop (`documents.fit_inputs`). Only what is embedded is
-  cut; the stored text keeps its whole content. Each cut counts
-  `loom.embed.inputs_cut{path}`, `path` naming who sent it (`query`, `memory`, `code`,
-  `tracker`, `conversation`, `span`, `catalog`).
+  catalogue index line and a knowledge-gap head are cut to the limit before they are sent:
+  the longest head that holds the mark `…[truncated for embedding]` within the limit by
+  the embedder's own count (`server/core/token_counter.py`, `fit_text`). A search cuts its
+  query to a local pin's `query_lane_tokens` where the pin sets one
+  ([selection](#selection)), and a rebuild cuts the query text a search stored
+  (`query_nodes`) the same way; any other query, a cached `code.ask` question included, is
+  cut to the limit. A node stores only the query as typed, not the dates, HyDE passage or
+  respelling its search may have embedded with it, so the rebuild gives such a node the
+  bare query's vector. The sentence window a search narrows a hit to, cut from a stored
+  chunk that another embedder or window setting sized, takes the same cut. A document
+  window is sized in the embedder's tokens, its context included, so it fits and is never
+  cut ([chunking](chunking.md)). A rebuild for another embedder cuts each stored text as
+  its write path does, a document chunk on the `span` path, since the window was sized for
+  the old one. A cut counts its text many times, so a batch is cut on a worker thread, off
+  the event loop (`documents.fit_inputs`). Only what is embedded is cut; the stored text
+  keeps its whole content. Each cut counts `loom.embed.inputs_cut{path}`, `path` naming
+  who sent it (`query`, `memory`, `code`, `tracker`, `conversation`, `span`, `catalog`).
 
 ### Provider calls
 
@@ -914,15 +1090,24 @@ identity rather than read as the provider down.
 
 ## Fake providers
 
-The fakes let a keyless install boot, tests run offline and CI stay deterministic. Do not
-serve from them. Every fallback is visible:
+The fakes let tests run offline and CI stay deterministic; the fake LLM also lets a
+keyless install boot. Do not serve from them. Every fake is visible:
 
-- It is logged (ERROR for the embedder, WARNING for the LLM).
-- `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`,
-  `embedder_key_missing`, `fake_llm`, `llm_key_missing`, or `provider_failing:<name>`
-  when a real provider's last call failed (`server/observability/problems.py`).
+- An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
+- `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
+  `llm_key_missing`, `embedder_key_missing` (an error: nothing embeds; a warn while the
+  gateway check refuses the saved configuration or a server holds it sealed, without the
+  sealing root it is sealed under, or holds one that opens under no root, and in
+  `loom doctor`, which grades the environment's settings, while a saved configuration
+  serves whose embedder has its key, or one it cannot open, or when it cannot read which
+  serves), or `provider_failing:<name>` when a real provider's last call failed
+  (`server/observability/problems.py`).
 - With `LOOM_REQUIRE_REAL_PROVIDERS=true` the fake entries are errors and health reads
-  `degraded`. The HTTP status stays 200; only a ClickHouse outage is 503.
+  `degraded`. The HTTP status stays 200; only a ClickHouse outage is 503. `loom doctor`
+  grades the environment's `fake_embedder` a warn while a saved configuration serves
+  instead, or when it cannot read which, and `/v1/health` while a server holds the saved
+  configuration sealed, which may serve instead once its root opens, or holds one that
+  opens under no root.
 
 LLM features on the fake answer from a deterministic echo; some skip themselves (the
 conversation titler). `LOOM_LLM_PROVIDER=none` is not a fake: it reports none of these
@@ -1258,7 +1443,8 @@ micro-dollar. Cache savings appear per answer
 
 ## Changing a default
 
-The dev defaults are the fakes. Production sets `LOOM_EMBEDDING_MODEL` and
+The catalog and test defaults are the fakes; the stack's `env.example`, a checkout's
+`.env.example` and Lite embed with `local`. Production sets `LOOM_EMBEDDING_MODEL` and
 `LOOM_LLM_MODEL` explicitly; the commented provider block in `.env.example` uses
 `text-embedding-3-large` at 3072 dimensions and `gpt-6-luna`.
 
@@ -1273,8 +1459,8 @@ real providers. See [running benchmarks](../benchmarks/running.md).
   configuration can replace the cached clients; changing the embedding space requires a
   rebuild.
 - Vectors of different `embedding_model` values are never compared.
-- The served embedder falls back to the fake only when its key is missing, and says so on
-  `/v1/health`. A secondary embedder never falls back.
+- No embedder falls back to the fake: a served embedder whose key is missing refuses to
+  start the process, and a secondary embedder raises.
 - A search always has a threshold: namespace calibration, else boot calibration, else the
   scalar settings.
 - Authorization and direct memory-write admission do not call an LLM; capture

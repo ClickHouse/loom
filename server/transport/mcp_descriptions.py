@@ -268,8 +268,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
         "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
-        "Do NOT save questions, code help, world knowledge, acknowledgements, "
-        "hypotheticals or your own echoes.\n\n"
+        "Do NOT save questions, code help, world knowledge, acknowledgements "
+        "or your own echoes.\n\n"
         "Writes land in ONE namespace (your home); pass "
         "`namespace=<name>` only to write elsewhere. Don't override "
         "`memory_type` (defaults `semantic`); use "
@@ -281,7 +281,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "deadline, a temporary state ('on call this week'), a rotating value: "
         "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
         "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
+        "`on_expire` the row stops being current. A one-off takes `only_for`, "
+        "an open idea `stage`. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -376,10 +377,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "list.\n\n"
         "REINFORCEMENT: `reinforcement` on the response says whether this "
         "read's recall credit was written — `credited`, or `not_credited "
-        "(measurement_label | no_consumer | no_closer)`. A read counts "
-        "toward ranking only from a named `consumer` that reads inside a "
+        "(measurement_label | no_consumer | no_closer)`. A read adds to "
+        "`recall_count` only from a named `consumer` that reads inside a "
         "run or has posted run.complete / memory.outcome in the last 14 "
-        "days; the `*` / `-` / `eval-*` labels never credit.\n\n"
+        "days; it moves no ranking. The `*` / `-` / `eval-*` labels never "
+        "credit.\n\n"
         "EXPLAIN: hits carry `explanation` / `score_components` only under "
         "`explain: true`.\n\n"
         "HISTORY: a replaced value is `status: superseded`, not served by "
@@ -859,8 +861,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.pin": (
         "WHAT: Save a standing fact and protect it. A pinned memory is never "
-        "evicted by a later conflicting write: the newer fact is stored beside "
-        "it and answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
+        "evicted by a later conflicting write: that write, whatever agent sends "
+        "it, answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
         "unpinned ones in file context. Same arguments as memory.set; pinned "
         "is forced on.\n"
         "WHEN: The user marks a fact as permanent or asks for it to be kept "
@@ -3205,7 +3207,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
-        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "rows; `kinds` set to one kind's name returns at most five of its rows and, beside "
+        "rows, every other kind's counts without why it waits or who settles it. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "
         "served key first: the row, who verified it and its key's served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "

@@ -397,16 +397,17 @@ def _chunk_sha(chunk: str) -> str:
 async def write_set_chunks(
     input: Any,
     *,
+    head: Mapping[str, Any],
     memory_type: str | None = None,
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
-    head: Mapping[str, Any] | None = None,
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
     searchable, or the setting is off). Each chunk carries the label set and
-    removals of `head`, the memory row the write committed (the defaults without one).
+    removals of `head`, the memory row the write committed (the defaults for a row
+    without them).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
     under Postgres a write answering at its commit may not be published yet): the chunks
@@ -458,7 +459,7 @@ async def write_set_chunks(
     session_id = set_chunk_session_id(input.memory_key)
     run_id = str(getattr(input, "run_id", "") or "-")
     now = naive_utc_now()
-    label = label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS)
+    label = label_scope.carried(head, label_scope.DEPENDENT_COLUMNS)
     rows: list[dict[str, Any]] = []
     for i, ((chunk, line_start, line_end), e) in enumerate(zip(chunks, embedded, strict=True)):
         if not e.written:
@@ -535,12 +536,14 @@ def _sequential() -> str:
 
 
 async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
-    """The key's live head, read strongly, is a row search may serve."""
+    """The key's live head, read strongly, is a row search may serve: read whatever the
+    caller's label scope leaves out, since the write may have gone above a head its caller
+    cannot read."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.domain.memory_types import is_embedded
 
-    head = await memory_repo.get_by_key(
+    head = await memory_repo.get_by_key_for_write(
         memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,
@@ -560,18 +563,18 @@ async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
 async def write_set_chunks_fail_open(
     input: Any,
     *,
+    head: Mapping[str, Any],
     memory_type: str | None = None,
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
-    head: Mapping[str, Any] | None = None,
 ) -> int:
     """`write_set_chunks` for the memory.set write path: the fact row is
     already in, so a chunk failure is logged and the write answers with
     `chunks_written=0`, never an error."""
     try:
         return await write_set_chunks(
-            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder, head=head
+            input, head=head, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder
         )
     except Exception as e:  # noqa: BLE001 — the fact row is written
         log.warning(

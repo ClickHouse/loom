@@ -181,6 +181,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "when the\n  session primer says your checkout is behind,",
             "when\n  your checkout is at another commit,",
         ),
+        Edit(" A\n  `Loom:` line after an answer names files you changed."),
         Edit(
             "(Claude Code needs no `run_id`; under Codex pass the run id from the "
             "session's context)",

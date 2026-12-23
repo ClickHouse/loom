@@ -406,8 +406,10 @@ class _PeersCH(_CH):
         self.peer_statements: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        peer = {k: getattr(self.source, k) for k in ("agent", "user_id", "session_id")}
-        peer["memory_key"] = self.source.memory_key
+        peer = {
+            k: getattr(self.source, k)
+            for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
+        }
         if "cosineDistance" in sql:
             self.peer_statements.append((sql, dict(params)))
             excluded = {params["self_key"]}

@@ -132,6 +132,8 @@ async def _recheck_repository(
             MEMORY_LINKS, org, cns, head, files, result, batch=int(settings.memory_code_links_batch)
         )
     result.wide_ranges += files.wide_ranges
+    result.since_walks += files.since_walks
+    result.since_capped += files.since_capped
     await policy.apply_policies(org, cns, head, files, budget, result)
 
 

@@ -143,7 +143,9 @@ class DocFilter:
 class HeldScope:
     """The held documents of an erasure's scope, read once per step."""
 
-    namespaces: tuple[str, ...]  # namespaces of the scope with an active hold
+    # Namespaces of the scope with an active hold, and in a replay after a ClickHouse
+    # restore those of the heads its erasure covered (`steps_held.covered_heads`).
+    namespaces: tuple[str, ...]
     # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
     docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)

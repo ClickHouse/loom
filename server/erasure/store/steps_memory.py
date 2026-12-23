@@ -218,7 +218,8 @@ async def delete_working_memory_by_user(
 
 # The `args` entries a request row keeps that name the subject's own rows:
 # the identifier-class keys of event_args.IDENTIFIER_KEYS that address a
-# memory, a thread, a block or a handoff. The other identifier
+# memory, a thread, a block or a handoff. With them `recall_cause`, text the
+# user's client declared: a command or the end of a path. The other identifier
 # keys (`pattern`, `path`, `name`, `status`, …) are operator- or
 # schema-authored names, not the subject's; the free-text keys are digests
 # already. `user_id` / `session_id` never reach `args` (IDENTITY_KEYS).
@@ -237,6 +238,7 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = (
     "record_id",
     "entity",
     "subject",
+    "recall_cause",
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
 # What a row pointed at: the memory_key column (kept '' when it was '' so "no key"

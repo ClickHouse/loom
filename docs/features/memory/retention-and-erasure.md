@@ -1593,6 +1593,17 @@ are not held: those that quote the person go at once, even from a held document.
    person wrote under their own account stays
    ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 
+Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
+purge leaves a `knowledge.document.purged` audit row naming the document by
+`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the
+erasure id; a row with `older_versions: true` purged the versions below a head that
+stays. Read them with `audit.list` naming each namespace, `event_type` set to
+`knowledge.document.purged`, and match the addresses you hold by their sha256. The
+documents of an included mirror line live only in the mirror, so the namespace's rows do
+not name them: a platform admin adds `mirror_purges: true`, which answers the mirror's
+purge rows under the namespace with `mirror: true`
+([reading the trail](../observability/audit.md#reading-the-trail)).
+
 In the dashboard, the message that the erasure started offers an org admin **Also erase
 what is filed under this email…**, which opens the user erasure with the first email
 filled in, and a completed user erasure's **Details** offers **Also erase their words and

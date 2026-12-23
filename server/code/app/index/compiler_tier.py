@@ -47,7 +47,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
-from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.sandbox import JobOptions, data_limited, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
@@ -845,7 +845,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    702). The pass's claim, at its first apply or its first read of the marks (a Go full
+    713). The pass's claim, at its first apply or its first read of the marks (a Go full
     run's read of the files with compiler rows), finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""
@@ -919,7 +919,7 @@ async def restamp_current(
     when the read starts (`_landed_by`), and leaves the stamp to a later pass until then:
     the previous build's apply worker records its batch applied before it moves the
     watermark, so the batch holds no restamp, and its move takes that version when
-    ClickHouse's clock is not past the row (rolling-upgrades rule 702)."""
+    ClickHouse's clock is not past the row (rolling-upgrades rule 713)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
@@ -1011,6 +1011,35 @@ def resolve_binary(configured: str) -> Path:
         if found:
             return Path(found).absolute()
     return Path(configured).absolute()
+
+
+# The (setting, heap, cap) values whose cap this process has logged: every pass of every
+# entry reads the heap.
+_heap_caps_logged: set[tuple[str, int, int]] = set()
+
+
+def capped_heap_mb(heap_mb: int, setting: str) -> int:
+    """`heap_mb` (read from `setting`), capped at three quarters of
+    LOOM_CODE_SANDBOX_MEMORY_MB when the job runs under that data limit
+    (`sandbox.data_limited()`).
+
+    A heap at the limit is never reached: the kernel refuses the runtime's other memory
+    first and it aborts without naming either setting (node with std::bad_alloc). The last
+    quarter is for what the runtime allocates beside its heap."""
+    if not data_limited():
+        return heap_mb
+    cap = settings.code_sandbox_memory_mb * 3 // 4
+    if heap_mb <= cap:
+        return heap_mb
+    if (setting, heap_mb, cap) not in _heap_caps_logged:
+        _heap_caps_logged.add((setting, heap_mb, cap))
+        logger.info(
+            "%s=%d: heap capped at %d MiB, three quarters of LOOM_CODE_SANDBOX_MEMORY_MB",
+            setting,
+            heap_mb,
+            cap,
+        )
+    return cap
 
 
 # The ref a checkout's fetched target lands on. A fetch negotiates from the

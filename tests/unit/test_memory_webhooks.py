@@ -829,7 +829,7 @@ async def test_a_blacklist_sweep_announces_the_rows_it_tombstones(
         return 0
 
     # The real cascade, so the events carry the version it wrote.
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     result = await blacklist_sweep.sweep_pattern(

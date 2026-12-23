@@ -286,8 +286,8 @@ sessions and a link to the Memories page. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
-The plugin's file-context lookups send the session's run in `X-Loom-Run-Id`, so the
-memories they serve are filed under the session's run ([read
+The plugin's file-context lookups and its recalls send the session's run in
+`X-Loom-Run-Id`, so the memories they serve are filed under the session's run ([read
 receipts](../../architecture/read-receipts.md)) and a declared capture can name them.
 
 ## From the command line

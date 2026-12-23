@@ -1,14 +1,25 @@
 """The statements a conflict check reads its peer candidates with: the two-stage
-nearest-vectors / rows-by-sort-key pair, and the pinned-rows statement a narrowed
-writer adds, and any writer whose candidates ran out inside the reach."""
+nearest-vectors / rows-by-sort-key pair, the pinned-rows statement a narrowed writer
+adds, and any writer whose candidates ran out inside the reach, and the pinned rows that
+hold a write's own key."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Collection, Mapping
+from typing import Any, NamedTuple
 
+from server.core import label_scope, pg
+from server.core.ch import query_step_tag, sequential_reads
+from server.core.datetimes import naive_utc_now
+from server.core.hashing import hash_text
+from server.core.label_scope import LabelScope
 from server.core.vectors.index.classes import Method
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import pg_memory
+from server.memory.store.rows import Identity
+from server.memory.store.sql import with_label
 
 # The most peers a conflict check weighs per fact.
 PEER_LIMIT = 10
@@ -26,37 +37,46 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
 
 
 async def peer_candidates(
-    ch: Any, params: Mapping[str, Any], in_scope: str, k: int, *, method: Method
+    ch: Any,
+    params: Mapping[str, Any],
+    in_scope: str,
+    k: int,
+    *,
+    label: LabelScope,
+    method: Method,
 ) -> list[dict[str, Any]]:
-    """At most `k` nearest private vectors of the write's namespace and read scope
-    (`in_scope`), nearest first: agent, user_id, session_id, memory_key and dist, in one
-    statement. `method` is the scope's serving vector method: `exact` reads full precision, and
-    `codes_first` reads the codes first where they apply; `hnsw` and `ivf` read as
-    `codes_first`."""
+    """At most `k` nearest private vectors of the write's namespace inside its label scope
+    (`label`) and read scope (`in_scope`), nearest first: namespace, agent, user_id,
+    session_id, memory_key and dist, in one statement. `method` is the scope's serving
+    vector method: `exact` reads full precision, and `codes_first` reads the codes first
+    where they apply; `hnsw` and `ivf` read as `codes_first`."""
+    bound = {**params, "k": k}
     sql = _peer_candidates_sql(k, in_scope, quantized=False if method == "exact" else None)
-    rows: list[dict[str, Any]] = await ch.query_all(sql, params={**params, "k": k})
+    rows: list[dict[str, Any]] = await ch.query_all(with_label(sql, label, bound), params=bound)
     return rows
 
 
 def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | None = None) -> str:
-    """Stage A: the namespace's nearest vectors, nothing else read; `in_scope`
-    is the read-scope clause (`scope_and`), with a move's `not_renamed_key`. Only private
-    vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row, so stage B
-    never keeps it and it would only take a place. No type filter: the memory row's type
-    is the one that counts, and stage B applies it.
-    `quantized` False reads full precision whatever the deployment says; None reads the
-    codes first where they apply (`vector_search_settings`)."""
+    """Stage A: the namespace's nearest vectors, nothing else read, its namespace
+    condition left for `with_label`; `in_scope` is the read-scope clause (`scope_and`),
+    with a move's `not_renamed_key`.
+
+    Only private vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row,
+    so stage B never keeps it and it would only take a place. No type filter: the memory
+    row's type is the one that counts, and stage B applies it. `quantized` False reads
+    full precision whatever the deployment says; None reads the codes first where they
+    apply (`vector_search_settings`)."""
     from server.core.vectors.search_settings import vector_search_settings
 
     return (
         """
-        SELECT agent, user_id, session_id, memory_key,
+        SELECT namespace, agent, user_id, session_id, memory_key,
                """
         + "cosineDistance(embedding, {emb:Array(Float32)})"
         + """ AS dist
         FROM loom.memory_embeddings FINAL
         WHERE org = {org:String}
-          AND namespace = {ns:String}
+          AND /*label*/
           AND scope = 'private'
           AND memory_key != {self_key:String}
           AND tombstoned_at IS NULL
@@ -73,11 +93,13 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 
 # Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
 # undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
-# scope key reads (`fact_scope.peers_for` keeps the write's own).
+# scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
+# `with_label`. A row is named with its namespace, as in the pinned peers' join: the label
+# condition can admit a readable shadow beside the target, holding the same identity.
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
-               agent, user_id, session_id, run_id, valid_at,
+               namespace, agent, user_id, session_id, run_id, valid_at,
                """
     + memory_stage.UNDECIDED_SQL
     + """ AS undecided,
@@ -86,10 +108,11 @@ _PEER_ROWS_SQL = (
     + """ AS scope_tags
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}
-        WHERE memory_type = {mt:String}
+          AND /*key*/
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String, String))}
+        WHERE /*label*/
+          AND memory_type = {mt:String}
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
         """
@@ -108,7 +131,7 @@ _PEER_ROWS_SQL = (
 # keeps every granule that holds a newer version of a kept row, so an unpinned head
 # still hides its older pinned version.
 _PINNED_ROW_FILTER = """m.org = {org:String}
-          AND m.namespace = {ns:String}
+          AND /*label:m*/
           AND m.memory_type = {mt:String}
           AND m.memory_key != {self_key:String}
           AND m.pinned = 1
@@ -118,32 +141,32 @@ _PINNED_ROW_FILTER = """m.org = {org:String}
 
 
 def pinned_peers_sql(row_clause: str = "") -> str:
-    """The pinned peers within reach, nearest first; `row_clause` is appended to the
-    memory row's filter (alias `m`): a move's `not_renamed_key`, and the read scope's
-    `scope_and` when only the writer's own pinned rows are read."""
+    """The pinned peers within reach, nearest first, sent through `with_label`; `row_clause`
+    is appended to the memory row's filter (alias `m`): a move's `not_renamed_key`, and the
+    read scope's `scope_and` when only the writer's own pinned rows are read."""
     row_filter = _PINNED_ROW_FILTER + row_clause
     return f"""
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.namespace, m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
             {fact_scope.scope_tags_sql("m.")} AS scope_tags,
             e.dist AS dist
         FROM loom.memory m FINAL
         JOIN (
-            SELECT agent, user_id, session_id, memory_key,
+            SELECT namespace, agent, user_id, session_id, memory_key,
                    cosineDistance(embedding, {{emb:Array(Float32)}}) AS dist
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
-              AND (agent, user_id, session_id, memory_key) IN (
-                  SELECT m.agent, m.user_id, m.session_id, m.memory_key
+              AND /*label*/
+              AND (namespace, agent, user_id, session_id, memory_key) IN (
+                  SELECT m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
                   FROM loom.memory m FINAL
                   WHERE {row_filter})
               AND tombstoned_at IS NULL
               AND embedding_dim = {{dim:UInt16}}
               AND length(embedding) = {{dim:UInt16}}
         ) e
-          ON  e.agent = m.agent AND e.user_id = m.user_id
+          ON  e.namespace = m.namespace AND e.agent = m.agent AND e.user_id = m.user_id
           AND e.session_id = m.session_id AND e.memory_key = m.memory_key
         WHERE {row_filter}
           AND e.dist <= {{max_dist:Float32}}
@@ -151,3 +174,107 @@ def pinned_peers_sql(row_clause: str = "") -> str:
         LIMIT {PEER_LIMIT}
         SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1
         """
+
+
+# `pinned_skip` and the key's ngram index prune under FINAL, as in `pinned_peers_sql`.
+# Sent through `with_label` with every row of the namespace: the pin of a row the caller's
+# label scope leaves out still guards its key.
+_PINNED_KEY_SQL = f"""
+        SELECT toString(memory_id) AS memory_id, memory_key, namespace, user_id, session_id,
+               content_sha256, reach_removed,
+               {fact_scope.scope_id_sql()} AS scope_id,
+               agent = {{agent:String}} AND user_id = {{uid:String}} AND session_id = {{sid:String}}
+                   AS own
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}}
+          AND /*label*/
+          AND memory_key IN {{keys:Array(String)}}
+          AND pinned = 1
+          AND user_id IN ({{uid:String}}, '-')
+          AND tombstoned_at IS NULL
+          AND status IN ('active', 'conflicted')
+          AND (expires_at IS NULL OR expires_at > now())
+          AND scope_id IN {{scope_ids:Array(String)}}
+        ORDER BY own DESC, version DESC
+        LIMIT 1 BY memory_key, scope_id
+        SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1
+        """
+
+
+class PinnedHolder(NamedTuple):
+    """The pinned row that holds a key in one scope (`fact_scope.scope_id`): its id, whose it
+    is, its text's hash, whether it is the writer's own row, and whether the caller's label
+    scope leaves it out (`hidden`)."""
+
+    scope_id: str
+    memory_id: str
+    user_id: str
+    session_id: str
+    content_sha256: str
+    own: bool
+    hidden: bool = False
+
+
+async def pinned_key_holders(
+    ch: Any, writer: Identity, keys: Collection[str], scope_ids: Collection[str]
+) -> dict[tuple[str, str], PinnedHolder]:
+    """The pinned row that holds each of `keys` in each of `scope_ids` (`fact_scope.scope_id`),
+    by (key, scope id): the writer's own row before another agent's or session's, then the
+    newest. Another user's own row is never one. Read with sequential consistency, as the
+    head a write is judged on; a failed read raises, so the write is refused."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        rows = await _pinned_key_heads(writer, keys, scope_ids)
+    else:
+        params: dict[str, Any] = {
+            "org": writer.org,
+            "agent": writer.agent,
+            "uid": writer.user_id,
+            "sid": writer.session_id,
+            "keys": sorted(keys),
+            "scope_ids": sorted(scope_ids),
+        }
+        sql = with_label(_PINNED_KEY_SQL, label_scope.every_row(writer.namespace), params)
+        with query_step_tag("pinned_key"), sequential_reads():
+            rows = await ch.query_all(sql, params=params)
+    if not rows:
+        return {}
+    label = await label_scope.scope(writer.org, [writer.namespace])
+    return {
+        (str(r["memory_key"]), str(r["scope_id"])): PinnedHolder(
+            scope_id=str(r["scope_id"]),
+            memory_id=str(r["memory_id"]),
+            user_id=str(r["user_id"]),
+            session_id=str(r["session_id"]),
+            content_sha256=hash_text(r["content_sha256"]),
+            own=bool(r["own"]),
+            hidden=not label_scope.admits(r, label),
+        )
+        for r in rows
+    }
+
+
+async def _pinned_key_heads(
+    writer: Identity, keys: Collection[str], scope_ids: Collection[str]
+) -> list[dict[str, Any]]:
+    """The rows of `_PINNED_KEY_SQL` from the Postgres heads, the one to keep of a key and
+    scope last."""
+    heads = await pg_memory.live_key_heads(
+        writer.org, writer.namespace, list(keys), scope=WHOLE_NAMESPACE, pinned=True
+    )
+    now = naive_utc_now()
+    held = [
+        {
+            **h,
+            "scope_id": scope_id,
+            "own": (h["agent"], h["user_id"], h["session_id"])
+            == (writer.agent, writer.user_id, writer.session_id),
+        }
+        for h in heads
+        if (scope_id := fact_scope.scope_id(h["tags"], h["session_id"])) in scope_ids
+        and h["user_id"] in (writer.user_id, "-")
+        and h["status"] in SERVED_STATUSES
+        and (h["expires_at"] is None or h["expires_at"] > now)
+    ]
+    return sorted(held, key=lambda h: (h["own"], h["version"]))

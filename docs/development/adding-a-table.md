@@ -21,7 +21,7 @@ flowchart TD
 - Add `schemas/migrations/<NNN>_<what>.sql` with the number one above the highest on current `origin/main`. Its header comment says what the change is for and what old rows and old builds see.
 - Address tables as `loom.<table>` and write `IF NOT EXISTS` / `IF EXISTS`. Telemetry derived from Loom's own tables goes in `loom_telemetry` instead ([why](../architecture/clickhouse.md)); preflight already checks its grants, and the erasure census names the table with its database.
 - Never edit or delete a merged migration. Fix a mistake with a new file.
-- Run `make migrate`, `make schema-dump`, then `python scripts/codegen/docs_reference.py` so the [schema reference](../reference/schema.md) lists the table.
+- Run `make migrate` with `LOOM_EMBEDDING_DIM=3072` (the width the dump records), `make schema-dump`, then `python scripts/codegen/docs_reference.py` so the [schema reference](../reference/schema.md) lists the table.
 
 Until a deployment applies the migration, the client's schema guard refuses a read or write naming a table a pending migration would create, with `SCHEMA_PENDING`.
 
@@ -93,7 +93,7 @@ Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lig
 ## Checklist
 
 - [ ] New `schemas/migrations/<NNN>_<what>.sql`, additive, idempotent; no merged file edited.
-- [ ] `make schema-dump` against a fresh pinned ClickHouse; `make schema-check` clean.
+- [ ] `make schema-dump` against a fresh pinned ClickHouse migrated with `LOOM_EMBEDDING_DIM=3072`; `make schema-check` clean.
 - [ ] `python scripts/codegen/docs_reference.py` for the schema reference.
 - [ ] RMT columns: `rows.py` column list, builders, projections; `memory_versions` and
       `memory_versions_mv` in the same migration.

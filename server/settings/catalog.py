@@ -2020,7 +2020,8 @@ class CodeSettings(BaseModel):
     # Rewrite consumers' tsconfig `paths` from workspace `exports` before
     # indexing an unbuilt checkout; off for a built checkout.
     code_scip_ts_paths: bool = True
-    # Node heap size (MiB) given to scip-typescript.
+    # Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is
+    # capped at three quarters of code_sandbox_memory_mb, each process's data limit there.
     code_scip_ts_node_heap_mb: int = 8192
     # Python compiler-tier deltas: scip-python over an entry with
     # `scip_producer` "python", over the files the window touched, or the whole
@@ -2033,7 +2034,10 @@ class CodeSettings(BaseModel):
     code_scip_python_path: str = "scip-python"
     # Seconds the Python delta harness may run before it is killed.
     code_scip_py_delta_timeout_seconds: int = 3600
-    # Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB.
+    # Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped at
+    # three quarters of code_sandbox_memory_mb, each process's data limit there. A tree
+    # whose index needs more fails with node's "JavaScript heap out of memory": raise it,
+    # inside the sandbox together with code_sandbox_memory_mb.
     code_scip_py_heap_mb: int = 16384
     # Go compiler-tier deltas: scip-go per touched module of an entry with
     # `scip_producer` "go". Needs the Go toolchain and scip-go
@@ -2077,9 +2081,10 @@ class CodeSettings(BaseModel):
     code_scip_jvm_delta_timeout_seconds: int = 7200
     # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
     # sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx.
-    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data
-    # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one
-    # that its .jvmopts, or a -J option of its .sbtopts, sets.
+    # Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb,
+    # each process's data limit there. Maven keeps a -Xmx that the repository's
+    # .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts,
+    # sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
@@ -3212,6 +3217,9 @@ RECHECK_CEILING: Final = 50
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
+# The most linked items one search hit may ever carry: the wire bound of
+# `expand.links.limit` and knowledge_links_expand_max's ceiling.
+LINKS_EXPAND_CEILING: Final = 100
 
 
 class KnowledgeSettings(BaseModel):
@@ -4010,6 +4018,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
     )
+    # The most linked items one search hit carries under `expand.links`, 0 to 100; a larger
+    # request `limit` is served at this value and named in `applied`, and 0 turns expansion
+    # off.
+    knowledge_links_expand_max: Annotated[int, LIVE] = Field(
+        default=10, ge=0, le=LINKS_EXPAND_CEILING
+    )
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
@@ -4413,18 +4427,18 @@ class MemorySettings(BaseModel):
     # (status 'rejected', excluded from search). 0 = off: negatives stay
     # audit-only.
     memory_negative_demote_threshold: int = 0
-    # Recall-equivalents one `used` event (run.complete memories_used,
-    # memory.outcome "used") adds to search-side reinforcement; the boost
-    # follows use, not exposure. 0 = recorded, not reinforcing.
+    # What one `used` event (run.complete memories_used, memory.outcome "used")
+    # adds to a memory's reinforcement count, where a positive memory.outcome
+    # adds 1 and being returned adds nothing. 0 = recorded, not reinforcing.
     memory_used_reinforcement_weight: int = 2
-    # Recall-equivalents one `harm` event (a relied-on row in a run that ended
-    # badly) subtracts. Floored at the write-time base: harm cancels earned
+    # What one `harm` event (a relied-on row in a run that ended badly)
+    # subtracts. Floored at the write-time base: harm cancels earned
     # reinforcement, never ranks below cosine and never deletes. None = the
     # `used` weight; 0 = counted in memory.health, not charged.
     memory_harm_reinforcement_weight: int | None = None
-    # Recall-equivalents one `used_cited` event (memory.ask crediting the keys
-    # its answer cited) adds; `used` stays for labels an agent wrote. None =
-    # the `used` weight; 0 = recorded, not ranking.
+    # What one `used_cited` event (memory.ask crediting the keys its answer
+    # cited) adds; `used` stays for labels an agent wrote. None = the `used`
+    # weight; 0 = recorded, not ranking.
     memory_used_cited_reinforcement_weight: int | None = None
     # Days a consumer's closer keeps its run-less reads credited.
     memory_reinforcement_closer_window_days: int = 14
@@ -5637,9 +5651,10 @@ class MemorySearchSettings(BaseModel):
         CaseFolded,
         LIVE,
     ] = "semantic"
-    # Weight of the decayed-reinforcement rank term (recalls and positive
-    # memory.outcome signals, fading with time since last reinforcement).
-    # 0 disables; the term is capped below relevance.
+    # Weight of the decayed-reinforcement rank term (reported use, citations and
+    # positive memory.outcome signals, fading with time since the last one), in
+    # every search mode but semantic. 0 disables; the term is capped below
+    # relevance.
     memory_search_reinforcement_weight: Annotated[float, LIVE] = 0.15
     # Additive penalty on rows tagged `sensitivity:medium|high` unless the
     # query has contact intent. 0.0 disables.
@@ -5689,11 +5704,13 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
-    # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+    # Per-attempt bound (seconds) on every embed a memory search makes, on a knowledge
+    # search's query and rewrite embeds and on the query embed of `loom_search`'s catalogue
+    # section. After the retries a query embed answers 503 EMBED_TIMEOUT
     # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
     # phrase, date-difference operand) drops its leg, and an entity's embed drops that
-    # entity's boost. 0 = unbounded.
+    # entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference,
+    # and its vector, for the retry for one bound. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
     # Retries of a search's embed after a timed-out first attempt, each bounded by
     # `memory_search_embed_bound_s`.
@@ -5971,12 +5988,15 @@ class MemoryWebhookSettings(BaseModel):
 
 # ===== Model ==================================================================
 
-# `local:<alias>` embedding models: alias -> (Hugging Face id, the width it emits).
-# `local` alone is DEFAULT_LOCAL_EMBEDDING_MODEL.
+# `local:<alias>` embedding models: alias -> (fastembed's name for the model, the width it
+# emits). The name is the one fastembed lists or registers it under, not always a Hugging
+# Face repository id. `local` alone is DEFAULT_LOCAL_EMBEDDING_MODEL.
 LOCAL_EMBEDDING_MODELS: dict[str, tuple[str, int]] = {
     "bge-small": ("BAAI/bge-small-en-v1.5", 384),
     "bge-base": ("BAAI/bge-base-en-v1.5", 768),
     "minilm": ("sentence-transformers/all-MiniLM-L6-v2", 384),
+    "qwen3-0.6b": ("Qwen/Qwen3-Embedding-0.6B-Q", 1024),
+    "arctic-m-v2": ("loom/arctic-m-v2", 768),
 }
 DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-small"
 
@@ -6030,8 +6050,10 @@ class ModelSettings(BaseModel):
     # configuration and never fall back. "" = fail the op.
     llm_fallback_model: str = ""
     # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no
-    # network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change
-    # it together with `embedding_dim`; a new embedding space needs a full re-embed.
+    # network or key and ranks by character overlap; the stack's env files name local
+    # (bge-small on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which
+    # the server refuses to start. Change it together with `embedding_dim`; a new
+    # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
@@ -6042,7 +6064,9 @@ class ModelSettings(BaseModel):
     local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
-    # `loom code backfill --embed` embeds one text per inference whatever this says.
+    # A model with a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it.
+    # `loom code backfill --embed` embeds one text per inference whatever this says, except
+    # with such a model.
     local_embedding_batch_size: int = Field(default=16, ge=1)
 
     @field_validator("local_rerankers")
@@ -6196,8 +6220,8 @@ class NamespaceSettings(BaseModel):
         "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
-    # `kind = 'bench'` by `namespace.register` (when no kind is given) and a
-    # token's first write, and scanned by `namespaces-gc`.
+    # `kind = 'bench'` on a new name by `namespace.register` (when no kind is given)
+    # and by a token's first write, and scanned by `namespaces-gc`.
     namespace_bench_prefixes: str = (
         "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-"
     )
@@ -7337,10 +7361,11 @@ class ProviderSettings(ModelSettings):
     # retrieval_only, and ops that only call an LLM refuse 409 LLM_DISABLED.
     # Run `make bench-quick` before making anthropic a default.
     llm_provider: str = ""
-    # A fake or key-less provider is a `warn` in /v1/health `problems`; true
-    # (production) makes it an `error` and `status: degraded`, which preflight
-    # and monitors catch. Never changes the HTTP code (503 is ClickHouse-only).
-    # LOOM_LLM_PROVIDER=none is no fake and lists nothing.
+    # A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true
+    # (production) makes it an `error` and `status: degraded`, which preflight and
+    # monitors catch. An embedder without its key refuses to start whatever this
+    # says. LOOM_LLM_PROVIDER=none is no fake and lists nothing. Never changes the
+    # HTTP code (503 is ClickHouse-only).
     require_real_providers: bool = False
     # What decided `llm_provider` — "LOOM_LLM_PROVIDER" when
     # explicit, else the evidence ("LOOM_LLM_MODEL=…", "OPENAI_API_KEY is set",
@@ -7604,6 +7629,12 @@ class ProviderSettings(ModelSettings):
         configuration saved or reset at runtime holds from the next pass or request once
         it is applied (a save that queues a rebuild, once the rebuild commits)."""
         return self.llm_provider == "none"
+
+    def dashboard_embedding(self) -> bool:
+        """True while a configuration saved in Settings → Models & keys sets the embedding
+        settings (`provider_runtime.apply_configuration`), with an LLM or without one: an
+        embedding-only save keeps the environment's LLM and its source."""
+        return self._dashboard_embedding
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value
@@ -10028,7 +10059,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import": 30000,
     # ~50 sections × per-section memory.set; embed-on-write dominates.
     "memory.import_curated": 30000,
-    # one embed_many over ≤256 chunks + two synchronous inserts
+    # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
+    # that leave out what a previous deletion refuses, one for the chunks and one for the
+    # digests: a probe for each `(org, namespace, user_id)` group of the items when nothing
+    # is refused, about 2 * log2(n) more for each refused item of n, so a call with many
+    # refused items exceeds this budget.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
@@ -10681,7 +10716,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},
-    "memory.bulk_get": {"audited": 130},
+    # "code_links": a served row names an indexed repository, so the code links of the rows
+    # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
+    # the op's largest shape it can follow: "audited" here, the base budget for memory.list,
+    # "audited_decision" for memory.get_by_id, rounded up. Not measured.
+    "memory.bulk_get": {"audited": 130, "code_links": 380},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
     # "documents": the covering sections were read beside the memory reads, within their
@@ -10772,11 +10811,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "decision": 105,
         "audited_decision": 155,
         "decision_reviews": 150,
+        "code_links": 410,
     },
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
-    # tests/integration/test_past_time_list_scale.py).
-    "memory.list": {"past_time": 1500},
+    # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
+    # a page at another time reads no link.
+    "memory.list": {"past_time": 1500, "code_links": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at

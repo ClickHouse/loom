@@ -1,11 +1,10 @@
 """Recall credit only from readers that close the loop.
 
 A `memory.search` with `auto_touch` (the default) writes one `recall` usage
-event per served key; the fold turns those into the reinforcement rank term.
-Crediting every read would rank what was *shown*, never what was *relied on*:
-busy readers write recall credits by the hundred thousand against a handful of
-`used` labels and outcome posts, benches write more into the same rows, and the
-most-shown rows become the warmest.
+event per served key. Those add up to `recall_count` and `last_recalled_at`, which
+no ranking reads. The rule below keeps both to readers that report outcomes: busy
+readers would write recall credits by the hundred thousand against a handful of
+`used` labels and outcome posts, and benches would write more into the same rows.
 
 The rule, in order (the consumer is checked ahead of the agent sentinels):
 
@@ -33,10 +32,10 @@ The rule, in order (the consumer is checked ahead of the agent sentinels):
    `loom.agent_events` answers it.
 
 Refused reads are still served in full; the response discloses the decision
-as `reinforcement: "not_credited (<reason>)"`. Credits are never rewritten:
-the 90-day half-life decays them. Every credit written carries the request's
-`consumer` on `loom.memory_usage_events`, so the audit reads
-(agent, consumer), not the agent alone.
+as `reinforcement: "not_credited (<reason>)"`. Credits are never rewritten.
+Every credit written carries the request's `consumer` on
+`loom.memory_usage_events`, so the audit reads (agent, consumer), not the agent
+alone.
 """
 
 from __future__ import annotations

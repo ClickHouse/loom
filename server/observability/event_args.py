@@ -712,20 +712,24 @@ def text_digest(value: Any) -> str:
 _RESTRICTED = "_restricted"
 
 
+def namespace_is_restricted(org: str, namespace: str) -> bool:
+    """Whether a ledger row of (`org`, `namespace`) keeps no text: the directory's cached
+    check (no I/O). A process with no directory wired cannot tell, and says True."""
+    try:
+        return directory().is_restricted_cached(org, namespace)
+    except DirectoryNotWired:
+        return True
+
+
 def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> dict[str, Any] | None:
     """The request arguments with every text-class value removed when the
     addressed namespace is restricted; unchanged otherwise. Identifiers
     (memory_key, path, pattern, …) stay: they are names, not content, and
-    the ledger needs them to attribute the read. The check is the
-    directory's cached one (no I/O); a process with no directory wired
-    cannot tell, and redacts."""
+    the ledger needs them to attribute the read. The check is
+    `namespace_is_restricted`."""
     if not raw_args or not org or not namespace:
         return raw_args
-    try:
-        restricted = directory().is_restricted_cached(str(org), str(namespace))
-    except DirectoryNotWired:
-        restricted = True
-    if not restricted:
+    if not namespace_is_restricted(str(org), str(namespace)):
         return raw_args
     out = {k: v for k, v in raw_args.items() if k not in TEXT_KEYS}
     out[_RESTRICTED] = 1
@@ -799,10 +803,10 @@ def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
     )
 
 
-# The fields of a links read (`knowledge.get` with `links`) its row keeps: knobs, and how
-# many relations it named; never a relation name, an address or the cursor. A knob is
-# kept only with a value `LinksRequest` takes, one of its choices or a whole number, so a
-# refused request's text never reaches the row.
+# The fields of a links read (`knowledge.get` with `links`, a search's `expand.links`) its
+# row keeps: knobs, and how many relations it named; never a relation name, an address or
+# the cursor. A knob is kept only with a value `LinksRequest` takes, one of its choices or
+# a whole number, so a refused request's text never reaches the row.
 _LINKS_CHOICES: dict[str, tuple[str, ...]] = {
     "authority": ("strong", "all"),
     "direction": ("out", "in", "both"),
@@ -856,6 +860,8 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             rendered: str | None
             if key == "links":
                 rendered = _links_arg(value)
+            elif key == "expand":  # a search's links request, under `links`
+                rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
             elif key in IDENTIFIER_KEYS:
                 rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:

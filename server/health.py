@@ -102,14 +102,15 @@ def _health_provider_fields(
     """The provider block of `/v1/health` plus the shared problem list and the
     `status` derived from it.
 
-    `fake_embedding` / `fake_llm` say a fake is configured (or a keyed
-    provider's key is missing); `providers_degraded` also folds in the
-    observed outcome of real calls (the `provider_health` breaker), because a
-    total embedding outage leaves both fakes false. `problems` is the same
-    list `loom doctor` prints and the dashboard banner renders, each entry with a
-    fix; `status` is `degraded` when ClickHouse is down or any entry outside
-    `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn unless
-    LOOM_REQUIRE_REAL_PROVIDERS.
+    `fake_embedding` says no semantic embedder serves (a fake model, a provider whose
+    key is missing, or the local embedder without `fastembed`, so nothing embeds);
+    `fake_llm` says the LLM is the fake client (configured, or an LLM whose key is
+    missing). `providers_degraded` also folds in the observed outcome of real calls
+    (the `provider_health` breaker), because a total embedding outage leaves both
+    false. `problems` is the same list `loom doctor` prints and the dashboard banner
+    renders, each entry with a fix; `status` is `degraded` when ClickHouse is down or
+    any entry outside `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn
+    unless LOOM_REQUIRE_REAL_PROVIDERS.
     """
     from server.assistant.app.service import assistant_state
     from server.auth import attempts, keyring, revocation, sealing
@@ -120,7 +121,11 @@ def _health_provider_fields(
     from server.core import key_rewrite
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
-    from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
+    from server.embedding.embedder import (
+        applied_saved_embedder,
+        effective_embedding_dim,
+        no_semantic_embedder,
+    )
     from server.insights.app import provider_runtime, security_canary, sql_surface_pg
     from server.insights.app.analysis import analysis_state, doc_set_form
     from server.knowledge.app import anchor_lag, extractors
@@ -133,7 +138,8 @@ def _health_provider_fields(
     from server.observability.problems import HealthState, collect_problems, derive_status
     from server.workers import leader as _leader
 
-    fake_embedding = embedder_is_fake()
+    fake_embedding = no_semantic_embedder()
+    sealed_unread = provider_runtime.sealed_configuration_unread()
     fake_llm = llm_is_fake()
     provider_status = provider_health.status()
     probed_dim = effective_embedding_dim()
@@ -187,6 +193,12 @@ def _health_provider_fields(
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
+            # A held configuration is graded as the doctor grades its envelope.
+            models_served=provider_runtime.configuration_served(),
+            models_unread=sealed_unread,
+            # A saved configuration's embedder that cannot embed is named as the doctor
+            # names it: the environment's key does not replace one it saves empty.
+            saved_embedder=applied_saved_embedder(),
             code_tier_failures=tier_health.problem_rows(),
             code_tier_names="unrestricted" if platform_admin else "none",
             code_repos=known_repo_count(),
@@ -280,7 +292,10 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
             "ready": calibration_ready(),
             "status": "calibration unavailable; using scalar settings",
             "likely_cause": (
-                "fake embedder" if fake_embedding else "probe error — check boot logs"
+                # `fake_embedding` is also true for a missing key or package (`problems` names it).
+                "no embedder that embeds by meaning"
+                if fake_embedding
+                else "probe error — check boot logs"
             ),
         }
     return {

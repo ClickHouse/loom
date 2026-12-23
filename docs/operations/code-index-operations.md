@@ -546,6 +546,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   streams, so a file of many chunks is embedded across all
   of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
   model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
+  `local:qwen3-0.6b` takes no streams: each stream would hold up to a 2048-token text's
+  activations, so it embeds batches within its token budget, one inference at a time on
+  the process's share of the CPUs, and logs why at the start. Each worker process holds
+  its own copy of the model: `local:qwen3-0.6b` about 1.7 GB in a bare process and up to
+  0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB in a worker on Arm and up
+  to 3.1 GB while 8 streams embed long chunks, about 106 MB a stream. The sized count
+  below counts arctic's copies and streams.
   `--phase embed` and a hosted model embed as before: one batched call at a time for
   each file or page.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -587,7 +594,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
   holds. Where such a run still embeds most of its chunks (that namespace holds few of
   them, or the embedding model changed since the namespace was indexed), pass
-  `--workers 1` below 16 CPUs.
+  `--workers 1` below 16 CPUs. It stays at one with `local:qwen3-0.6b`, whatever the
+  run embeds: the model already runs one inference at a time on every CPU, and each
+  worker would hold another copy of it. With `local:arctic-m-v2`, whatever the run
+  embeds, it is at most the copies of the model (2.25 GB each: a worker's 3.1 GB peak
+  above, less its 8 streams at 110 MB, rounded up) that the memory still free holds once
+  the streams' activations are set aside, one stream per CPU at 110 MB however many
+  workers share them: 2 workers on 32 CPUs with 8 GiB free, 4 with 12 GiB.
   It stays at one where free memory cannot be read (no `/proc/meminfo` and
   no cgroup memory limit, as on a host that is not Linux): nothing there says a second
   worker fits, so `--workers N` or the setting names the count. It stays at one when a
@@ -879,6 +892,25 @@ switched off is noted with the variable that turns it on, with or without a wate
 `code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
 switched-off tier with a watermark gets no note, and one without is noted as having no
 applied upload, with `code.scip_status` named for a batch already sent.
+
+**Node heaps.** The Python and TypeScript tiers run their indexer under node:
+
+| Setting                          | Default | What it does                |
+| -------------------------------- | ------- | --------------------------- |
+| `LOOM_CODE_SCIP_PY_HEAP_MB`      | 16384   | scip-python's node heap     |
+| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | 8192    | scip-typescript's node heap |
+
+Inside the [repository-job sandbox](#repository-job-sandbox) on Linux,
+`LOOM_CODE_SANDBOX_MEMORY_MB` (16384) is the data limit of each process of a job. A heap at
+that limit is never reached: the kernel refuses node's memory first, and node aborts with a
+message that names neither setting. So there the worker passes at most three quarters of
+the limit, leaving the rest for what node allocates beside its heap, and logs the cap once
+at info: at the defaults the Python tier's heap is 12288. Without the sandbox, and under
+macOS's Seatbelt, which sets no memory limit, the heap is passed as set. When scip-python
+fails with one of node's or V8's out-of-memory messages, the harness ends its output with
+`>> scip-python ran out of memory: heap <n> MiB`, which the tier's record shows as the line
+that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
+sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
@@ -1620,15 +1652,15 @@ sbt never runs: run the [install script](#jvm-toolchain) again, or point
 root (_Notes_ below). Mill builds (`build.mill`, `build.sc`) are not built: their sources
 lie under no root and are retired.
 
-| Setting                                     | Default        | What it does                                                                                                 |
-| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
-| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                    |
-| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                       |
-| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                              |
-| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written |
-| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn`, `scip-java` and `sbt`, searched before `PATH`                    |
-| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`             |
-| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories, which keep each entry's dependency caches                      |
+| Setting                                     | Default        | What it does                                                                                                        |
+| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                           |
+| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                              |
+| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                                     |
+| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written        |
+| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn`, `scip-java` and `sbt`, searched before `PATH`                           |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, inside the sandbox capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` |
+| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories, which keep each entry's dependency caches                             |
 
 The worker runs on Linux only and skips the entry elsewhere. It needs a JDK 17 or later
 with `javac` beside its `java` (a JRE is a skip), Maven and scip-java, and for an sbt
@@ -1661,13 +1693,13 @@ through the worker's harness, moves and cleans the checkout to the next commit, 
 a one-file window. The smoke writes the Gradle build's wrapper from the distribution it
 downloads and checks against its published SHA-256.
 
-Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
-quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
-JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build JVM in a root
-whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets `-Xmx` or
-whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run at once
-(Maven's, the javac it forks and scip-java's; under Gradle its client, its build JVM,
-which compiles Kotlin too, and scip-java's), so a pass
+Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped inside the
+sandbox at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged once at info),
+except Maven's own JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build
+JVM in a root whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets
+`-Xmx` or whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run
+at once (Maven's, the javac it forks and scip-java's; under Gradle its client, its build
+JVM, which compiles Kotlin too, and scip-java's), so a pass
 needs about three heaps plus each JVM's metaspace and code cache: about 14 GiB at the
 default 4 GiB heap. A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
 
@@ -1741,7 +1773,7 @@ pass, the last line is a download's, and the record's kind is `jvm_dependency`.
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                                                                                                                                                                                                                             |
 | `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config`, `org.gradle.jvmargs`, or `.jvmopts` for sbt) lowers it there                                                                                                                                                                       |
-| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                                             |
+| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held inside the sandbox to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                          |
 | `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                                                                                                                                                                                                                                   |
 | `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks or Gradle's build JVM ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                 |
 | `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                                                                                                                                                                                                                         |
@@ -1778,9 +1810,9 @@ The rerun is a full run without the entry's kept list (`JVM_KEPT`), so it builds
 root that owns a source, including roots the entry's `path_prefixes` or denylist leave
 out, which the worker's pass never builds: read the log of the root that the record's
 `error_line` names. `<commit>` is the tier checkout's `HEAD`, where the failed pass moved
-it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
-`LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is Loom's
-environment, which the converter needs; a source install runs
+it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped inside the sandbox at
+three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is
+Loom's environment, which the converter needs; a source install runs
 `<loom checkout>/scripts/scip_harness/run_jvm_delta.sh` with
 `PYTHON=<its virtual environment>/bin/python` and `PATH=<prefix>/bin:$PATH`. With
 `JVM_HEAP_MB` set, every JVM gets the worker's heap, `maxmem` and `java.io.tmpdir`, in
@@ -3203,7 +3235,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 702). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 713). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3491,7 +3523,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 702). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 713). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

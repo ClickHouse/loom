@@ -1177,7 +1177,10 @@ by default, at most 100), why its rows wait (`reason`), the operation and role t
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
 floor. On the assistant connection `truncated` is also set when rows of the kind were
-dropped to fit the tool result bound. An item names one row by its key, id, version and identity columns, with
+dropped to fit the tool result bound, and an answer that lists rows carries each kind it
+lists no row of as its counts, without `reason`, `settle_op`, `settle_role` and
+`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except
@@ -2424,8 +2427,9 @@ erasure deletes every revision of its guide.
 ## The mentor
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
-the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
-leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
+the planes the namespace offers, and each hint with the counts that fired it. The calls, the exact-key read counts,
+the counts by session and `adoption` leave out
+a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
@@ -2575,6 +2579,15 @@ batch. A pass reads the namespace registry and the write marks and memory rows o
 registered bench namespaces only; it does not read other namespaces' memory.
 `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by hand;
 `loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner row.
+
+A namespace is `bench` from its first registration.
+[`namespace.register`](../reference/operations/namespace.md#namespaceregister) gives a new
+name that kind for `kind: bench`, for a `traffic_class` of `bench` sent with no kind, or for
+a name under a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix sent with no kind. For a registered
+namespace of another kind, active or soft-deleted, `kind: bench` answers 422 (`reason`
+`bench_on_registered`) and writes nothing, and a `traffic_class` of `bench` sent with no
+kind sets the class and leaves the kind. `kind: memory` sent to a bench namespace makes it
+a memory namespace, which the worker leaves.
 
 ## Settings
 

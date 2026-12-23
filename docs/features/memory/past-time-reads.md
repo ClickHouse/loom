@@ -534,8 +534,8 @@ exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
 `sections` list that names no section answering then, the literal filters
-(`contains`, `match: "all"`, `uri_prefix`) and, beside `as_of`, the document filters
-(`session_ids`, `source_classes`, `formats`, `block_types`).
+(`contains`, `match: "all"`, `uri_prefix`), `expand` and, beside `as_of`, the document
+filters (`session_ids`, `source_classes`, `formats`, `block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
@@ -743,7 +743,7 @@ ingestion by its number and is not combined with a time
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
   order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`,
-  `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` answer
+  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` and `expand` answer
   `PAST_TIME_UNSUPPORTED`.
 
 A read at a time leaves the receipt today's read leaves and writes nothing else.
@@ -905,7 +905,7 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
-| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds` or `date: "created"`.                                                                                                                                                    |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or `expand`.                                                                                                                                          |
 | `PAST_TIME_UNSUPPORTED` | `lines` or `chars` on a `knowledge.get` at a past time that answers the passages of an earlier ingestion (`as_recorded: "identified"`).                                                                                                                                                                                                      |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |

@@ -14,6 +14,7 @@ from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
+from server.code.app.index import sandbox
 from server.code.workers import scip_ts_delta as w
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -517,3 +518,29 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     repo.set_state.assert_any_await(
         "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
     )
+
+
+@pytest.mark.parametrize(
+    ("sandboxed", "heap", "limit", "job"),
+    [
+        (True, 16384, 16384, "12288"),
+        (True, 12288, 16384, "12288"),
+        (True, 8192, 16384, "8192"),
+        (False, 16384, 16384, "16384"),
+    ],
+)
+def test_the_node_heap_is_held_under_the_sandboxs_data_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sandboxed: bool,
+    heap: int,
+    limit: int,
+    job: str,
+) -> None:
+    """Capped at three quarters of each process's data limit inside the sandbox on Linux;
+    a plain child process has no data limit and gets the heap as set."""
+    monkeypatch.setattr(sandbox, "_available", sandboxed)
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)
+    monkeypatch.setattr(w.settings, "code_scip_ts_node_heap_mb", heap)
+    monkeypatch.setattr(w.settings, "code_sandbox_memory_mb", limit)
+    assert w._harness_env(tmp_path / "delta.json", (), True, _Cfg())["NODE_HEAP_MB"] == job

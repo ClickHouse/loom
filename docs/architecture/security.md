@@ -1533,14 +1533,14 @@ than its flags. This build enforces all four flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.create` and
-  `grants.revoke` are served, and every other op, the person erasure's preview, request
-  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
-  routes stay open to it: `/v1/whoami`, which describes the token alone, and
-  `/v1/health`, which gives it the view a caller without a token gets. The bot grants and
-  revokes for persons only (an account under any spelling, or `user:<id>`), never above
-  `grants_only_max_role`, and never takes or writes over a grant wider than that: the
-  live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
+  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
+  preview, request and export included, and any route outside the op endpoint, 403
+  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
+  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
+  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
+  never above `grants_only_max_role`, and never takes or writes over a grant wider than
+  that: the live row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
@@ -1809,10 +1809,14 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
-that names no agent, or names its connection's, is filed under the connection's agent,
-whatever the op (`request_work.connection_agent`, noted where the transport binds the
-caller). For a call addressed
+field, `-` for one it did not send, and the user a token is pinned to. The session of a
+call that names none, or sends an empty one, is the conversation its client declared
+(`with_declared_session`); an empty session is kept as it is only when the client declared
+no conversation. A history rule keyed on session counts by the declared session, which the
+client chooses; a limit that must hold against the client is keyed on agent or user. Over
+MCP a call that names no agent, or names its connection's, is filed under the connection's
+agent, whatever the op (`request_work.connection_agent`, noted where the transport binds
+the caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
@@ -1850,7 +1854,8 @@ read. Where the call names no agent, that agent is the op's own default or the o
 transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
 lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
 to the three of the judged call's validated input and to the user a token is pinned to, and
-in a handler's ask to the ones the call's ledger row is filed under. For user and session
+in a handler's ask to the ones the call's ledger row is filed under, but for a declared
+conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
 is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
 files no exposure row, so the leaf's statement also reads whether the trace holds a marked
@@ -2138,13 +2143,46 @@ namespace list names what the gate admits, and `grants.list`, its member count a
 - Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
   proof, a removal, in the write's own transaction under Postgres), and so does a user
   erasure's deletion of a person's aliases. A deactivation or registration of an account
-  and a link or unlink of an email, which can end an alias's admission, move it as every
-  such registry and link write does. So no cached grant map outlives one of these changes
-  past `acl_watermark_poll_seconds`, as none outlives a revoked grant.
+  and a link or unlink of an email, which can end an alias's admission, move it too. So
+  no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
+  none outlives a revoked grant. A registry row whose write moves no grants watermark (a
+  first write's registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) still ends the alias's admission when its owner is the
+  address, as another account's login name does: a cached map outlives that row by up to
+  `grant_cache_ttl_seconds`, the bound of a change whose watermark row was never written.
 - A grant read that fails, the aliases' part included, refuses as any failed grant read
   does: a cached map stands in only while it is younger than
   `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
   uncached read answers no grant. A missing alias row admits less, never more.
+
+**What the grant reads tell.** `grants.resolve`, which needs the admin role on the
+namespace, answers for up to 500 spellings a call which listed member each email or
+verified alias folds onto, so a namespace admin learns that an address is a member's
+verified email or verified alias, and a `null` for a member's own verified email tells them
+that a second active account in the org verifies it or that the member's account is
+deactivated. Each answer writes an audit row with the number of spellings asked and an
+HMAC-SHA-256 of each distinct spelling, lower-cased, bound to the org and the namespace and
+keyed by the root secret (`server.observability.audit.keyed`, which the SCIM audit rows use
+too), never a spelling and nothing of the answer
+(`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
+of spellings answered tells them whether one is a member's. Without the secret a reader
+of the row confirms a guessed address only by making the server hash it under the same
+scope, which takes a `grants.resolve` call there and so the admin role on the namespace.
+Such an admin, calling it with guesses and matching the values in their own row against
+the namespace's other rows, tells which of the addresses they guess were asked about
+there, by whom and when; each call that tests guesses writes a row of its own, which
+names that admin as its actor and counts the guesses in `asked`. An admin of another
+namespace gets other values from their own calls, so the same address asked on two
+namespaces gives two values. A rotated root secret parts rows written before it from rows
+written after. The ledger row of the same call (`loom.agent_events`) is not keyed: it
+keeps an unkeyed digest of the call's arguments (`args._sha256`), which leaves out the org
+and the namespace, so one call gives one digest on every namespace and in every org.
+`erasure.export` returns those ledger rows with their `args`, the digest included, to an
+admin of the namespace (scope `namespace`) and to an org admin (scopes `user_id` and
+`namespace_list`), as a ClickHouse grant on the table does. Such a reader can test a
+guessed call against it offline, such as a call of one guessed address, with no
+`grants.resolve` call and no audit row but the export's own. `grants.list`, open to a
+viewer, shows a member's alias address in `also` when a grant row is stored under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -3702,14 +3740,25 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   `memory.import_evidence` applies the same rule to each session's text rebuilt from its
   imported chunks: the chunks in `chunk_index` order, each one's overlap with the chunk
   before it dropped (a repeat of at least 50 characters; chunks with no overlap are
-  joined whole), and a gap in `chunk_index` starts a new text. Imported chunks have no
+  joined whole), and a gap in `chunk_index` starts a new text. The hold is read over
+  every chunk of the call that has content and a session id, before the call drops a
+  chunk for a blacklist pattern or leaves one out for a text a previous deletion
+  refuses, and again over the chunks that are left after each of those two steps that
+  drops one. A chunk held in any of these reads is written without a vector: a chunk the
+  first read joins with a dropped one keeps the hold for the key they share, and a
+  dropped chunk that shared its index with another text leaves one text where the
+  session had two.
+  Imported chunks have no
   minimum length, so a key can run through a whole chunk; every chunk a key in the
   rebuilt text touches is held, and a private-key block with no closing line holds every
   chunk its body lines cover. A session written by two calls can hold two texts at one
   index, which leaves no single text to rebuild, so each chunk of such a session is held
   when its own text reads as high, or when it and a chunk at the next index that
   it overlaps (a repeat of at least 50 characters) make a text where a key touches it;
-  two chunks with no overlap are not joined. The check reads one call's chunks only (at
+  two chunks with no overlap are not joined. Each read takes such a session this way, so
+  a key cut between two of its chunks that do not overlap is held only by a read after a
+  drop has left one text at every index and both chunks in the call. The check reads one
+  call's chunks only (at
   most 256), so a key cut at the boundary between the last chunk of one call and the
   first chunk of the next reads as high in neither, and both chunks are
   embedded. `loom import` sends each session's chunks whole in one call, so only a
@@ -4591,7 +4640,22 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   client for the source: a process that holds none answers its namespaces as unavailable,
   and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  `tracker.source.rotate` enters the credential again. Every op that writes a source's row
+  holds the source's claim and writes two versions or more past the newest stored; a
+  change of a registered source carries the row as read under the claim: a row holds the
+  credential of the newest rotation, and a change that began before a removal ended writes
+  nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
+  `GRANT_BUSY`). A registration is told from the next by its `created_at`, in whole
+  seconds: a name removed and registered again within the second it was first registered
+  reads as the same registration, and a change in flight is refused there only when the
+  namespaces differ or, for a mapping change or a rotation, the endpoint, credential or
+  mapping. `loom secrets reseal` takes no claim: it writes its copy of a row one version
+  past the one it read, so a change written meanwhile stays the newer row. A mapping
+  change or a rotation whose probe ran before another change replaced the source's
+  endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
+  credential and mapping are stored together that no probe read through
+  ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).
+  A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the
   session is refused at its next refresh and its owner signs in again, whether single
   sign-on is on or off, and a sign-in in flight starts again.

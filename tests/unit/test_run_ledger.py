@@ -411,6 +411,33 @@ def test_truncated_metadata_keeps_the_session_run(env) -> None:
     assert set(cut) == {"_truncated", "_bytes"}
 
 
+def test_a_cut_metadata_keeps_the_recall_labels(env) -> None:
+    """A close that names many recalled keys passes the limit. What a session's receipt
+    reads of the plugin's own recall stays, in the shapes the plugin sends and no other."""
+    h = env[2]
+
+    def cut(**meta: Any) -> dict[str, Any]:
+        kept = json.loads(h._metadata_json({**meta, "notes": "x" * h._METADATA_LIMIT}))
+        assert kept.pop("_truncated") is True and kept.pop("_bytes") > h._METADATA_LIMIT
+        return kept
+
+    said = {"plugin_version": "1.10.0", "recall_mode": "first", "recall_arm": "on"}
+    gate = {"v": 1, "since": 1_790_000_000_000, "silent": {"same_topic": 9, "limit": 1}}
+    lists = {"pauses": [[1, 2]] * 20, "calls": 5}
+    assert cut(**said, recall_gate={**gate, **lists}, subagents=2) == {
+        **said,
+        "recall_gate": gate,
+        "subagents": 2,
+    }
+    # null is a value: the client does not know how many it started
+    assert cut(subagents=None) == {"subagents": None}
+    refused = {"plugin_version": "one two", "recall_mode": "always", "recall_arm": 1}
+    assert cut(**refused, recall_gate=[gate], subagents=True) == {}
+    assert cut(recall_gate={"v": True, "since": "now"}, subagents=-1) == {
+        "recall_gate": {"silent": {}}
+    }
+
+
 def test_truncated_metadata_keeps_the_off_record_mark(env) -> None:
     """Fails when metadata past the limit drops a coding plugin's off-the-record mark: the
     run would then fold as hollow on the Runs page. Only the shapes the plugin sends are
