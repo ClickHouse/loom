@@ -66,7 +66,6 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     yield
     m.reset_cache()
-    ledger.set_hint_context("")
 
 
 # --- profiles ------------------------------------------------------------------------
@@ -203,8 +202,19 @@ def _token(**claims: Any) -> AuthInfo:
 
 @contextmanager
 def _caller(kind: str) -> Iterator[None]:
-    """The request context of one caller: its token, and the read scope a transport
-    bound for it where the case has one."""
+    """The request context of one caller: its token, the read scope a transport bound for
+    it where the case has one, and the hint code its calls publish, which ends with it."""
+    try:
+        with _credentials(kind):
+            yield
+    finally:
+        ledger.set_hint_context("")
+
+
+@contextmanager
+def _credentials(kind: str) -> Iterator[None]:
+    """The token of one caller, and the read scope a transport bound for it where the
+    case has one."""
     if kind == "pinned_token":
         with acting_as(_token(read_user_id="user-a")):
             yield

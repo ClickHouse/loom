@@ -66,6 +66,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
+from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
 from server.transport.mcp_auth import (
     _audience_header_refused,
@@ -354,6 +355,7 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
+        begin_call()  # a batch's earlier entry leaves nothing on the handshake's row
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.
