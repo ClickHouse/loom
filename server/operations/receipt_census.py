@@ -19,8 +19,8 @@ ASSISTANT = (
 WRITE = "a write or state change: the answer is the record the call wrote or changed"
 CONFIG = (
     "configuration a namespace's or org's writers and administrators set (a source and its "
-    "card, a rule, policy, schema, vocabulary, guide, hold, group, assignment, registration "
-    "or search method), not a recalled item"
+    "card, a rule, policy, schema, vocabulary, guide, hold, group, assignment or "
+    "registration), not a recalled item"
 )
 DIRECTORY = (
     "a directory listing: the names, descriptions and summaries of namespaces, skills, "
@@ -106,8 +106,7 @@ _CONFIG_OPS: Final = (
     "knowledge.legal_hold.release", "knowledge.legal_hold.update", "knowledge.source.add",
     "knowledge.source.check", "knowledge.source.inspect", "knowledge.source.list",
     "knowledge.source.rotate", "knowledge.source.set_rules", "knowledge.source.update",
-    "knowledge.source.worker_assign", "knowledge.suites.get", "knowledge.vector_search_set",
-    "live.source.add",
+    "knowledge.source.worker_assign", "knowledge.suites.get", "live.source.add",
     "live.source.approve", "live.source.check", "live.source.list", "live.source.rotate",
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
     "namespace.guide_get", "namespace.guide_history", "namespace.list_ontology",
@@ -174,8 +173,7 @@ _EVIDENCE_OPS: Final = ("memory.evidence",)
 
 _STATUS_OPS: Final = (
     "code.coverage.watch", "code.index_errors", "code.index_status", "code.repos",
-    "knowledge.ingest_status", "knowledge.vector_search_status", "memory.health",
-    "ops.projection_failures.list",
+    "knowledge.ingest_status", "memory.health", "ops.projection_failures.list",
 )  # fmt: skip
 
 _EXPORT_OPS: Final = (

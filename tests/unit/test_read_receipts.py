@@ -117,7 +117,8 @@ RECEIPTED = {*RECEIPTED_BEFORE, *RECEIPTED_GATED, *_WRITES}
 
 
 def test_no_receipted_op_is_in_two_groups() -> None:
-    assert sum(map(len, (RECEIPTED_BEFORE, RECEIPTED_GATED, _WRITES))) == len(RECEIPTED)
+    groups = (RECEIPTED_BEFORE, RECEIPTED_GATED, _WRITES)
+    assert [a & b for i, a in enumerate(groups) for b in groups[i + 1 :]] == [set()] * 3
 
 
 # ------------------------------------------------------------------- pairing rules

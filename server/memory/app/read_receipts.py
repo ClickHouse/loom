@@ -983,7 +983,7 @@ async def note_catch_up(
         reader = dataclasses.replace(receipt_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
-    except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
+    except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
         log.warning("catch-up position of %s not kept (non-fatal): %s", namespace, e)
         return False, "write_failed"

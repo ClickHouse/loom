@@ -1740,18 +1740,21 @@ it queues them as an uncovered read does, and writes none while `read_receipts_e
 is off. The write, or the position, has landed by then, and a refusal would not undo it;
 a refused catch-up would leave the position past pull requests it never served. A
 catch-up keeps its position once its reply may leave (`once_served`): where the
-transport holds its receipts for the run record, after it commits them on release, so a
+transport holds its receipts for the run record, on release, after it commits them, so a
 refusal keeps nothing; under a reply budget, or for a call that continues a cut answer,
 on release before the flush that commits them, which then queues them; and where the
-transport does not hold them (`run_reads.recording` answers None), at once. A catch-up
-that asks with `remember` and keeps nothing (`remembered: false`) commits as a covered
-read does. It moved nothing, except a `write_failed` answer whose insert landed and lost
-only its acknowledgement, in the last two cases, where the position is kept before the
-commit: it still commits its receipts first, since treating it as written would queue a
-covered read's receipts when the position may not have moved, and a refused commit then
-answers 503 with the position moved; the caller lists the same pull requests again with
-`since` set to a date or a commit. A write's dry run (`dry_run` on `memory.set` and
-`memory.pin`) writes nothing, and commits them as a covered read does.
+transport does not hold them (`run_reads.recording` answers None), at once. Every MCP
+call is under a reply budget (`mcp_reply_max_chars`, 48,000 characters by default), so
+over MCP the position is kept before the commit. A catch-up that asks with `remember`
+and keeps nothing (`remembered: false`) commits as a covered read does. It moved
+nothing, except a `write_failed` answer whose insert landed and lost only its
+acknowledgement, which may have moved the position in any of the three cases. Such an
+answer still commits its receipts first: treating it as written would queue a covered
+read's receipts when the position may not have moved. In the last two cases, where the
+position is kept before the commit, a refused commit then answers 503 with the position
+moved, and the caller lists the same pull requests again with `since` set to a date or a
+commit. A write's dry run (`dry_run` on `memory.set` and `memory.pin`) writes nothing,
+and commits them as a covered read does.
 
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts

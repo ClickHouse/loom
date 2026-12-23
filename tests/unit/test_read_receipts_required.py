@@ -388,19 +388,21 @@ def _keeping_catch_up(
     return op, moved
 
 
+@pytest.mark.parametrize("budget", [False, True])
 def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_refused(
-    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, budget: bool
 ) -> None:
     """The position's insert lands and its acknowledgement is lost, in a call whose
     position is written before its receipts are committed: one the transport does not
-    hold for a run record, as here, or a held one under a reply budget, whose release
-    keeps the position before the flush commits. The call answers `write_failed`, so its
-    answer says it kept nothing, and a bot's receipts commit first. When that commit is
-    refused, the call answers 503 with the position moved, and a retry from it
-    (`since="last"`) skips the pull requests the refused answer listed. This pins that
-    behaviour: under `audit_reads_required` the read fails closed, and the caller lists
-    them again with `since` set to a date. A held call with no budget commits before it
-    keeps the position (`test_a_held_catch_up_commits_before_it_keeps_the_position`)."""
+    hold for a run record, or a held one under a reply budget or continuing a cut answer,
+    whose release keeps the position before the flush commits (`budget`). The call
+    answers `write_failed`, so its answer says it kept nothing, and a bot's receipts
+    commit first. When that commit is refused, the call answers 503 with the position
+    moved, and a retry from it (`since="last"`) skips the pull requests the refused
+    answer listed. This pins that behaviour: under `audit_reads_required` the read fails
+    closed, and the caller lists them again with `since` set to a date or a commit. A
+    held call with no budget commits before it keeps the position
+    (`test_a_held_catch_up_commits_before_it_keeps_the_position`)."""
     from server.code.api.models_history import CodeCatchUpInput
 
     landed: list[dict[str, Any]] = []
@@ -422,8 +424,22 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
     op, _ = _keeping_catch_up(monkeypatch, keep)
     monkeypatch.setattr(store, "insert_cursor", lost_ack)
     monkeypatch.setattr(store, "insert_committed", refused)
-    with pytest.raises(ReceiptsUnavailable):
-        _read(auth_shapes("b1")["own"], op, CodeCatchUpInput(org="o", namespace="n", remember=True))
+    catch_up = CodeCatchUpInput(org="o", namespace="n", remember=True)
+    bot = auth_shapes("b1")["own"]
+    if budget:
+
+        async def go() -> None:
+            with rr.holding() as release:
+                answer = await op(catch_up)
+                await release()
+            assert landed, "the release keeps the position before the flush"
+            with pytest.raises(ReceiptsUnavailable):
+                await rr.flush_deferred(answer.model_dump(mode="json"))
+
+        _budgeted(bot, go)
+    else:
+        with pytest.raises(ReceiptsUnavailable):
+            _read(bot, op, catch_up)
     [out] = answers
     assert (out.remembered, out.remember_cause) == (False, "write_failed")
     assert [(r["item_key"], r["version"]) for r in landed] == [("path:a.py", 7)]
