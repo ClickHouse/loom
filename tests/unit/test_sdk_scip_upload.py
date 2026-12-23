@@ -259,62 +259,57 @@ def test_a_typescript_index_without_its_checkout_is_refused(
     assert code == 2 and "--source-root" in err and server.parts == []
 
 
-def test_an_empty_checkout_sends_no_empty_replacements(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The checkout moved aside and its directory recreated empty, the index and its
-    project root unchanged: no package maps, so each document is skipped (its rows stay,
-    marked stale) instead of being sent with no symbols."""
-    root, index = _ts_index(tmp_path)
-    intact = write_delta_file(
-        index, tmp_path / "intact.json", commit=SHA, producer="scip-typescript"
-    )
-    assert intact["symbols"] == 3
-    aside = tmp_path / "aside"
-    root.rename(aside)
-    root.mkdir()
-    moved = aside / index.name
-    out = tmp_path / "d.json"
-    counts = write_delta_file(moved, out, commit=SHA, producer="scip-typescript")
-    delta = json.loads(out.read_text())
-    assert delta["files"] == [] and counts["skipped_failed"] == 2
-    assert delta["skipped_files"] == ["a/src/index.ts", "b/src/index.ts"]
-    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
-    argv = [*_args(moved)]
-    argv[argv.index("clang")] = "typescript"
-    code, out_text, _err = _cli(capsys, *argv)
-    sent = json.loads(server.payload())
-    assert code == 0 and "2 failed documents skipped" in out_text
-    assert sent["files"] == [] and sent["skipped_files"] == delta["skipped_files"]
+def _copy_b_to_aa(root: Path) -> None:
+    """A second directory claims package b: only b's package.json copied to aa/."""
+    (root / "aa").mkdir()
+    shutil.copy(root / "b" / "package.json", root / "aa" / "package.json")
 
 
-@pytest.mark.parametrize("window", [["a/src/index.ts"], None])
-def test_a_checkout_without_one_package_skips_its_callers_too(
-    tmp_path: Path, window: list[str] | None
+def _empty_checkout(root: Path) -> None:
+    """Everything but the index gone from the checkout."""
+    for entry in root.iterdir():
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        elif entry.name != "full.scip":
+            entry.unlink()
+
+
+@pytest.mark.parametrize(
+    ("change", "package"),
+    [
+        (_copy_b_to_aa, "package b is at b in the index and at aa, b in the checkout"),
+        (lambda root: shutil.rmtree(root / "b"), "package b is at b in the index and at no "),
+        (_empty_checkout, "package a is at a in the index and at no directory"),
+    ],
+    ids=["doubled", "missing", "empty"],
+)
+@pytest.mark.parametrize("window", [["a/src/index.ts"], ["b/src/index.ts"], None])
+def test_a_checkout_that_does_not_map_every_package_once_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    change: Any,
+    package: str,
+    window: list[str] | None,
 ) -> None:
-    """The index unchanged and only b's directory gone from the checkout: a's call into
-    b would read as an external and the file would be sent with one call instead of two.
-    a is skipped with b (its rows stay, marked stale), in a window and in a full run."""
+    """The index unchanged, the two-package checkout given a second directory for b,
+    without b, or emptied: a call into b would land in another directory or read as an
+    external. The whole conversion is refused, naming the package, for a's caller-only
+    window, b's and a full run, and `loom scip-upload` exits 2 with nothing sent."""
     root, index = _ts_index(tmp_path)
     whole = tmp_path / "intact.json"
     write_delta_file(index, whole, commit=SHA, producer="scip-typescript", changed_files=window)
-    intact = json.loads(whole.read_text())
-    calls = [e for e in intact["files"][0]["edges"] if e["edge_kind"] == "calls"]
-    assert len(calls) == 2
-    shutil.rmtree(root / "b")
+    assert json.loads(whole.read_text())["files"]
+    change(root)
     out = tmp_path / "d.json"
-    counts = write_delta_file(
-        index,
-        out,
-        commit=SHA,
-        producer="scip-typescript",
-        changed_files=window,
-        source_root=root,
-    )
-    delta = json.loads(out.read_text())
-    expected = ["a/src/index.ts"] if window else ["a/src/index.ts", "b/src/index.ts"]
-    assert delta["files"] == [] and delta["skipped_files"] == expected
-    assert counts["skipped_failed"] == len(expected)
+    with pytest.raises(ValueError, match=re.escape(package)):
+        write_delta_file(index, out, commit=SHA, producer="scip-typescript", changed_files=window)
+    assert not out.exists()
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = [*_args(index)]
+    argv[argv.index("clang")] = "typescript"
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and package in err and server.parts == []
 
 
 @pytest.mark.parametrize("flag", ["--changed-files", "--deleted-files"])

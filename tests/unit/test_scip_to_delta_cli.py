@@ -553,7 +553,10 @@ def test_only_the_bytes_of_text_fields_change() -> None:
 
 
 def _ts_index(tmp_path: Path, name: str = "ts.scip") -> Path:
-    """One document of a scip-typescript index: `web`'s a.ts defines f."""
+    """One document of a scip-typescript index: `web`'s a.ts defines f; the checkout
+    under `tmp_path` declares package web at web/."""
+    (tmp_path / "web").mkdir(exist_ok=True)
+    (tmp_path / "web" / "package.json").write_text('{"name": "web"}')
     pb = _pb()
     index = pb.Index()
     doc = index.documents.add()

@@ -147,9 +147,9 @@ class _TsContext:
         self.pkg_dirs = pkg_dirs
         self.src = src
         self.def_kinds: dict[str, str] = {}
-        # the packages the index defines files of and the checkout's workspace map
-        # does not hold, read index-wide before any window is cut (`_ts_prepass`)
-        self.missing: set[str] = set()
+        # {package: the directories the index defines its own files in}, read
+        # index-wide before any window is cut (`_ts_prepass`)
+        self.indexed: dict[str, set[str]] = {}
 
 
 _TS: _TsContext | None = None
@@ -273,21 +273,28 @@ _JVM_DEFS: dict[str, tuple[str, str]] | None = None
 _SCHEME_LOCK = threading.RLock()
 
 
-def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
-    """{package name: repo-relative dir} for the checkout's workspace packages
-    (scip_ts_paths.workspace_packages); the root package maps to ''. A name
-    two package.json files declare maps to the first in path order."""
+def _ts_workspace_dirs(source_root: Path | None) -> dict[str, list[str]]:
+    """{package name: every repo-relative dir that declares it, in path order} for the
+    checkout's workspace packages (scip_ts_paths.workspace_packages); the root package's
+    dir is ''."""
     if source_root is None or not source_root.exists():
         return {}
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     from scip_ts_paths import workspace_packages  # type: ignore[import-not-found]
 
-    out: dict[str, str] = {}
+    out: dict[str, list[str]] = {}
     for name, pkg_dir, _data in workspace_packages(source_root):
         rel = pkg_dir.relative_to(source_root).as_posix()
-        out.setdefault(name, "" if rel == "." else rel)
+        out.setdefault(name, []).append("" if rel == "." else rel)
     return out
+
+
+def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
+    """{package name: repo-relative dir} for the checkout's workspace packages; the
+    root package maps to ''. A name two package.json files declare maps to the first
+    in path order (a conversion refuses such a checkout: `_ts_checkout_mismatch`)."""
+    return {name: dirs[0] for name, dirs in _ts_workspace_dirs(source_root).items()}
 
 
 def _ts_module_scope(path: str) -> str:
@@ -346,34 +353,36 @@ def _ts_symbol_file(symbol: str) -> str | None:
     return f"{pkg_dir}/{found[1]}" if pkg_dir else found[1]
 
 
-def _ts_unmapped_packages(doc: Any, pkg_dirs: dict[str, str]) -> set[str]:
-    """The packages `doc` defines symbols of its own file in that the checkout's
-    workspace map does not hold."""
+def _ts_note_package_dirs(doc: Any, indexed: dict[str, set[str]]) -> None:
+    """Note the directory of each package `doc` defines symbols of its own file in: the
+    document's path less the symbol's path inside the package."""
     rel = doc.relative_path
-    out: set[str] = set()
     for occ in doc.occurrences:
         if not occ.symbol_roles & 0x1:
             continue
         found = _ts_symbol_package_file(occ.symbol)
-        if found is None or found[0] in pkg_dirs:
+        if found is None:
             continue
         if rel == found[1] or rel.endswith("/" + found[1]):
-            out.add(found[0])
-    return out
+            indexed.setdefault(found[0], set()).add(rel[: len(rel) - len(found[1])].rstrip("/"))
 
 
-def _ts_touches_missing_package(doc: Any) -> bool:
-    """`doc` defines or refers to a symbol of a package the index holds files of and
-    the checkout does not (`_TsContext.missing`): converted, each such symbol would
-    read as an external, and the file would lose those definitions and edges."""
-    ctx = _TS
-    if ctx is None or not ctx.missing:
-        return False
-    for occ in doc.occurrences:
-        found = _ts_symbol_package_file(occ.symbol)
-        if found is not None and found[0] in ctx.missing:
-            return True
-    return False
+def _ts_checkout_mismatch(indexed: dict[str, set[str]], workspace: dict[str, list[str]]) -> str:
+    """Why the checkout cannot convert the index: the first package the index defines
+    files of that the workspace does not declare exactly once, at the index's own
+    directory; '' when every package maps. A symbol of a missing package would read as
+    an external, and one of a moved or doubled package would land in another directory."""
+    for name in sorted(indexed):
+        at = sorted(indexed[name])
+        found = workspace.get(name, [])
+        if found != at or len(found) != 1:
+            where = ", ".join(d or "." for d in found) or "no directory"
+            return (
+                f"package {name} is at {', '.join(d or '.' for d in at)} in the index and "
+                f"at {where} in the checkout's workspace map: pass --source-root the "
+                "checkout the index was built from"
+            )
+    return ""
 
 
 def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool:
@@ -544,7 +553,7 @@ def _ts_prepass(data: bytes, scip_pb2: Any, ctx: _TsContext, skips: _Skips) -> N
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         if doc.relative_path.startswith("node_modules/") or "/node_modules/" in doc.relative_path:
             continue
-        ctx.missing |= _ts_unmapped_packages(doc, ctx.pkg_dirs)
+        _ts_note_package_dirs(doc, ctx.indexed)
         lines = ctx.src.lines(doc.relative_path)
         for occ in doc.occurrences:
             if not occ.symbol_roles & 0x1 or occ.symbol.startswith("local "):
@@ -1698,8 +1707,14 @@ def _prepare_locked(
     if is_ts:
         # The workspace map and the definition kinds before
         # any symbol is parsed (a term's kind is its definition's shape)
-        _TS = _TsContext(ts_package_dirs(src.root if src.available else None), src)
+        workspace = _ts_workspace_dirs(src.root if src.available else None)
+        _TS = _TsContext({name: dirs[0] for name, dirs in workspace.items()}, src)
         _ts_prepass(data, scip_pb2, _TS, skips)
+        refusal = _ts_checkout_mismatch(_TS.indexed, workspace)
+        if refusal:
+            # every package the index names maps to its own directory, or nothing converts
+            _TS = None
+            raise ValueError(refusal)
     ctors: dict[str, list[str]] = {}
     # constructor calls through factories are a C++ form (`std::make_shared<T>`)
     is_cxx = scheme == CXX_SCHEME
@@ -2093,12 +2108,6 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
     rel = doc.relative_path
     if run.is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
         return None  # a dependency's declaration file is not the repository
-    if run.is_ts and _ts_touches_missing_package(doc):
-        # converted, the entry would replace the file's rows without those definitions
-        # or edges: skipped, they stay
-        raise ValueError(
-            "it defines or uses a package the checkout's workspace map lacks (--source-root)"
-        )
     lines = run.src.lines(rel)
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index
@@ -2560,7 +2569,7 @@ def main() -> int:
             delta_version=delta_version,
             indexed_at=args.indexed_at,
         )
-    except ValueError as e:  # an index that does not decode, a TypeScript one with no checkout
+    except ValueError as e:  # an index that does not decode, a TypeScript one its checkout lacks
         sys.exit(f"{args.index}: {type(e).__name__}: {e}")
 
     if args.dry_run:
