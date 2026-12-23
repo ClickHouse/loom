@@ -149,6 +149,28 @@ def test_the_list_is_read_once_a_turn_and_a_meeting_naming_a_listed_person_has_n
     assert lists.reads == 1
 
 
+def test_a_speaker_named_as_the_relabel_s_label_keeps_the_summary_of_a_new_transcript(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transcript the turn just read names its speakers as the store does: one named
+    `Participant` there is no earlier relabel, so the meeting's summary is copied."""
+    _Lists(monkeypatch)
+    world.sources = [_listed_source(stores, summaries=True)]
+    _meeting_transcript(stores, "rec1", _ago(5))
+    stores.participants["rec1"] = [PEOPLE[1:]]
+    stores.files = {
+        "https://files.zoom.us/rec/download/mt-rec1": (
+            f"WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n{OPTED_OUT_LABEL}: Keep the hash join.\n"
+        )
+    }
+    asyncio.run(source_sync.run_sync())
+    assert "https://api.zoom.us/v2/meetings/rec1/meeting_summary" in world.docs
+    detail = _detail(world, "calls")
+    assert (detail["summaries_written"], detail["summary_withheld"]) == (1, 0)
+
+
 def test_an_unread_list_blocks_the_turn_with_nothing_written(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
@@ -236,8 +258,10 @@ def test_a_listed_person_who_never_spoke_keeps_a_listed_summary_withheld_on_late
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The relabel leaves no trace of a listed participant who never spoke in the stored
-    map, so a later turn that reads the summary listing judges the meeting by the
-    participants the store gives now."""
+    map, so a later turn that judges the summary again judges the meeting by the
+    participants the store gives now: once after the full listing completed, and when a
+    listing names the summary at a new change time. A listing that names it as before
+    judges nothing."""
     _Lists(monkeypatch)
     world.sources = [_team_calls()]
     started = _ago(30)
@@ -250,7 +274,11 @@ def test_a_listed_person_who_never_spoke_keeps_a_listed_summary_withheld_on_late
     assert [t.speaker for t in tm.turns] == ["Ben Ode"]
     assert [p.name for p in tm.participants] == ["Ben Ode"]
     assert _detail(world, "team-calls")["summary_withheld"] == 1
-    for full in (False, True):
+    for withheld in (1, 0):
+        asyncio.run(source_sync.run_sync())
+        assert _detail(world, "team-calls")["summary_withheld"] == withheld
+    for hours, full in ((2, False), (1, True)):
+        store.summary_rows[ADA][0]["summary_last_modified_time"] = _ago(hours)
         asyncio.run(source_sync.run_sync(full=full))
         assert _detail(world, "team-calls")["summary_withheld"] == 1
     assert list(world.docs) == [uri]

@@ -258,20 +258,27 @@ class _World:
         ][:limit]
 
     async def summaries_moved(
-        self, org: str, ns: str, tag: str, *, limit: int
+        self, org: str, ns: str, tag: str, *, after: Any, limit: int
     ) -> list[dict[str, str]]:
+        # Every copy is written at one time here, so a page goes on by address alone.
         copies = self._copies(ns, tag, searchable_only=False, pictures=False)
         live = {d["source_uri"]: d["revision"] for d in copies}
         moved = []
-        for d in copies:
+        for d in sorted(copies, key=lambda d: d["source_uri"]):
             transcript = self.docs[d["source_uri"]]["metadata"].get("source_transcript_uri")
             at = live.get(transcript or "")
-            if d["ingested_format"] == "meeting_summary" and at not in (
-                None,
-                d["transcript_revision"],
+            if (
+                d["ingested_format"] == "meeting_summary"
+                and at not in (None, d["transcript_revision"])
+                and (after is None or d["source_uri"] > after[1])
             ):
                 moved.append(
-                    {"source_uri": d["source_uri"], "transcript_uri": transcript, "revision": at}
+                    {
+                        "source_uri": d["source_uri"],
+                        "transcript_uri": transcript,
+                        "revision": at,
+                        "ingested_at": "2026-12-01T10:00:00.000Z",
+                    }
                 )
         return moved[:limit]
 

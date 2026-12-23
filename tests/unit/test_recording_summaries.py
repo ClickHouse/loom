@@ -24,18 +24,17 @@ from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
 from server.knowledge.app import link_targets, recording_summaries, source_sync, writes
-from server.knowledge.domain import access_list, recording_copies
+from server.knowledge.domain import access_list, recording_copies, speaker_text
 from server.knowledge.domain.recording_copies import summary_address, transcript_address
 from server.knowledge.domain.recording_scope import walk_order
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import acting_as
 from server.memory.domain.provenance import pipeline_actor_var
 from server.settings import settings
+from tests.fixtures.built_from_writes import BuiltFromWrites, plan
 from tests.fixtures.recording_store import SCOPES, RecordingStore
 from tests.unit import clickhouse_local
-from tests.unit import test_built_from_writes as built_from_writes
 from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
     MEETING,
     PARTICIPANTS_SCOPE,
@@ -184,12 +183,12 @@ def test_the_write_funnel_stores_the_summary_derived_and_machine_authored(
     asyncio.run(source_sync.run_sync())
     inp, permissions, kw, actor = calls[1]
     assert inp.source_uri == SUMMARY
-    funnel = built_from_writes._World(monkeypatch)
+    funnel = BuiltFromWrites(monkeypatch)
     linked: list[tuple[str, int | None]] = []
 
     async def resolve(org: str, ns: str, uri: str, *, derived_from: Any, **_: Any) -> Any:
         linked.extend((d.source_uri, d.revision) for d in derived_from or ())
-        return built_from_writes._plan(derived_from)
+        return plan(derived_from)
 
     async def ready(_: int) -> bool:
         return True
@@ -373,51 +372,42 @@ def test_the_moved_listing_names_the_summaries_built_from_another_transcript_rev
         copy("theirs", 1, built=1),
     ]
 
-    async def scenario() -> list[dict[str, str]]:
+    async def scenario() -> tuple[list[dict[str, str]], ...]:
         ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
         await ch.insert("loom.documents", rows)
-        return await source_store.summaries_moved(
-            ORG,
-            NS,
-            "source:calls",
-            limit=10,
-            ch=ch,  # type: ignore[arg-type]
-        )
 
-    assert asyncio.run(scenario()) == [
+        async def page(after: tuple[datetime, str] | None, limit: int) -> list[dict[str, str]]:
+            return await source_store.summaries_moved(
+                ORG,
+                NS,
+                "source:calls",
+                after=after,
+                limit=limit,
+                ch=ch,  # type: ignore[arg-type]
+            )
+
+        whole = await page(None, 10)
+        first = await page(None, 1)
+        at = parse_iso_aware(first[0]["ingested_at"])
+        assert at is not None
+        return whole, first, await page((at, first[0]["source_uri"]), 1)
+
+    whole, first, second = asyncio.run(scenario())
+    assert whole == [
         {
             "source_uri": f"{meetings}/{name}/meeting_summary",
             "transcript_uri": f"{meetings}/{name}/recordings",
             "revision": revision,
+            "ingested_at": f"{at:%Y-%m-%dT%H:%M:%S}.000Z",
         }
-        for name, revision in (("newer", "2"), ("older", "3"))
+        for name, revision, at in (("newer", "2", late), ("older", "3", early))
     ]
+    # A page past the last row of the one before goes on from it.
+    assert (first, second) == ([whole[0]], [whole[1]])
 
 
-def test_a_summary_whose_transcript_a_person_deleted_retires_at_the_next_turn(
-    world: _World,  # noqa: F811
-    stores: _Stores,  # noqa: F811
-) -> None:
-    world.sources = [_summarised(stores)]
-    _one_meeting(stores, _ago(5))
-    asyncio.run(source_sync.run_sync())
-    assert sorted(world.docs) == [SUMMARY, TRANSCRIPT]
-    del world.docs[TRANSCRIPT]  # a person's knowledge.delete
-    stores.instances = []
-    result = asyncio.run(source_sync.run_sync())
-    assert list(world.docs) == []
-    assert result.removed == 1
-
-
-def test_a_source_with_summaries_off_retires_an_orphan_on_a_full_turn_alone(
-    world: _World,  # noqa: F811
-    stores: _Stores,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    src = _summarised(stores)
-    world.sources = [src]
-    _one_meeting(stores, _ago(5))
-    asyncio.run(source_sync.run_sync())
+def _orphan_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The orphan listings the source sends, by tag."""
     sweeps: list[str] = []
     orphans = source_sync.store.summary_orphans
 
@@ -426,13 +416,53 @@ def test_a_source_with_summaries_off_retires_an_orphan_on_a_full_turn_alone(
         return await orphans(org, ns, tag, limit=limit)
 
     monkeypatch.setattr(source_sync.store, "summary_orphans", counted)
-    src.config.pop("summaries")
+    return sweeps
+
+
+def test_a_summary_whose_transcript_a_person_deleted_retires_at_the_sweep_after(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn that does not read every copy looks for orphaned summaries at most once
+    every SWEEP_EVERY_S: the first turn's look, over every copy it read, sends no
+    statement, the next one inside the interval none either, and one after it retires the
+    summary."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    sweeps = _orphan_reads(monkeypatch)
+    asyncio.run(source_sync.run_sync())
+    assert sorted(world.docs) == [SUMMARY, TRANSCRIPT]
     del world.docs[TRANSCRIPT]  # a person's knowledge.delete
     stores.instances = []
     asyncio.run(source_sync.run_sync())
     assert sweeps == [] and list(world.docs) == [SUMMARY]
-    asyncio.run(source_sync.run_sync(full=True))
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    result = asyncio.run(source_sync.run_sync())
     assert sweeps == ["source:calls"] and list(world.docs) == []
+    assert result.removed == 1
+
+
+def test_a_source_with_summaries_off_retires_an_orphan_on_a_full_turn_alone(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With summaries off, only a turn that read every copy looks for orphans, among the
+    copies it read: it sends no statement for them."""
+    src = _summarised(stores)
+    world.sources = [src]
+    _one_meeting(stores, _ago(5))
+    asyncio.run(source_sync.run_sync())
+    sweeps = _orphan_reads(monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    src.config.pop("summaries")
+    del world.docs[TRANSCRIPT]  # a person's knowledge.delete
+    stores.instances = []
+    asyncio.run(source_sync.run_sync())
+    assert list(world.docs) == [SUMMARY]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert sweeps == [] and list(world.docs) == []
 
 
 def test_a_new_summary_waits_for_room_under_the_source_s_bound(
@@ -509,6 +539,63 @@ def test_a_stored_meeting_s_summary_is_read_within_the_pass_bound(
     ]
     assert all(s in world.docs for s in summaries)
     assert len(_asked(stores, "meeting_summary")) == 2
+
+
+def test_a_full_listing_cut_at_the_pass_bound_goes_on_past_the_summaries_it_judged(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A meeting whose summary the store does not have is judged once a full listing: with
+    a pass bound of one and two such meetings, a full turn judges one and is cut, and the
+    next judges the other alone and completes. The next full listing asks for each again."""
+    world.sources = [_summarised(stores)]
+    _two_meetings(stores)
+    stores.summaries = {}
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, "calls")["summary_gone"] == 2
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert _asked(stores, "meeting_summary") == ["/v2/meetings/rec1/meeting_summary"]
+    assert "pass bound reached" in _detail(world, "calls")["error"]
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())  # the full listing goes on
+    assert _asked(stores, "meeting_summary") == ["/v2/meetings/rec2/meeting_summary"]
+    detail = _detail(world, "calls")
+    assert "pass bound reached" not in detail["error"] and "full" not in detail
+    stores.summaries = {"rec2": _summary()}
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    asyncio.run(source_sync.run_sync())
+    assert _asked(stores, "meeting_summary") == [
+        f"/v2/meetings/{u}/meeting_summary" for u in ("rec1", "rec2")
+    ]
+    assert summary_address("https://api.zoom.us/v2/meetings/rec2/recordings") in world.docs
+
+
+def test_a_summary_held_past_the_source_s_bound_spends_none_of_the_pass_bound(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the source at its document bound, each stored meeting's new summary waits for
+    room before any of the pass bound is spent, so a full turn with a pass bound of one
+    still completes."""
+    world.sources = [_summarised(stores)]
+    _two_meetings(stores)
+    stores.summaries = {}
+    asyncio.run(source_sync.run_sync())
+    stores.summaries = {u: _summary() for u in ("rec1", "rec2")}
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(world.docs) == 2
+    detail = _detail(world, "calls")
+    assert "pass bound reached" not in detail["error"] and "full" not in detail
+    assert detail["error"].startswith("too_many_documents: 2 new files past 2")
+    assert _asked(stores, "meeting_summary") == []
 
 
 def test_a_full_turn_that_reads_a_meeting_transcript_again_asks_for_its_summary_once(
@@ -749,35 +836,30 @@ def test_a_summary_whose_transcript_a_speaker_erasure_rewrote_retires_at_a_full_
 
 
 def _rewritten_without_ana(world: _World) -> None:  # noqa: F811
-    """An erasure's rewrite of the stored transcript, at a new revision: Ana's turn is the
-    placeholder with no speaker, and she leaves the participants."""
+    """An erasure's rewrite of the stored transcript, at a new revision, as the erasure
+    makes it (`speaker_text.remove_turns`): Ana's turns read the placeholder, and she
+    leaves the participants."""
     stored = world.turn_maps[TRANSCRIPT]
-    text = world.docs[TRANSCRIPT]["content"]
-    bodies: list[str] = []
-    turns = []
-    at = 0
-    for t in stored.turns:
-        erased = t.speaker == "Ana Lima"
-        body = PLACEHOLDER if erased else text[t.char_start : t.char_end]
-        turn = replace(t, char_start=at, char_end=at + len(body))
-        turns.append(replace(turn, speaker="", speaker_ref=-1) if erased else turn)
-        bodies.append(body)
-        at += len(body) + 2
-    world.turn_maps[TRANSCRIPT] = replace(
+    doc = world.docs[TRANSCRIPT]
+    rewrite = speaker_text.remove_turns(
+        doc["content"],
         stored,
-        participants=tuple(p for p in stored.participants if p.name != "Ana Lima"),
-        turns=tuple(turns),
+        "",
+        turn_ids=[t.turn_id for t in stored.turns if t.speaker == "Ana Lima"],
+        participants=[i for i, p in enumerate(stored.participants) if p.name == "Ana Lima"],
+        retitle_at=None,
     )
-    world.docs[TRANSCRIPT] |= {"content": "\n\n".join(bodies), "revision": 2}
+    world.turn_maps[TRANSCRIPT] = rewrite.turn_map
+    doc |= {"content": rewrite.text, "revision": 2}
 
 
-def test_a_summary_whose_transcript_an_erasure_rewrote_retires_at_the_next_turn(
+def test_a_summary_whose_transcript_an_erasure_rewrote_retires_at_the_next_sweep(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Where the person spoke, the erasure's rewrite leaves its placeholder in the stored
-    transcript: the next turn, quiet as it is, retires the summary built from the earlier
+    transcript: the next sweep, on a quiet turn, retires the summary built from the earlier
     revision as the erasure decided, with no request to the store."""
     world.sources = [_summarised(stores)]
     stores.scopes["zoom.us"] += f" {PARTICIPANTS_SCOPE}"
@@ -787,6 +869,7 @@ def test_a_summary_whose_transcript_an_erasure_rewrote_retires_at_the_next_turn(
     assert sorted(world.docs) == [SUMMARY, TRANSCRIPT]
     _rewritten_without_ana(world)
     _ana_erased(monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
     stores.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert list(world.docs) == [TRANSCRIPT]
@@ -883,7 +966,8 @@ def test_a_meeting_one_person_s_summaries_name_gives_way_to_another_s_recording(
 ) -> None:
     """A meeting only the first person's summaries name, whose recording the second
     person's listing names, is read again from its cloud transcript in the same turn,
-    counted once, and the cloud transcript stays on later turns."""
+    titled by its topic as a new meeting is, counted once, and the cloud transcript stays
+    on later turns."""
     store.add_user("u-bo", BO)
     src = _scoped(users=[ADA, BO])
     world.sources = [src]
@@ -895,6 +979,8 @@ def test_a_meeting_one_person_s_summaries_name_gives_way_to_another_s_recording(
     asyncio.run(source_sync.run_sync())
     transcript = "https://api.zoom.us/v2/meetings/m-1/recordings"
     assert not world.docs[transcript]["metadata"]["source_revision"].endswith("#meeting")
+    cloud = [i for i, _ in world.upserts if i.source_uri == transcript][-1]
+    assert cloud.title == f"Planning m-1 · {started[:10]} {started[11:16]} UTC"
     assert _detail(world, "team-calls")["documents_seen"] == 1
     assert summary_address(transcript) in world.docs
     store.requests.clear()

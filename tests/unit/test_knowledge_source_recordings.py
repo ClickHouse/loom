@@ -209,7 +209,9 @@ def _meta(uuid: str = "rec1", started: str = "2026-11-03T14:00:00Z") -> ItemMeta
 def _zoom_source(*, links: bool = False, scopes: str = ZOOM_SCOPES) -> Any:
     session = source_sync_recording.Session("zoom", "tok", frozenset(scopes.split()))
     src = _source("zoom", [MEETING], ZOOM_KEY)
-    return source_sync_recording.ZoomDiscussionSource(src, session, recording_links=links)
+    return source_sync_recording.ZoomDiscussionSource(
+        src, session, recording_links=links, fleet_reads_options=True
+    )
 
 
 # config
@@ -1576,10 +1578,13 @@ def test_an_instance_with_no_cloud_transcript_is_read_from_its_meeting_transcrip
     asyncio.run(source_sync.run_sync())
     assert world.upserts == [] and _asked_transcript(stores) == []
     assert _downloads_of(stores) == []
-    # A cloud transcript listed later replaces it at the same address.
-    stores.recordings = {"rec1": _zoom_recording()}
+    # A cloud transcript listed later replaces it at the same address, titled by its
+    # topic as the meeting transcript was, not by the listing's name.
+    stores.recordings = {"rec1": {**_zoom_recording(), "topic": "Index review"}}
     asyncio.run(source_sync.run_sync(full=True))
-    assert [i.source_uri for i, _ in world.upserts] == [TRANSCRIPT_URI]
+    ((inp, _),) = world.upserts
+    assert inp.source_uri == TRANSCRIPT_URI
+    assert inp.title == f"Index review · {started[:10]} {started[11:16]} UTC"
     assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == started
 
 

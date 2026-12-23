@@ -61,6 +61,7 @@ from server.knowledge.app.source_sync_recording import (
     listing_item,
     listing_meta,
     summary_step,
+    titled_anew,
 )
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.recording_copies import summary_address, summary_revision
@@ -388,7 +389,7 @@ async def _write(
             # copy, a cloud transcript among them, stands.
             f["modifiedTime"] = prior["source_revision"]
         write = functools.partial(
-            fetch_and_write, src, source, f, meta, run, result, new=prior is None
+            fetch_and_write, src, source, f, meta, run, result, new=titled_anew(prior)
         )
         source.listed[f["id"]] = f  # what `describe` reads, held only while it is handled
         try:

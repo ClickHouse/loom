@@ -1926,8 +1926,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "source:calls",
+        after=(datetime(2026, 12, 1, 10, tzinfo=UTC), "https://api.example.com/v2/meetings/m1"),
         limit=100,
         ch=c,  # type: ignore[arg-type]
+    ),
+    "a stored transcript's map a summary is judged on": lambda c: recording_summaries._stored_maps(
+        "acme", [("docs", "https://api.example.com/v2/meetings/m1/recordings", 1)]
     ),
     "summaries a transcript's removal takes": lambda c: removals_app._summaries_of(
         "acme", "docs", _CALLS, ["https://api.example.com/v2/meetings/m1/recordings"]

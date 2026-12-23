@@ -67,7 +67,7 @@ from server.knowledge.domain.discussion import (
     TurnMap,
     normalize_name,
 )
-from server.knowledge.domain.recording_copies import MEETING_REVISION
+from server.knowledge.domain.recording_copies import MEETING_REVISION, meeting_id_metadata
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource, home, json_object
 from server.knowledge.domain.transcripts import (
@@ -356,7 +356,7 @@ class ZoomDiscussionSource:
         session: Session,
         *,
         recording_links: bool,
-        fleet_reads_options: bool = True,
+        fleet_reads_options: bool,
     ) -> None:
         self.src = src
         self.session = session
@@ -368,9 +368,9 @@ class ZoomDiscussionSource:
         )
         # The options the credential cannot serve, each with the scope it lacks: such an
         # option asks the store nothing. Neither asks it anything either while a process
-        # older than their marker runs (`fleet_reads_options` False, `turn`): its store
-        # check would ask about a meeting transcript's copy or a summary as about a cloud
-        # transcript, and find it missing.
+        # older than their marker runs (`fleet_reads_options` False, `machines.fleet_at`):
+        # its store check would ask about a meeting transcript's copy or a summary as about
+        # a cloud transcript, and find it missing.
         self.missing_scopes = missing_scopes(session.scopes, self.scope)
         lacking = {m["feature"] for m in self.missing_scopes}
         self.meeting_transcripts = (
@@ -385,6 +385,9 @@ class ZoomDiscussionSource:
         # The map each instance written this turn was rendered from, before the speaker
         # suppression and the opt-out relabel, until its summary step (`summary_step`).
         self.written_maps: dict[str, TurnMap] = {}
+        # The instances whose summary was judged with nothing to write in the current
+        # full listing, each at what it was judged on (`recording_summaries.judged_of`).
+        self.judged: dict[str, str] = {}
 
     async def list_items(self, since: datetime | None) -> list[ItemMeta]:
         """Every listed instance (all of ZOOM_LISTING_DAYS when `since` is None, else
@@ -525,13 +528,12 @@ class ZoomDiscussionSource:
             files=merged.files,
             file_shifts_ms=merged.shifts_ms,
         )
-        # A changed title would mark the decisions citing a stored instance changed, and
-        # an instance's revision never changes: only a new one takes its topic.
+        # A changed title would mark the decisions citing a stored instance changed: only
+        # a new one takes its topic (`titled_anew`).
         title = meta.title
         if new and rec.topic and meta.item_time is not None:
             title = f"{rec.topic} · {meta.item_time:%Y-%m-%d %H:%M} UTC"
-        meeting = meta.meeting_id
-        metadata = {"source_meeting_id": meeting} if meeting.isascii() and meeting.isdigit() else {}
+        metadata = meeting_id_metadata(meta.meeting_id)
         if rec.host_key:
             metadata["source_host_key"] = rec.host_key
         return DiscussionItem(meta, title, text, turn_map, metadata)
@@ -609,6 +611,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
     result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
+    source.judged = recording_summaries.judged_of(detail)
     if rs.scope == "ids":
         await _listed_turn(src, state, detail, run, result, source)
     else:
@@ -620,10 +623,16 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["transcript_files_skipped"] = source.files_skipped
     result.kind_state["no_transcript"] = result.reasons.get("no_transcript", 0)
     # The summaries whose transcript a person's delete, a retirement or an erasure took.
-    await recording_summaries.sweep(src, run, result, summaries=rs.summaries)
+    await recording_summaries.sweep(src, run, result, detail, summaries=rs.summaries)
     # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
     if links and not applied["applied"] and result.status not in _STORE_STOPPED:
         result.kind_state["links"] = await _links_on_leg(src, source, applied, run)
+    # A full listing ended: a scope's walk records its end itself (`recording_discovery`).
+    if rs.scope == "ids":
+        ended = result.full and result.complete
+    else:
+        ended = "full_listed_at" in result.kind_state
+    recording_summaries.keep_judged(result, source.judged, listing_ended=ended)
     return result
 
 
@@ -675,7 +684,7 @@ async def _listed_turn(
             # a cloud transcript listed since.
             f["modifiedTime"] = prior["source_revision"]
         write = functools.partial(
-            fetch_and_write, src, source, f, meta, run, result, new=prior is None
+            fetch_and_write, src, source, f, meta, run, result, new=titled_anew(prior)
         )
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta):
             break
@@ -714,6 +723,13 @@ def transcript_completed_at(files: Sequence[Mapping[str, Any]]) -> datetime | No
     says."""
     ends = [parse_time(str(f.get("recording_end") or "")) for f in files]
     return max((e for e in ends if e is not None), default=None)
+
+
+def titled_anew(prior: Mapping[str, str] | None) -> bool:
+    """Whether an instance's write is titled by its topic, as a new one is: no copy is
+    stored, or the stored one is a meeting transcript, titled so when it was written, which
+    a cloud transcript now replaces."""
+    return prior is None or prior["source_revision"].endswith(MEETING_REVISION)
 
 
 async def fetch_and_write(
@@ -818,13 +834,18 @@ async def summary_step(
     listing names at another change time or that is built from another revision of the
     transcript (one a speaker erasure rewrote, for instance); it is judged on the turn's
     copies, and only while the pass bound holds (`run.cut_by`: the turn is marked cut
-    and stops). Either step costs one of the pass bound, and a store that stopped the
-    turn (its rate limit, a refused token) stops it too."""
+    and stops). A meeting judged with nothing to write since the last full listing, at
+    the same transcript and listed summary (`recording_summaries.judged_key`), is not
+    judged again, and a new summary past the source's bound waits for room before any of
+    the pass bound is spent, so neither keeps a full listing from completing. Either step
+    costs one of the pass bound, and a store that stopped the turn (its rate limit, a
+    refused token) stops it too."""
     if not source.summaries:
         return True
     written_map = source.written_maps.pop(f["id"], None)
     if result.status in _STORE_STOPPED:
         return False
+    key = recording_summaries.judged_key(f)
     copies = None
     if written_map is None:
         prior = stored.get(f["id"])
@@ -844,14 +865,20 @@ async def summary_step(
                 "",
                 kept["source_revision"],
             )
-        if not due:
+        if not due or source.judged.get(f["id"]) == key:
+            return True
+        if kept is None and not await sync.room_for_new(src, result):
             return True
         if bound := run.cut_by():
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             return False
         copies = {d["source_uri"]: d for d in (prior, kept) if d is not None}
     run.left -= 1
-    await _write_summary(src, source, f, meta, result, turn_map=written_map, copies=copies)
+    judged = await _write_summary(src, source, f, meta, result, turn_map=written_map, copies=copies)
+    if judged == "settled":
+        source.judged[f["id"]] = key
+    else:
+        source.judged.pop(f["id"], None)
     return result.status not in _STORE_STOPPED
 
 
@@ -864,20 +891,20 @@ async def _write_summary(
     *,
     turn_map: TurnMap | None,
     copies: Mapping[str, dict[str, str]] | None,
-) -> None:
-    """`recording_summaries.write_summary` of one instance: with no `turn_map`, its stored
-    map is judged with the instance's participants read from the store now, when it needs
-    them, since the speaker suppression and the opt-out relabel took the people they
-    remove out of it. A summary never undoes its transcript's write: a rate limit or a
-    refused token fails the turn, so the next request is not sent; the org's documents
-    limit, reached since its room was read, holds it back as `sync.room_for_new` does;
-    any other failure, participants that cannot be read included, is logged and read
-    again on a later turn."""
+) -> recording_summaries.Judged:
+    """`recording_summaries.write_summary` of one instance, answering what it came to: with
+    no `turn_map`, its stored map is judged with the instance's participants read from
+    the store now, when it needs them, since the speaker suppression and the opt-out
+    relabel took the people they remove out of it. A summary never undoes its
+    transcript's write: a rate limit or a refused token fails the turn, so the next
+    request is not sent; the org's documents limit, reached since its room was read,
+    holds it back as `sync.room_for_new` does; any other failure, participants that
+    cannot be read included, is logged and read again on a later turn."""
     if meta.starts_at is None:
-        return  # no start to date or title the summary by
+        return ""  # no start to date or title the summary by
     uuid = str(f["id"])
     try:
-        await recording_summaries.write_summary(
+        return await recording_summaries.write_summary(
             src,
             source.session.token,
             uuid,
@@ -901,6 +928,7 @@ async def _write_summary(
             log.warning(
                 "knowledge_source_sync: the summary of %s failed: %s", f["id"], type(e).__name__
             )
+    return ""
 
 
 # ======================================================================================
@@ -1066,6 +1094,7 @@ __all__ = [
     "open_session",
     "participants_state",
     "summary_step",
+    "titled_anew",
     "transcript_completed_at",
     "turn",
 ]

@@ -4808,22 +4808,25 @@ give and the command that adds the source with the flag, and writes nothing.
   and `derived_from` its transcript at the revision it was read after, and it is sent
   again once the transcript has another revision (a cloud transcript that replaces a
   meeting transcript, for instance); it is never mined for decisions, and it retires
-  with its transcript: a privacy removal, a rule or retention takes both, and each turn
-  of a source with summaries on, or a full turn of one that still holds a summary,
-  retires each summary whose transcript is gone. A new summary takes room under the
-  source's document bound and the org's documents limit as a new transcript does, and
-  judging a meeting's summary costs one document of the sync pass's bound: a stored
-  transcript's summary waits for a later turn once the pass is spent. The credential
-  needs `meeting:read:summary:admin`, and a source read by scope also
-  `meeting:read:list_summaries:admin` (or the scopes without `:admin`); without them no
-  summary is asked for. With them a scope's walk lists each person's summaries beside
-  their recordings, one more request for each person's window, and a meeting only the
-  summaries name is read from its meeting transcript when `transcripts` is `all` and the
-  credential holds its scope; a person's recordings listing that names the same meeting
-  later in the turn reads it again from its cloud transcript. A summaries listing the
-  store refuses leaves the turn incomplete and keeps the person's recordings. Turning
-  summaries on for a source read by scope needs a new notice. `false` (the default)
-  asks the store for no summary.
+  with its transcript: a privacy removal, a rule or retention takes both, and a summary
+  whose transcript is gone, such as one a person deleted, is retired by the next full
+  turn of a source that holds a summary, or within an hour by another turn of a source
+  with summaries on. A new summary takes room under the source's document bound and the
+  org's documents limit as a new transcript does, and waits unread past either.
+  Judging a meeting's summary costs one document of the sync pass's bound: a stored
+  transcript's summary waits for a later turn once the pass is spent. A meeting whose
+  summary the store does not have, or that is withheld (below), is judged once in each
+  full listing, and again when its transcript or the summaries listing's change time
+  for it moves. The credential needs `meeting:read:summary:admin`, and a source read by
+  scope also `meeting:read:list_summaries:admin` (or the scopes without `:admin`);
+  without them no summary is asked for. With them a scope's walk lists each person's
+  summaries beside their recordings, one more request for each person's window, and a
+  meeting only the summaries name is read from its meeting transcript when `transcripts`
+  is `all` and the credential holds its scope; a person's recordings listing that names
+  the same meeting later in the turn reads it again from its cloud transcript. A
+  summaries listing the store refuses leaves the turn incomplete and keeps the person's
+  recordings. Turning summaries on for a source read by scope needs a new notice.
+  `false` (the default) asks the store for no summary.
 
 The namespace's [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out)
 applies to a meeting transcript as to every recording copy: an opted-out person's turns
@@ -4839,11 +4842,11 @@ retells them, so a meeting whose speakers, participants or topic name the person
 summary copied either, counted `summary_withheld`, and its stored summary is retired. A
 stored transcript names the person no more, so its meeting is judged by the turns the
 erasure left as `[A turn was removed]` and by the participants the store gives for it then.
-A summary stored before the erasure rewrote its transcript is retired at the source's
-next turn (its next full turn with summaries off) when the person spoke in the meeting,
-and otherwise judged with the store's participants at the next full listing. One whose
-meeting names the person nowhere Loom can read (a person who never spoke, and no
-participant scope) stays; exclude its address to retire it.
+A summary stored before the erasure rewrote its transcript is retired within an hour, by
+the source's first turn that looks (its next full turn with summaries off), when the
+person spoke in the meeting, and otherwise judged with the store's participants at the
+next full listing. One whose meeting names the person nowhere Loom can read (a person
+who never spoke, and no participant scope) stays; exclude its address to retire it.
 
 Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the

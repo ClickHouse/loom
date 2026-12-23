@@ -18597,14 +18597,21 @@ in ClickHouse as before.
        revision `<start>#meeting` nor a summary exists while an N-1 process is live. An
        instance with no cloud transcript waits or is given up as on N-1.
      - The participant read and the title rule are the same on both builds.
+     - The turn backfill, which reads a stored transcript again, asks for no meeting
+       transcript either.
 
      Rolled back to N-1 with meeting-transcript copies or summaries stored, each N-1
      follow-the-store sweep finds them missing at the store and removes them, and N-1's
-     extraction leg mines the summaries as any copy. Before rolling back, turn
-     `summaries` off, and turn follow-the-store off on each recording source that holds
-     such copies (`knowledge.source.set_retention`) or accept their removal. N-1 refuses
-     to sync a source whose stored config sends either option, as a config it does not
-     read.
+     extraction leg mines the summaries as any copy. N-1 also neither takes a summary
+     with its transcript's privacy removal nor retires a summary whose transcript is
+     gone: a transcript a rule, retention or a person's delete removes leaves its
+     summary, text that retells it, live until N is rolled forward. Turning `summaries`
+     off keeps the stored summaries. Before rolling back, turn `summaries` off, then
+     delete the source's summaries (each `.../meeting_summary` address, with
+     `knowledge.bulk_delete`), and turn follow-the-store off on each recording source
+     that holds meeting-transcript copies (`knowledge.source.set_retention`) or accept
+     their removal. N-1 refuses to sync a source whose stored config sends either
+     option, as a config it does not read.
      `tests/unit/test_knowledge_source_kind_options.py`,
      `tests/unit/test_recording_scope.py`, `tests/unit/test_knowledge_source_recordings.py`
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate

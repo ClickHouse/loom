@@ -355,6 +355,7 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source
