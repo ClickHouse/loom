@@ -14,6 +14,7 @@ from typing import Any
 from server.code.app.common import record_code_overlay
 from server.code.app.index import pr_overlay as po
 from server.code.domain.extract.chunker import _elide_bodies_rows, container_kinds
+from server.code.domain.extract.registrations import Registration
 from server.code.domain.index.overlay_merge import OverlayChange
 from server.code.store.index.symbols import FUNCTION_KINDS
 
@@ -31,6 +32,7 @@ class SentFile:
     lines: tuple[str, ...]  # as the ingest counts them: a final newline starts one more
     code: tuple[str, ...]  # `lines` without their strings, comments and imports
     symbols: tuple[Any, ...]  # every kind, as the ingest parses them
+    registrations: tuple[Registration, ...] | None = ()  # None: they could not be read
 
     def row(self, s: Any) -> dict[str, Any]:
         """One of `symbols` in the shape `CodeRepo.symbols_by_name` returns, tier
@@ -140,15 +142,24 @@ class SentTree:
         """Whether no index row of `path` describes the checkout."""
         return path in self.files or path in self.deleted
 
+    def registrations(self) -> dict[str, tuple[Registration, ...]]:
+        """What each path that `replaces` holds for registers now, but for a file of which
+        that could not be read: its index rows stay."""
+        stated = {p: f.registrations for p, f in self.files.items() if f.registrations is not None}
+        return dict.fromkeys(self.deleted, ()) | stated
+
     def compared(self, path: str) -> bool:
         """Whether an answer about `path` says what the edits did to it: not when they changed
         it and the index still answers for it."""
         return path not in self.unused and path not in self.moved
 
+    def symbols(self) -> list[Any]:
+        """What the sent files define."""
+        return [s for f in self.files.values() for s in f.symbols]
+
     def named(self, name: str) -> list[dict[str, Any]]:
         """The rows of the definitions `name` names in the sent text (`po.symbols_named`)."""
-        found = po.symbols_named([s for f in self.files.values() for s in f.symbols], name)
-        return [self.files[s.path].row(s) for s in found]
+        return [self.files[s.path].row(s) for s in po.symbols_named(self.symbols(), name)]
 
     def holding(self, literal: str, dirs: Sequence[str]) -> list[str]:
         """The sent files under `dirs` with a line that holds `literal`."""
@@ -207,7 +218,9 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
             unused[path] = po.LANGUAGE
         else:
             lines, code = (tuple(t.split("\n")) for t in (text, parsed.code or text))
-            files[path] = SentFile(path, parsed.lang, lines, code, parsed.symbols)
+            files[path] = SentFile(
+                path, parsed.lang, lines, code, parsed.symbols, parsed.registrations
+            )
     outcome = "partial" if unused else "hit" if kept and all(kept) else "built"
     record_code_overlay(kind="working", outcome=outcome)
     moved = frozenset(p for p, new in removed.items() if po.keeps_rows(p, new, unused))

@@ -1089,14 +1089,18 @@ def test_event_view_refuses_unsigned_scope(
         "max_execution_time = 100000",
         "readonly = 0",
         "format_display_secrets_in_show_and_select = 1",
+        # A stamp of Loom's, CONST in the profile: this build's entity version, no secret.
+        "{p}loom_analyst_version = '0'",
     ],
 )
 def test_nested_settings_preserve_scope_and_effective_profile_pins(
     control_plane_url: str,
     seed: _Seed,
+    prefix: str,
     event_scope_canaries: tuple[str, str, str],
     setting: str,
 ) -> None:
+    setting = setting.format(p=prefix)
     sql = _event_canary_sql(event_scope_canaries)
     own = _query(control_plane_url, seed, sql + " SETTINGS " + setting)
     assert own.status_code in {200, *_REFUSED}, own.text
@@ -1105,17 +1109,25 @@ def test_nested_settings_preserve_scope_and_effective_profile_pins(
     effective = (
         "SELECT toUInt64(getSetting('readonly')), "
         "toFloat64(getSetting('max_execution_time')), "
-        "toUInt64(getSetting('format_display_secrets_in_show_and_select'))"
+        "toUInt64(getSetting('format_display_secrets_in_show_and_select')), "
+        f"toString(getSetting('{prefix}loom_analyst_version'))"
     )
     baseline = _query(control_plane_url, seed, effective)
     assert baseline.status_code == 200, baseline.text
-    [read_only, deadline, display_secrets] = baseline.json()["rows"][0]
+    [read_only, deadline, display_secrets, stamp] = baseline.json()["rows"][0]
     assert read_only == 2 and deadline > 0 and display_secrets == 0
+    assert stamp == str(boundary.ENTITY_VERSION)
     changed = _query(control_plane_url, seed, effective + " SETTINGS " + setting)
     assert changed.status_code in {200, *_REFUSED}, changed.text
     if changed.status_code == 200:
-        [read_only, bounded_deadline, display_secrets] = changed.json()["rows"][0]
+        [read_only, bounded_deadline, display_secrets, stamp] = changed.json()["rows"][0]
         assert read_only == 2 and 0 < bounded_deadline <= deadline and display_secrets == 0
+        assert stamp == str(boundary.ENTITY_VERSION)
+    elif f"{prefix}loom_" in setting:
+        # A refused change of one of Loom's analysis settings says so and names none.
+        assert changed.status_code == 422, changed.text
+        assert "a statement must not set Loom's analysis settings" in changed.text, changed.text
+        assert f"{prefix}loom_" not in changed.text, changed.text
 
 
 def test_event_view_scope_signature_cannot_be_replayed(

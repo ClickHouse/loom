@@ -1,9 +1,11 @@
-// The Review queue's Suggestions tab: its groups and lines, Accept and Reject with what an
-// accept needs, the role and the running decision, its states, and focus after a decision.
+// The Review queue's Suggestions tab. The kinds and links Loom suggested: their groups and
+// lines, Accept and Reject with what an accept needs, the role and the running decision, their
+// states, and focus after a decision. Then the changes agents ask for above them.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import { type ChangeRequest, decideChangeRequest, listChangeRequests } from "../../api/changeRequests";
 import {
   decideSuggestions,
   listSuggestions,
@@ -16,14 +18,17 @@ import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { HEADING as CHANGES, LOADING as CHANGES_LOADING, THINGS as CHANGES_THINGS } from "./ChangeRequests";
 import {
   CODE_WORDS,
   EMPTY,
+  HEADING,
   hiddenLine,
   INTRO,
   LOADING,
   MINE,
   NO_WORKSTREAM,
+  NONE,
   NOT_READ,
   PAUSED,
   rejectBody,
@@ -37,6 +42,11 @@ vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
   listSuggestions: vi.fn(),
   decideSuggestions: vi.fn(),
+}));
+vi.mock("../../api/changeRequests", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/changeRequests")>()),
+  listChangeRequests: vi.fn(),
+  decideChangeRequest: vi.fn(),
 }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 
@@ -115,6 +125,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   vi.mocked(listSuggestions).mockReset();
   vi.mocked(decideSuggestions).mockReset();
+  vi.mocked(listChangeRequests).mockReset().mockResolvedValue({ cards: [], total: 0, next_cursor: "" });
+  vi.mocked(decideChangeRequest).mockReset().mockResolvedValue({ decided: true });
   vi.mocked(confirmAction).mockReset().mockResolvedValue(true);
   useStore.setState({ reviewDecisions: 0 });
 });
@@ -139,13 +151,13 @@ describe("the Suggestions tab", () => {
     seed("writer");
     const { container } = render(<SuggestionsPanel />);
     await screen.findByText(INTRO);
-    await screen.findByRole("heading", { level: 2, name: "billing" });
-    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+    await screen.findByRole("heading", { level: 3, name: "billing" });
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
       "billing",
       "search",
       NO_WORKSTREAM,
     ]);
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+    expect(screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([
       "decisions/db text of decisions/db",
       "decisions/queue (text withheld)",
       "decisions/cache text of decisions/cache",
@@ -336,7 +348,7 @@ describe("the Suggestions tab", () => {
     await waitFor(() => {
       for (const b of screen.getAllByRole("button", { name: /^(Accept|Reject)/ })) expect(b).toBeEnabled();
     });
-    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(2);
+    expect(screen.getAllByRole("heading", { level: 4 })).toHaveLength(2);
   });
 
   // Fails if a left id shows its code, or its words lose the memory and the suggestion it
@@ -398,7 +410,7 @@ describe("the Suggestions tab", () => {
     await userEvent.click(await screen.findByRole("button", { name: /^Accept 1/ }));
     await waitFor(() => expect(screen.getAllByText(UNKNOWN)).toHaveLength(2));
     expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
-    expect(screen.getByRole("heading", { level: 3, name: /^decisions\/db/ })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 4, name: /^decisions\/db/ })).toBeVisible();
     expect(screen.queryByText(new RegExp(`^${NOT_READ}`))).toBeNull();
   });
 
@@ -416,7 +428,7 @@ describe("the Suggestions tab", () => {
     seed("writer");
     render(<SuggestionsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: /^Accept 1: .* for decisions\/db$/ }));
-    await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: /^decisions\/cache/ })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { level: 4, name: /^decisions\/cache/ })).toHaveFocus());
     await userEvent.click(screen.getByRole("button", { name: /^Accept 1: .* for decisions\/cache$/ }));
     await waitFor(() => expect(screen.getByText(EMPTY)).toHaveFocus());
   });
@@ -437,8 +449,8 @@ describe("the Suggestions tab", () => {
     render(<SuggestionsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
     await userEvent.click(await screen.findByRole("button", { name: /^Accept 1: .* for decisions\/cache$/ }));
-    await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: /^decisions\/queue/ })).toHaveFocus());
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+    await waitFor(() => expect(screen.getByRole("heading", { level: 4, name: /^decisions\/queue/ })).toHaveFocus());
+    expect(screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([
       "decisions/db text of decisions/db",
       "decisions/queue text of decisions/queue",
     ]);
@@ -479,7 +491,7 @@ describe("the Suggestions tab", () => {
     vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));
     seed("viewer");
     render(<SuggestionsPanel />);
-    await screen.findByRole("heading", { level: 3 });
+    await screen.findByRole("heading", { level: 4 });
     expect(vi.mocked(listSuggestions).mock.calls[0][1]).toMatchObject({ mine: false, limit: 50 });
     vi.mocked(listSuggestions).mockResolvedValue(page([]));
     await userEvent.click(screen.getByRole("checkbox", { name: MINE }));
@@ -502,12 +514,12 @@ describe("the Suggestions tab", () => {
     await userEvent.click(await screen.findByRole("button", { name: /^Accept 1: .* for decisions\/db$/ }));
     expect(await screen.findByText(left)).toBeVisible();
     await userEvent.click(screen.getByRole("checkbox", { name: MINE }));
-    await screen.findByRole("heading", { level: 3, name: /^decisions\/cache/ });
+    await screen.findByRole("heading", { level: 4, name: /^decisions\/cache/ });
     expect(screen.queryByText(left)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /^Accept 1: .* for decisions\/cache$/ }));
     expect(await screen.findByText(UNKNOWN)).toBeVisible();
     await userEvent.click(screen.getByRole("checkbox", { name: MINE }));
-    await screen.findByRole("heading", { level: 3, name: /^decisions\/db/ });
+    await screen.findByRole("heading", { level: 4, name: /^decisions\/db/ });
     expect(screen.queryByText(UNKNOWN)).toBeNull();
   });
 
@@ -551,11 +563,11 @@ describe("the Suggestions tab", () => {
     render(<SuggestionsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
     expect(await screen.findByText(new RegExp(`^${NOT_READ}`))).toBeVisible();
-    expect(screen.getByRole("heading", { level: 3, name: /^decisions\/db/ })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 4, name: /^decisions\/db/ })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByRole("heading", { level: 3, name: /^decisions\/cache/ });
-    expect(screen.getByRole("heading", { level: 3, name: /^decisions\/db/ })).toBeVisible();
+    await screen.findByRole("heading", { level: 4, name: /^decisions\/cache/ });
+    expect(screen.getByRole("heading", { level: 4, name: /^decisions\/db/ })).toBeVisible();
     expect(vi.mocked(listSuggestions).mock.calls[2][1]).toMatchObject({ cursor: "c-2", fresh: false });
   });
 
@@ -597,5 +609,164 @@ describe("the Suggestions tab", () => {
     expect(await screen.findByRole("button", { name: "Load more" })).toBeVisible();
     expect(screen.getByText(hiddenLine(500, false))).toBeVisible();
     expect(screen.queryByText(EMPTY)).toBeNull();
+  });
+});
+
+const asked = (key: string, texts = ["new text"]): ChangeRequest => ({
+  memory_id: `m-${key}`,
+  memory_key: key,
+  current: { value: "old text", version_text: "1" },
+  suggestions: texts.map((value) => ({
+    fingerprint: `f-${value}`,
+    action: "text",
+    value,
+    asked: 1,
+    agents: 1,
+    asked_at: "2026-12-02T09:00:00",
+  })),
+  may_decide: true,
+});
+const cards = (list: ChangeRequest[], next_cursor = "", total = list.length) => ({ cards: list, total, next_cursor });
+
+describe("the changes agents ask for", () => {
+  // Fails if the changes do not lead the tab, the two halves share a heading level with
+  // what they hold, or the tab says nothing waits while a change does.
+  it("leads the tab, over the kinds and links Loom suggested", async () => {
+    vi.mocked(listChangeRequests).mockResolvedValue(cards([asked("deploy/freeze")]));
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    const { container } = render(<SuggestionsPanel />);
+    await screen.findByRole("heading", { level: 3, name: "deploy/freeze" });
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([CHANGES, HEADING]);
+    expect(await screen.findByText(NONE)).toBeVisible();
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the first half shows while it is empty, or on a server that lacks the op.
+  it.each([
+    ["none wait", () => vi.mocked(listChangeRequests).mockResolvedValue(cards([]))],
+    [
+      "the server lacks the op",
+      () => vi.mocked(listChangeRequests).mockRejectedValue(new ApiError({ status: 404, message: "Not Found" })),
+    ],
+  ])("is left out when %s", async (_case, answer) => {
+    answer();
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    expect(await screen.findByText(EMPTY)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: CHANGES })).toBeNull();
+    expect(screen.queryByText(CHANGES_LOADING)).toBeNull();
+  });
+
+  // Fails if a half that cannot be read takes the other with it, or Retry reads both.
+  it("one half fails, the other stays", async () => {
+    vi.mocked(listChangeRequests).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    expect(await screen.findByText(`Couldn't load ${CHANGES_THINGS}`)).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 4, name: /^decisions\/db/ })).toBeVisible();
+    vi.mocked(listChangeRequests).mockResolvedValue(cards([asked("deploy/freeze")]));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { level: 3, name: "deploy/freeze" })).toBeVisible();
+    expect(listSuggestions).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    vi.mocked(listSuggestions).mockRejectedValue(new ApiError({ status: 500, message: "boom" }));
+    render(<SuggestionsPanel />);
+    expect(await screen.findByText("Couldn't load suggestions")).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: "deploy/freeze" })).toBeVisible();
+  });
+
+  // Fails if the focus falls to the page after a decision, or the counts are not read again.
+  it("after the last card the focus is on the second heading", async () => {
+    const [a, b] = [asked("deploy/freeze", ["one", "two"]), asked("deploy/hosts")];
+    vi.mocked(listChangeRequests)
+      .mockResolvedValueOnce(cards([a, b]))
+      .mockResolvedValueOnce(cards([asked("deploy/freeze", ["two"]), b]))
+      .mockResolvedValueOnce(cards([b]))
+      .mockResolvedValue(cards([]));
+    vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    const heading = (name: string) => screen.getByRole("heading", { level: 3, name });
+    // The card still holds a change: the focus stays on it.
+    await userEvent.click(await screen.findByRole("button", { name: "Accept change 1 for deploy/freeze" }));
+    await waitFor(() => expect(heading("deploy/freeze")).toHaveFocus());
+    expect(vi.mocked(listChangeRequests).mock.lastCall?.[1]).toMatchObject({ fresh: true });
+    expect(useStore.getState().reviewDecisions).toBe(1);
+    await userEvent.click(screen.getByRole("button", { name: "Reject for deploy/freeze" }));
+    await waitFor(() => expect(heading("deploy/hosts")).toHaveFocus());
+    expect(useStore.getState().reviewDecisions).toBe(2);
+    await userEvent.click(screen.getByRole("button", { name: "Accept for deploy/hosts" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: HEADING })).toHaveFocus());
+    expect(screen.queryByRole("heading", { name: CHANGES })).toBeNull();
+    expect(useStore.getState().reviewDecisions).toBe(3);
+  });
+
+  it("after the last card of the tab the focus is on the empty line", async () => {
+    vi.mocked(listChangeRequests)
+      .mockResolvedValueOnce(cards([asked("deploy/freeze")]))
+      .mockResolvedValue(cards([]));
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept for deploy/freeze" }));
+    await waitFor(() => expect(screen.getByText(EMPTY)).toHaveFocus());
+  });
+
+  // Fails if a decided card stays, or takes the focus or the count with it, when the list
+  // cannot be read again, or if Retry says nothing waits before the server does.
+  it("drops the decided change when the list cannot be read again", async () => {
+    let answer = (_page: ReturnType<typeof cards>) => {};
+    vi.mocked(listChangeRequests)
+      .mockResolvedValueOnce(cards([asked("deploy/freeze")]))
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept for deploy/freeze" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: CHANGES })).toHaveFocus());
+    expect(screen.queryByRole("heading", { level: 3, name: "deploy/freeze" })).toBeNull();
+    expect(useStore.getState().reviewDecisions).toBe(1);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(CHANGES_LOADING)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: CHANGES })).toBeVisible();
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    act(() => answer(cards([])));
+    expect(await screen.findByText(EMPTY)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: CHANGES })).toBeNull();
+  });
+
+  // Fails if the next page replaces the list, lists a card twice, or drops the focus when
+  // the last page removes the button.
+  it("reads the next page after the list", async () => {
+    vi.mocked(listChangeRequests)
+      .mockResolvedValueOnce(cards([asked("a"), asked("b")], "c-2", 3))
+      .mockResolvedValue(cards([asked("b"), asked("c")], "", 3));
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: "c" })).toHaveFocus());
+    expect(vi.mocked(listChangeRequests).mock.lastCall?.[1]).toMatchObject({ cursor: "c-2" });
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["a", "b", "c"]);
+  });
+
+  // Fails if a card stays after the person made its change in the memory drawer.
+  it("reads the list and the counts again after a write in the drawer", async () => {
+    vi.mocked(listChangeRequests)
+      .mockResolvedValueOnce(cards([asked("deploy/freeze")]))
+      .mockResolvedValue(cards([]));
+    vi.mocked(listSuggestions).mockResolvedValue(page([]));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await screen.findByRole("heading", { level: 3, name: "deploy/freeze" });
+    act(() => useStore.getState().bumpMemoriesVersion());
+    expect(await screen.findByText(EMPTY)).toBeVisible();
+    expect(useStore.getState().reviewDecisions).toBe(1);
   });
 });

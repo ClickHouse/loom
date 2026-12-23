@@ -688,7 +688,10 @@ applied, so a fault found late cannot leave a run half done. The outbox rows the
 lacks are read whether or not the outbox's store was restored, appended, and replayed after
 the journal's own records: restored, they are changes the drainer had not appended when
 the backup was taken; not, those it had not appended when the workers stopped, and nothing
-else makes them again in the restored store. An evidence record
+else makes them again in the restored store. Each record is taken once, from its first row,
+as the drainer appends it once: a ClickHouse outbox keeps a row for each attempt at a record
+whose id every attempt shares (`stable_record_id`). A record read from the store the
+journal followed is taken from there alone. An evidence record
 ([evidence records](#evidence-records)) changes nothing and is never made again. Governed
 writes run before every removal, so holds and revocations are in force first. A genesis
 whose coverage start is after the earliest replay start, or no genesis, leaves the
