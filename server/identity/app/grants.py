@@ -447,16 +447,17 @@ def _resolved(asked: str, cover: GrantCover | None) -> _ResolvedGrant:
     )
 
 
-def resolve_audit_subject(input: GrantsResolveInput, response: dict[str, Any]) -> dict[str, Any]:
-    """What a grants.resolve audit row records: how many spellings the call sent, how many
-    of the answer's entries name a grant, and each distinct spelling in lower case as the
-    digest `person.alias_add`'s row keeps an address as. `loom.audit_log` outlives an
-    erasure, so no spelling is kept in clear, nor which of them were answered."""
+def resolve_audit_subject(input: GrantsResolveInput, response: Any) -> dict[str, Any]:
+    """What a grants.resolve audit row records: how many spellings the call sent and each
+    distinct spelling in lower case as the digest `person.alias_add`'s row keeps an address
+    as (`audit.digest`). Nothing of the answer: a viewer reads the row (`audit.list`), and a
+    count of spellings answered would tell them, for a one-spelling call, whether an
+    address they guess is a member's. `loom.audit_log` outlives an erasure, so no spelling
+    is kept in clear."""
     return {
         "org": input.org,
         "namespace": input.namespace,
         "asked": len(input.subjects),
-        "answered": sum(1 for r in response["rows"] if r.get("subject") is not None),
         "spelling_sha256": sorted({audit.digest(s.lower())["sha256"] for s in input.subjects}),
     }
 

@@ -78,8 +78,8 @@ grants_list = Operation(
 # A reconciler's question, an admin's as the grants it then writes are: which people a live
 # grant on the namespace already covers. It writes nothing, but it tells an admin which
 # member each of up to 500 addresses is the verified email or alias of, so each answer is
-# audited, with counts and digests and no address. No replay, since a stored answer would
-# outlive the grants it describes.
+# audited, with the count and digests of the spellings and nothing of the answer. No
+# replay, since a stored answer would outlive the grants it describes.
 grants_resolve = Operation(
     name="grants.resolve",
     maturity="experimental",

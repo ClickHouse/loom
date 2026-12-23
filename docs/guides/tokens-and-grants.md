@@ -592,11 +592,11 @@ in the Python SDK sends the same call.
   listed member an email or a verified alias folds onto, for up to 500 spellings a call,
   so the call confirms that an address is a member's verified email or verified alias. A
   `null` for a member's own verified email tells them that a second active account in the
-  org verifies it. Each answer writes an audit row, `grants.resolve`, holding the number of
-  spellings asked, the number answered with a grant and a digest of each distinct
-  spelling, never a spelling ([audit](../features/observability/audit.md)).
-  `grants.list`, which a viewer may call, shows a member's alias address in `also` when a
-  row is stored under it.
+  org verifies it, or that the member's account is deactivated. Each answer writes an
+  audit row, `grants.resolve`, holding the number of spellings asked and the SHA-256 of
+  each distinct spelling lower-cased, never a spelling and nothing of the answer
+  ([audit](../features/observability/audit.md)). `grants.list`, which a viewer may call,
+  shows a member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503

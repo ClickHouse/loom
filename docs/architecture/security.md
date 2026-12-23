@@ -2105,9 +2105,11 @@ sign-in.
 namespace, answers for up to 500 spellings a call which listed member each email or
 verified alias folds onto, so a namespace admin learns that an address is a member's
 verified email or verified alias, and a `null` for a member's own verified email tells them
-that a second active account in the org verifies it. Each answer writes an audit row with
-the number of spellings asked, the number answered with a grant and a digest of each
-distinct spelling, never a spelling (`server.identity.app.grants.resolve_audit_subject`).
+that a second active account in the org verifies it or that the member's account is
+deactivated. Each answer writes an audit row with the number of spellings asked and the
+SHA-256 of each distinct spelling lower-cased, never a spelling and nothing of the answer
+(`server.identity.app.grants.resolve_audit_subject`): a viewer reads the row, and a count of
+spellings answered would confirm a guessed address for a call of one spelling.
 `grants.list`, open to a viewer, shows a member's alias address in `also` when a grant row
 is stored under it.
 

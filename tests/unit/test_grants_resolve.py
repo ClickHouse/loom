@@ -9,8 +9,8 @@ gate's grant map reads answer for the person: it ties accounts alone, so a row s
 an address only a verified alias ties admits nobody. The statements run on clickhouse-local
 against the production table definitions (those tests skip without the binary); the
 answer's order, the statements sent, the bounds, the gate, the refusal of a failed read and
-the audit row an answer writes, of counts and digests and no spelling, are checked without
-it.
+the audit row an answer writes, of a count and digests and nothing of the answer, are
+checked without it.
 """
 
 from __future__ import annotations
@@ -361,28 +361,24 @@ class _AuditStore:
         self.inserts.append((table, rows))
 
 
-async def test_an_answer_writes_one_audit_row_of_counts_and_digests_naming_no_spelling(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when an answer leaves no audit row, or a row that names a spelling sent or
-    which of them a grant covers: the call tells an admin which member holds each address,
-    and `loom.audit_log` outlives an erasure. A spelling's digest is the one an alias row
-    holds for the address, so an auditor finds the calls that asked about it."""
-    cover = GrantCover("bob", "writer", "active", _T0, "admin")
+async def _audited(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str], covered: dict[str, GrantCover]
+) -> tuple[Any, list[tuple[str, list[dict[str, Any]]]]]:
+    """A grants.resolve call of `asked` whose grants cover the spellings of `covered`, run
+    through the handler and the rows the transport writes after it: its answer and the
+    inserts the audit store took."""
 
     async def holders(org: str, addresses: Any, **_: Any) -> dict[str, str]:
         return {}
 
     async def covering(org: str, namespace: str, spellings: Any, **_: Any) -> dict[str, Any]:
-        return {"Bob@Example.com": cover, "bob@example.com": cover}
+        return covered
 
     monkeypatch.setattr(aliases, "alias_holders", holders)
     monkeypatch.setattr(grants_repo, "covering", covering)
     store = _AuditStore()
     monkeypatch.setattr(audit, "get_client", lambda: store)
-    asked = ["Bob@Example.com", "nobody@example.com", "bob@example.com", "Bob@Example.com"]
     sent = _resolve(*asked)
-
     out = await handle_grants_resolve(sent)
     await post_rows.post_handler_rows(
         RESOLVE,
@@ -399,8 +395,25 @@ async def test_an_answer_writes_one_audit_row_of_counts_and_digests_naming_no_sp
         replay_headers={},
     )
     await audit.drain(timeout_s=5)
+    return out, store.inserts
 
-    ((table, (row,)),) = store.inserts
+
+_COVER = GrantCover("bob", "writer", "active", _T0, "admin")
+
+
+async def test_an_answer_writes_one_audit_row_of_a_count_and_digests_naming_no_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an answer leaves no audit row, or a row that names a spelling sent or
+    anything of the answer: the call tells an admin which member holds each address, and
+    `loom.audit_log` outlives an erasure. A spelling's digest is the one an alias row holds
+    for the address, so an auditor finds the calls that asked about it."""
+    asked = ["Bob@Example.com", "nobody@example.com", "bob@example.com", "Bob@Example.com"]
+    covered = {"Bob@Example.com": _COVER, "bob@example.com": _COVER}
+
+    _, inserts = await _audited(monkeypatch, asked, covered)
+
+    ((table, (row,)),) = inserts
     assert table == "loom.audit_log"
     assert (row["event_type"], row["org"], row["namespace"], row["actor"]) == (
         "grants.resolve",
@@ -413,7 +426,6 @@ async def test_an_answer_writes_one_audit_row_of_counts_and_digests_naming_no_sp
         "org": ORG,
         "namespace": NS,
         "asked": 4,
-        "answered": 3,
         "spelling_sha256": digests,
     }
     written = json.dumps(row, default=str).lower()
@@ -422,6 +434,28 @@ async def test_an_answer_writes_one_audit_row_of_counts_and_digests_naming_no_sp
         AliasAddInput(org=ORG, person="bob", address="Bob@Example.com"), {"changed": True}
     )
     assert alias_row["address"]["sha256"] in digests
+
+
+async def test_a_one_spelling_calls_row_is_the_same_whether_a_grant_covers_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of a call that sends one address says whether a member holds it: a
+    viewer reads the row (`audit.list`) and can hash an address they guess, so any trace of
+    the answer would confirm the guess. The answers differ; the rows do not."""
+    member, member_rows = await _audited(
+        monkeypatch, ["bob@example.com"], {"bob@example.com": _COVER}
+    )
+    stranger, stranger_rows = await _audited(monkeypatch, ["bob@example.com"], {})
+
+    assert (member.rows[0].subject, stranger.rows[0].subject) == ("bob", None)
+    ((_, (member_row,)),), ((_, (stranger_row,)),) = member_rows, stranger_rows
+    assert member_row["subject"] == stranger_row["subject"]
+    assert json.loads(member_row["subject"]) == {
+        "org": ORG,
+        "namespace": NS,
+        "asked": 1,
+        "spelling_sha256": [audit.digest("bob@example.com")["sha256"]],
+    }
 
 
 def test_one_to_five_hundred_spellings_of_at_most_320_characters() -> None:

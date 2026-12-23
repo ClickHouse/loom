@@ -7,7 +7,7 @@ row stored under an address before its person proved it lists as theirs but, as 
 reads no alias, admits them nowhere and sets no role. A bot
 registered grants-only that holds admin on the namespace calls it after granting an email,
 and finds the grant under the subject it was stored as, given by its own `sa:` subject. An
-answer writes one audit row of counts and digests that names no spelling. A caller below
+answer writes one audit row of a count and digests that names no spelling. A caller below
 admin gets the refusal `grants.create` gets, and an admin of another org is answered as for
 an org nobody uses. The file runs under each memory authority."""
 
@@ -217,11 +217,12 @@ async def test_each_spelling_answers_the_live_grant_it_folds_onto(
         "pending",
         "writer",
     )
-    # Counts and one digest per distinct spelling in lower case: no address, no handle.
+    # The count and one digest per distinct spelling in lower case: no address, no handle,
+    # nothing of the answer.
     (row,) = await _audited(org, ns)
     subject = json.loads(row["subject"])
-    assert set(subject) == {"org", "namespace", "asked", "answered", "spelling_sha256"}
-    assert (row["actor"], subject["asked"], subject["answered"]) == ("ops", len(asked), 6)
+    assert set(subject) == {"org", "namespace", "asked", "spelling_sha256"}
+    assert (row["actor"], subject["asked"]) == ("ops", len(asked))
     assert len(subject["spelling_sha256"]) == len({a.lower() for a in asked})
     assert all(re.fullmatch("[0-9a-f]{64}", h) for h in subject["spelling_sha256"])
     assert "@" not in row["subject"]

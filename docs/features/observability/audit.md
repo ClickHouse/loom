@@ -117,7 +117,10 @@ the row of the call that stored the issuer, the connection, the domain or the al
 what is gone. A revoke sent again names its token, which the org holds as revoked. The
 name of a live source is an identifier the input bounds to a name's shape, and the ledger
 row of the call holds it as written, so `live.source.remove` names it whatever the call
-found.
+found. `grants.resolve` is the exception: its row keeps the digest of every spelling the
+call sent, matched or not, since the row is the trail of what an admin asked about. A
+spelling pasted there by mistake can be confirmed by a guess of it, as any digest of a
+short text can.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -169,10 +172,15 @@ erasure.
 `grants.resolve` changes nothing, but its answer tells a namespace admin which member each
 address it sends is the verified email or verified alias of, so each answer writes a row,
 filed under that namespace: the org and the namespace, `asked`, how many spellings the call
-sent, `answered`, how many entries of the answer name a grant, and `spelling_sha256`, the
-SHA-256 of each distinct spelling in lower case, sorted, which is the `sha256` a
-`person.alias_add` row holds for an address. The row names no spelling and not which of
-them were answered.
+sent, and `spelling_sha256`, the sorted hex SHA-256 of each distinct spelling lower-cased
+and written as a JSON string (`audit.digest(spelling.lower())["sha256"]`, by
+`server.core.hashing.sha256_value`), which is the `sha256` a `person.alias_add` row holds
+for an address. The row holds nothing of the answer: any viewer of the namespace reads it,
+and a count of the spellings answered would confirm, for a call of one spelling, whether a
+guessed address is a member's. To find the calls that asked about an address, hash it the
+same way (`printf '"%s"' alice@example.com | sha256sum` for an address in ASCII) and look
+for the hash in the `spelling_sha256` of the rows `audit.list` answers for
+`event_type: "grants.resolve"`.
 
 ## The row
 
