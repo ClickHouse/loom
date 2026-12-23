@@ -863,7 +863,7 @@ nothing, so a dry run sent to a replica that does not know it is never run for r
 From this release a repository names, in `audience_grants`, the groups and `public`
 that read it under an audience
 ([audience grants](../features/code-index/repositories.md#audience-grants)). Migration
-351 adds the table that holds them. A replica of the previous build names the field in
+354 adds the table that holds them. A replica of the previous build names the field in
 `ignored_args` and stores nothing, and under an audience serves only the org-readable
 repositories, which is narrower: set the grants once every replica runs this release.
 
