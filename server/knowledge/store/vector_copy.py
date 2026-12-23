@@ -799,10 +799,11 @@ async def candidates(
         params["cids"] = [int(c) for c in cids]
     if shared_only:
         where.append("user_id = '-'")
-    settings = (
-        ""
-        if exact
-        else vector_search_settings(limit=count, fetch_multiplier=multiplier, table=COPY_TABLE)
+    settings = vector_search_settings(
+        limit=count,
+        fetch_multiplier=multiplier,
+        quantized=False if exact else None,
+        table=COPY_TABLE,
     )
     sql = (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "

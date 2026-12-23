@@ -1088,6 +1088,25 @@ the publication of an embedding rebuild the table is truncated and its index is 
 for the active model's width
 ([provider reconfiguration](provider-reconfiguration.md#publication-primitives)).
 
+**A scan reads on several threads.** Where no index is read, a vector-ranked statement
+scans the rows of its namespace or scope. ClickHouse gives each reading thread at least
+`merge_tree_min_rows_for_concurrent_read` rows, 163,840 by default, so a scan of fewer
+rows reads on one thread however many cores the server has. Every vector-ranked statement
+therefore sends that setting from `vector_scan_concurrent_read_min_rows` (1,024; `0` sends
+none, `server/core/vectors/search_settings.py`). On 100,000 vectors of 3,072 dimensions
+(`BFloat16` under the `rabitq` codec, 256 rows a granule, read with `FINAL`, as
+`loom.memory_embeddings` keeps them) at `max_threads = 8`, the exact scan's median server
+time fell from 465 ms to 86 ms and the codes-first read's from 118 ms to 30 ms, while the
+ClickHouse CPU time of each read rose by 28%, from 465 ms to 594 ms and from 119 ms to
+152 ms (`bench/vector_concurrent_read.py`). ClickHouse also gives a query no more threads
+than it has GiB of free memory (`max_threads_min_free_memory_per_thread`), so a server
+short of memory reads on fewer.
+
+The threads split the rows, not the ranking: a read returns the same rows, except among
+rows tied on distance at its `LIMIT`, such as the chunks of two copies of one text. Which
+of those it keeps depends on how the threads split the read and can change from one call
+to the next, as on a read of a scope past 163,840 rows.
+
 ### The index row is written first
 
 An index is only as good as its completeness: a live chunk with no row in

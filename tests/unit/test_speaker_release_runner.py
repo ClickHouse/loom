@@ -7,8 +7,11 @@ conflicted twice reported done, a narrowed label or a kept title erased, a decis
 outside the entry's reach purged, a document rewritten or reported done before its
 quoting decisions are confirmed purged, a key an unconfirmed purge left that no later
 pass purges (its head is gone, so no read finds it again), also once a namespace erasure
-removed the entry, a deleted document whose removal a hold deferred purged, and a silent
-attendee left on a document reported done.
+removed the entry, a deleted document whose removal a hold deferred purged, a silent
+attendee left on a document reported done, a held deleted document's rows left below a
+deleted head written since, a document written as the removal ran reported done before
+a try judged it, a held deleted head that names the person in its title alone kept, and
+a document deleted as its rewrite ran reported done with its deleted head kept.
 """
 
 from __future__ import annotations
@@ -24,9 +27,11 @@ from server.core import governance_journal
 from server.erasure.app import hold_waits, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.app import removal_requests, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.speaker_documents import Rewritten
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.document_purge import PurgeResult
 from tests.unit import speaker_world as sw
@@ -241,6 +246,91 @@ async def test_a_deleted_document_is_removed_for_good_unless_a_hold_defers_it(
     ]
 
 
+# Fails when the release leaves a held deleted document's rows below a deleted head
+# written at its address since that does not name the person: during the hold, or between
+# the release's read and its removal, which the removal leaves (`moved`) waiting for the
+# next try to judge. Below any deleted head but one that holds the person, or the one an
+# `erased` record names, the rows go and the head stays.
+@pytest.mark.parametrize("written", ["during the hold", "at the removal"])
+async def test_a_held_deleted_document_below_a_deleted_head_written_since_is_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]), deleted=True)
+    again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5)
+    if written == "during the hold":
+        world.below_head(world.gone.pop((NS, PLANNING)))
+        world.add(again, deleted=True)
+    else:
+        sw.written_at_removal(world, monkeypatch, again, deleted=True)
+        # The document written as the removal ran was never judged: it waits one try.
+        assert await _release(world, PLANNING) == [PLANNING]
+        assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) in world.versions
+    assert await _release(world, PLANNING) == []
+    assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) not in world.privacy
+    assert (NS, PLANNING) not in world.versions and world.below[(NS, PLANNING)] == 0
+
+
+# Fails when the release finishes a held document deleted between its load and its
+# rewrite: the rewrite's second try found no live head and answered as though nothing
+# were left to do, so the rows below were purged and the deleted head kept the person's
+# turns, restorable. The next try judges the deleted head and removes it for good.
+async def test_a_held_document_deleted_as_the_release_rewrites_it_is_removed_at_the_next_try(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    said = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(said)
+
+    async def deleted_meanwhile(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        world.add(world.live.pop((NS, PLANNING)), deleted=True)
+        return Rewritten(False, True, d.row.revision, 0, 0, False)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", deleted_meanwhile)
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert world.gone[(NS, PLANNING)] == said and (NS, PLANNING) not in world.privacy
+    assert await _release(world, PLANNING) == []
+    assert world.privacy[(NS, PLANNING)] == said.row.doc_id and (NS, PLANNING) not in world.gone
+
+
+# Fails when the release finishes a held document purged whole as its rewrite ran: the
+# rewrite's second try found no head and answered as though nothing were left to do. The
+# next try reads the address with no head, and every row of the document the saga
+# recorded `erased` that is still stored goes.
+async def test_a_held_document_purged_as_the_release_rewrites_it_goes_headless_at_the_next_try(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    erased = speaker_items.dumps({"rev": 1, "deleted": False})
+    world.item_store[(sw.ERASURE_ID, "erased", NS, PLANNING)] = erased
+
+    async def purged_meanwhile(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        del world.live[(NS, PLANNING)]
+        world.below[(NS, PLANNING)] = 1  # a copy the source's purge left
+        return Rewritten(False, True, d.row.revision, 0, 0, False)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", purged_meanwhile)
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert f"purge_headless:{PLANNING}" not in world.calls
+    assert await _release(world, PLANNING) == []
+    assert f"purge_headless:{PLANNING}" in world.calls and world.below[(NS, PLANNING)] == 0
+
+
+# Fails when the release keeps a held deleted document whose head names the person in its
+# title alone: `speaker.rewrite` removes such a head for good, since its plan writes a
+# neutral title and a new live revision would undelete it, so the release removes it too.
+async def test_a_held_deleted_document_titled_by_the_person_is_removed_for_good(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope(names=["Ana Ruiz"], retitle_later=True)))
+    titled = sw.meeting(PLANNING, [("Ben Ode", DEMO)], (BEN,), title="1:1 Ana Ruiz")
+    world.add(titled, deleted=True)
+    assert await _release(world, PLANNING) == []
+    assert world.privacy[(NS, PLANNING)] == titled.row.doc_id
+    assert f"purge_deleted:{PLANNING}" in world.calls and (NS, PLANNING) not in world.gone
+
+
 def _guarded(
     purge: Callable[..., Awaitable[PurgeResult]],
 ) -> Callable[..., Awaitable[PurgeResult]]:
@@ -278,8 +368,7 @@ async def test_document_residue_flags_a_returned_turn_and_a_row_below_the_head(
     clean = sw.meeting(STANDUP, [("Ben Ode", DEMO)], participants=(BEN,))
     world.add(back, clean)
     removed = {PLANNING: frozenset(sm.removed_turn_keys(back.turn_map, back.text, (1,)))}
-    assert await speaker_saga.document_residue(ORG, NS, se, [PLANNING, STANDUP], removed) == {
-        PLANNING
-    }
+    residue = speaker_saga.document_residue
+    assert await residue(ORG, NS, se, [PLANNING, STANDUP], removed, mirror=False) == {PLANNING}
     world.below[(NS, STANDUP)] = 1
-    assert await speaker_saga.document_residue(ORG, NS, se, [STANDUP], {}) == {STANDUP}
+    assert await residue(ORG, NS, se, [STANDUP], {}, mirror=False) == {STANDUP}

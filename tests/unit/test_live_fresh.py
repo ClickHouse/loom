@@ -675,6 +675,40 @@ async def test_a_rule_whose_change_is_pending_keeps_the_copy_from_the_read(
     assert slack.requests == [] and asked == []
 
 
+async def test_a_paused_source_still_reads_excluded_for_a_copy_a_rule_removes(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    rule_rows: list[dict[str, Any]],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when the pause is judged before the exclusion rules: a copy a rule removes
+    would read `unavailable` for a paused source where it reads `excluded` for an
+    unpaused one. The rules read only the stored copy, so the upstream is asked nothing
+    either way."""
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    slack.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    registry["chat"] = _source(
+        "chat",
+        kind="slack",
+        items=[{"type": "channel", "id": CHANNEL, "read_from": ""}],
+        paused=True,
+    )
+    uri = slack_domain.thread_address(TEAM, CHANNEL, PARENT)
+    reads = _thread_copy(monkeypatch, uri)
+    item = _item(
+        source_name="chat", kind="slack", upstream_id=f"{CHANNEL}/{PARENT}", source_uri=uri
+    )
+    rule_rows.append(_rule_row("container", {"container_id": CHANNEL}, source_kind="slack"))
+    assert await _verify(item) == FreshUnavailable(reason="excluded")
+    # A rule on another channel leaves the copy, and the pause answers.
+    rule_rows[:] = [_rule_row("container", {"container_id": "C0999ZZZZ"}, source_kind="slack")]
+    assert await _verify(item) == FreshUnavailable(reason="unavailable")
+    assert reads == [("team", "source:chat")] * 2
+    assert (slack.requests, rows, asked) == ([], [], [])
+
+
 # --- rate limits and the budget ----------------------------------------------------------
 
 
@@ -945,6 +979,7 @@ async def test_a_paused_shared_mirrored_source_refuses_as_an_unpaused_one(
     drive: dict[str, Any],
     registry: dict[str, KnowledgeSource],
     upstream: _Upstream,
+    rows: list[dict[str, Any]],
 ) -> None:
     """Fails when the pause is judged before the audience check or the access-list check:
     a read for an audience, or of a copy whose reader reads no access list, would read
@@ -959,7 +994,30 @@ async def test_a_paused_shared_mirrored_source_refuses_as_an_unpaused_one(
     read_item.reader_for("gdrive")
     monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
     assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="no_binding")
-    assert upstream.calls == 0
+    # The drive fixture's reads do not pass through `upstream`: no leg row is what says
+    # none of the three reads ran a leg.
+    assert (upstream.calls, rows) == (0, [])
+
+
+@pytest.mark.parametrize("source", ["drive", "connected"])
+async def test_a_paused_private_read_still_carries_the_privacy_flag(
+    request: pytest.FixtureRequest,
+    source: str,
+    registry: dict[str, KnowledgeSource],
+    upstream: _Upstream,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when the pause is judged before the request is marked as private work: an
+    admitted read of a paused source's mirrored copy, or of a paused connected source by
+    its owner, would answer without the privacy flag an unpaused source's read carries,
+    so the flag would tell whether the source is paused."""
+    request.getfixturevalue(source)
+    registry["drive"] = replace(registry["drive"], paused=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await _verify(_mirrored_item(), reader="alice@example.com")
+        assert request_work.mirror_marked()
+    assert got == FreshUnavailable(reason="unavailable")
+    assert (upstream.calls, rows) == (0, [])
 
 
 async def test_a_connected_source_under_an_audience_reads_not_permitted(

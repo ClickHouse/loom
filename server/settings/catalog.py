@@ -1333,6 +1333,14 @@ class ClickHouseSettings(BaseModel):
     # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
     # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
     vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
+    # Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked
+    # read; 0 sends nothing, so the engine's default (163,840) applies.
+    vector_scan_concurrent_read_min_rows: Annotated[int, LIVE] = Field(
+        default=1024, ge=0, le=10_000_000
+    )
+    # Milliseconds of server time at which one statement of a document search's vector leg
+    # names the leg's read cold (`tier: cold` in coverage).
+    vector_cold_read_ms: Annotated[int, LIVE] = Field(default=150, ge=1, le=60_000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
     # when the reading is older than a few seconds (codes_state.FRESH_READING_S).
@@ -6521,10 +6529,12 @@ class ObservabilitySettings(BaseModel):
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
     # tuned for local CH) at the comparison site, and sets the entity identity read's
     # timeout (50 ms times this; past it a read matches names as written and lists
-    # identity_unavailable) and the upstream notes read's (50 ms times this; past it a
-    # read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on
-    # Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their
-    # clusters and reads name changed upstreams.
+    # identity_unavailable), the upstream notes read's (50 ms times this; past it a
+    # read lists no upstream change and names upstream_unavailable) and the one that
+    # confirms names_replaced (100 ms times this; past it a read leaves the field out and
+    # names names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on
+    # baseline RTT, name-matching reads keep their clusters and reads name changed
+    # upstreams.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"

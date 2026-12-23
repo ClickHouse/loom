@@ -211,6 +211,7 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/app/search/sql.py",
         function="anchor_pool_sql",
         table="loom.memory_embeddings",
+        resolved="stated",
         final=True,
         # a default search's pool; the request's entities and dates only narrow the rows
         # it ranks, so the namespace is the most it reads
@@ -458,6 +459,7 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         file="server/memory/store/lexical_pool.py",
         function="level_nearest",
         table="loom.memory_embeddings",
+        resolved="stated",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
     Unprobed(

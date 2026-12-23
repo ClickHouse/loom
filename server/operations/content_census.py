@@ -1614,6 +1614,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_records:MemoryRecordRow.version": "version",
     "server.memory.api.models_records:SchemaFieldOutput.constraints": "config",
     "server.memory.api.models_records:SchemaFieldOutput.enum_values": "config",
+    "server.memory.api.models_replaced:NamesReplaced.change": "enum",
     "server.memory.api.models_search:MemorySearchOutput.calibration_explanation": "server_text",
     "server.memory.api.models_search:MemorySearchOutput.code_note": "server_text",
     "server.memory.api.models_search:MemorySearchOutput.degraded": "server_text",
