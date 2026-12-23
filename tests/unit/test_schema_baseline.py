@@ -13,6 +13,7 @@ from pathlib import Path
 from server.core.ifc import PROVENANCE_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
+from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
@@ -430,6 +431,7 @@ def test_the_journal_files() -> None:
         "352_slack_name_rules_gate.sql",
         "353_read_receipts_reserved_names.sql",
         "354_repo_audience.sql",
+        "355_audit_chain_receipts.sql",
     ]
 
 
@@ -454,6 +456,17 @@ def test_the_live_catalog_lines_constant_names_its_file() -> None:
     migration, so a renumber that misses the constant would open the gate on another
     file."""
     assert (MIGRATIONS / f"{CATALOG_LINES_MIGRATION}_live_catalog_lines_gate.sql").is_file()
+
+
+def test_no_baseline_replaces_the_audit_chain_migration() -> None:
+    """The receipt stream starts at the audit chain migration's ledger row
+    (`audit_chain.RECEIPTS_FROM_SQL`). A database built from a baseline that replaced the
+    file holds no such row, and every receipt delete would then refuse, so a baseline
+    that covers it must make that lookup read the baseline's row as well."""
+    from server.core.schema.journal import baseline_map
+
+    covers = baseline_map(MIGRATIONS.glob("*.sql"))
+    assert all(n < AUDIT_CHAIN_MIGRATION for n in covers.values()), covers
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:

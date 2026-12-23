@@ -19,6 +19,7 @@ import pytest
 from server.auth import scim, tenancy
 from server.auth.jwt import AuthInfo, AuthUnavailable, BotFlagsPending, KeyringUnavailable
 from server.core import cell, cell_router, errors
+from server.observability.metrics import auth_refusal_reason
 from server.operations.base import Role
 from server.settings import settings
 
@@ -2255,6 +2256,45 @@ async def test_the_middleware_answers_503_while_it_cannot_judge_the_token(
     assert shown in detail["message"]
     if reason is None:  # the error's kind reaches the caller; its text only the log
         assert str(error) not in detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_the_middleware_counts_its_refusal_on_a_scim_route_under_scim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the middleware's 503 on a SCIM route is counted under `http`, apart from
+    the refusals the SCIM routes count themselves, or answered in Loom's envelope."""
+    from server.transport import tenancy_gate
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+
+    def _unavailable(_t: str, *, secret: str | None = None) -> None:
+        raise AuthUnavailable("the revocation list is not loaded")
+
+    monkeypatch.setattr("server.auth.jwt.verify_token", _unavailable)
+    counted: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        "server.observability.metrics.record_auth_refusal",
+        lambda e, *, transport, surface: counted.append(
+            (auth_refusal_reason(e), transport, surface)
+        ),
+    )
+    shapes = []
+    for path in ("/scim/v2/Groups", "/v1/me/sharing-summary"):
+        app, send = AsyncMock(), AsyncMock()
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": [(b"authorization", b"Bearer x")],
+        }
+        await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
+        app.assert_not_awaited()
+        start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
+        assert start["status"] == 503
+        shapes.append(sorted(json.loads(body["body"])))
+    assert shapes == [["detail", "schemas", "status"], ["detail"]]
+    assert counted == [("unavailable", "scim", "other"), ("unavailable", "http", "other")]
 
 
 def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(

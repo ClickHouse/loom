@@ -23,24 +23,33 @@ FIELDS = frozenset(
         "turns",
         "feedback",
         "latency_ms",
+        # Readiness: whether the replica answers, and the names of its failing checks
+        # and warnings; a day count.
+        "ready",
+        "failures",
+        "warnings",
+        "checks",
+        "days",
     }
 )
 
+Value = str | int | float | list[str] | None
 
-def _write(level: str, event: str, fields: dict[str, str | int | float | None]) -> None:
+
+def _write(level: str, event: str, fields: dict[str, Value]) -> None:
     unknown = fields.keys() - FIELDS
     if unknown:
         raise ValueError(f"log fields outside logs.FIELDS: {sorted(unknown)}")
     sys.stderr.write(json.dumps({"level": level, "event": event, **fields}) + "\n")
 
 
-def info(event: str, **fields: str | int | float | None) -> None:
+def info(event: str, **fields: Value) -> None:
     _write("info", event, fields)
 
 
-def warning(event: str, **fields: str | int | float | None) -> None:
+def warning(event: str, **fields: Value) -> None:
     _write("warning", event, fields)
 
 
-def error(event: str, **fields: str | int | float | None) -> None:
+def error(event: str, **fields: Value) -> None:
     _write("error", event, fields)

@@ -3,7 +3,8 @@ claim is capped at, the subject revocations a mint reads, the sign-in state's
 compare-and-set in Keeper and the copy's drop of its keys, the signing keyring's
 copy and its delete, the JIT registry reads, SCIM's user, subject and
 revocation reads, the ClickHouse statements of the Postgres authority's paths for the
-tokens and bots, and the bots listing's read of each bot's use on the ledger. The OAuth
+tokens and bots, the bots listing's read of each bot's use on the ledger, and the label
+state of the namespaces a request names (their settings and incarnations). The OAuth
 exchange and grant change claims are leases (`server.core.leases`), whose statements are
 recorded with the leases."""
 
@@ -113,6 +114,14 @@ async def _bots_use(ch: RecordingCH, _c: dict[str, Any]) -> None:
     )
 
 
+async def _label_facts(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The label state of the namespaces asked: the org's label settings, unless an
+    earlier drive left them in the grant cache, and each name's incarnation by key."""
+    from server.auth import namespace_labels
+
+    await namespace_labels.facts(ORG, [NS, "n2"])
+
+
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     # The one-row answers a count and `next_version` read, and one live token
     # the person made, so its name's re-read under the claim runs too.
@@ -137,4 +146,5 @@ def cases() -> list[Case]:
         Case("scim_reads", "server.auth", _scim, {"scim_token": ["s" * 32]}, rows=_scim_rows),
         Case("postgres_mode_token_reads", "server.auth", _postgres_mode, {}),
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
+        Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
     ]

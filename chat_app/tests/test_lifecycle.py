@@ -119,6 +119,42 @@ async def test_the_admission_pass_asks_nothing_and_the_answer_pass_posts(
     assert turn_events == ["stored", "posted"]
 
 
+async def test_an_answer_that_wrapped_up_is_posted_and_settles_as_ok_partial(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    turn_events: list[str],
+) -> None:
+    # The contract's `ok_partial` stream: the model wrapped up before it read every
+    # source, and the completion's outcome says so.
+    fake_loom.events = FakeLoom("ok_partial").events
+    tid = await put(store, platform)
+    await both_passes(store, make_runner())
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason, done.run_id) == (
+        "posted",
+        "ok_partial",
+        "",
+        "run-1",
+    )
+    assert fake_loom.completions[tid] == 1
+    [post] = platform.posts
+    assert (post.payload.entry, post.payload.place) == ("answer", "thread")
+    assert post.payload.vars == {
+        "answer": "Deploys freeze from Friday noon [1].",
+        "omitted": "",
+        "sources": "[1] Deploy handbook (Mar 2026)",
+    }
+    assert post.metadata == {
+        "type": "loom_answer",
+        "run_id": "run-1",
+        "turn_id": tid,
+        "part": "answer",
+    }
+    assert turn_events == ["stored", "posted"]
+
+
 async def test_a_lost_fence_posts_nothing(
     store: Store,
     backend: Backend,
