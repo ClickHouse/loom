@@ -1565,7 +1565,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   journal store configured hands the outbox its record first, which a backup from before
   the removal lacks: a refused record fails the entry before it writes. An erasure
   is run again when it completed from four times the write limit
-  (`LOOM_CH_TIMEOUT_WRITE_S`) and 5 seconds, the bound on two clocks' skew, before
+  (`LOOM_CH_TIMEOUT_WRITE_S`) and 60 seconds, the bound on two clocks' skew, before
   `--point` on, to the second: its completion is stamped on the clock of the process that
   ran it, before its governance and audit receipts and its completed row are written. `--point` is the time the
   backup started, in UTC when it carries no offset; an earlier time runs again an erasure
@@ -1588,11 +1588,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   wrote after it. With `--point` the backup's start time, a checkpoint at or before the
   backup's end (`end_time` in `system.backup_log`) is one the backup copied after a saga's
   later steps: pass `--checkpoints-after-point`. An erasure other than a session's runs
-  again past the steps a checkpoint shows done more than 5 seconds, the bound on two
+  again past the steps a checkpoint shows done more than 60 seconds, the bound on two
   clocks' skew, before `--point`'s whole second: a step's checkpoint is stamped on the
   clock of the process that ran it, so one that landed while the backup ran may read up to
   that much earlier. Its saga fences its scope's writes while it runs, but for a speaker's,
-  and its scope writes again once it completed: one that first completed before 6 seconds
+  and its scope writes again once it completed: one that first completed before 61 seconds
   after `--backup-end`'s whole second (the backup's own time may follow it by up to a
   second) may leave a table the backup copied after it holding what its scope wrote since,
   which the store kept, and no time in every table tells those rows from the ones it
@@ -1616,12 +1616,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   listed row lacked, which deleted what the scope wrote to their tables since the
   completion. The copy shows none of that run's steps, and a step may reach rows no
   census counts, such as a grant made since: the entry is not carried in any copy, and no
-  step runs. A checkpoint later than `--backup-end`'s whole second and those 5 seconds is
+  step runs. A checkpoint later than `--backup-end`'s whole second and those 60 seconds is
   in no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
   is not that backup's copy. A session's saga runs every step again: it fences no write,
   so the copy holds the turns written after a step ran, which its last run deleted. One
-  whose latest census, the file's `verified_at`, found the session empty more than 5
+  whose latest census, the file's `verified_at`, found the session empty more than 60
   seconds, the bound on two clocks' skew, before `--point`'s whole second runs no step:
   the copy holds the saga's deletes and the turns written to the session since, which it
   kept. Each step checkpoints before the census, so while the copy's ledger can hold the
@@ -1640,7 +1640,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   written since. The last run deleted from its start, the file's `run_from`, or the
   erasure's request when it names none, to its census, which reads one table after another
   until its `verified_at`, so a turn written behind a table it read stays. When that span
-  overlaps the time from those 5 seconds before `--point`'s whole second to 6 seconds after
+  overlaps the time from those 60 seconds before `--point`'s whole second to 61 seconds after
   `--backup-end`'s (the backup's own times may follow them by up to a second), the backup
   ran while that run did: it copies its tables one after another, so no clock tells
   whether it copied the session's turns before or after the run deleted them, with a turn

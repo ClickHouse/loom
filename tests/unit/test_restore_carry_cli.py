@@ -19,7 +19,7 @@ import pytest
 
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
-from server.core.replicas import REPLICA_SKEW_S
+from server.core.past_time import CLOCK_MARGIN_S
 from server.erasure.app.saga_steps import USER_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.census import STEP_ONLY_TABLES
@@ -33,7 +33,7 @@ SECRET = "the vault code is 4417"
 NOW = datetime.now(UTC).replace(microsecond=0)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
-BEFORE = POINT - timedelta(minutes=5)
+BEFORE = POINT - timedelta(minutes=10)
 AFTER = POINT + timedelta(minutes=5)
 # The first reconcile pass's proof of the audit log's TTL, long before the tests' points.
 PROVED = NOW - timedelta(days=400)
@@ -935,8 +935,8 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
     assert bound == timedelta(seconds=4 * 60)  # the default write limit
-    late = POINT - bound - timedelta(seconds=REPLICA_SKEW_S - 1)
-    early = POINT - bound - timedelta(seconds=REPLICA_SKEW_S + 1)
+    late = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S - 1)
+    early = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S + 1)
     path = _record(tmp_path, _erasure(late, first), _erasure(early, second))
     assert _run(path, apply=True, ch=copy.ch, point=POINT + timedelta(milliseconds=700)) == 0
     ((_, kwargs),) = copy.issued
@@ -1426,7 +1426,7 @@ def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The erasure completed within the margin before the point, by the copy's own row.
-    completed = POINT - timedelta(seconds=REPLICA_SKEW_S + 1)
+    completed = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
     held_run = _ledger("completed", []) | {"completed_at": completed.replace(tzinfo=None)}
     ch = RecordingCH()
     ch.on("FROM loom.blacklist WHERE pattern_id", [{"pid": _pattern(AFTER)["pattern_id"]}])
@@ -1511,7 +1511,7 @@ def test_an_erasure_s_record_is_written_before_its_run_and_one_refused_fails_it(
 
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(saga, "complete_session_carried", carried)
-    census = {"verified_at": _iso(POINT - timedelta(seconds=10))}
+    census = {"verified_at": _iso(POINT - timedelta(minutes=2))}
     for entry, issued in (
         (_erasure(AFTER), "erasure"),
         (_erasure(AFTER) | _SESSION | census, "session.carried"),
@@ -1596,7 +1596,7 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     (read, *_) = copy.ch.statements("AND (last_checkpoint_at < {before:DateTime}")
     # A step's checkpoint is stamped on its process's clock, which may lag the backup's by
     # the clocks' skew: one that landed in the backup can read up to that much before it.
-    assert read.params["before"] == POINT - timedelta(seconds=REPLICA_SKEW_S)
+    assert read.params["before"] == POINT - timedelta(seconds=CLOCK_MARGIN_S)
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
 
@@ -1648,7 +1648,7 @@ def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_
     step done of those that change rows no census counts (`_held_since`)."""
     done = _ch_user_steps()
     rows = [
-        (POINT - timedelta(minutes=1), _ledger("in_progress", done)),
+        (POINT - timedelta(minutes=2), _ledger("in_progress", done)),
         (POINT - timedelta(seconds=2), _ledger("completed", [*done, "x.y"])),
     ]
 
@@ -1741,9 +1741,9 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
         assert f"no step runs; {again}: that request deletes them all" in out
         assert "1 erasures are not carried" in err
     # Within the skew of the end's second; past it, every table was copied before.
-    edge = _erasure(end + timedelta(seconds=REPLICA_SKEW_S, milliseconds=500))
+    edge = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500))
     assert applied(edge, rc=3) == []
-    assert applied(_erasure(end + timedelta(seconds=REPLICA_SKEW_S + 1))) == ["erasure"]
+    assert applied(_erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))) == ["erasure"]
     # A namespace's census counts its scope, and so does a speaker's.
     copy.scopes["n"] = 2
     space = during | {"scope_type": "namespace", "scope_value": "n"}
@@ -1769,12 +1769,12 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     assert "no step runs; run `erasure.speaker_preview` for the speaker again" in out
     # A speaker's saga fences no write: one that completed after the end and the skew is
     # not carried either when it was requested before them, and runs when it was not.
-    done = _erasure(end + timedelta(seconds=REPLICA_SKEW_S + 1)) | speaker_scope
+    done = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1)) | speaker_scope
     assert applied(done | {"requested_at": _iso(POINT + timedelta(seconds=10))}, rc=3) == []
     assert "a speaker's erasure fences no write, and it was requested before" in (
         capsys.readouterr().out
     )
-    late = _iso(end + timedelta(seconds=REPLICA_SKEW_S + 1))
+    late = _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
     assert applied(done | {"requested_at": late}) == ["erasure"]
     # The copy's ledger holds it unfinished: the line says the recovery worker runs it.
     copy.open.append(during)
@@ -4140,12 +4140,12 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
         )
 
     # The skew past the end's second, which the backup's own end may follow by a second.
-    assert applied(POINT + timedelta(minutes=3, seconds=-REPLICA_SKEW_S - 1)) == 2
+    assert applied(POINT + timedelta(minutes=3, seconds=-CLOCK_MARGIN_S - 1)) == 2
     captured = capsys.readouterr()
     assert f"{_iso(POINT + timedelta(minutes=3))}, after --backup-end" in captured.out
     assert "later than --backup-end, which no copy of that backup holds" in captured.err
     assert copy.issued == []
-    assert applied(POINT + timedelta(minutes=3, seconds=-REPLICA_SKEW_S)) == 0
+    assert applied(POINT + timedelta(minutes=3, seconds=-CLOCK_MARGIN_S)) == 0
     assert copy.names() == ["erasure"]
 
 
@@ -5414,7 +5414,7 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
         unrun.append(args)
 
     monkeypatch.setattr(saga, "complete_session_carried", complete)
-    census = POINT - timedelta(seconds=10)
+    census = POINT - timedelta(minutes=2)
     assert census > POINT - restore_carry.margin()
     entry = _erasure(AFTER) | _SESSION | {"verified_at": _iso(census)}
     path = _record(tmp_path, entry)
@@ -5430,7 +5430,7 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     assert row["actor"].startswith(erasure_ledger.APPLY_ACTOR_PREFIX)
     assert row["requested_at"] >= NOW.replace(tzinfo=None)
     assert [op for op, _ in copy.audits] == ["erasure.request"]
-    skewed = POINT - timedelta(seconds=REPLICA_SKEW_S - 1)
+    skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 1)
     late = _erasure(AFTER) | _SESSION | {"verified_at": _iso(skewed)}
     assert _run(_record(tmp_path, late), apply=True, ch=copy.ch) == 0
     assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
@@ -5479,7 +5479,7 @@ def test_a_merge_that_keeps_a_checkpoint_in_the_point_s_second_leaves_both_reads
 def test_a_session_census_before_the_point_the_copy_s_ledger_does_not_prove_is_not_carried(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The last run's census found the session empty 10 seconds before the point, and the
+    """The last run's census found the session empty 2 minutes before the point, and the
     copy's ledger holds no checkpoint of the saga from before the point naming every step:
     none, as when a merge kept only a row in the point's second, or one with a step left.
     The copy holds the turns written since the census, or, with a point later than the
@@ -5488,8 +5488,8 @@ def test_a_session_census_before_the_point_the_copy_s_ledger_does_not_prove_is_n
     finds nothing to delete."""
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
 
-    census = POINT - timedelta(seconds=10)
-    assert census < POINT - timedelta(seconds=REPLICA_SKEW_S)
+    census = POINT - timedelta(minutes=2)
+    assert census < POINT - timedelta(seconds=CLOCK_MARGIN_S)
     entry = _erasure(POINT) | _SESSION | {"verified_at": _iso(census)}
     entry["requested_at"] = _iso(census - timedelta(seconds=20))
     steps = [n for n, _ in authority_steps(SESSION_STEPS)]
@@ -5557,14 +5557,14 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert f"at {_iso(AFTER)}: issued, residue 0\n" in capsys.readouterr().out
     assert applied(later, again=True) == []
     assert ": skipped: completed in the copy by an earlier apply\n" in capsys.readouterr().out
-    early = POINT - timedelta(seconds=REPLICA_SKEW_S + 1)
+    early = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
     assert applied(later | {"verified_at": _iso(early)}, rows=3) == []
     assert ": skipped: completed in the copy\n" in capsys.readouterr().out
-    # The only run completed 3 seconds before the backup started, by a process clock that
-    # may trail the backup's: its completed row names the last census, and the copy holds
+    # The only run completed within the skew before the backup started, by a process clock
+    # that may trail the backup's: its completed row names the last census, and the copy holds
     # turns of the session, a turn written since or one the backup copied before that run
     # deleted it. No step runs, so a turn written since stays, and the apply exits 3.
-    skewed = POINT - timedelta(seconds=REPLICA_SKEW_S - 2)
+    skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 2)
     last = skewed.replace(microsecond=250000)
     exact = skewed.replace(microsecond=0, tzinfo=None)
     for apply in (False, True):
@@ -5575,7 +5575,7 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         assert "and the copy holds 2 rows of the session" in out
         assert "1 erasures are not carried" in err
     # So at the window's lower edge, the skew before the point's second.
-    edge = later | {"verified_at": _iso(POINT - timedelta(seconds=REPLICA_SKEW_S))}
+    edge = later | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S))}
     assert applied(edge, census=exact, rows=2, rc=3) == []
     capsys.readouterr()
     # So with an earlier run's completed row, and with none.
@@ -5585,16 +5585,17 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert applied(later | {"verified_at": _iso(last)}, rows=2, rc=3) == []
     # And after the point, within the skew of its whole second, which the backup's start
     # may follow by up to a second; past that every step runs.
-    after = POINT + timedelta(seconds=REPLICA_SKEW_S, milliseconds=500)
+    after = POINT + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500)
     assert applied(later | {"verified_at": _iso(after)}, rows=2, rc=3) == []
-    past = later | {"verified_at": _iso(POINT + timedelta(seconds=REPLICA_SKEW_S + 1))}
+    past = later | {"verified_at": _iso(POINT + timedelta(seconds=CLOCK_MARGIN_S + 1))}
     assert applied(past, rows=2) == ["erasure"]
     capsys.readouterr()
-    # The backup copied the ledger first and the session's turns 9 seconds in: a census
-    # 7 seconds in, with a turn written at 8, leaves the copy a turn the store kept and
-    # no later checkpoint. Within the skew of the backup's end the census is read as
-    # during it, and so is one 5 minutes in, under a backup that ran 10.
-    during = later | {"verified_at": _iso(POINT + timedelta(seconds=7))}
+    # A census past the backup's end, on a process clock that may lead the backup's, may
+    # have run while the backup copied the session's turns, with a turn written since: the
+    # copy holds a turn the store kept and no later checkpoint. Within the skew of the
+    # end's second the census is read as during the backup, and so is one 5 minutes in,
+    # under a backup that ran 10.
+    during = later | {"verified_at": _iso(POINT + timedelta(seconds=CLOCK_MARGIN_S + 2))}
     assert applied(during, rows=1, end=POINT + timedelta(seconds=9), rc=3) == []
     assert "after the backup's end (--backup-end)" in capsys.readouterr().out
     assert applied(later, rows=1, end=POINT + timedelta(minutes=10), rc=3) == []
@@ -5619,7 +5620,7 @@ def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_cens
     """A session saga's run deletes from its start on, and its census reads one table after
     another until its time: a turn written behind a table it read stays. Its census found
     the conversations empty 2 seconds before a backup that ran 2 seconds and copied a turn
-    written then; it ended 9 seconds in, past the end and the skew. Run again, every step
+    written then; it ended 7 seconds past the end and the skew. Run again, every step
     would delete that turn. A run that started before the backup's end and the skew, its
     census from the skew before the point on, is not carried in a copy that holds rows of
     the session; with no start in the file its request stands for it. One that started
@@ -5635,7 +5636,7 @@ def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_cens
         assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch, backup_end=end) == rc
         return copy.names()
 
-    census = POINT + timedelta(seconds=9)
+    census = end + timedelta(seconds=CLOCK_MARGIN_S + 7)
     started = {"verified_at": _iso(census), "run_from": _iso(POINT - timedelta(seconds=3))}
     entry = _erasure(census + timedelta(seconds=1)) | _SESSION | started
     assert applied(entry, rc=3) == []
@@ -5643,14 +5644,14 @@ def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_cens
     assert "not carried: its last run, from its start" in out
     assert "overlaps the time the backup may have run" in out
     # Within the skew of the end's second it overlaps; past it, every step runs.
-    edge = entry | {"run_from": _iso(end + timedelta(seconds=REPLICA_SKEW_S, milliseconds=500))}
+    edge = entry | {"run_from": _iso(end + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500))}
     assert applied(edge, rc=3) == []
-    late = entry | {"run_from": _iso(end + timedelta(seconds=REPLICA_SKEW_S + 1))}
+    late = entry | {"run_from": _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))}
     assert applied(late) == ["erasure"]
     # No start in the file: its request's time stands for it.
     unnamed = entry | {"run_from": "", "requested_at": _iso(POINT - timedelta(minutes=1))}
     assert applied(unnamed, rc=3) == []
-    asked = unnamed | {"requested_at": _iso(end + timedelta(seconds=REPLICA_SKEW_S + 1))}
+    asked = unnamed | {"requested_at": _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))}
     assert applied(asked) == ["erasure"]
     # A copy that holds no row of the session: every step runs and finds nothing.
     copy.sessions.clear()
@@ -5669,11 +5670,11 @@ def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
 
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
     point = POINT + timedelta(milliseconds=400)
-    at = POINT - timedelta(seconds=REPLICA_SKEW_S - 0.5)
-    assert restore_carry._since(point) == POINT - timedelta(seconds=8 + REPLICA_SKEW_S)
+    at = POINT - timedelta(seconds=CLOCK_MARGIN_S - 0.5)
+    assert restore_carry._since(point) == POINT - timedelta(seconds=8 + CLOCK_MARGIN_S)
     assert restore_carry._runs_again(point, _erasure(at) | _SESSION)
     assert restore_carry._runs_again(point, _erasure(at))
-    early = POINT - timedelta(seconds=8 + REPLICA_SKEW_S + 1)
+    early = POINT - timedelta(seconds=8 + CLOCK_MARGIN_S + 1)
     assert not restore_carry._runs_again(point, _erasure(early) | _SESSION)
     assert not restore_carry._runs_again(point, _erasure(early))
 
@@ -5691,7 +5692,7 @@ def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
 
     names = [n for n, _ in authority_steps(SESSION_STEPS)]  # a ClickHouse saga's
-    census = {"verified_at": _iso(POINT - timedelta(seconds=10))}
+    census = {"verified_at": _iso(POINT - timedelta(minutes=2))}
 
     def applied(entry: dict[str, Any], rows: list[Any], point: datetime = POINT) -> list[str]:
         trusted = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", rows)
@@ -5713,11 +5714,11 @@ def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
     assert applied(young, [_ledger("in_progress", names[1:]) | held]) == ["erasure"]
     old = young | {"requested_at": _iso(NOW - timedelta(days=6, hours=1))}
     assert applied(old, []) == ["no step"]
-    # Stored to the second: one `REPLICA_SKEW_S` before the point's second is within it.
-    edge = young | {"verified_at": _iso(POINT - timedelta(seconds=REPLICA_SKEW_S))}
+    # Stored to the second: one `CLOCK_MARGIN_S` before the point's second is within it.
+    edge = young | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S))}
     late = POINT + timedelta(milliseconds=700)
     assert applied(edge, every, point=late) == ["erasure"]
-    within = young | {"verified_at": _iso(POINT - timedelta(seconds=REPLICA_SKEW_S + 1))}
+    within = young | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S + 1))}
     assert applied(within, every, point=late) == ["no step"]
 
 

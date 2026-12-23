@@ -16467,7 +16467,7 @@ in ClickHouse as before.
      `failed` when that write fails, which the recovery worker runs again; so does every
      other saga's `erasure.completed` row. N's session receipt names the time the saga's
      census found the session empty, which `loom restore-carry apply` reads to run no
-     step in a copy whose backup started more than 5 seconds after it, to the second, and
+     step in a copy whose backup started more than 60 seconds after it, to the second, and
      that holds the saga's checkpoint of every step while the ledger can hold its rows.
      N-1's receipt names none, and the apply runs every step again of an erasure one of
      whose receipts names none. An apply that runs no step writes a checkpoint of every

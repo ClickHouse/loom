@@ -2599,9 +2599,9 @@ def _since(point: datetime) -> datetime:
     point, to the second. Its completion is stamped on its process's clock, which may lag
     the backup's by that skew: one stamped later may have landed while the backup ran, and
     a session's census may be one the copy lacks the deletes of (`_run_in_backup`)."""
-    from server.core.replicas import REPLICA_SKEW_S
+    from server.core.past_time import CLOCK_MARGIN_S
 
-    return (point - margin() - timedelta(seconds=REPLICA_SKEW_S)).replace(microsecond=0)
+    return (point - margin() - timedelta(seconds=CLOCK_MARGIN_S)).replace(microsecond=0)
 
 
 def _runs_again(point: datetime, e: dict[str, Any]) -> bool:
@@ -4512,11 +4512,11 @@ def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
     counts (`_held_since`). A session saga runs every step again whatever its checkpoints
     show done, and its census, read with the skew, tells whether the copy holds its deletes
     (`_census_before_point`, `_last_run_in_copy`)."""
-    from server.core.replicas import REPLICA_SKEW_S
+    from server.core.past_time import CLOCK_MARGIN_S
 
     if e["scope_type"] == "session":
         return run.point
-    return run.point - timedelta(seconds=REPLICA_SKEW_S)
+    return run.point - timedelta(seconds=CLOCK_MARGIN_S)
 
 
 def _census_before_point(run: _Apply, e: dict[str, Any]) -> datetime | None:
@@ -4573,9 +4573,9 @@ def _after_backup(run: _Apply, at: datetime) -> bool:
     """Whether a checkpoint stamped at `at`, to the second, is later than any the backup
     could copy: the backup's end, which `--backup-end` names to the second, and the clocks'
     skew, as a process clock may lead the backup's."""
-    from server.core.replicas import REPLICA_SKEW_S
+    from server.core.past_time import CLOCK_MARGIN_S
 
-    return at > run.backup_end.replace(microsecond=0) + timedelta(seconds=REPLICA_SKEW_S)
+    return at > run.backup_end.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S)
 
 
 def _run_in_backup(run: _Apply, e: dict[str, Any]) -> bool:
@@ -4601,10 +4601,10 @@ def _before_backup_end(run: _Apply, at: datetime) -> bool:
     """Whether `at`, a time on a process's clock, is before the backup's end and the
     clocks' skew after it, the end read to the second, which the backup's own time may
     follow by up to a second: a table the backup copied may have been read after it."""
-    from server.core.replicas import REPLICA_SKEW_S
+    from server.core.past_time import CLOCK_MARGIN_S
 
     end = run.backup_end.replace(microsecond=0)
-    return at < end + timedelta(seconds=REPLICA_SKEW_S + 1)
+    return at < end + timedelta(seconds=CLOCK_MARGIN_S + 1)
 
 
 def _run_from(e: dict[str, Any]) -> datetime:
@@ -4657,9 +4657,9 @@ async def _session_rows(run: _Apply, e: dict[str, Any]) -> int:
 def _before_point(run: _Apply, at: datetime) -> bool:
     """Whether `at`, a time on the store's server, is before the point less the clocks'
     skew, the point read to the second as `trusted_row` reads it."""
-    from server.core.replicas import REPLICA_SKEW_S
+    from server.core.past_time import CLOCK_MARGIN_S
 
-    return at < run.point.replace(microsecond=0) - timedelta(seconds=REPLICA_SKEW_S)
+    return at < run.point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S)
 
 
 def _not_restored() -> set[str]:
