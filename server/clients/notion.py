@@ -281,7 +281,8 @@ async def page_blocks(
     `children`; child pages and databases are not read into it. A meeting block's
     sections (its summary, notes and transcript, each a block it points to by id) are
     read as containers and carried under `meeting_sections` by name; a section with no
-    pointer, or one the store answers 404 for, is left out. A synced copy whose
+    pointer, or one the store answers 404 for, is left out of it, and the converter counts
+    it (`convert.page_markdown`). A synced copy whose
     original the integration cannot see (404, 403) is marked `unreadable` and read
     no further. TooLarge once the walk would take more than `max_requests`
     requests."""

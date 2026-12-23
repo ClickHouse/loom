@@ -762,8 +762,8 @@ the speaker request's emails, chat member ids and names alone.
   tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). A
   `notion` source's page maps set `notion` with the store's user id for the page's
   creator and each block's creator and last editor (`uid:notion:<id>`): each turn is a
-  run of one creator's blocks, so the erasure removes the person's blocks whole and
-  keeps everyone else's, and a last editor of another's block is marked
+  run of one creator's blocks, so an entry on a creator's key drops their blocks whole
+  and keeps everyone else's, and a last editor of another's block is marked
   `edits_unattributed`. The preview does not match these keys yet: the three kinds are
   `authors_unkeyed`, so such a source is answered `no_author_ids`. The person's login
   given as a name finds their GitHub issues and comments by their turns' labels when it
@@ -771,14 +771,16 @@ the speaker request's emails, chat member ids and names alone.
   a shorter login finds none. Every write of a `github`, `linear` or `notion` document goes
   through `native_write.write_native`, which runs the speaker suppression first, so a
   commenter or a block's creator an entry matches is left out of every later write and an
-  author it matches leaves no `source_author` or `author:` tag. A page stored before its
-  kind's maps is read again at its next listing (`source_sync_notion.refetch_unchanged`),
-  through the same write.
+  author it matches leaves no `source_author` or `author:` tag. A page whose copy has no
+  map at its revision (stored before its kind's maps, or its map's write failed) is read
+  again at its next listing (`source_sync_notion.refetch_unchanged`), through the same
+  write.
 - **Turn-mapped pages.** A page of a page store is a discussion only when it holds a
   meeting block (`discussion_kind`, `meeting`), so only such a page's hits name speakers.
   The speaker reads take every page with a map (`discussion.turn_mapped_doc`, and
   `TURN_MAPPED_DOC_SQL` in S1, S1d and their counts), and the saga's mined-decision
-  check reads the same test, so a person erasure reaches each passage's author. A page
+  check reads the same test, so a key the request matches finds each page whose map names
+  it, and the page's passages by their authors. A page
   that is no discussion is read only by its stored map, never by `<label>: ` paragraphs
   of its text, and one with none is not read. S0, S2, S3m and the title statements keep
   to discussions: a page with no map is not a discussion awaiting one.

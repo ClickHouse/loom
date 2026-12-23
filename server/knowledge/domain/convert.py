@@ -391,17 +391,21 @@ def _meeting_markdown(
     block: dict[str, Any], body: dict[str, Any], skipped: dict[str, int], layout: frozenset[str]
 ) -> _Piece:
     """A meeting block: a heading with its title, then its summary, notes and transcript
-    (`meeting_sections`), each under a heading of its own; a section the block lacks or
-    that holds no text is left out with its heading. The heading line is the block's own
-    span, the summary's and the transcript's text one span each, of their section, and
-    the notes keep their blocks' spans."""
+    (`meeting_sections`), each under a heading of its own. A section that holds no text is
+    left out with its heading; one the block does not point to, or the store could not
+    find, is left out too and counted as `meeting_notes.<section>`. The heading line is
+    the block's own span, the summary's and the transcript's text one span each, of their
+    section, and the notes keep their blocks' spans."""
     title = " ".join(plain_text(body.get("title")).split()) or "Meeting notes"
     held = block.get("meeting_sections")
     sections: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
     parts = [_own(block, f"## {title}")]
     for name in MEETING_SECTIONS:
         found = sections.get(name)
-        text, spans = _blocks_markdown(found if isinstance(found, list) else [], skipped, layout)
+        if not isinstance(found, list):
+            _skip(f"{MEETING_NOTES}.{name}", skipped)
+            continue
+        text, spans = _blocks_markdown(found, skipped, layout)
         if not text:
             continue
         if name != "notes":
@@ -483,7 +487,8 @@ def page_markdown(
     and transcript, each under a heading of its own (`meeting_sections`). A run of
     pictures says so, since its content is not in the text. Returns the Markdown and the
     block types left out, by count: child databases, files, links that are not web
-    addresses, synced copies whose original cannot be read and any type not mapped here.
+    addresses, synced copies whose original cannot be read, a meeting block's sections it
+    does not point to or the store could not find, and any type not mapped here.
     A child page is left out without a count: it is a document of its own
     (`child_page_ids`); so is a block of a type in `layout` (a workspace source reads a
     child database's rows as their own documents, `child_database_ids`)."""

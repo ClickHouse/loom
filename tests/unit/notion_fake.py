@@ -28,7 +28,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.store import documents
+from server.knowledge.store import discussion_turns, documents
 from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
@@ -387,7 +387,7 @@ class Workspace(PageStore):
                 "source_revision": d["metadata"]["source_revision"],
                 "read_at": d["metadata"].get("read_at", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
-                "source_item_type": d["metadata"].get("source_item_type", ""),
+                "revision": "1",
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
@@ -398,6 +398,12 @@ class Workspace(PageStore):
     ) -> list[dict[str, str]]:
         copies = await self.source_revisions(org, ns, tag, searchable_only=False)
         return [{**d, "searchable": "1", "access_json": ""} for d in copies]
+
+    async def mapped_among(
+        self, org: str, ns: str, keys: list[tuple[str, int]], **_: Any
+    ) -> set[tuple[str, int]]:
+        """The keys whose copy was written with its turn map."""
+        return {k for k in keys if (d := self.docs.get(k[0])) and d.get("turn_map") is not None}
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Workspace:
         """Route a sync pass's registry, state, document and page store calls here."""
@@ -414,6 +420,7 @@ class Workspace(PageStore):
             "every_copy",
         ):
             monkeypatch.setattr(source_sync.store, name, getattr(self, name))
+        monkeypatch.setattr(discussion_turns, "mapped_among", self.mapped_among)
 
         async def _registry(**kw: Any) -> list[Any]:
             return []

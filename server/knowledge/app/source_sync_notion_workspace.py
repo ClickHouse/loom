@@ -170,8 +170,9 @@ async def walk(
     """One workspace turn into `result`: the pages a failure put off, the changes since the
     stamp, then the generation as far as the pass's budget lets it go. Its state goes into
     `result.kind_state`."""
-    # The call keeps its read of every copy, searchable or not, as `result.copies`.
-    await sync.stored_copies_with_room(src, result)
+    # The call keeps its read of every copy, searchable or not, as `result.copies`, each
+    # searchable one whose revision has no turn map marked (`pages.stored_pages`).
+    await pages.stored_pages(src, result)
     copies = result.copies
     assert copies is not None  # a turn that names no listed addresses reads every copy
     queue = _stored_map(detail.get(QUEUE))

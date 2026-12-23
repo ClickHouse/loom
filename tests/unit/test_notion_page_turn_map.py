@@ -92,10 +92,8 @@ def _page(creator: dict[str, Any] = A, **properties: Any) -> dict[str, Any]:
 
 
 def _document(blocks: list[dict[str, Any]], page: dict[str, Any] | None = None) -> Any:
-    markdown, spans, skipped = convert.page_markdown_spans(blocks)
-    return kind.page_document(
-        page_item(page or _page()), blocks, markdown, spans, skipped, uri="https://x"
-    )
+    markdown, spans, _ = convert.page_markdown_spans(blocks)
+    return kind.page_document(page_item(page or _page()), blocks, markdown, spans, uri="https://x")
 
 
 def _cut(text: str, ranges: list[tuple[int, int]]) -> str:

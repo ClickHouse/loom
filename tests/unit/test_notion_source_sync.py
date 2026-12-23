@@ -25,6 +25,7 @@ from server.core.secrets_at_rest import seal
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import (
     catalog_tags,
+    discussion_writes,
     source_draw,
     source_probes,
     source_sync,
@@ -38,7 +39,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     parse_config,
 )
-from server.knowledge.store import documents
+from server.knowledge.store import discussion_turns, documents
 from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
@@ -136,7 +137,7 @@ class _Store:
                 "source_revision": d["metadata"]["source_revision"],
                 "read_at": d["metadata"].get("read_at", ""),
                 "text_sha256": d["metadata"].get("text_sha256", ""),
-                "source_item_type": d["metadata"].get("source_item_type", ""),
+                "revision": "1",
             }
             for uri, d in self.docs.items()
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
@@ -147,6 +148,12 @@ class _Store:
     ) -> list[dict[str, str]]:
         copies = await self.source_revisions(org, ns, tag, searchable_only=False)
         return [{**d, "searchable": "1", "access_json": ""} for d in copies]
+
+    async def mapped_among(
+        self, org: str, ns: str, keys: list[tuple[str, int]], **_: Any
+    ) -> set[tuple[str, int]]:
+        """The keys whose copy was written with its turn map."""
+        return {k for k in keys if (d := self.docs.get(k[0])) and d.get("turn_map") is not None}
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -211,6 +218,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         "every_copy",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
+    monkeypatch.setattr(discussion_turns, "mapped_among", w.mapped_among)
 
     async def _registry(**kw: Any) -> list[Any]:
         return []
@@ -701,7 +709,22 @@ def test_a_page_read_too_soon_is_read_again_at_the_bound(
     assert _detail(world)["error"] == ""
 
 
-def test_a_copy_that_names_no_item_type_is_read_again_once(world: _Store) -> None:
+def _read_again_once(world: _Store) -> None:
+    """The next turn reads the page and writes it with a map, and the one after skips it."""
+    uri = _uri(world, PAGE)
+    world.requests.clear()
+    _run()
+    assert f"/blocks/{PAGE}/children" in _paths(world) and world.upserts == 2
+    assert world.docs[uri]["metadata"]["source_item_type"] == "other_document"
+    assert world.docs[uri]["turn_map"] is not None
+    # Its revision has a map now: skipped with no fetch.
+    world.requests.clear()
+    _run()
+    assert not [p for p in _paths(world) if p.startswith("/blocks/")]
+    assert world.upserts == 2
+
+
+def test_a_copy_an_older_build_wrote_with_no_map_is_read_again_once(world: _Store) -> None:
     """Fails when a copy written with no turn map is skipped for its unchanged revision:
     nothing else maps its blocks' authors, so a person erasure would never reach it."""
     _only_the_page(world)
@@ -711,16 +734,67 @@ def test_a_copy_that_names_no_item_type_is_read_again_once(world: _Store) -> Non
     # As a build that wrote pages with no turn map left the copy.
     world.docs[uri]["metadata"].pop("source_item_type")
     world.docs[uri]["turn_map"] = None
-    world.requests.clear()
+    _read_again_once(world)
+
+
+def test_a_page_whose_map_write_failed_is_read_again(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy whose map write failed after its row is skipped for its unchanged
+    revision: the copy names its item type, so only the missing map tells."""
+    _only_the_page(world)
+    world.now = datetime(2026, 1, 1, 0, 5, tzinfo=UTC)  # past the settle margin
+    store_row = writes.handle_knowledge_upsert  # the world's
+
+    async def row_then_map(inp: Any, *, turn_map: Any = None, **kw: Any) -> None:
+        # As the write stores them: the row, then the map at the row's revision.
+        await store_row(inp, **kw)
+        row = documents.DocumentRow(
+            org=ORG,
+            namespace=NS,
+            source_uri=inp.source_uri,
+            doc_id="d",
+            content="",
+            version=1,
+            ingested_at="2026-01-01T00:00:00",
+        )
+        if await discussion_writes.record_turn_map(row, turn_map):
+            world.docs[inp.source_uri]["turn_map"] = turn_map
+
+    async def unavailable(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("the store is unavailable")
+
+    async def written(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", row_then_map)
+    monkeypatch.setattr(discussion_turns, "write_turn_maps", unavailable)
     _run()
-    assert f"/blocks/{PAGE}/children" in _paths(world) and world.upserts == 2
+    uri = _uri(world, PAGE)
     assert world.docs[uri]["metadata"]["source_item_type"] == "other_document"
-    assert world.docs[uri]["turn_map"] is not None
-    # Its copy names one now: skipped with no fetch.
+    assert world.docs[uri]["turn_map"] is None
+    monkeypatch.setattr(discussion_turns, "write_turn_maps", written)
+    _read_again_once(world)
+
+
+def test_a_copy_whose_maps_cannot_be_read_is_not_read_again(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unread map lookup fails the turn or reads every page again: it marks
+    nothing, and the next turn looks again."""
+    _only_the_page(world)
+    world.now = datetime(2026, 1, 1, 0, 5, tzinfo=UTC)  # past the settle margin
+    _run()
+    world.docs[_uri(world, PAGE)]["turn_map"] = None
+
+    async def unread(*a: Any, **kw: Any) -> set[tuple[str, int]]:
+        raise RuntimeError("the store is unavailable")
+
+    monkeypatch.setattr(discussion_turns, "mapped_among", unread)
     world.requests.clear()
     _run()
     assert not [p for p in _paths(world) if p.startswith("/blocks/")]
-    assert world.upserts == 2
+    assert world.upserts == 1 and _detail(world)["error"] == ""
 
 
 def test_the_turn_counts_the_blocks_its_written_pages_left_out(world: _Store) -> None:

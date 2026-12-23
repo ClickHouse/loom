@@ -4963,7 +4963,8 @@ suppression first:
   `prop-<slug>:<value>` (`kinds.notion.page_facets`). They reach the write as the kind's
   own tags (`kind_tags`), outside the managed prefixes, so a catalog restamp keeps them.
   The type of a property decides, never its name. At most 20 tags and 20 leading lines
-  are kept, and what is dropped is counted.
+  are kept, and what is dropped is counted in the copy's `dropped` metadata by reason
+  (`tags_over_limit`, `lead_over_limit`, `value_empty`).
 - **Turn map.** Every page has one (`kinds.notion.page_turn_map`): a turn per run of
   consecutive blocks one user created, each block's turn its own characters and never its
   children's (`convert.BlockSpan`), so cutting one author's turns leaves every other
@@ -4974,13 +4975,20 @@ suppression first:
   paragraph a turn of its speaker; any other page is `other_document`, read by the
   speaker reads (`discussion.turn_mapped_doc`) but naming no speaker in a hit. No user
   id is written to the document's metadata.
-- **Counts.** A copy's `skipped_blocks` holds the blocks it left out by type; the turn's
-  sync state holds their sum over the pages it wrote, replaced each turn, which the
-  source's `sync.skipped_blocks` answers (`KnowledgeSourceSync`).
-- **The one-time re-read.** No backfill can map a page stored before its map was kept,
-  since its blocks' creators are not in its text: a stored copy with no
-  `source_item_type` is read again at its unchanged revision, once, at its next listing
-  ([rolling upgrades](rolling-upgrades.md), rule 717).
+- **Counts.** A copy's `skipped_blocks` holds the blocks it left out by type, a meeting
+  section its block does not point to or the store cannot find among them
+  (`meeting_notes.<section>`); its `dropped` holds what its properties lost and a
+  transcript that names no speaker (`transcript_unlabelled`). The turn's sync state holds
+  the sum of the `skipped_blocks` of the pages it wrote, replaced each turn, which the
+  source's `sync.skipped_blocks` answers (`KnowledgeSourceSync`) and the source's details
+  in the dashboard list.
+- **The re-read of a copy with no map.** No backfill can map a page, since its blocks'
+  creators are not in its text. Each turn reads which of its stored copies' revisions
+  have a map (`source_sync_notion.stored_pages`, `discussion_turns.mapped_among`), and a
+  copy with none, stored before its map was kept or whose map's write failed after its
+  row, is read again at its unchanged revision at its next listing, until it has one
+  ([rolling upgrades](rolling-upgrades.md), rule 717). A turn that cannot read the maps
+  marks none, and the next one reads them again.
 
 ## Surfaces
 

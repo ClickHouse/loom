@@ -79,9 +79,9 @@ async def _blocks(
 
 
 def _document(store: PageStore, blocks: list[dict[str, Any]]) -> Any:
-    markdown, spans, skipped = convert.page_markdown_spans(blocks)
+    markdown, spans, _ = convert.page_markdown_spans(blocks)
     return kind.page_document(
-        page_item(store.pages[PAGE]), blocks, markdown, spans, skipped, uri="https://x"
+        page_item(store.pages[PAGE]), blocks, markdown, spans, uri="https://x"
     )
 
 
@@ -120,14 +120,20 @@ async def test_the_markdown_heads_each_section_and_leaves_out_a_missing_one(
         "### Transcript\n\nAna: I can take it.\n\nBo: I'll review."
     )
     assert skipped == {}
-    # No transcript pointer: two sections. A pointer the store answers 404 for: likewise.
-    for store in (
-        _store(summary=SUMMARY, notes=NOTES),
-        _store(summary=SUMMARY, notes=NOTES, transcript=oid(8, "b")),
-    ):
-        text, _ = convert.page_markdown(await _blocks(store, monkeypatch))
+    # No transcript pointer: two sections, and the transcript counted as left out. A
+    # pointer the store answers 404 for: likewise.
+    unfound = _store(summary=SUMMARY, notes=NOTES, transcript=oid(8, "b"))
+    unfound.unshared.add(oid(8, "b"))
+    for store in (_store(summary=SUMMARY, notes=NOTES), unfound):
+        text, skipped = convert.page_markdown(await _blocks(store, monkeypatch))
         assert "### Summary" in text and "### Notes" in text
         assert "### Transcript" not in text and "Ana: I can take it." not in text
+        assert skipped == {"meeting_notes.transcript": 1}
+    # A section that holds no text is left out with its heading, and not counted.
+    store = _store()
+    store.blocks[SUMMARY] = []
+    text, skipped = convert.page_markdown(await _blocks(store, monkeypatch))
+    assert "### Summary" not in text and "### Notes" in text and skipped == {}
 
 
 async def test_a_meeting_page_maps_its_summary_notes_and_speakers(

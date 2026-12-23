@@ -17530,7 +17530,7 @@ in ClickHouse as before.
      blocks alone, with no property tags, item type or map. A page written on both builds
      during the roll alternates between the two texts at most once per edit, and the
      text hash keeps the mining step from running twice on one text. N reads a stored
-     copy that names no item type again at its unchanged revision, once
+     copy whose revision has no turn map again at its unchanged revision
      (`source_sync_notion.refetch_unchanged`), so a copy written before the roll, or by N-1
      during it, gets its map at its next listing, by the first full listing after the
      roll at the latest: one page read per stored page. N keys each page participant

@@ -39,6 +39,8 @@ def _written(world: _Store) -> dict[str, Any]:
         "properties": {
             "Name": {"id": "title", "type": "title", "title": _rt("Design notes")},
             "Stage": {"id": "st", "type": "select", "select": {"name": "Draft"}},
+            # A value with nothing a tag keeps: dropped, and counted on the copy.
+            "Owner": {"id": "ow", "type": "select", "select": {"name": " , "}},
         },
     }
     world.blocks[PAGE] = [
@@ -76,6 +78,7 @@ def test_the_upsert_carries_every_field_of_the_page_s_copy(world: _Store) -> Non
             "read_at": "2026-03-01T00:00:00.000Z",
             "text_sha256": sha256_text(f"Design notes\n{content}\n{json.dumps({'pdf': 1})}"),
             "skipped_blocks": {"pdf": 1},
+            "dropped": {"value_empty": 1},
         },
         "source_link": uri,
         "source_modified_at": "2026-01-01T00:00:00+00:00",

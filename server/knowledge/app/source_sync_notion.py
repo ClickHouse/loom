@@ -8,16 +8,19 @@ turn, when asked and once a day; otherwise each listed page, each known child pa
 and the database pages edited after the stored stamp. A page whose stored copy has
 the listed revision (its last edit time) and was read at least 90 s after it is
 skipped without a fetch; one read sooner is read and written again with its new read
-time, so it is skipped once that is past the margin. A copy that names no item type,
-which a build that mapped no block's author wrote, is read and written again once too
-(`refetch_unchanged`). A changed page's blocks are read and turned into Markdown
+time, so it is skipped once that is past the margin. A copy whose revision has no turn
+map (a build that mapped no block's author wrote it, or its map's write failed after its
+row) is read and written again too, until it has one (`stored_pages`,
+`refetch_unchanged`). A changed page's blocks are read and turned into Markdown
 (`convert.page_markdown_spans`), and the copy composed from them and the page's
 properties (`kinds.notion.page_document`) goes through the native write
 (`native_write.write_native`), whose speaker suppression drops the blocks of a person
-the namespace keeps out. The blocks a turn's written pages left out are summed by type
-in the sync state's `skipped_blocks`, replaced each turn. The child pages a read page
-holds are recorded in the sync state and listed on every later turn, so a child page is
-a document of its own; a child found during a turn is synced in the same turn. How a
+the namespace keeps out. A copy's metadata counts the blocks it left out by type
+(`skipped_blocks`), and the property tags, values and lines it dropped and an unlabelled
+transcript by reason (`dropped`); the blocks a turn's written pages left out are summed
+by type in the sync state's `skipped_blocks`, replaced each turn. The child pages a read
+page holds are recorded in the sync state and listed on every later turn, so a child page
+is a document of its own; a child found during a turn is synced in the same turn. How a
 known child is forgotten is told at `_Turn.known`.
 
 A listed page or a known child that is in the trash is left out of the listing, so
@@ -53,8 +56,8 @@ from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures, kinds
 from server.knowledge.domain.kinds import notion as kind
-from server.knowledge.domain.kinds.notion import reads_workspace
-from server.knowledge.domain.sources import KnowledgeSource, item_ids, json_object
+from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
+from server.knowledge.store import discussion_turns
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -75,6 +78,10 @@ SETTLE_S = 90.0  # not a setting: a margin on the store's stamp resolution and c
 _MAX_BLOCK_HOPS = 4  # not a setting: a bound on one lookup's requests
 # The metadata and sync-state key of the blocks left out, by type.
 SKIPPED_BLOCKS = "skipped_blocks"
+# The metadata key of what else a copy dropped, by reason (`kinds.notion.page_document`).
+DROPPED = "dropped"
+# The mark on a stored copy whose revision has no turn map (`stored_pages`).
+UNMAPPED = "unmapped"
 
 
 def _now() -> datetime:
@@ -129,7 +136,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result = sync.TurnResult()
     # What this turn's written pages left out, by block type: replaced each turn.
     result.kind_state[SKIPPED_BLOCKS] = {}
-    workspace = reads_workspace(src.items)
+    workspace = kind.reads_workspace(src.items)
     result.full = not workspace and (
         bool(detail.get("full")) or not sync.valid_stamp(stamp) or sync.full_due(detail)
     )
@@ -157,7 +164,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         for k, v in (stored_children if isinstance(stored_children, dict) else {}).items()
         if notion.valid_id(str(k))
     }
-    stored = await sync.stored_copies_with_room(src, result)
+    stored = await stored_pages(src, result)
     t = _Turn(src, token, result, known=known, stored=stored)
     result.kind_state["child_pages"] = t.known
     listed_at = _now()
@@ -463,17 +470,41 @@ def settled(revision: str, read_at: str) -> bool:
     return (read - edited).total_seconds() >= SETTLE_S
 
 
+async def stored_pages(src: KnowledgeSource, result: sync.TurnResult) -> dict[str, dict[str, str]]:
+    """The source's stored copies by page id, as `sync.stored_copies_with_room` reads them
+    for the turn, each searchable copy of the turn's `copies` whose revision has no turn
+    map marked `unmapped`, so whichever copy of a page a turn compares is marked: a build
+    that mapped no block's author wrote it, or its map's write failed after its row
+    (`discussion_writes.record_turn_map`). None is marked when the maps cannot be read
+    (logged): the next turn reads them again."""
+    stored = await sync.stored_copies_with_room(src, result)
+    assert result.copies is not None  # a turn that names no listed addresses reads every copy
+    copies = [c for c in result.copies if c["searchable"]]
+    keys = [(c["source_uri"], int(c.get("revision") or 0)) for c in copies]
+    try:
+        mapped = await discussion_turns.mapped_among(src.org, home(src)[0], keys)
+    except Exception as e:  # noqa: BLE001 — unread maps mark nothing; the next turn reads them
+        log.warning(
+            "knowledge_source_sync: turn maps of source %s unread: %s",
+            src.source_id,
+            type(e).__name__,
+        )
+        return stored
+    for copy, key in zip(copies, keys, strict=True):
+        if key not in mapped:
+            copy[UNMAPPED] = "1"
+    return stored
+
+
 def refetch_unchanged(f: dict[str, Any], prior: dict[str, str] | None, uri: str) -> bool:
     """Whether a page whose stored copy is `prior` is read and written again although its
     revision is unchanged: the copy was read too soon after that revision (a later edit
-    may share the stamp), or it names no item type, so a build that mapped no block's
-    author wrote it and its turn map is missing. Every write stamps one, so such a
-    copy is read once."""
+    may share the stamp), or its revision has no turn map (`stored_pages`), so nothing
+    maps its blocks' authors. Every write maps the page, so such a copy is read until its
+    map is in."""
     if not prior or prior["source_uri"] != uri:
         return False
-    return not settled(f["modifiedTime"], prior.get("read_at", "")) or not prior.get(
-        "source_item_type"
-    )
+    return not settled(f["modifiedTime"], prior.get("read_at", "")) or bool(prior.get(UNMAPPED))
 
 
 async def _sync_page(
@@ -559,7 +590,7 @@ async def write_page(
     """Write a page read at `read_at` as its copy (`kinds.notion.page_document`): given up
     when it holds no text or passes the size bound. A written page's blocks left out are
     added to the turn's `skipped_blocks`."""
-    doc = kind.page_document(f, read.blocks, read.markdown, read.spans, read.skipped, uri=uri)
+    doc = kind.page_document(f, read.blocks, read.markdown, read.spans, uri=uri)
     if not doc.text.strip():
         return sync.give_up(f, result, "no_text")
     if len(doc.text.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
@@ -596,6 +627,8 @@ async def _write(
     }
     if skipped:
         metadata[SKIPPED_BLOCKS] = skipped
+    if doc.counts:
+        metadata[DROPPED] = dict(doc.counts)
     try:
         written = await native_write.write_native(src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
@@ -672,7 +705,9 @@ __all__ = [
     "fail_turn",
     "page_item",
     "read_page",
+    "refetch_unchanged",
     "settled",
+    "stored_pages",
     "turn",
     "write_page",
 ]

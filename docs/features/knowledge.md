@@ -3473,9 +3473,10 @@ each unchanged window's stored vector, so a page read within 90 seconds of its r
 is written once more with no embedding, once in practice, since the next pass reads it
 past the margin. A turn handles the pages that changed (no stored copy, another revision or
 another address) before such re-reads, so a pass bound spent on them delays no edit. A
-stored copy with no `source_item_type`, written by a build that kept no
-[turn map](#who-wrote-each-part-of-a-page) of a page, is read and written again once at
-its unchanged revision, like a copy read too soon. A changed page's blocks are read,
+stored copy whose revision has no [turn map](#who-wrote-each-part-of-a-page), written by
+a build that kept none or one whose map's write failed after the copy, is read and
+written again at its unchanged revision like a copy read too soon, until it has one. A
+changed page's blocks are read,
 nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
 to-dos (`- [x]`), quotes and callouts as `>` quotes, code fenced with its language,
@@ -3486,11 +3487,12 @@ synced blocks with their children inline, and a run of images or videos as
 meeting block is a `## <meeting title>` heading followed by its summary, notes and
 transcript, each under a `### Summary`, `### Notes` or `### Transcript` heading; the
 block points to each section by id, the turn reads them within the page's 300 requests,
-and a section the block does not point to, the store cannot find or that holds no text
-is left out with its heading. Left out and counted by type in the document's metadata
-(`skipped_blocks`): a child database (for a source of page and database items), a file,
-a PDF, a link that is not an https address, a synced copy whose original is not shared
-with the integration, and any type the converter does not map. The source's
+and a section that holds no text is left out with its heading. Left out and counted by
+type in the document's metadata (`skipped_blocks`): a child database (for a source of page
+and database items), a file, a PDF, a link that is not an https address, a synced copy
+whose original is not shared with the integration, a meeting section the block does not
+point to or the store cannot find (`meeting_notes.summary`, `meeting_notes.notes` or
+`meeting_notes.transcript`), and any type the converter does not map. The source's
 `sync.skipped_blocks` (on `knowledge.source.list` and `inspect`) holds the sum of those
 counts over the pages its last sync pass wrote, replaced by each pass, so the source's
 details show what its last pass left out. `ingested_format` is `blocks`, `read_at` is
@@ -3509,7 +3511,10 @@ none). A value is lower-cased, each run of spaces, commas and control characters
 nothing left is dropped. Each rich-text property with text leads the copy as one
 `<Property>: <text>` line (at most 1,000 characters), before the blocks' Markdown. A
 page keeps at most 20 such tags (its `state:` tag among them) and 20 leading lines; the
-properties are read in name order, so the same ones are kept each time. A title is the
+properties are read in name order, so the same ones are kept each time. What a page's
+properties lose is counted in its copy's `dropped` metadata, by reason: the tags past the
+bound (`tags_over_limit`), the lines past it (`lead_over_limit`) and the values with
+nothing left (`value_empty`). A title is the
 copy's title, and any other property type (a number, a date, a person, a relation) gives
 nothing. Only the `state:` and `prop-` prefixes are written, whatever a property is
 named, so no property sets a tag of the namespace's own vocabulary. An edit of a property
@@ -3528,15 +3533,15 @@ an editor the store credits to the block's creator, since it does not say what t
 changed. A page holding a meeting block is a meeting (`source_item_type`
 `meeting_transcript`, dated by the meeting's start): its summary is one turn of the
 platform's assistant, each `<speaker>: <text>` paragraph of its transcript a turn of the
-speaker named (a transcript with no such paragraph gives none), and its notes the turns
-of their blocks' creators; a search hit in it names its speakers as a meeting's do. Any
-other page is `other_document`, whose hits name no speaker. The
-[person erasure](../architecture/speaker-erasure.md) reads a page by the user ids of its
-map: an erasure keyed by a person's page store id removes their blocks whole, keeping
-everyone else's, and every later write of the page leaves out the blocks of a person the
-namespace keeps out. The preview takes no page store id yet, so it answers a `notion`
-source as `no_author_ids`. A page's windows are cut at its turns' edges, as a meeting's
-are.
+speaker named (a transcript with no such paragraph gives none, and is counted in the
+copy's `dropped` metadata as `transcript_unlabelled`), and its notes the turns of their
+blocks' creators; a search hit in it names its speakers as a meeting's do. Any other page
+is `other_document`, whose hits name no speaker. The map keys each block's creator by
+their page store user id (`uid:notion:<id>`), and every later write of the page leaves
+out the blocks of a person a keep-out entry on that key names, keeping everyone else's
+whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
+no page store id yet, so a `notion` source answers `no_author_ids`. A page's windows are
+cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
 source's sync state, at most 200 per source (more are counted in their parent's

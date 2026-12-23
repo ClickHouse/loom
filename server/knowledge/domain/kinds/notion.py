@@ -437,8 +437,34 @@ def _meeting_time(meeting: Mapping[str, Any]) -> datetime | None:
     return None
 
 
-def _turn(speaker: str, ref: int, kind: AuthorKind | Literal[""], start: int, end: int) -> Turn:
-    return Turn(0, speaker, ref, None, None, None, start, end, "", None, author_kind=kind)
+def _turn(speaker: str, *, ref: int, kind: AuthorKind | Literal[""], start: int, end: int) -> Turn:
+    """A turn over the characters [`start`, `end`), with no time, numbered later
+    (`_numbered`)."""
+    return Turn(
+        turn_id=0,
+        speaker=speaker,
+        speaker_ref=ref,
+        offset_start_ms=None,
+        offset_end_ms=None,
+        said_at=None,
+        char_start=start,
+        char_end=end,
+        permalink="",
+        asr_confidence=None,
+        author_kind=kind,
+    )
+
+
+@dataclass(slots=True)
+class _Person:
+    """A participant of a page's map while its blocks are read: the first name and kind
+    the store gives for the user id, and whether they last edited a block another id
+    created."""
+
+    store_id: str
+    name: str = ""
+    bot: bool = False
+    edits: bool = False
 
 
 def _numbered(turns: Sequence[Turn], people: Sequence[Participant]) -> tuple[Turn, ...]:
@@ -459,10 +485,10 @@ def _section_turns(text: str, span: BlockSpan, start: int) -> list[Turn]:
     [] when none is labelled. `start`: where the section's text starts in `text`."""
     end = start + span.char_end - span.char_start
     if span.section == "summary":
-        return [_turn("Summary", -1, "agent", start, end)]
+        return [_turn("Summary", ref=-1, kind="agent", start=start, end=end)]
     found = paragraph_turn_map(text[start:end])
     return [
-        _turn(t.speaker, -1, "person", start + t.char_start, start + t.char_end)
+        _turn(t.speaker, ref=-1, kind="person", start=start + t.char_start, end=start + t.char_end)
         for t in (found.turns if found is not None else ())
     ]
 
@@ -490,7 +516,7 @@ def page_turn_map(
     a `meeting_transcript` timed by the meeting's start, any other an `other_document`.
     With what it left unmapped (`transcript_unlabelled`: a transcript naming no speaker)."""
     index: dict[str, int] = {}
-    people: list[dict[str, Any]] = []
+    people: list[_Person] = []
 
     def ref(user: Mapping[str, Any]) -> int:
         uid = str(user.get("id") or "")
@@ -498,10 +524,10 @@ def page_turn_map(
             return -1
         if uid not in index:
             index[uid] = len(people)
-            people.append({"id": uid, "name": "", "bot": False, "edits": False})
-        found = people[index[uid]]
-        found["name"] = found["name"] or str(user.get("name") or "")
-        found["bot"] = found["bot"] or user.get("type") == "bot"
+            people.append(_Person(uid))
+        who = people[index[uid]]
+        who.name = who.name or str(user.get("name") or "")
+        who.bot = who.bot or user.get("type") == "bot"
         return index[uid]
 
     ref(creator)
@@ -511,7 +537,8 @@ def page_turn_map(
     def close() -> None:
         if run:
             who, first, last = run[0][0], run[0][1], run[-1][1]
-            turns.append(_turn("", who, "", offset + first.char_start, offset + last.char_end))
+            start, end = offset + first.char_start, offset + last.char_end
+            turns.append(_turn("", ref=who, kind="", start=start, end=end))
             run.clear()
 
     unlabelled = 0
@@ -525,7 +552,7 @@ def page_turn_map(
             continue
         who, editor = ref(span.created_by), ref(span.last_edited_by)
         if who >= 0 and editor >= 0 and editor != who:
-            people[editor]["edits"] = True
+            people[editor].edits = True
         if run and (who < 0 or run[-1][0] != who):
             close()
         run.append((who, span))
@@ -534,12 +561,12 @@ def page_turn_map(
     close()
     participants = tuple(
         Participant(
-            p["name"],
-            "",
-            p["id"],
-            non_human=p["bot"],
+            name=p.name,
+            email="",
+            store_id=p.store_id,
+            non_human=p.bot,
             store_kind=SPEC.kind,
-            edits_unattributed=p["edits"],
+            edits_unattributed=p.edits,
         )
         for p in people
     )
@@ -565,16 +592,15 @@ def page_document(
     blocks: Sequence[Any],
     markdown: str,
     spans: Sequence[BlockSpan],
-    skipped: Mapping[str, int],
     *,
     uri: str,
 ) -> NativeDocument:
     """A read page as its copy: titled and linked as listed (`item`, a listed page's fields
     with its `properties` and its creator, `created_by`), its text its leading property
     lines (`page_facets`), then its blocks' Markdown, tagged by its properties and mapped
-    by who wrote each block (`page_turn_map`, its offsets on the final text). Its counts:
-    the blocks left out by type, the property values and lines dropped, and what the map
-    left unmapped."""
+    by who wrote each block (`page_turn_map`, its offsets on the final text). Its counts,
+    by reason: the property tags, values and lines dropped, and what the map left
+    unmapped; the blocks the Markdown left out are the converter's count."""
     properties = item.get("properties")
     facets = page_facets(properties if isinstance(properties, Mapping) else {})
     text = "\n\n".join(part for part in ("\n".join(facets.lead), markdown) if part)
@@ -605,7 +631,7 @@ def page_document(
         item_type=turn_map.item_type,
         turn_map=turn_map,
         access=None,
-        counts={**skipped, **facets.dropped, **unmapped},
+        counts={**facets.dropped, **unmapped},
     )
 
 
