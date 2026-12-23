@@ -52,8 +52,8 @@ owes in full where the pass's map did not, as another pass may have written its 
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
 module still owed whose `go.mod` the target lacks leaves the key, and each module
 holding one of its files marked from the entry's base, or from any base where the entry
-is a full run's, is owed in its place from that base, or in full where the pass's map
-owes the holder from another commit, whether the pass read the entry or another pass
+owes it in full, is owed in its place from the entry's base, or in full where the pass's
+map owes the holder from another commit, whether the pass read the entry or another pass
 wrote it since (`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window
 from the watermark hands on or deletes with it, which that window's runs answer for. A
 module whose delta applied is built, whatever line of the output names it failed. A

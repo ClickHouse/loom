@@ -423,8 +423,9 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     )
 
 
-# not a setting: the claim spans one read and one insert, well inside it, and a key a
-# stopped upload holds is free again once it expires
+# not a setting: with `settle_writes` the block ends `rmt_carry.send_bound_s()` before the
+# TTL (24.5 s at the defaults, 5.5 s of 30 left for the read and the insert); much less
+# leaves it none, so every first upload of a batch would fail
 _RESERVE_TTL_S = 30.0
 """The claim on a new batch's ID: one read and one insert run under it, and the insert
 ends before the claim's TTL or keeps the key until it expires (`settle_writes`), so the

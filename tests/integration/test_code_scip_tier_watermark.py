@@ -712,7 +712,7 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
     full in `svc`'s place, and the root's build at `d` applies the file and ends the mark."""
     from server.code.app.index.entry_lock import tier_rows
 
-    overlap, moved, whole = case == "while-it-builds", case == "moved", case == "in-full"
+    overlap, moved, in_full = case == "while-it-builds", case == "moved", case == "in-full"
 
     org, ns = unique_org("scip-go-unmoduled"), "code-go-unmoduled"
     repo = await _repo()
@@ -807,7 +807,7 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
         b_stopped.set()
         assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": a})
         assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{a}") == {old}
-        if whole:
+        if in_full:
             await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": ""}))
         if overlap:
             assert await later
@@ -831,7 +831,7 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
         "in-full": [("--full", d, ["."]), (a, d, ["lib"])],
     }
     assert runs[1:] == after[case]
-    assert await _names(repo, org, ns, old) == {"root.d" if moved or whole else "root.a"}
+    assert await _names(repo, org, ns, old) == {"root.d" if moved or in_full else "root.a"}
     assert await _names(repo, org, ns, other) == {"lib.d"}
 
 
