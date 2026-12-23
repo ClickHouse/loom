@@ -548,7 +548,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:republish",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
-            "server.memory.store.sweeps:_confirmed_stubs",
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
