@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,7 +34,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     ProfilePreview,
 )
-from server.knowledge.app import item_links_read, item_links_write, source_profile, sources
+from server.knowledge.app import (
+    item_links_read,
+    item_links_write,
+    source_corpus,
+    source_profile,
+    source_publication,
+    sources,
+)
 from server.knowledge.app.item_links_read import LinkScope
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import (
@@ -584,7 +592,7 @@ def _sampling(
     `unread`, fails the test. The head read answers what `documents.head_columns`
     selects, the columns asked and no other, and the visibility check of a links read
     runs over those rows."""
-    stored = {
+    by_uri = {
         r.source_uri: r.model_copy(update={"reach_removed": [_LAPSED]})
         if r.source_uri in hidden
         else r
@@ -601,7 +609,7 @@ def _sampling(
 
     async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
         selected = ("source_uri", "version", "superseded_at", *columns)
-        return {u: {c: getattr(stored[u], c) for c in selected} for u in uris}
+        return {u: {c: getattr(by_uri[u], c) for c in selected} for u in uris}
 
     async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
         return set(targets)
@@ -612,7 +620,7 @@ def _sampling(
 
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
-    monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
+    monkeypatch.setattr(item_links_read.documents, "head_columns", heads)
     monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
     monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
@@ -654,11 +662,42 @@ async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
 
 
+async def test_preview_retains_the_proof_of_each_mirrored_copy_it_lists(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copies in a mirror are checked by their access list: the copy the plan admits is
+    listed and the answer retains its admission; the copy it does not admit is not
+    listed, its text is not read and nothing of it is retained."""
+    admitted, refused = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (admitted, refused)]
+    _sampling(monkeypatch, rows, unread=frozenset({refused}))
+
+    class Plan:
+        async def check(self, candidates: list[dict[str, str]]) -> list[Any]:
+            return [SimpleNamespace(candidate=c) for c in candidates if c["source_uri"] == admitted]
+
+    plan = Plan()
+
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        # `eng` stands for the mirror that holds the copies
+        return LinkScope(org, (), 0, plan, ("eng",), LabelScope(targets=()))  # type: ignore[arg-type]
+
+    retained: list[Any] = []
+    monkeypatch.setattr(item_links_read, "scope_for", scope)
+    monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert [i.source_uri for i in got.items] == [admitted]
+    listed = [(p, [a.candidate["source_uri"] for a in items]) for p, items in retained]
+    assert listed == [(plan, [admitted])]
+
+
 async def test_preview_plans_each_chunk_before_reading_the_next(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sample's heads and visibility take one read each, and each chunk of texts is
-    planned before the next is read, so a preview holds one chunk's texts at a time."""
+    """The heads of this sample fit one read and its visibility takes one check, and each
+    chunk of texts is planned before the next is read, so a preview holds one chunk's
+    texts at a time."""
     rows = [
         _ticket(f"https://tracker.example.com/acme/{n}", "no URL", parent="40")
         for n in range(100, 145)
@@ -675,7 +714,7 @@ async def test_preview_plans_each_chunk_before_reading_the_next(
 
         monkeypatch.setattr(owner, name, call)
 
-    spy(source_profile.documents_store, "head_columns")
+    spy(item_links_read.documents, "head_columns")
     spy(item_links_read, "visible")
     spy(source_profile.documents_store, "get_many_by_uris")
     spy(item_links_write, "preview_plan")

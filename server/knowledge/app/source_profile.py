@@ -409,10 +409,14 @@ async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[
     read (`item_links_read.visible`), an ordinary item by the caller's reach and labels, a
     mirrored copy by its access list. The heads of the whole sample are read as a links
     read reads them (`item_links_read.head_rows`), with the columns that check reads,
-    and checked at once; only the texts are read a chunk at a time."""
-    # Imported here: the links read reaches the source access module, whose write path
-    # imports this one.
-    from server.knowledge.app import item_links_read
+    and checked at once; only the texts are read a chunk at a time. A mirrored copy
+    keeps the admission its check returned: the answer retains the proof of each copy a
+    chunk lists before the chunk leaves here (`source_publication`), so access that ends
+    before the answer is sent refuses it, as for every other read that serves a copy."""
+    # Imported here: the links read and the proof of a copy reach the source access
+    # module, whose write path imports this one.
+    from server.knowledge.app import item_links_read, source_publication
+    from server.knowledge.app.source_corpus import Proofs
 
     uris = await copy_freshness.served(
         src.org,
@@ -436,6 +440,8 @@ async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[
         rows = [got[u] for u in wanted if u in got]
         if rows:
             kept += len(rows)
+            admitted = [a for r in rows if (a := seen[namespace, r.source_uri]) is not None]
+            source_publication.retain(Proofs(scope.plan, tuple(admitted)))
             yield rows
         if kept >= PREVIEW_ITEMS:
             return
