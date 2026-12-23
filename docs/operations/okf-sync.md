@@ -149,7 +149,8 @@ names no org with no `--org`, or an agent's run without a token.
   each delete 422 `UNKNOWN_ARGUMENT` and deletes nothing. A run with a copy to prune
   prints, for each copy, that the target is older than the client, counts it as a failed
   prune, sends its writes as usual and exits 1. The first run after the public Loom is
-  upgraded prunes the copies.
+  upgraded prunes the copies. `--dry-run` sends no delete, so it does not show this
+  refusal.
 - While the public Loom is in a rolling upgrade from such a release, a replica on the
   release that takes the field answers each delete 503 `rollout_incomplete` until every
   replica runs it, and a replica still on the release before answers the 422. Neither

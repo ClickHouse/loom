@@ -347,6 +347,7 @@ answers each delete 503 `rollout_incomplete` until every replica runs it, and a 
 still on the release before answers the 422. A run with a copy to prune counts each as a
 failed prune, prints why, sends its writes as usual and exits 1; the next run against an
 upgraded target prunes the copies ([guards](../../operations/okf-sync.md#guards)).
+`--dry-run` sends no delete, so it does not show this refusal.
 [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 
