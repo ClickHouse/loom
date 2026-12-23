@@ -4498,6 +4498,37 @@ async def test_a_pass_keeps_what_another_wrote_to_the_retry_key_after_its_read(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mine", "marked", "owed", "taken"),
+    [
+        ({}, True, {".": "a"}, {".": "a"}),  # the root holds the file `svc` marked
+        ({".": "c"}, True, {".": ""}, {".": "a"}),  # owed from another commit: in full
+        ({".": "a"}, True, {".": "a"}, {}),  # owed so already, as `_known_retry` leaves it
+        ({}, False, {}, {}),  # no file of it marked: nothing owed
+    ],
+    ids=["unowed", "other-base", "owed", "unmarked"],
+)
+async def test_a_pass_owes_the_module_that_holds_the_marks_of_one_another_wrote_it_lacks(
+    mine: dict[str, str], marked: bool, owed: dict[str, str], taken: dict[str, str]
+) -> None:
+    """Another pass, whose checkout holds `svc/go.mod`, wrote `svc` to the key from `a` once
+    this one read it, and marked `svc/old.go` from there. This pass's checkout holds no
+    `svc` module, and the root holds the file: the root is owed from `a` in `svc`'s place,
+    or in full where this pass's map owes it from another commit, as `_known_retry` owes
+    it for a key the pass read, and is taken as owed from `a`, which keeps it past the
+    move unless a run of the pass builds it from there or in full (`_still_owed`). The
+    key the pass writes names no `svc`."""
+    state = {w.RETRY: json.dumps({"svc": "a"})}
+    if marked:
+        state["scip_stale:go:svc/old.go"] = "unbuilt:a"
+    found: dict[str, str] = {}
+    repo, dirs = _marked_repo(state), ["", "lib"]
+    assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), {}, found) == owed
+    assert state[w.RETRY] == (json.dumps(owed) if owed else "")
+    assert found == taken
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("window", ["svc", "none"])
 async def test_a_pass_keeps_a_retry_another_wrote_whatever_write_of_the_key_it_makes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str

@@ -51,8 +51,9 @@ in full, and owes in full a module the two name from different commits; one the 
 owes in full where the pass's map did not, as another pass may have written its rows,
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
 module still owed whose `go.mod` the target lacks leaves the key, and each module that
-holds one of its files marked from its base is owed from there in its place
-(`_known_retry`). A module whose delta applied is built, whatever line of the output
+holds one of its files marked from its base is owed from there in its place, whether the
+pass read the entry or another pass wrote it since (`_known_retry`, `_absorb`,
+`_of_checkout`). A module whose delta applied is built, whatever line of the output
 names it failed. A module noted `unavailable` runs again when a window changes it, or
 with a module that
 failed or was held beside it. A module failure that no retry key names clears the
@@ -673,25 +674,36 @@ async def _known_retry(
     repo: CodeRepo, cfg: RepoConfig, dirs: list[str], retry: dict[str, str]
 ) -> dict[str, str]:
     """The stored retry map without the keys that are no `go.mod` dir of the checkout
-    (`dirs`), each module of the checkout that holds a file under a dropped key's directory
-    marked from that key's base (`_mark_unbuilt`) owed from that base in its place, or in
-    full where the map owes it from another. A build that ran beside this one can have
-    stored a name such as `../x`, and every retry pass would select it again. A window can
-    also take out the `go.mod` of a module still owed, leaving its files to the module
-    above it, and where the module was added after the watermark's commit no window from
-    there names them (`_handed_on` reads no `go.mod` change): the run of the module that
-    holds them now ends their marks (`_end_unbuilt`), or the module stays owed. The pass's
-    writes of the key, each under its claim (`_put_retry`), leave the dropped keys out; the
-    log counts them and does not name them."""
+    (`dirs`), each module of the checkout that holds a file one of them marked owed in its
+    place (`_of_checkout`). A build that ran beside this one can have stored a name such
+    as `../x`, and every retry pass would select it again. A window can also take out the
+    `go.mod` of a module still owed, leaving its files to the module above it, and where
+    the module was added after the watermark's commit no window from there names them
+    (`_handed_on` reads no `go.mod` change): the run of the module that holds them now ends
+    their marks (`_end_unbuilt`), or the module stays owed. The pass's writes of the key,
+    each under its claim (`_put_retry`), leave the dropped keys out; the log counts them
+    and does not name them."""
+    kept, dropped = await _of_checkout(repo, cfg, dirs, retry)
+    if dropped:
+        logger.warning(
+            "code_scip_go_delta: %s: %d stored retry keys are not modules of the checkout; dropped",
+            cfg.namespace,
+            dropped,
+        )
+    return kept
+
+
+async def _of_checkout(
+    repo: CodeRepo, cfg: RepoConfig, dirs: list[str], owed: dict[str, str]
+) -> tuple[dict[str, str], int]:
+    """`owed`, a retry map, without its keys that are no `go.mod` dir of the checkout
+    (`dirs`), and the number of those. In their place each module of the checkout that
+    holds a file under such a key's directory marked from that key's base
+    (`_mark_unbuilt`) is owed from that base, or in full where the map owes it from
+    another, as no run from either base ends the other's marks."""
     known = {d or "." for d in dirs}
-    kept = {m: base for m, base in retry.items() if m in known}
-    if not (dropped := {m: base for m, base in retry.items() if m not in known}):
-        return kept
-    logger.warning(
-        "code_scip_go_delta: %s: %d stored retry keys are not modules of the checkout; dropped",
-        cfg.namespace,
-        len(dropped),
-    )
+    kept = {m: base for m, base in owed.items() if m in known}
+    dropped = {m: base for m, base in owed.items() if m not in known}
     for base in sorted(set(dropped.values())):
         gone = [m for m, at in dropped.items() if at == base]
         with own_write_reads():  # a stopped pass can have written them just now
@@ -701,7 +713,7 @@ async def _known_retry(
         left = [p for p in marked if any(m == "." or p.startswith(f"{m}/") for m in gone)]
         for module in filter(None, await asyncio.to_thread(_by_module, left, dirs)):
             kept[module] = base if kept.get(module, base) == base else ""
-    return kept
+    return kept, len(dropped)
 
 
 async def _absorb(
@@ -725,16 +737,15 @@ async def _absorb(
     a pass's (`_keep_owed_whole`). Past its move the pass leaves each module of `taken`
     owed unless a run of it built the module from the entry's base or in full
     (`_still_owed`). A pass that another one superseded while it built reads and writes
-    nothing: its claim raises (`BuildSuperseded`)."""
+    nothing: its claim raises (`BuildSuperseded`). An entry of a module the checkout lacks,
+    as another pass's whose checkout held it, stands for each module of the checkout that
+    holds a file it marked (`_of_checkout`, as `_known_retry` reads the key the pass
+    read)."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     with own_write_reads():
         stored = await _retry(repo, cfg)
-    known = {d or "." for d in dirs}
-    found = {
-        m: base
-        for m, base in stored.items()
-        if m in known and (m not in retry or retry[m] not in ("", base))
-    }
+    entries, _ = await _of_checkout(repo, cfg, dirs, stored)
+    found = {m: base for m, base in entries.items() if m not in retry or retry[m] not in ("", base)}
     retry.update((m, "" if m in retry else base) for m, base in found.items())
     taken.update(found)
     return stored
