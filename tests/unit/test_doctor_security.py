@@ -14,7 +14,7 @@ import pytest
 
 from server.cli import _client, doctor, doctor_security
 from tests.unit.cli_commands import parsed, session_of
-from tests.unit.login_session import jwt
+from tests.unit.login_session import empty_home, jwt, sign_in
 
 ROUND = "0123456789abcdef0123456789abcdef"
 PASSED = [
@@ -174,9 +174,7 @@ def test_the_follow_up_names_the_server_a_run_read_from_the_environment(
     """Fails when the command that follows the erasure names no server for a run that read
     its server from `LOOM_BASE_URL`, which the shell the line runs in need not hold, or
     when the SDK's `loom erasure status` does not take the line."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    for name in ("LOOM_PROFILE", "LOOM_CONFIG_FILE", "LOOM_API_KEY_FILE", "LOOM_CLIENT_ID"):
-        monkeypatch.delenv(name, raising=False)
+    empty_home(monkeypatch, tmp_path)
     monkeypatch.setenv("LOOM_API_KEY", "t")
     monkeypatch.setenv("LOOM_BASE_URL", "https://loom.example.com")
     monkeypatch.setattr(doctor_security, "connect", _client.connect)
@@ -185,6 +183,19 @@ def test_the_follow_up_names_the_server_a_run_read_from_the_environment(
     line = capsys.readouterr().err.split("`")[1]
     assert session_of(line) == (None, "https://loom.example.com", None)
     assert parsed(line).erasure_id == "e-1"
+
+
+def test_the_follow_up_names_the_profile_whose_session_signed_the_run(
+    server, monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when the command names no profile for a run the session of `LOOM_PROFILE`
+    signed: a shell without the variable would read the default profile's session."""
+    sign_in(empty_home(monkeypatch, tmp_path), work=("https://loom.example.com", "W1"))
+    monkeypatch.setenv("LOOM_PROFILE", "work")
+    monkeypatch.setattr(doctor_security, "connect", _client.connect)
+    server.answers["remove"] = [(200, dict(LEFT))]
+    assert doctor._cmd_doctor(_args(remove=True, yes=True, server_url=None)) == 1
+    assert session_of(capsys.readouterr().err.split("`")[1]) == (None, None, "work")
 
 
 def test_the_follow_up_of_a_run_given_a_token_names_no_org_and_no_token(server, capsys) -> None:

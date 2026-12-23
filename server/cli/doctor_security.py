@@ -189,7 +189,7 @@ def _remove(base: str, token: str, args: argparse.Namespace) -> int:
         print(f"namespace {ns}: erased and deleted")
     if code:
         # `erasure.status` is addressed by the erasure's id and names no org: the line
-        # carries the server, and the profile whose session signed the run.
+        # carries the server options alone (`sdk_words`).
         follow = printed_command(
             ["loom", "erasure", "status", str(out.get("erasure_id", ""))],
             sdk_words(args, SDK_SERVER_OPTIONS),
