@@ -217,12 +217,18 @@ def sent_text(pf: ParsedFile) -> SentText:
         from server.code.domain.extract.lang_sfc import default_import_bindings
 
         defaults = default_import_bindings(pf)
+    packages: dict[str, str] = {}
+    if pf.lang == "go":
+        from server.code.domain.extract.lang_go import go_import_aliases
+
+        packages = {n: path.rpartition("/")[2] for n, path in go_import_aliases(pf).items()}
     return SentText(
         code=b"".join(code).decode("utf-8", "replace"),
         quoted=b"".join(quoted).decode("utf-8", "replace"),
         imported=b"".join(imported).decode("utf-8", "replace"),
         aliases=aliases,
         defaults=defaults,
+        packages=packages,
     )
 
 

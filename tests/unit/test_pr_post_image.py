@@ -2218,6 +2218,39 @@ def test_the_name_of_a_class_that_moves_finds_its_uses_and_its_members_callers(
     ]
 
 
+@pytest.mark.parametrize(
+    ("indexed", "sent", "via"),
+    [
+        (3, 1, ["", "member"]),  # few enough to walk from the members too
+        (5, 1, [""]),  # few enough to walk
+        (1, 6, None),
+    ],
+)
+def test_a_class_that_moves_counts_once_among_its_namesakes(
+    monkeypatch: pytest.MonkeyPatch, indexed: int, sent: int, via: list[str] | None
+) -> None:
+    index = _Index(
+        {
+            UTIL: STORE_CLASS,
+            APP: USES_CLASS.format("pkg.util"),
+            **{f"pkg/old{n}.py": STORE_CLASS for n in range(1, indexed)},
+        },
+        [
+            ("pkg.app::run", "pkg.util::Store", APP, 5),
+            ("pkg.app::run", "pkg.util::Store::save", APP, 6),
+        ],
+    )
+    files = {
+        STORE: STORE_CLASS,
+        APP: USES_CLASS.format("pkg.store"),
+        **{f"pkg/new{n}.py": STORE_CLASS for n in range(1, sent)},
+    }
+    diff = _move(UTIL, STORE)
+    answer = _hop(monkeypatch, index, "callers", "Store", pr_number=7, pr_files=files, pr_diff=diff)
+    assert answer.get("ambiguous", False) is (via is None)
+    assert [e.get("via", "") for e in answer["edges"]] == (via or [])
+
+
 def test_the_name_of_a_class_finds_the_callers_of_a_method_the_pull_request_adds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

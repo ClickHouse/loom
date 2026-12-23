@@ -109,7 +109,9 @@ class Definition:
     kind: str
     start: int  # lines from 1, both ends inclusive
     end: int
-    embeds: frozenset[str] = frozenset()  # the bare names of the types a Go type embeds
+    # the types a Go type embeds, each `package::Type`: its own package, or the name the file
+    # has for another
+    embeds: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +125,8 @@ class SentText:
     aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # `x as y`: x -> (y,)
     # a name the file gives another module's default export -> the module as written
     defaults: Mapping[str, str] = field(default_factory=dict)
+    # the name a Go file has for a package -> the last part of its import path
+    packages: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -610,7 +614,9 @@ class _Merge:
             sites = sorted(n for w in names for n in self.sites.get((group.caller, w), ()))
             self._place(group, group.calls, [n for n in sites if not _take(used, n)])
             self.bound.update((w, n) for w in names for n in group.used())
-        if group.calls:
+        if group.kind == "inherits" and self.path.endswith(".go"):
+            self._keep_go_bases(group)
+        elif group.calls:
             self._place(group, group.calls, self._written(group, names))
 
     def _default_names(self, group: _Group) -> list[str]:
@@ -713,8 +719,6 @@ class _Merge:
         """The lines of the caller's own text that hold one of `names` and no edge of the
         group."""
         caller = group.caller
-        if group.kind == "inherits" and self.path.endswith(".go"):
-            return self._go_bases(group)
         if isinstance(caller, str):
             start, end = 1, len(self._words.lines)
         elif group.kind == "overrides":  # a method does not write what it overrides
@@ -731,19 +735,38 @@ class _Merge:
             held = {n for n in held if self.now.function_at(n) is None}
         return sorted(held)
 
-    def _go_bases(self, group: _Group) -> list[int]:
-        """The lines of the rows from a Go type to its bases. A type writes what it embeds,
-        and not the interfaces it satisfies: the row of one stays, on the type's line or, for
-        a type of another file, on the interface's."""
+    def _keep_go_bases(self, group: _Group) -> None:
+        """Keep the rows from a Go type to its bases, on the type's line or, for a type of
+        another file, on the interface's. A type writes what it embeds, and not the interfaces
+        it satisfies: a row goes only with its embedding."""
         caller, was = group.caller, group.was
         if isinstance(caller, str):
-            targets = [(norm(str(c.rows[0]["to_qualified_name"])), c.line) for c in group.calls]
-            return [d.start for t in targets if (d := self.now.spelled(*t)) is not None]
-        if isinstance(was, Definition) and group.name in was.embeds:
-            # an edge the group has is that of the embedding now: of a namesake elsewhere
-            if group.name not in caller.embeds or group.used():
-                return []
-        return [call.line + group.shift for call in group.calls]
+            for call in [*group.calls]:
+                base = self.now.spelled(norm(str(call.rows[0]["to_qualified_name"])), call.line)
+                if base is not None:
+                    self._found(group, call, base.start)
+            return
+        # a call each: two namesakes on the type's line can share one
+        group.calls = [
+            _Call(c.line, [r], {norm(str(r["to_qualified_name"]))}, by_parser=False)
+            for c in group.calls
+            for r in c.rows
+        ]
+        embedded = was.embeds if isinstance(was, Definition) else frozenset()
+        left = [e for e in embedded - caller.embeds if bare(e) == group.name]
+        # an alias whose import left with the embedding names no row
+        gone = (self._embedded(group, left) or group.calls) if left else []
+        stay = self._embedded(group, caller.embeds)
+        for call in [c for c in group.calls if c in stay or c not in gone]:
+            self._found(group, call, call.line + group.shift)
+
+    def _embedded(self, group: _Group, embeds: Iterable[str]) -> list[_Call]:
+        """The calls of `group` to one of `embeds`, by the package's name in the file or in its
+        import path."""
+        names = {*embeds}
+        for package, _, name in [e.rpartition("::") for e in embeds]:
+            names.add(f"{self.text.packages.get(package, package)}::{name}")
+        return [c for c in group.calls if any(map(c.calls, names))]
 
     def _keep(self, call: _Call, line: int, group: _Group) -> None:
         """The call's rows at `line`, with the index's ids and names. A caller the change

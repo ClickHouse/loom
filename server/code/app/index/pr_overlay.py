@@ -1384,7 +1384,7 @@ def _indexed_definition(r: Mapping[str, Any]) -> Definition:
         kind=str(r["kind"]),
         start=int(r["start_line"]),
         end=int(r["end_line"]),
-        embeds=_embeds(str(r["signature"])),
+        embeds=_embeds(str(r["qualified_name"]), str(r["signature"])),
     )
 
 
@@ -1397,16 +1397,20 @@ def _sent_definition(s: Any) -> Definition:
         kind=s.kind,
         start=int(s.start_line),
         end=int(s.end_line),
-        embeds=_embeds(s.signature),
+        embeds=_embeds(s.qualified_name, s.signature),
     )
 
 
-def _embeds(signature: str) -> frozenset[str]:
-    """The bare names of the types that a Go struct's or interface's signature lists."""
+def _embeds(qualified_name: str, signature: str) -> frozenset[str]:
+    """`Definition.embeds` of the Go struct or interface with this name and signature."""
     from server.code.domain.extract.go_implementors import interface_method_names, struct_embeds
 
     listed = signature.partition(" [go:build")[0]
-    return frozenset(bare(n) for n in (*struct_embeds(listed), *interface_method_names(listed)[1]))
+    written = [*struct_embeds(listed), *interface_method_names(listed)[1]]
+    own = qualified_name.rpartition("::")[0]
+    return frozenset(
+        f"{package or own}::{name}" for package, _, name in (w.rpartition(".") for w in written)
+    )
 
 
 async def _capped_read(

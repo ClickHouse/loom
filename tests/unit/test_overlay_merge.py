@@ -138,6 +138,48 @@ def test_a_go_type_that_embeds_a_namesake_leaves_its_old_base() -> None:
     assert _edges(m) == [("m.jobs::A", "m.jobs::B", 3)]
 
 
+GO_EMBEDS = """package m
+
+import (
+	{}"example.com/a/x"
+	"example.com/a/y"
+)
+
+type B struct{{}}
+
+type A struct{{ {} }}
+"""
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize(
+    ("was", "now", "bases", "kept"),
+    [
+        (("", "x.B"), ("", "y.B"), ["a/x"], []),
+        # the row to `y.B` is that of an interface `A` satisfies
+        (("", "x.B"), ("", "n int"), ["a/x", "a/y"], ["a/y"]),
+        (("", "B"), ("", "n int"), ["m", "a/y"], ["a/y"]),
+        (("", "B"), ("", "B; n int"), ["m", "a/y"], ["a/y", "m"]),
+        (("", "x.B"), ("st ", "st.B"), ["a/x"], ["a/x"]),
+        (("st ", "st.B"), ("st ", "n int"), ["a/x", "a/y"], ["a/y"]),
+        (("st ", "st.B"), ("", "y.B"), ["a/x"], []),  # its alias left too
+    ],
+)
+def test_the_base_of_a_go_type_is_told_from_a_namesake_by_its_package(
+    was: tuple[str, str], now: tuple[str, str], bases: list[str], kept: list[str], compiled: bool
+) -> None:
+    def names(packages: list[str], *, compiled: bool) -> list[str]:
+        if compiled:
+            return [f"example.com/{p}::B" for p in packages]
+        return [f"{p.replace('/', '.')}.{p[-1]}::B" for p in packages]
+
+    parser = [("m.m::A", b, 10, "inherits") for b in names(bases, compiled=False)]
+    compiler = [("example.com/m::A", b, 10, "inherits") for b in names(bases, compiled=True)]
+    sent = "// a note\n" + GO_EMBEDS.format(*now)
+    m = _merge("m/a.go", GO_EMBEDS.format(*was), sent, parser, compiler if compiled else ())
+    assert [e[1:] for e in _edges(m)] == [(b, 11) for b in names(kept, compiled=compiled)]
+
+
 def test_a_go_interface_keeps_the_types_of_other_files_that_satisfy_it() -> None:
     """The index writes such a row in the file of the interface, on its line."""
     was = "package jobs\n\ntype Store interface{ Get() }\n"

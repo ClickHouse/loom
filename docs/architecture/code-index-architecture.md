@@ -645,9 +645,11 @@ a default export that an expression binds to another name
 A row found keeps the target the index gave it, at its new line; one not found is removed. A
 function that moved or was renamed keeps its calls. An `overrides` row moves with its method,
 whose text does not name the base. A Go type does not name an interface that it satisfies, so
-that `inherits` row stays too; the row of a type that it embeds is removed with the embedding. A
-parsed edge that answers to no row is new, unless it is below 0.8 and the index declined that
-call: it stays a candidate site.
+that `inherits` row stays too; the row of a type that it embeds is removed with the embedding.
+The two are told apart by the package: its name in the file or the last part of its import path.
+So the row also stays when the type embeds a namesake from a package with the same last part
+instead (`foo/v1` and `bar/v1`). A parsed edge that answers to no row is new, unless it is below
+0.8 and the index declined that call: it stays a candidate site.
 
 The declined calls of a replaced file are those of its new text, in the counts as in the
 candidate sites. The compiler tier never read that text, so a starting point of the walk in
@@ -690,7 +692,8 @@ removes a definition that the index has for the name, or the file of one, the de
 that name in the changed files are starting points of the walk too: a function that moved to
 another module, file or class, and a type that moved. For `code.callers` the methods of a type
 are starting points as well, with those the pull request adds to it. The old qualified name
-stands for the removed definition alone.
+stands for the removed definition alone. The limits on the definitions of one name count those of
+the index and those of the changed files apart, so one that moved counts once.
 
 A call follows the import of its file to another module, whether the definition moves there or
 both modules define the name. The imports of a Python, TypeScript or JavaScript file decide

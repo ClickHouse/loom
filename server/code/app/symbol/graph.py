@@ -60,6 +60,7 @@ from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import Envelope
 from server.code.domain.index.epistemic import envelope as _envelope
+from server.code.domain.index.overlay_merge import OVERLAY_TIER
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN
 from server.settings import settings
@@ -254,15 +255,22 @@ def ambiguous_seeds(seeds: list[dict[str, Any]]) -> list[str]:
     walk every one of them, and run dispatch resolution for each, for an answer nobody
     asked for. Rows bound through a registration are the methods of the one class a SQL
     name implements, not an ambiguity to refuse."""
-    distinct = _distinct_names(seeds)
     one_class = resolved_by_of(seeds) == "registration"
-    if len(distinct) > settings.code_callers_max_distinct_seeds and not one_class:
-        return distinct
+    if _counted_names(seeds) > settings.code_callers_max_distinct_seeds and not one_class:
+        return _distinct_names(seeds)
     return []
 
 
 def _distinct_names(seeds: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(str(r["qualified_name"]) for r in seeds))
+
+
+def _counted_names(seeds: list[dict[str, Any]]) -> int:
+    """How many distinct names the limits of a walk count: the index's or the PR's, whichever
+    are more. A definition the PR moves is a seed under its name in each, and counts once."""
+    of_pr = [r for r in seeds if r.get("tier") == OVERLAY_TIER]
+    indexed = [r for r in seeds if r.get("tier") != OVERLAY_TIER]
+    return max(len(_distinct_names(indexed)), len(_distinct_names(of_pr)))
 
 
 async def graph_walk(
@@ -278,7 +286,7 @@ async def graph_walk(
     """The bounded walk from `seeds` (`graph_seeds`, not refused by `ambiguous_seeds`):
     base dispatch and the member fold for callers, the dispatch widening on request, the
     hop walk, then the floor reads and the envelope they give the answer."""
-    few = len(_distinct_names(seeds)) <= 3
+    few = _counted_names(seeds) <= 3
     seed_ids = _seed_ids_of(seeds)
 
     # An override has (almost) no direct callers: call sites bind to the base
