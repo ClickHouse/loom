@@ -59,6 +59,7 @@ import hashlib
 import json
 import secrets
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -84,8 +85,8 @@ from loom.cli_output import (
     unapplied,
     utc_minute,
 )
+from loom.errors import IdempotentInProgress
 from loom.pointers import redact_secrets
-from loom.retry import RetryPolicy
 
 OP: Final = "memory.import"
 COMMAND: Final = "memory import"
@@ -126,12 +127,6 @@ KEY_PREFIX: Final = "import-batch:"
 ERRORS_SHOWN: Final = 20
 # How long one batch may take: the server embeds and conflict-checks each entry.
 BATCH_TIMEOUT_S: Final = 120.0
-# A batch sent again while the server still runs its first send, as a resume right after
-# a kill sends it, is answered 503 with Retry-After until that send's answer is stored: a
-# batch is retried for as long as one batch may take, not the SDK's three attempts.
-BATCH_RETRY: Final = RetryPolicy(
-    max_attempts=int(BATCH_TIMEOUT_S), total_backoff_budget_s=BATCH_TIMEOUT_S
-)
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # The words of the progress lines and the summary for the rows written, left as stored
 # and refused; a dry run's say what it would do, since it writes nothing.
@@ -611,15 +606,22 @@ def checkpoint_for(
             f"{held.batches} batches: continue it with --resume, or delete the checkpoint "
             f"{shown} to start over"
         )
-    other = f"of other content ({content} differs)" if content else "of this file in other batches"
+    # The checkpoint's import as the refusals name it: one of this file in other batches,
+    # one of other content, or another import when the server or identity differs.
+    a, an, other = "a", "an", "of this file in other batches"
+    if content == "file_sha256":
+        other = "of other content (file_sha256 differs)"
+    elif content:
+        a = an = "another"
+        other = f"({content} differs)"
     if held.complete or held.next_batch == 0:
         # Nothing to continue: a later export saved under the same name, an import refused
         # at its first batch and run again with its flags put right, or this file in other
         # batches, whose rows already stored a new import's batches answer `skipped`.
         was = (
-            f"a finished import {other}"
+            f"{a} finished import {other}"
             if held.complete
-            else f"an import {other} that recorded no batch"
+            else f"{an} import {other} that recorded no batch"
         )
         if args.resume:
             raise InputError(f"the checkpoint {shown} holds {was}: start this one without --resume")
@@ -631,7 +633,7 @@ def checkpoint_for(
         return fresh
     if content:
         raise InputError(
-            f"the checkpoint {shown} holds an unfinished import {other}: finish that import "
+            f"the checkpoint {shown} holds {an} unfinished import {other}: finish that import "
             f"with --resume and its own flags, delete the checkpoint {shown} to start this one "
             "over, or keep it and give this import another checkpoint with --checkpoint"
         )
@@ -643,6 +645,33 @@ def checkpoint_for(
 
 
 # --------------------------------------------------------------------------- the calls
+
+
+async def _call(
+    agent: Any, args: argparse.Namespace, body: dict[str, Any], key: str | None
+) -> dict[str, Any]:
+    """memory.import's answer to `body`, sent under `key`. A keyed batch sent again while
+    the server still runs its first send, as a resume right after a kill sends it, is
+    answered 503 IDEMPOTENT_IN_PROGRESS until that send's answer is stored: it is sent
+    again after the server's Retry-After until `BATCH_TIMEOUT_S` after the first send.
+    Every other failure is retried by the SDK's own policy alone."""
+    deadline = time.monotonic() + BATCH_TIMEOUT_S
+    while True:
+        try:
+            out: dict[str, Any] = await agent.call(
+                OP,
+                body,
+                agent_id=args.agent,
+                user_id=args.user_id,
+                idempotency_key=key,
+                timeout_s=BATCH_TIMEOUT_S,
+            )
+        except IdempotentInProgress as e:
+            if key is None or time.monotonic() + e.retry_after_s > deadline:
+                raise
+            await asyncio.sleep(e.retry_after_s)
+            continue
+        return out
 
 
 async def send(
@@ -662,15 +691,7 @@ async def send(
     if dry_run:
         body["dry_run"] = True
     try:
-        out: dict[str, Any] = await agent.call(
-            OP,
-            body,
-            agent_id=args.agent,
-            user_id=args.user_id,
-            idempotency_key=key,
-            timeout_s=BATCH_TIMEOUT_S,
-            retry=BATCH_RETRY,
-        )
+        out = await _call(agent, args, body, key)
     except FAILURES as e:
         report(COMMAND, e)
         return None
@@ -679,7 +700,8 @@ async def send(
 
 def _not_applied(missed: Sequence[str], *, dry_run: bool) -> bool:
     """Whether a batch's answer left a sent field unapplied; its line on standard error,
-    which for a run says the server stored the batch without the field."""
+    which for a run says the server stored the batch without the field. The command
+    stops there and folds no such answer, so the line is printed once."""
     if missed:
         then = THEN_RETRY if dry_run else stored_without(missed, "the batch")
         print(not_applied_line(missed, then), file=sys.stderr)
@@ -788,10 +810,14 @@ async def preview(agent: Any, args: argparse.Namespace, p: ImportPlan) -> int:
     tally = Tally()
     for i in range(len(p.batches)):
         answered = await send(agent, args, p, i, dry_run=True)
-        if answered is None or _not_applied(answered[1], dry_run=True):
+        if answered is None:
             finish(args, p, tally, (), complete=False, checkpoint=None)
             return 1
-        tally, refused = tally.fold(p.batches[i], answered[0], dry_run=True)
+        out, missed = answered
+        if _not_applied(missed, dry_run=True):
+            finish(args, p, tally, (), complete=False, checkpoint=None)
+            return 1
+        tally, refused = tally.fold(p.batches[i], out, dry_run=True)
         _progress(i, p, tally, refused, dry_run=True)
     finish(args, p, tally, summary(p, tally, dry_run=True), complete=True, checkpoint=None)
     return 0
@@ -843,6 +869,12 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         if answered is None:
             return _stopped(args, p, tally, path)
         out, missed = answered
+        if _not_applied(missed, dry_run=False):
+            # The next batch would be stored without the field too. The checkpoint does
+            # not record this one, so a resume sends it again, never the batches after it,
+            # and stops here while the server drops the field.
+            finish(args, p, tally, (), complete=False, checkpoint=path)
+            return 1
         # A batch is recorded only once answered, so a resume sends an unrecorded batch
         # again under its key; its counts and refused rows are reported once recorded.
         folded, refused = tally.fold(p.batches[i], out, dry_run=False)
@@ -851,11 +883,6 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
             return _stopped(args, p, tally, path)
         tally = folded
         _progress(i, p, tally, refused, dry_run=False)
-        if _not_applied(missed, dry_run=False):
-            # The batch stands and is recorded; the next would be stored without the field
-            # too, so the import stops here.
-            finish(args, p, tally, (), complete=False, checkpoint=path)
-            return 1
     if not _recorded(path, cp.after(len(p.batches), tally, complete=True)):
         return _stopped(args, p, tally, path)
     lines = [*summary(p, tally, dry_run=False), *next_steps(args)]

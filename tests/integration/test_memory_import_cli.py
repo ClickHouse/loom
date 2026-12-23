@@ -1,7 +1,7 @@
 """`loom memory import` end to end, run as a subprocess against the server under test: an
 import killed mid-run and continued with `--resume` stores each row once with its
-valid_at and source trace, a dry run writes nothing, and rows land only in the token's
-namespace."""
+valid_at and source trace, a dry run writes nothing, and rows land only in the namespace
+`--namespace` names."""
 
 from __future__ import annotations
 
@@ -194,7 +194,7 @@ def test_a_token_without_writer_on_the_namespace_stores_nothing(
     assert _count(ch_client, "memory", ns) == 0
 
 
-def test_rows_land_only_in_the_tokens_namespace(
+def test_rows_land_only_in_the_named_namespace(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any, tmp_path: Path
 ) -> None:
     ns, other = _ns(), _ns()

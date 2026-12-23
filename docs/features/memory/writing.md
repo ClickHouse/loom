@@ -821,10 +821,16 @@ records how far the import got. It holds counts, the server's address without cr
 and the import's org, namespace, agent and user id, never a row's text, and only its owner
 can read it. A stopped import prints the `--resume` command that continues it. The resume
 sends the batch in flight again under the same key. While the server still runs that
-batch's first send, it answers 503 with `Retry-After`, and the command waits up to two
-minutes for the first send's answer. Within the server's 24-hour idempotency window the
-server replays that answer, and after it the rows' text keys answer `skipped`
+batch's first send, it answers 503 with `Retry-After`, and the command sends the batch
+again after each wait for up to two minutes until it gets the first send's answer; any
+other failure ends after the SDK's own retries. Within the server's 24-hour idempotency
+window the server replays that answer, and after it the rows' text keys answer `skipped`
 (`unchanged`). Either way no row is stored twice.
+
+An answer that names a field the command sent in `ignored_args` stops the import with exit
+1 and no `--resume` command: the server stored that batch without the field. The
+checkpoint does not record the batch, so a resume sends it again rather than the batches
+after it, and stops there while the server drops the field.
 
 The checkpoint decides what a run may do. The same import is the same file, server, org,
 namespace, agent and user id, cut into the same batches:
