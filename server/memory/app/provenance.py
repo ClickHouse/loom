@@ -13,7 +13,7 @@ from typing import Any
 from server.auth.machines import fleet_at_cached
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.memory.domain import trust
-from server.memory.domain.protection import AGENT
+from server.memory.domain.protection import AGENT, pin_mark
 from server.memory.domain.protection import vouched as _vouched
 from server.memory.domain.provenance import (
     pipeline_actor,
@@ -111,6 +111,13 @@ async def hold_mark() -> str:
     if not settings.auth_actually_required() or protection_gate.own_call():
         return ""
     return AGENT if await fleet_at_cached(HOLD_COLUMNS_MIGRATION) else ""
+
+
+async def carried_pin(row: Any) -> str | None:
+    """The `pinned_by` a write records that keeps the pin of the stored `row` and was asked
+    for none: the row's, but this request's where a person's pin ended with the row
+    (`protection.pin_mark`). None for a row that is not pinned."""
+    return pin_mark(row, persons=False, mark=await hold_mark()) if row.pinned else None
 
 
 def vouched(head: Any, sha: str, *, at: datetime) -> dict[str, Any]:

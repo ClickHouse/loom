@@ -117,10 +117,7 @@ def person_verified(row: Any) -> bool:
 def held_by(head: Any, *, now: datetime | None = None) -> HeldBy:
     """What protects `head`: a person's pin, else their verification; '' for no head, a
     tombstoned or expired one, and one nobody stands behind."""
-    if head is None or row_field(head, "tombstoned_at") is not None:
-        return ""
-    expires_at = _time(row_field(head, "expires_at"))
-    if expires_at is not None and expires_at <= (now or naive_utc_now()):
+    if head is None or row_field(head, "tombstoned_at") is not None or _expired(head, now):
         return ""
     if pin_held(head):
         return "pin"
@@ -193,6 +190,12 @@ def _time(value: Any) -> datetime | None:
     return to_naive_utc(datetime.fromisoformat(value) if isinstance(value, str) else value)
 
 
+def _expired(head: Any, now: datetime | None = None) -> bool:
+    """Whether reads hide `head` as expired, until the sweep removes it."""
+    expires_at = _time(row_field(head, "expires_at"))
+    return expires_at is not None and expires_at <= (now or naive_utc_now())
+
+
 def _ends_sooner(row: Any, head: Any, column: str) -> bool:
     """Whether `row` ends before `head` does, to the second a DateTime column keeps."""
     end, head_end = _time(row_field(row, column)), _time(row_field(head, column))
@@ -253,13 +256,17 @@ def vouched(head: Any, sha: str, *, actor: str, at: datetime) -> dict[str, Any]:
     return {"verified_by": actor, "verified_at": at, "verified_sha256": sha, "verified_via": ""}
 
 
-def pin_mark(head: Any, *, asked: bool, own_call: bool, mark: str) -> str:
+def pin_mark(head: Any, *, persons: bool, mark: str) -> str:
     """The `pinned_by` of a pinned row written over `head`: `mark` for a new pin, else what
-    the head's pin says. Only a person's own call that `asked` for the pin makes an agent's
-    pin theirs; one that resends the text leaves it."""
+    the head's pin says. Only a pin that is a person's (`persons`: their own call asks for
+    it, or their pinned memory moves here) makes an agent's pin theirs; a call that resends
+    the text leaves it. A person's pin ends when the row expires: a write over it is a new
+    row, which they never saw."""
+    if persons:
+        return ""
     if head is None or not row_field(head, "pinned"):
         return mark
-    return "" if asked and own_call else str(row_field(head, "pinned_by") or "")
+    return str(row_field(head, "pinned_by") or "") or (mark if _expired(head) else "")
 
 
 def protected_sql(alias: str = "") -> str:

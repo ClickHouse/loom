@@ -653,10 +653,11 @@ def require_independent_review(client: Any, org: str, namespace: str) -> None:
     _store_rule(client, org, namespace, "review_policy", "independent")
 
 
-def protect_from_agents(client: Any, org: str, namespace: str) -> None:
-    """Store `memory_protection = 'people'` for a namespace: only a person changes the
-    memories a person pinned or verified. Its readers see it as `_store_rule` says."""
-    _store_rule(client, org, namespace, "memory_protection", "people")
+def protect_from_agents(client: Any, org: str, namespace: str, *, on: bool = True) -> None:
+    """Store `memory_protection = 'people'` for a namespace, or '' (not `on`): only a person
+    changes the memories a person pinned or verified. Its readers see it as `_store_rule`
+    says."""
+    _store_rule(client, org, namespace, "memory_protection", "people" if on else "")
 
 
 def _store_rule(client: Any, org: str, namespace: str, column: str, value: str) -> None:

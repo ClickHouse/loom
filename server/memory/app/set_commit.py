@@ -314,9 +314,9 @@ class _SetWrite:
     restated: bool = False
     # An agent's restatement of a protected row: what the row holds stays as it is.
     holds: bool = False
-    # Whether the caller sent `pinned` itself, which the guard also sets for a restatement
-    # of a pinned row, and who a new pin records as its maker (`provenance.hold_mark`).
-    asked_pin: bool = False
+    # Whether the pin sent is a person's (`protection.pin_mark`), which the one the guard sets
+    # for a restatement of a pinned row is not, and who a new pin records as its maker.
+    persons_pin: bool = False
     hold_mark: str = ""
     # The key's head as read, under Postgres a deleted head too: what the commit holds
     # the write to (`commit_set_rows`).

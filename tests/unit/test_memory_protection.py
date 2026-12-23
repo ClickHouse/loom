@@ -165,16 +165,20 @@ def test_a_stale_verification_protects_nothing() -> None:
 
 def test_a_restatement_without_pinned_keeps_the_agents_mark() -> None:
     agents, persons = _head(pinned=True, pinned_by="agent"), _head(**PINNED)
+    assert p.pin_mark(agents, persons=False, mark="") == "agent"  # a person sent the text again
+    assert p.pin_mark(agents, persons=True, mark="") == ""
+    assert p.pin_mark(persons, persons=False, mark="agent") == ""
+    for no_pin in (None, _head()):
+        assert p.pin_mark(no_pin, persons=False, mark="agent") == "agent"
 
-    def mark(head: MemoryRow | None, *, asked: bool, own_call: bool) -> str:
-        return p.pin_mark(head, asked=asked, own_call=own_call, mark="" if own_call else "agent")
 
-    assert mark(agents, asked=False, own_call=True) == "agent"  # the text alone was sent again
-    assert mark(agents, asked=True, own_call=True) == ""
-    for asked in (True, False):
-        assert mark(persons, asked=asked, own_call=False) == ""
-    assert mark(None, asked=True, own_call=False) == mark(_head(), asked=True, own_call=False)
-    assert mark(None, asked=True, own_call=False) == "agent"
+def test_a_persons_pin_ends_with_the_row() -> None:
+    """The commit lets an agent write over an expired head: the row is its own to pin."""
+    persons = _head(**PINNED, expires_at=PAST)
+    assert p.pin_mark(persons, persons=False, mark="agent") == "agent"
+    assert p.pin_mark(persons, persons=False, mark="") == ""
+    agents = _head(pinned=True, pinned_by="agent", expires_at=PAST)
+    assert p.pin_mark(agents, persons=False, mark="") == "agent"
 
 
 def test_only_a_changed_text_a_person_verified_is_vouched_for() -> None:

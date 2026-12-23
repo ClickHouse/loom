@@ -1773,8 +1773,17 @@ and in every scope.
   (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in `skipped_pinned`.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
-  `confirmed_at` alone, and its restatement of a protected row keeps the row's type,
-  scope, end and higher confidence, with the rule on or off.
+  `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
+  row's type, scope, end and higher confidence, with the rule on or off. A
+  `memory.bulk_set` entry that repeats the text and changes no pin, expiry, sensitivity,
+  scope or stage writes no row. One that changes any of them is stored as sent, and under
+  the rule the commit refuses the batch when that weakens the row.
+- **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
+  theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
+  that keeps the text (`memory.move`), `decision.outcome` and a correction in
+  `decision.review`. A person's pin ends when the row expires: a `memory.set`, a
+  `memory.bulk_set` entry or a new text in `memory.update` with `revive` over the expired
+  row pins for its writer.
 - **A person's edit vouches.** A person who changes a text a person verified, on their own
   call, verifies the new text (`protection.vouched`). Text an extraction wrote on that call
   (`memory.set_from_messages`) is not theirs: the attestation stays on the text it replaced.

@@ -1360,16 +1360,21 @@ async def _embed_and_check(
     return embedding, key_embedding, key_text, conflict_result, retired_vec
 
 
-def _revised_attestation(
+async def _revised_holds(
     existing: MemoryRow, new_sha: str, *, pipeline: bool
 ) -> tuple[dict[str, Any], bool]:
-    """The attestation columns a person's own edit writes over a text a person verified, {}
-    for any other revision; and whether a person stands behind the version's text, by that or
-    by the row's attestation, which it carries and which still binds a value it keeps."""
-    vouched = {} if pipeline else app_provenance.vouched(existing, new_sha, at=written_now())
-    return vouched, bool(vouched) or memory_stage.person_attested(
+    """The columns a new text changes of who stands behind it: the attestation a person's own
+    edit writes over a text a person verified, and who made the pin the row keeps, which is no
+    longer the person who pinned a row that expired (`provenance.carried_pin`). And whether a
+    person attested the version's text, by that edit or by the row's attestation, which it
+    carries and which still binds a value it keeps."""
+    holds = {} if pipeline else app_provenance.vouched(existing, new_sha, at=written_now())
+    attested = bool(holds) or memory_stage.person_attested(
         existing.verified_by, existing.verified_sha256, new_sha
     )
+    if existing.pinned and new_sha != existing.content_sha256:
+        holds["pinned_by"] = await app_provenance.carried_pin(existing)
+    return holds, attested
 
 
 async def _write_revision(
@@ -1403,7 +1408,8 @@ async def _write_revision(
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
-    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, ch=ch)
+    holds, attested = await _revised_holds(existing, new_sha, pipeline=pipeline)
+    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, holds, ch=ch)
 
     # The new value meets the conflict check a memory.set value does BEFORE the version is
     # written, so a pinned contradiction never lands. check_on_commit excludes the row's own key,
@@ -1423,7 +1429,6 @@ async def _write_revision(
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
     # The namespace's write config in one round trip beside the embedding call, as memory.set's.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    vouched, attested = _revised_attestation(existing, new_sha, pipeline=pipeline)
     embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
         input,
         existing,
@@ -1472,7 +1477,7 @@ async def _write_revision(
             else {}
         ),
         **status_cols,
-        **vouched,
+        **holds,
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)

@@ -178,7 +178,7 @@ async def commit(
         # Generations the caller captured are the caller's to capture again.
         if moved.generations and all(scope in added for scope in moved.generations):
             raise AdmissionContendedError(
-                "the review policy changed while the write was checked"
+                "the namespace's rules changed while the write was checked"
             ) from None
         raise
 

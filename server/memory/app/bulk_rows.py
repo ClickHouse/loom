@@ -418,12 +418,8 @@ def _refuse_pinned(state: _BulkWriteState, memory_key: str, blocker_id: str) -> 
 
 def _pin_mark(state: _BulkWriteState, entry: Any, held: _Held) -> str:
     """The `pinned_by` of a pinned row an entry writes over what its key holds."""
-    return protection.pin_mark(
-        held,
-        asked=bool(getattr(entry, "pinned", False)),
-        own_call=protection_gate.own_call(),
-        mark=state.hold_mark,
-    )
+    persons = bool(getattr(entry, "pinned", False)) and protection_gate.own_call()
+    return protection.pin_mark(held, persons=persons, mark=state.hold_mark)
 
 
 def _pin_blocker(
@@ -610,7 +606,8 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
-    # A person's own pin over an agent's changes who pinned it.
+    # A pin with another maker is one more: a person's over an agent's, or an agent's over
+    # the pin a person gave a row that expired.
     adds_pin = bool(getattr(entry, "pinned", False)) and (
         not held.pinned or _pin_mark(state, entry, held) != held.pinned_by
     )

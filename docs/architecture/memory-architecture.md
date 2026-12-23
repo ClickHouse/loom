@@ -82,8 +82,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    between the read and the insert is missed, as by the close-peer check. Where only
    people change [protected memories](security.md#memory-protection), an agent's new pin,
    and a new text or scope under a pin an agent made, beside a pinned row a person stands
-   behind answers 423, and an agent's restatement of a protected row keeps its type, scope,
-   end and higher confidence.
+   behind answers 423. With that rule on or off, an agent's restatement of a protected row
+   keeps its type, scope, end and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the

@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.datetimes import naive_utc_now
 from server.memory.app import decision_review
 from server.memory.store import MemoryRow, reads
 from tests.integration import _in_process
@@ -53,6 +54,7 @@ class _Team:
     as a service account, and `ann_mcp` is an agent that holds ann's own token."""
 
     def __init__(self, url: str, mint: Callable[..., str], ch: Any) -> None:
+        self.ch = ch
         self.org = unique_org("memory-protection")
         self.http = httpx.Client(base_url=url, timeout=60)
         person = mint(org=self.org, roles=["admin"], subject=ANN, is_service_account=False)
@@ -89,6 +91,15 @@ class _Team:
 
     def set(self, who: str, value: str = TEXT, **more: Any) -> dict[str, Any]:
         return self.call(who, "memory.set", **_note(value, **more))
+
+    def expired_pin(self, **more: Any) -> str:
+        """The id of a memory ann pinned, past its expiry and not swept: no worker runs."""
+        mid = str(self.set("ann", pinned=True, ttl_seconds=1, **more)["memory_id"])
+        expires_at = self.head(mid).expires_at
+        assert expires_at is not None
+        while naive_utc_now() < expires_at:
+            time.sleep(0.05)
+        return mid
 
     def head(self, memory_id: str) -> MemoryRow:
         """The stored row, with the marks no read serves."""
@@ -292,7 +303,66 @@ def test_a_new_text_under_an_agents_own_pin_beside_a_persons_is_refused(team: _T
 
 
 def _pinned_entry(value: str) -> dict[str, Any]:
-    return {k: v for k, v in _note(value, pinned=True).items() if k != "agent"}
+    return _entry(value, pinned=True)
+
+
+def _entry(value: str, **more: Any) -> dict[str, Any]:
+    return {k: v for k, v in _note(value, **more).items() if k != "agent"}
+
+
+@pytest.mark.parametrize(
+    ("op", "body", "text"),
+    [
+        ("memory.set", _note(OTHER, pinned=True), OTHER),
+        ("memory.set", _note(), TEXT),
+        ("memory.bulk_set", {"agent": AGENT, "entries": [_pinned_entry(OTHER)]}, OTHER),
+        ("memory.bulk_set", {"agent": AGENT, "entries": [_entry(TEXT, ttl_seconds=3600)]}, TEXT),
+        ("memory.update", {"memory_key": KEY, "value": OTHER, "revive": True}, OTHER),
+    ],
+    ids=["set", "set-again", "bulk_set", "bulk_set-again", "update"],
+)
+def test_an_agent_that_writes_over_an_expired_pin_pins_for_itself(
+    team: _Team, op: str, body: dict[str, Any], text: str
+) -> None:
+    """The person's pin ended with the row, which the sweep has not removed yet."""
+    mid = team.expired_pin()
+    team.call("bot", op, **body)
+    head = team.head(mid)
+    assert (head.value, head.pinned, head.pinned_by) == (text, True, "agent")
+    team.call("bot", "memory.delete", agent=AGENT, memory_key=KEY)  # it protects nothing
+
+
+def test_a_new_text_that_revives_an_expired_pin_beside_a_persons_is_refused(team: _Team) -> None:
+    team.expired_pin(agent="other")
+    mid = team.set("ann", pinned=True)["memory_id"]
+    revived = {"agent": "other", "memory_key": KEY, "value": OTHER, "revive": True}
+    team.refused(mid, "text", team.post("bot", "memory.update", **revived))
+
+
+@pytest.mark.parametrize(("pins", "moves", "mark"), [("ann", "bot", ""), ("bot", "ann", "agent")])
+def test_a_rename_keeps_who_made_the_pin(team: _Team, pins: str, moves: str, mark: str) -> None:
+    """With the rule off, under which an agent may move a person's memory too."""
+    protect_from_agents(team.ch, team.org, NS, on=False)
+    team.set(pins, pinned=True)
+    renamed = {"agent": AGENT, "from_key": KEY, "to_key": "refunds"}
+    mid = team.call(moves, "memory.move", **renamed)["memory_id"]
+    head = team.head(mid)
+    assert (head.memory_key, head.pinned, head.pinned_by) == ("refunds", True, mark)
+    # A new text is its writer's to pin.
+    renamed = {"agent": AGENT, "from_key": "refunds", "to_key": "returns", "value": OTHER}
+    mid = team.call(moves, "memory.move", **renamed)["memory_id"]
+    assert team.head(mid).pinned_by == ("" if moves == "ann" else "agent")
+
+
+def test_an_outcome_a_person_records_keeps_the_agents_pin(team: _Team) -> None:
+    """They were asked for the outcome, not for the pin."""
+    key = team.call("bot", "decision.record", **DECISION)["memory_key"]
+    row = team.call("bot", "memory.get", agent=AGENT, memory_key=key)
+    pin = {k: row[k] for k in ("value", "memory_type", "tags")}
+    mid = team.call("bot", "memory.pin", agent=AGENT, memory_key=key, **pin)["memory_id"]
+    team.call("ann", "decision.outcome", memory_key=key, realized_outcome="It took five days.")
+    head = team.head(mid)
+    assert head.version > row["version"] and (head.pinned, head.pinned_by) == (True, "agent")
 
 
 def test_agent_verify_then_dashboard_confirm_protects_a_decision(team: _Team) -> None:

@@ -702,6 +702,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
+    # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
+    # caller asks for the pin.
+    _carried_pin: str | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod

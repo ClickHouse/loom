@@ -251,7 +251,8 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         k: {c: getattr(r, c, None) for c in _BULK_CARRIED_COLS} for k, r in rows.items()
     }
     state.states_evidence = await evidence_stored()
-    if any(entry.pinned for entry in input.entries):
+    # A stored pin too: a repeat of its text keeps it, as a new one once the row expired.
+    if any(entry.pinned for entry in input.entries) or any(state.existing_pinned.values()):
         state.hold_mark = await hold_mark()
     # Asked for a batch that sends no pin too: a repeat of a pinned text keeps its pin.
     if judged and any(map(pin_guard.outranked, state.pinned_holders.values())):

@@ -699,9 +699,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "valid_to": input.valid_to,
         "char_limit": input.char_limit,
         "pinned": 1 if input.pinned else 0,
-        "pinned_by": protection.pin_mark(
-            existing, asked=w.asked_pin, own_call=protection_gate.own_call(), mark=w.hold_mark
-        ),
+        "pinned_by": protection.pin_mark(existing, persons=w.persons_pin, mark=w.hold_mark),
         "memory_id": memory_id,
         # The head's reserved tags (kind status, set-aside, decision people) are the
         # server's: a caller's tags replace only the others.
@@ -852,6 +850,14 @@ async def _evidence_class(input: MemorySetInput, restated: MemoryRow | None) -> 
     return declared or ""
 
 
+async def _pin_maker(input: MemorySetInput) -> str:
+    """Who a new pin of the write records as its maker: the maker of the pin it carries
+    from a stored row, else the request (`provenance.hold_mark`)."""
+    if input._carried_pin is not None:
+        return input._carried_pin
+    return await app_provenance.hold_mark() if input.pinned else ""
+
+
 def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
     """An agent's restatement of the protected `head`, which weakens nothing it holds: its
     type, scope, repository and end stay, and its confidence is not lowered. A scope the
@@ -885,7 +891,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
 
     # As sent: the guard sets `pinned` for a restatement of a pinned row too.
-    asked_pin = input.pinned
+    carried = input._carried_pin
+    persons_pin = input.pinned and (
+        protection_gate.own_call() if carried is None else carried == ""
+    )
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
     _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
@@ -926,8 +935,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         expires_at=expires_at,
         restated=_restated,
         holds=holds,
-        asked_pin=asked_pin,
-        hold_mark=await app_provenance.hold_mark() if asked_pin else "",
+        persons_pin=persons_pin,
+        hold_mark=await _pin_maker(input),
         head=head,
         evidence_class=await _evidence_class(input, existing if _restated else None),
     )

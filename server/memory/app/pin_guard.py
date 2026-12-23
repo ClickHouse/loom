@@ -52,10 +52,10 @@ def refuses(
     )
 
 
-def outranked(holder: PinnedHolder | None) -> bool:
+def outranked(holder: PinnedHolder) -> bool:
     """Whether an agent's new pin or pinned text would stand beside a row of another
     identity that a person stands behind, over which reads would rank it."""
-    return holder is not None and not holder.own and bool(holder.held_by)
+    return not holder.own and bool(holder.held_by)
 
 
 def pin_stands(
@@ -114,14 +114,18 @@ async def refuse_beside_pin(
         raise pinned_refusal(key, blocker_id(holder))
 
 
-async def refuse_new_text(head: MemoryRow, sha: str, tags: Sequence[str], *, ch: Any) -> bool:
-    """Refuse (409 PINNED_CONFLICT) a new text, of the hash `sha` and with `tags`, for the live
-    row `head` beside a pinned row, before it is embedded: no status its conflict check gives
-    it changes the answer. False for a revision not asked about: one that keeps the text or
-    is over a row that is not live is for `refuse_beside_pin`, once it has its status."""
+async def refuse_new_text(
+    head: MemoryRow, sha: str, tags: Sequence[str], holds: Mapping[str, Any], *, ch: Any
+) -> bool:
+    """Refuse, as `refuse_beside_pin` does, a new text, of the hash `sha`, with `tags` and
+    with who stands behind it (`holds`), for the live row `head` beside a pinned row, before
+    it is embedded: no status its conflict check gives it changes the answer. False for a
+    revision not asked about: one that keeps the text or is over a row that is not live is
+    for `refuse_beside_pin`, once it has its status."""
     if sha == head.content_sha256 or head.status not in LIVE_STATUSES:
         return False
-    await refuse_beside_pin(dict(head) | {"content_sha256": sha, "tags": tags}, ch=ch, head=head)
+    row = dict(head) | {"content_sha256": sha, "tags": tags, **holds}
+    await refuse_beside_pin(row, ch=ch, head=head)
     return True
 
 

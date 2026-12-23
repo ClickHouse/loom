@@ -509,7 +509,7 @@ async def test_a_moved_policy_generation_the_commit_added_answers_admission_cont
     """Fails when a rule changed between its read and the commit surfaces as an error
     no caller retries, or when a caller's own moved generation is swallowed."""
     async with _committing(monkeypatch, BOT, moved={("o", "*"): 6}):
-        with pytest.raises(pg_memory.AdmissionContendedError, match="review policy changed"):
+        with pytest.raises(pg_memory.AdmissionContendedError, match="rules changed"):
             await pg_publish.commit([_new()])
     mine = pg_memory.Admission(generations={("", "*"): 3, ("o", "*"): 5})
     async with _committing(monkeypatch, BOT, moved={("o", "*"): 6}):
