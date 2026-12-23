@@ -16,7 +16,10 @@ retrieval path reads it, so a threaded read is exactly the unthreaded read plus 
 
 An explicit `run_id` on the request still wins everywhere: a caller inside a
 run scope keeps the scope semantics and the `next` nudge; the implicit run
-never produces that nudge (the op it names is not on the default surface).
+never produces that nudge (the op it names is not on the default surface). The
+exception is an op whose `run_id` names the run it reads (`RUN_ID_NAMES_RUN_READ`): its
+receipts, and the claim step of an SDK connection, take the run bound to the request,
+while its op ledger row names the run read.
 
 An MCP call binds a second value: the id its session's reads are labelled with
 (`set_session_run`), whether or not the call itself takes that label. An assistant call
@@ -33,6 +36,7 @@ says that the call in flight named no run and was given that one (`set_claim_sta
 from __future__ import annotations
 
 from contextvars import ContextVar, Token
+from typing import Final
 
 from server.core.naming import named
 
@@ -63,6 +67,14 @@ def set_ledger_run(run_id: object) -> Token[str]:
 
 def reset_ledger_run(token: Token[str]) -> None:
     ledger_run_var.reset(token)
+
+
+# Ops whose `run_id` names the run they read, never the run the call is made in: a read of
+# run X from the dashboard or another session, or a pull request block rendered from X's
+# decisions, is not X's own read. The receipt reader
+# (`server.memory.app.read_receipts.receipt_reader`) and the MCP claim step
+# (`mcp_call._held_claim`) treat that `run_id` as naming no run of the caller's.
+RUN_ID_NAMES_RUN_READ: Final = frozenset({"run.get", "decision.pr_block"})
 
 
 def ledger_run_for(explicit: object) -> str:
@@ -112,6 +124,7 @@ def set_claim_stamped(stamped: bool) -> None:
 
 __all__ = [
     "RUN_ID_MAX_CHARS",
+    "RUN_ID_NAMES_RUN_READ",
     "claim_stamped",
     "claim_stamped_var",
     "claimed_run",

@@ -21,6 +21,7 @@ from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
+from server.memory.app.read_receipts import note_memory
 from server.memory.domain import memory_stage, pr_block_select, record_kinds
 from server.memory.domain.code_change import (
     confirmed,
@@ -158,6 +159,12 @@ async def lessons_for_symbol(
         changed=[mid for mid, state in states.items() if state == "changed"],
     )
     served, _dropped = await current_file_rows(org, served)
+    # A lesson's receipt takes the version read here. The statement selects no redaction
+    # time, so no hash is noted: a redacted row's stored hash is the removed text's.
+    for lesson_row in served:
+        key = str(lesson_row.get("memory_key") or "")
+        version = int(lesson_row.get("version") or 0)
+        note_memory(str(lesson_row.get("namespace") or ""), key, version=version)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(

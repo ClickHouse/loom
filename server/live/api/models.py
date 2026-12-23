@@ -10,6 +10,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -22,6 +23,7 @@ from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Cut, Envelope
 from server.live.domain.formats import Format
+from server.live.domain.model import LegResult
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -358,3 +360,6 @@ class LiveQueryOutput(Envelope, AudienceEcho):
     request_id: str
     # Each call's answer, in the request's order.
     calls: list[LiveCallResult]
+    # The legs the request's calls ran, as the broker answered them: their read receipts.
+    # Private, never on the wire.
+    _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
