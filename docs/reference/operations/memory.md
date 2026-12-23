@@ -1812,7 +1812,7 @@ Record which memories a repository's instruction files carry at one default-bran
 
 ## `memory.keys`
 
-The identity and key of every row memory.list serves, in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
+The identity and key of every row memory.list serves with `include_superseded` and `include_duplicates`, in one read: a set an exporter can check its paged listing against.
 
 `POST /v1/memory.keys` · not served over MCP · role `viewer` · read · experimental
 
@@ -1829,7 +1829,7 @@ The identity and key of every row memory.list serves, in one read: a set an expo
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", read by one statement, so the set is the namespace at one moment (memory.list's pages are read one at a time). |
+| `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
 | `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
 
 ## `memory.lineage`

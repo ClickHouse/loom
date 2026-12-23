@@ -1447,9 +1447,9 @@ class MemoryKeyRef(BaseModel):
 
 class MemoryKeysOutput(BaseModel):
     # The identity and key of every row memory.list serves with every identity at "*",
-    # read by one statement, so the set is the namespace at one moment (memory.list's
-    # pages are read one at a time). Superseded and duplicate rows are included; deleted,
-    # rejected and proposed rows are left out.
+    # `include_superseded` and `include_duplicates`, read by one statement, so the set is
+    # the namespace at one moment (memory.list reads a page at a time). Deleted, rejected
+    # and proposed rows are left out.
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False

@@ -1,7 +1,7 @@
 """memory.keys' statement. On clickhouse-local against the real loom.memory table: the
 identity and key of every row memory.list serves `loom export`, superseded and duplicate
-rows included, deleted, rejected and proposed rows left out. And as text: its status
-predicates beside those of the listing the export checks against it."""
+rows included, deleted, rejected and proposed rows left out. And as text: the terms of
+its WHERE beside those of the listing the export checks against it."""
 
 from __future__ import annotations
 
@@ -60,17 +60,18 @@ async def test_live_keys_reads_one_more_than_the_limit() -> None:
     assert len(rows) == 3
 
 
-def _row_state_terms(sql: str) -> set[str]:
-    """The terms of a statement's WHERE that test a row's status or its deletion."""
+def _where_terms(sql: str) -> set[str]:
+    """The terms of a statement's WHERE."""
     where = " ".join(sql.split()).split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
-    return {t for t in where.split(" AND ") if "status" in t or "tombstoned_at" in t}
+    return set(where.split(" AND "))
 
 
 @pytest.mark.asyncio
-async def test_live_keys_tests_the_row_states_the_exports_listing_tests() -> None:
-    """Fails when memory.keys reads a row in a state the listing `loom export` checks
-    against it never serves, such as a rejected row: the export then takes that row's key
-    for one its pages skipped, on every attempt, and never marks the bundle complete."""
+async def test_live_keys_filters_as_the_exports_listing_does() -> None:
+    """Fails when memory.keys and the listing `loom export` checks against it filter
+    differently. A row only memory.keys reads, such as a rejected row, is taken for one the
+    pages skipped on every attempt, so no bundle is marked complete. A row only the
+    listing serves can be skipped by a shifted page in a bundle marked complete."""
     ch = RecordingCH(strict=False)
     everyone = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
     # As the export's memory.list reaches the store: superseded and duplicate rows asked
@@ -79,6 +80,6 @@ async def test_live_keys_tests_the_row_states_the_exports_listing_tests() -> Non
         everyone, scope=WHOLE_NAMESPACE, include_proposed=False, ch=ch
     )
     await memory_repo.live_keys("o", "n", scope=WHOLE_NAMESPACE, limit=10, ch=ch)
-    listed, keys = (_row_state_terms(statement.sql) for statement in ch.calls)
+    listed, keys = (_where_terms(statement.sql) for statement in ch.calls)
     assert "status != 'rejected'" in keys
     assert keys == listed

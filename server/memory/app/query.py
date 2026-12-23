@@ -1236,9 +1236,9 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
 
 
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
-    """The identity and key of every row memory.list serves, in one read: a set an exporter
-    can check its paged listing against, since a row that moves while pages are read can be
-    skipped."""
+    """The identity and key of every row memory.list serves with `include_superseded` and
+    `include_duplicates`, in one read: a set an exporter can check its paged listing
+    against. A row that moves while pages are read can be skipped."""
     import server.memory.store as memory_repo
 
     rows = await memory_repo.live_keys(
