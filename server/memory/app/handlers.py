@@ -1877,8 +1877,71 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
     return all(mine[c] == theirs[c] for c in mine if c not in skip)
 
 
+async def _retire_chunks(
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_own: bool,
+    strict: bool,
+    before: datetime | None,
+) -> None:
+    """The memory.set chunks of the key of `existing`, which a tombstone at `version`
+    removed, retired (`_retire_derived`). A delete held to one version (`only_its_own`)
+    removes that version: a newer value's chunks stay, and it names the chunks as far as
+    the key's rows reach, since a higher cap may have written them (`_chunk_reach`)."""
+    from server.memory.app import set_chunks as _set_chunks
+
+    ch = get_client()
+    reach = await _chunk_reach(existing, op=op, strict=strict) if only_its_own else 0
+    if strict:
+        await _set_chunks.tombstone_row_chunks(
+            existing, ch=ch, only_its_own=only_its_own, before=before, reach=reach
+        )
+    else:
+        await _set_chunks.tombstone_row_chunks_fail_open(
+            existing, ch=ch, only_its_own=only_its_own, reach=reach
+        )
+    if only_its_own:
+        await _restore_newer_chunks(
+            existing, tombstone=version, op=op, scope=request_scope(), strict=strict, reach=reach
+        )
+
+
+async def _chunk_reach(existing: Any, *, op: str, strict: bool) -> int:
+    """How far a plan of the value of `existing` reaches to name every chunk row of the
+    key it can hold: 0 when today's cap chunks all of it, else one past the highest index
+    of the key's rows a removal reads (`set_chunk_count` of any writer), since a higher
+    cap may have written them. Unread, 0, logged, unless `strict`: it raises."""
+    import server.memory.store as memory_repo
+    from server.memory.app import set_chunks as _set_chunks
+
+    if not _set_chunks.passages_cut(existing.value, existing.memory_type):
+        return 0
+    try:
+        return await memory_repo.set_chunk_count(
+            existing.org,
+            existing.namespace,
+            existing.agent,
+            str(existing.user_id or "-"),
+            existing.memory_key,
+            any_writer=True,
+        )
+    except Exception as e:  # today's cap names the passages
+        if strict:
+            raise
+        log.warning("%s: chunks of %s unread: %s", op, existing.memory_key, error_summary(e))
+        return 0
+
+
 async def _restore_newer_chunks(
-    existing: Any, *, tombstone: int, op: str, scope: ReadFilters, strict: bool = False
+    existing: Any,
+    *,
+    tombstone: int,
+    op: str,
+    scope: ReadFilters,
+    strict: bool = False,
+    reach: int = 0,
 ) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
     serves: the key's newest value after it, and every other row of the key `scope` may
@@ -1892,10 +1955,11 @@ async def _restore_newer_chunks(
     again after the restore: a delete, or a write the chunks no longer serve, that found
     them retired and left them has them retired again. Each failure is logged and passed,
     unless `strict` (`loom restore-carry`, which fails the entry and finishes the delete on
-    its next run, putting them back then): it raises."""
+    its next run, putting them back then): it raises. Each value's passages are named as
+    far as `reach`, the key's chunk rows, go."""
     from server.memory.app import set_chunks as _set_chunks
 
-    removed = _set_chunks.passage_identities(existing.value, existing.memory_type)
+    removed = _set_chunks.passage_identities(existing.value, existing.memory_type, at_least=reach)
     if not removed:
         return  # a value of no searchable type wrote no chunks
     ch = get_client()
@@ -1906,7 +1970,9 @@ async def _restore_newer_chunks(
         "user_id": str(existing.user_id or "-"),
     }
     try:
-        shared = removed & await _served_chunks(existing, tombstone=tombstone, scope=scope)
+        shared = removed & await _served_chunks(
+            existing, tombstone=tombstone, scope=scope, reach=reach
+        )
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
     except Exception as e:  # the newer row stands; its chunks only aid search
@@ -1915,7 +1981,9 @@ async def _restore_newer_chunks(
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
-        stale = shared - await _served_chunks(existing, tombstone=tombstone, scope=scope)
+        stale = shared - await _served_chunks(
+            existing, tombstone=tombstone, scope=scope, reach=reach
+        )
     except Exception as e:  # unread, the restored chunks retire again
         if strict:
             raise
@@ -1932,13 +2000,14 @@ async def _restore_newer_chunks(
 
 
 async def _served_chunks(
-    existing: Any, *, tombstone: int, scope: ReadFilters
+    existing: Any, *, tombstone: int, scope: ReadFilters, reach: int = 0
 ) -> frozenset[tuple[int, str]]:
     """The chunk identities search still serves under the key of `existing`: those of its
     own newest value after it (other than the delete's own `tombstone`), and those of every
     other row of the key that `scope` may read and search serves. A row counts when it is
     embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
-    hold the own newest value as well (`served_key_rows`), so no history is read."""
+    hold the own newest value as well (`served_key_rows`), so no history is read. Each
+    value's passages are named as far as `reach` goes (`_chunk_reach`)."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
@@ -1954,16 +2023,19 @@ async def _served_chunks(
     ):
         value = memory_repo.parse_memory_value(str(r["value"]))
         served |= _set_chunks.set_chunk_identities(
-            value, str(r["memory_type"]), existing.memory_key
+            value, str(r["memory_type"]), existing.memory_key, at_least=reach
         )
     if pg.enabled():
         return frozenset(served)
-    return frozenset(served | await _own_newer_chunks(existing, tombstone=tombstone))
+    return frozenset(served | await _own_newer_chunks(existing, tombstone=tombstone, reach=reach))
 
 
-async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[int, str]]:
+async def _own_newer_chunks(
+    existing: Any, *, tombstone: int, reach: int = 0
+) -> frozenset[tuple[int, str]]:
     """The chunk identities of the key's newest value after `existing` under its own
-    identity (other than the delete's own `tombstone`) when search serves it."""
+    identity (other than the delete's own `tombstone`) when search serves it, as far as
+    `reach` goes."""
     from server.memory.app import set_chunks as _set_chunks
 
     # Either choice's tombstone of the version is the same removal to a chunk read.
@@ -1977,7 +2049,9 @@ async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple
         return frozenset()
     if not is_embedded(newer.memory_type, newer.sensitivity):
         return frozenset()
-    return _set_chunks.set_chunk_identities(newer.value, newer.memory_type, newer.memory_key)
+    return _set_chunks.set_chunk_identities(
+        newer.value, newer.memory_type, newer.memory_key, at_least=reach
+    )
 
 
 async def _after_checked(
@@ -2214,21 +2288,14 @@ async def _retire_derived(
     # The verbatim chunks a long value wrote under this key go with it, or search keeps
     # lifting a deleted fact through its own body.
     if is_searchable_type(existing.memory_type):
-        from server.memory.app import set_chunks as _set_chunks
-
-        # A delete held to one version removes that version: a newer value's chunks stay.
-        if strict:
-            await _set_chunks.tombstone_row_chunks(
-                existing, ch=ch, only_its_own=only_its_chunks, before=before
-            )
-        else:
-            await _set_chunks.tombstone_row_chunks_fail_open(
-                existing, ch=ch, only_its_own=only_its_chunks
-            )
-        if only_its_chunks:
-            await _restore_newer_chunks(
-                existing, tombstone=version, op=op, scope=request_scope(), strict=strict
-            )
+        await _retire_chunks(
+            existing,
+            version=version,
+            op=op,
+            only_its_own=only_its_chunks,
+            strict=strict,
+            before=before,
+        )
 
     # A procedure's run ledger goes with it, unless the caller leaves it to its purge of
     # the key (`keep_runs`). Best-effort unless strict: the tombstone above is the erasure

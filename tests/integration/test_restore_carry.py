@@ -1355,6 +1355,84 @@ async def test_a_delete_a_split_backup_copied_across_leaves_none_of_the_value_li
     assert statuses == [*issued, "skipped: deleted in the copy"]
 
 
+@pytest.mark.parametrize("another_head", [False, True])
+async def test_a_delete_version_carried_under_a_lower_chunk_cap_retires_every_chunk_it_wrote(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    another_head: bool,
+) -> None:
+    """The copy holds a long version and its chunks, written under the default chunk cap;
+    after the backup the store removed that version by a memory.delete_version. The apply
+    runs under a cap of one chunk and retires every chunk the version wrote, not only those
+    today's cap would write; with another agent's head of the key holding the same value,
+    which search still serves, it puts every one of them back."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.app.set_chunks import set_chunk_identities
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.settings import settings
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"capped-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    value = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
+    if another_head:
+        await o.call("memory.set", {**k, "agent": "b", "value": value, "memory_type": "semantic"})
+    written = await o.call("memory.set", {**k, "value": value, "memory_type": "semantic"})
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in (*_TABLES, "memory_chunks")}
+    ended = datetime.now(UTC)
+    assert (await o.call("memory.delete_version", {**k, "version": written["version"]}))[
+        "tombstoned"
+    ]
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    live = (
+        "SELECT count() FROM loom.memory_chunks FINAL WHERE org = {o:String} "
+        "AND parent_memory_key = {k:String} AND tombstoned_at IS NULL"
+    )
+
+    def held() -> int:
+        return _count(ch_client, live, o.org, k=key)
+
+    copied = held()
+    assert copied == len(set_chunk_identities(value, "semantic", key)) > 1
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 1)
+    for apply in (False, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert held() == (copied if another_head or not apply else 0), out
+    head = (
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND agent = 'a' "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, head, o.org, k=key) == 0
+    assert await o.served("u", key, agent="b") is another_head
+
+
 @pytest.mark.parametrize(
     "case",
     [

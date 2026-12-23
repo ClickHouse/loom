@@ -259,11 +259,12 @@ async def tombstone_set_chunks_fail_open(
         return 0
 
 
-def _row_chunks(row: Any, only_its_own: bool) -> dict[str, Any]:
+def _row_chunks(row: Any, only_its_own: bool, reach: int = 0) -> dict[str, Any]:
     """The chunk rows a delete or move of the memory row retires: its key, under its own
     user. `only_its_own` names only the chunk rows this row's value's passages can hold
-    (`passage_identities`), so another value's chunks of the key stay."""
-    only = passage_identities(row.value, row.memory_type) if only_its_own else None
+    (`passage_identities`) up to `reach` passages, so another value's chunks of the key
+    stay."""
+    only = passage_identities(row.value, row.memory_type, at_least=reach) if only_its_own else None
     return {
         "org": row.org,
         "namespace": row.namespace,
@@ -274,21 +275,26 @@ def _row_chunks(row: Any, only_its_own: bool) -> dict[str, Any]:
 
 
 async def tombstone_row_chunks_fail_open(
-    row: Any, *, ch: Any = None, only_its_own: bool = False
+    row: Any, *, ch: Any = None, only_its_own: bool = False, reach: int = 0
 ) -> int:
     """`tombstone_set_chunks_fail_open` for the memory row a delete or move retires
     (`_row_chunks`)."""
-    return await tombstone_set_chunks_fail_open(**_row_chunks(row, only_its_own), ch=ch)
+    return await tombstone_set_chunks_fail_open(**_row_chunks(row, only_its_own, reach), ch=ch)
 
 
 async def tombstone_row_chunks(
-    row: Any, *, ch: Any = None, only_its_own: bool = False, before: datetime | None = None
+    row: Any,
+    *,
+    ch: Any = None,
+    only_its_own: bool = False,
+    before: datetime | None = None,
+    reach: int = 0,
 ) -> int:
     """`tombstone_row_chunks_fail_open` with a chunk failure raised: `loom restore-carry`
     fails the entry, and its next run finishes the delete. `before`: only those created by
     then, the time of the delete it carries."""
     return await tombstone_set_chunks(
-        **_row_chunks(row, only_its_own), ch=ch, strong=True, before=before
+        **_row_chunks(row, only_its_own, reach), ch=ch, strong=True, before=before
     )
 
 
@@ -337,16 +343,32 @@ def set_chunk_identities(
     return frozenset((i, _chunk_sha(chunk)) for i, (chunk, _start, _end) in enumerate(planned))
 
 
-def passage_identities(value: Any, memory_type: str) -> frozenset[tuple[int, str]]:
+def passages_cut(value: Any, memory_type: str) -> bool:
+    """Whether today's chunk cap leaves part of `value` out of its passages
+    (`passage_identities`): rows a higher cap wrote may hold more of them."""
+    from server.memory.domain.memory_types import is_searchable_type
+
+    if not is_searchable_type(memory_type):
+        return False
+    _chunks, truncated = chunk_text_with_truncation(
+        human_text(value, memory_type), max_chunks=_max_chunks()
+    )
+    return truncated > 0
+
+
+def passage_identities(
+    value: Any, memory_type: str, *, at_least: int = 0
+) -> frozenset[tuple[int, str]]:
     """The identities of every chunk row `value`'s passages can hold, whether or not the
     excerpt rule chunks it now: a delete of the value retires the chunks a build with
-    another rule wrote for it, which shared-scope search would otherwise still serve."""
+    another rule wrote for it, which shared-scope search would otherwise still serve.
+    `at_least`: that many passages if today's cap is lower, for rows a higher one wrote."""
     from server.memory.domain.memory_types import is_searchable_type
 
     if not is_searchable_type(memory_type):
         return frozenset()
     chunks, _truncated = chunk_text_with_truncation(
-        human_text(value, memory_type), max_chunks=_max_chunks()
+        human_text(value, memory_type), max_chunks=max(_max_chunks(), at_least)
     )
     return frozenset((i, _chunk_sha(chunk)) for i, (chunk, _start, _end) in enumerate(chunks))
 

@@ -1089,18 +1089,25 @@ async def set_chunk_count(
     user_id: str,
     memory_key: str,
     *,
+    any_writer: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """One past the highest index of the key's `memory.set` chunk rows, retired ones
     included (0 with none): how far a plan of a live head must reach to name every chunk
-    it wrote."""
+    it wrote. With `any_writer`, of the rows a removal reads (`set_chunks._key_chunks`):
+    any agent's, of `user_id` or stamped '-', since one value's rows of the key collapse
+    into one whoever wrote it last."""
     ch = ch or _default_client()
+    writer = (
+        "user_id IN ('-', {u:String})"
+        if any_writer
+        else "agent = {a:String} AND user_id = {u:String}"
+    )
     row = await ch.query_one(
         f"""
         SELECT ifNull(maxOrNull(chunk_index) + 1, 0) AS n FROM loom.memory_chunks
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
-          AND user_id = {{u:String}} AND session_id = {{s:String}}
-          AND parent_memory_key = {{k:String}}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {writer}
+          AND session_id = {{s:String}} AND parent_memory_key = {{k:String}}
         {_SEQUENTIAL}
         """,
         params={
