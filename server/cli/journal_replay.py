@@ -7,17 +7,19 @@ Each `--point` is a table group's backup point as `loom backup restore` printed 
 group's replay start is its point less the write margin (`pg.write_margin()`), and a
 record's is that of the groups its tables belong to, every group for an erasure. The
 journal is verified from its anchor, the last record appended `ANCHOR_SLACK` before the
-earliest replay start, to its head, and every restrictive record after the anchor is
-opened before anything is applied: a record that fails verification, or whose month data
-key was destroyed, stops the run with nothing applied (exit 4). The outbox is drained only
-then, restored or not: it holds the changes the drainer had not appended when the backup
-was taken or when the workers stopped, which nothing else makes again in the restored
-store. When the journal's coverage starts after the earliest replay start and its genesis
-names the store the deployment journalled to before a change of store, that store is
-verified from its own anchor through the record the genesis names, and its records are
-opened before the journal's own. A journal whose coverage starts after the earliest replay
-start all the same, or that holds no genesis, leaves the recovery target not met: a change
-in between is in no record. A control or evidence record
+earliest replay start, to its head, and every restrictive record after the anchor, and
+every widening one from the governance replay start, is opened before anything is applied:
+a record of a kind this build does not know refuses (exit 2), and one that fails
+verification, or whose month data key was destroyed, stops the run with nothing applied
+(exit 4). The outbox is drained only then, restored or not: it holds the changes the
+drainer had not appended when the backup was taken or when the workers stopped, which
+nothing else makes again in the restored store. A row of a kind this build does not know
+refuses the same way. When the journal's coverage starts after the earliest replay start
+and its genesis names the store the deployment journalled to before a change of store,
+that store is verified from its own anchor through the record the genesis names, and its
+records are opened before the journal's own. A journal whose coverage starts after the
+earliest replay start all the same, or that holds no genesis, leaves the recovery target
+not met: a change in between is in no record. A control or evidence record
 (`governance_journal.EVIDENCE_KINDS`) changes nothing and is never made again.
 
 Governed writes run before removals, so holds and revocations are in force before anything
@@ -437,7 +439,7 @@ class JournalRun:
                 for p in pending:
                     kind = str(p.record["kind"])
                     if family(kind) is None or (_restrictive(p) and family(kind) == "control"):
-                        print(_unknown(p.record_id, kind), file=sys.stderr)
+                        print(_unknown("outbox row", p.record_id, kind), file=sys.stderr)
                         return 2
                 self.report.drained = dict(Counter(str(p.record["kind"]) for p in pending))
                 # Only into a journal that holds its genesis, which the drainer appends first.
@@ -591,10 +593,10 @@ class JournalRun:
         return found
 
 
-def _unknown(record_id: str, kind: str) -> str:
+def _unknown(what: str, record_id: str, kind: str) -> str:
     return (
-        f"loom reconcile: journal record {record_id} has kind {kind}, which this build does "
-        "not replay: run the reconcile of the build that wrote it"
+        f"loom reconcile: {what} {record_id} has kind {kind}, which this build does not "
+        "know: run the reconcile of the build that wrote it; nothing was applied"
     )
 
 
@@ -910,7 +912,7 @@ async def _opened(
     for record in records:
         kind = family(record.kind)
         if kind is None:
-            print(_unknown(record.record_id, record.kind), file=sys.stderr)
+            print(_unknown("journal record", record.record_id, record.kind), file=sys.stderr)
             return 2
         if kind not in CHANGES:
             continue

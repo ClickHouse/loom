@@ -1506,7 +1506,8 @@ Before anything is applied the reconcile:
    (`overwritten`), whatever its current version says. A note that does not verify, or a
    record whose month data key was destroyed, stops the run (exit 4) and names the record
    and the fault, with the bucket object or the head row that shows a fault of the store. A
-   store that cannot be read stops it (exit 2). When the genesis records a coverage start
+   store that cannot be read, or a record it opens of a kind this build does not know,
+   restrictive or widening, stops it (exit 2). When the genesis records a coverage start
    after the earliest replay start and names the store the deployment journalled to
    before, that store's chain is verified and opened the same way first
    ([below](#journal-coverage-and-the-last-restore)). A journal whose coverage starts after
@@ -1515,12 +1516,14 @@ Before anything is applied the reconcile:
 2. reads the outbox, whether or not its store was restored, for the records the journal
    does not hold: in a restored outbox, a change committed before the point that the
    drainer had not appended yet; in one that was not, a change it had not appended when the
-   workers stopped. With `--apply` it appends them under the drainer's lease and verifies
-   them; with `--journal-read-only`, as a restore drill runs, it appends nothing, and no
-   step of the run leaves an outbox row, its `restore.reconciled` record and the erasures
-   and redactions it runs again included. Either way it makes them again from the outbox
-   rows. A journal store that fails during the append stops the run (exit 2) and may
-   have taken some of the rows: the next run reads those back as journal records.
+   workers stopped. A row of a kind this build does not know, restrictive or widening,
+   stops the run before any is appended (exit 2). With `--apply` it appends them under the
+   drainer's lease and verifies them; with `--journal-read-only`, as a restore drill runs,
+   it appends nothing, and no step of the run leaves an outbox row, its
+   `restore.reconciled` record and the erasures and redactions it runs again included.
+   Either way it makes them again from the outbox rows. A journal store that fails during
+   the append stops the run (exit 2) and may have taken some of the rows: the next run
+   reads those back as journal records.
 
 It then takes each selected record, every governed write before any removal, so holds and
 revocations are in force first, each in journal order:

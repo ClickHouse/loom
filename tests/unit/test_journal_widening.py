@@ -1072,6 +1072,44 @@ def test_a_restored_outbox_row_of_a_widening_change_is_listed(
     assert [(w.record_id, w.seq) for w in run.report.widening] == [(row["record_id"], 0)]
 
 
+@pytest.mark.parametrize(
+    ("source", "named"), [("journal", "journal record"), ("outbox", "outbox row")]
+)
+def test_a_widening_record_of_a_kind_this_build_does_not_know_refuses(
+    ring: AuditKeyRing,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+    named: str,
+) -> None:
+    """Fails when a widening change this build cannot name is skipped: from the journal or
+    from the outbox, it refuses the run (exit 2) before anything is appended, read or
+    written."""
+    row = {**outbox_row(T0 + timedelta(minutes=1), kind="ledger.entry"), "effect": "widening"}
+
+    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
+    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    store = _Store(monkeypatch)
+    st = _journal(ring, [row] if source == "journal" else [])
+    run = _run(st)
+    if source == "journal":
+        assert asyncio.run(run.prepare("clickhouse")) == 2
+        assert not run.replays
+    else:
+        assert asyncio.run(run.prepare("clickhouse")) == 0
+        assert asyncio.run(run.drain(apply=True, ch=None)) == 2
+        head = asyncio.run(st.head())
+        assert head is not None and head.seq == 1  # the genesis alone
+    assert f"{named} {row['record_id']} has kind ledger.entry, which this build does not know" in (
+        capsys.readouterr().err
+    )
+    assert run.records == [] and run.widening == []
+    assert store.log == [] and store.events == []
+
+
 def test_the_restore_id_names_the_store_and_its_points() -> None:
     points = parse_points([T0.isoformat()])
     later = parse_points([(T0 + timedelta(minutes=1)).isoformat()])

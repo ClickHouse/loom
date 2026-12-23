@@ -244,7 +244,7 @@ def _named_count(members: Sequence[str]) -> int:
     after it that keeps the list within `MEMBERS_SHOWN` characters."""
     size = 0
     for i, m in enumerate(members):
-        size += len(m) + 2 * bool(i)  # ", " before every member but the first
+        size += len(m) + (2 if i else 0)
         if i and size > MEMBERS_SHOWN:
             return i
     return len(members)
