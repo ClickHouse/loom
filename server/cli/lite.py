@@ -461,10 +461,14 @@ def _settings(args: argparse.Namespace) -> Any:
     from server.settings import Settings
 
     data = _data(args)
+    env_file = _env_file(data)
     try:
-        return Settings(_env_file=_env_file(data), storage="chdb", chdb_path=str(data))
+        return Settings(_env_file=env_file, storage="chdb", chdb_path=str(data))
     except ValidationError as e:
         print(f"✗ {e.errors()[0]['msg']}", file=sys.stderr)
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"✗ cannot load {env_file}: {e}", file=sys.stderr)
         return None
 
 

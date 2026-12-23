@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 
@@ -24,6 +25,23 @@ def _load_dotenv_like_the_container(env_file: str | None) -> None:
     os.environ.update(dotenv_copies(env_file))
 
 
+def _load_settings_without_a_dotenv() -> None:
+    """Import `server.settings`, whose process-wide `settings` would otherwise read the
+    dotenv file `env_file_path` names, with none, for a command that reads no such file:
+    one that does not decode would end it in a traceback. LOOM_ENV_FILE is put back
+    before the command runs: Lite chooses its own file by it (`lite._env_file`) and
+    hands it to the server it starts."""
+    held = os.environ.get("LOOM_ENV_FILE")
+    os.environ["LOOM_ENV_FILE"] = ""
+    try:
+        importlib.import_module("server.settings")
+    finally:
+        if held is None:
+            del os.environ["LOOM_ENV_FILE"]
+        else:
+            os.environ["LOOM_ENV_FILE"] = held
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
     if raw[:2] == ["cell", "each"]:
@@ -32,8 +50,10 @@ def main(argv: list[str] | None = None) -> int:
         return each_main(raw[2:])
     from server.cli.login import runs_sdk_command
 
-    # SDK commands use their session; Lite's child reads its data directory's file.
-    if raw[:1] != ["lite"] and not runs_sdk_command(raw):
+    # SDK commands use their session; Lite reads its data directory's file (`lite._settings`).
+    if raw[:1] == ["lite"] or runs_sdk_command(raw):
+        _load_settings_without_a_dotenv()
+    else:
         env_file = env_file_path()
         try:
             _load_dotenv_like_the_container(env_file)
