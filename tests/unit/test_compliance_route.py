@@ -30,6 +30,7 @@ from server.insights.store import compliance as store
 from server.operations.base import Role
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._evidence_pack import SINCE, UNTIL, capture, plan_of
+from tests.unit.served_routes import route_bodies
 
 AUDIT = [{"ts": "2026-01-02T00:00:00.000Z", "event_type": "memory.set", "org": "acme"}]
 real_prepare = routes.pack.prepare
@@ -118,6 +119,12 @@ class World:
     async def post(self, info: AuthInfo | None = None) -> Any:
         body = CompliancePackBody(org="acme", since=SINCE, until=UNTIL)
         return await routes.compliance_pack(Request(), body, info)  # type: ignore[arg-type]
+
+
+def test_the_stream_route_declares_the_body_that_takes_no_unknown_key() -> None:
+    """Fails when the route declares the op's input, which reads past an unknown key: the
+    route would then drop one, with no `ignored_args` to name it."""
+    assert route_bodies()["POST /v1/compliance/pack"].annotation is CompliancePackBody
 
 
 async def test_a_second_export_of_the_org_is_refused_while_one_runs(monkeypatch) -> None:

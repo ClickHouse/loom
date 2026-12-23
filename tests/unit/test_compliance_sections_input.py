@@ -18,9 +18,6 @@ from server.transport import arg_check
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
 WINDOW = {"org": "acme", "since": SINCE.isoformat(), "until": NOW.isoformat()}
-# What a client adds to every op's body: the dashboard its `consumer`, an SDK the
-# identity tuple.
-ADDED = {"consumer": "loom-ui", "namespace": "team", "agent": "ana", "user_id": "-"}
 
 
 def test_the_input_defaults_to_every_section_without_read_rows() -> None:
@@ -49,7 +46,9 @@ def test_reads_is_no_section_a_caller_names() -> None:
 def test_the_op_is_served_with_the_keys_a_client_adds_to_every_body() -> None:
     """The op reads past `consumer` and the identity tuple, and a key it does not read is
     named in `ignored_args`, as on every op."""
-    body = {**WINDOW, **ADDED, "session_id": "-"}
+    # What a client adds to every op's body: `consumer`, and an SDK's identity fields.
+    added = {"consumer": "loom-ui", "namespace": "team", "agent": "ana"}
+    body = {**WINDOW, **added, "user_id": "-", "session_id": "-"}
     assert ComplianceExportInput.model_validate(body).org == "acme"
     assert arg_check.named_argument_error(compliance_export, body) is None
     assert arg_check.ignored_block(compliance_export, body) == {}

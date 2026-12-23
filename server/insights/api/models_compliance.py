@@ -61,7 +61,7 @@ class SectionEstimate(BaseModel):
 class StreamPlan(BaseModel):
     # The route that streams the pack: /v1/compliance/pack.
     path: str = PACK_PATH
-    # The body to POST to it: the fields the caller sent, `until` clamped to the plan's.
+    # The body to POST to it: the op's fields the request sent, `until` clamped to the plan's.
     body: dict[str, Any]
 
 
