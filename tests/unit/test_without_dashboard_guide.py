@@ -240,7 +240,8 @@ def _walk(words: list[str]) -> tuple[list[Any], list[str], str | None]:
     subcommand, if one is. An SDK command is read in the SDK's parser, any other in the
     command tree; `runs_sdk_command` tells them apart as `loom` does, so the server's
     subcommand of a family both packages name is read in the tree. An `a|b` word ends
-    the walk at the parser of each of its parts. `loom memory get|set|search` is walked
+    the walk at the parser of each of its parts, all in one package: a word that mixes the
+    two packages' subcommands of such a family is read in the SDK's parser. `loom memory get|set|search` is walked
     as the `loom call` it runs."""
     words = cli_memory.as_call(words) or words
     nodes: list[Any] = [_sdk_parser() if runs_sdk_command(words) else TREE]
