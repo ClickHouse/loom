@@ -269,6 +269,28 @@ def _no_vector_copy_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _run_reads_gate_never_opened() -> Iterator[None]:
+    """No process of the deployment has found the run record's gate open: its key reads
+    absent and takes no write, with no statement, and no test carries this process's
+    answer to the next; a test of the gate replaces `run_reads.store.gate_opened` and
+    `note_gate_opened`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.app import run_reads
+    from server.memory.store import run_reads as store
+
+    async def absent() -> bool:
+        return False
+
+    async def no_write() -> None:
+        return None
+
+    real = store.gate_opened, store.note_gate_opened
+    store.gate_opened, store.note_gate_opened = absent, no_write  # type: ignore[assignment]
+    yield
+    store.gate_opened, store.note_gate_opened = real  # type: ignore[assignment]
+    run_reads._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -455,10 +477,14 @@ def _no_governance_reads() -> Iterator[None]:
     """A governance table's write reads the stored rows of the keys it writes
     (`governance_journal._held`) when the deployment has a journal store. The unit fakes
     answer no such read, so here each key reads as the rows its caller passed, else as new;
-    a test of the comparison puts the read back (`tests/unit/test_governed_write.py`)."""
+    a test of the comparison puts the read back (`tests/unit/test_governed_write.py`). A
+    write that passes no rows refuses where the table's own read would
+    (`governance_journal.refuse_keyed_apart`)."""
     from server.core import governance_journal
 
-    async def _passed(_table: str, _keyed: Any, _conn: Any, stored: Any) -> Any:
+    async def _passed(table: str, _keyed: Any, _conn: Any, stored: Any) -> Any:
+        if stored is None:
+            governance_journal.refuse_keyed_apart(table)
         return stored if stored is not None and not callable(stored) else []
 
     before = governance_journal._held

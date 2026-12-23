@@ -1300,8 +1300,11 @@ async def step_rewrite(run: SpeakerRun) -> int:
     mirror the request includes; each listed document whose head no longer holds the
     person recorded as `erased` or `already_removed` (`_record_gone`) from the head the
     page loaded, and in a mirror each document a stored version of which names them
-    (`_rewrite_mirror`). Page by page: each page's documents are recorded before its
-    writes."""
+    (`_rewrite_mirror`). After the live pages, before the deleted pages and the retitled
+    notes (in an included mirror, after its pages), each recorded document whose head a
+    source wrote over the revision recorded with nothing left to change is recorded with
+    no turn removed (`_record_kept`). Page by page: each page's documents are recorded
+    before its writes."""
     written = names = 0
     for ns in run.namespaces:
         held = await legal_holds.held_set(run.org, ns)
@@ -1309,13 +1312,15 @@ async def step_rewrite(run: SpeakerRun) -> int:
         if run.mirror(ns):
             # Its sources' rules and name-only matches are the home namespace's.
             written += await _rewrite_mirror(run, ns, sel, held)
+            await _record_kept(run, ns, sel)
             continue
         # The listed documents the live pages found no head of: the deleted pages judge
         # those with none at all.
         not_live: set[str] = set()
         async for page in candidate_pages(run, ns):
             written += await _rewrite_page(run, ns, sel, page, held, not_live)
-        await _record_kept_found(run, ns, sel)
+        # Before `_retitle_notes`, which reads the records' `retitled`.
+        await _record_kept(run, ns, sel)
         async for page in candidate_pages(run, ns, deleted=True):
             await _remove_deleted(run, ns, sel, page, held, not_live)
         await _retitle_notes(run, ns)
@@ -1362,12 +1367,7 @@ def _left_person(
 
 
 async def _record_gone(
-    run: SpeakerRun,
-    ns: str,
-    heads: Mapping[str, LoadedDoc | None],
-    *,
-    deleted: bool,
-    documents: Collection[str] | None = None,
+    run: SpeakerRun, ns: str, heads: Mapping[str, LoadedDoc | None], *, deleted: bool
 ) -> None:
     """Each followed document of `heads` (address -> its head, live or deleted; None for
     none) that holds none of the person's selected turns, recorded once unless this saga
@@ -1376,14 +1376,9 @@ async def _record_gone(
     (`speaker_match.gone`), else `erased`, which `speaker.purge_versions` purges every
     version of below its head, and with `deleted` the deleted head too (recorded with its
     doc_id). In an included mirror, which holds no preview record, each is `erased`: a
-    stored version that names the person found it. `documents`: the addresses of `heads`
-    recorded `document`, when the caller read them (None: read here)."""
+    stored version that names the person found it."""
     todo = sorted(heads)
-    kinds: tuple[str, ...] = ("document", "deleted", "erased", "already_removed")
-    if documents is not None:
-        todo = [u for u in todo if u not in documents]
-        kinds = kinds[1:]
-    for kind in kinds:
+    for kind in ("document", "deleted", "erased", "already_removed"):
         done = await run.values(kind, ns, todo)
         todo = [u for u in todo if u not in done]
     if not todo:
@@ -1432,17 +1427,21 @@ async def _copies_holding(
     return holding
 
 
-async def _record_kept(
-    run: SpeakerRun, ns: str, heads: Mapping[str, LoadedDoc], recorded: Mapping[str, str]
-) -> None:
-    """Each head of `heads`, whose plan writes nothing, recorded `document` again as the
-    rewrite's second try records a fresh head with nothing to change (`_kept_value`, the
-    record's revision and `new` kept), when it is the revision just above its record
-    (`recorded`: address -> its `document` record) and holds a turn whose key the record
-    names as removed. A record guards one write, the rewrite of the revision it names,
-    which would store that next revision without the turns it removes: so a source wrote
-    it, the rewrite stored nothing, and the step stopped before its second try recorded
-    so.
+async def _record_kept(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]]) -> None:
+    """Each document of `ns` recorded with a turn to remove whose live head, the revision
+    just above the record, has nothing to change and holds a turn whose key the record
+    names as removed, recorded again as the rewrite's second try records a fresh head with
+    nothing to change (`_kept_value`, the record's revision and `new` kept). A record
+    guards one write, the rewrite of the revision it names, which would store that next
+    revision without the turns it removes: so a source wrote it and the rewrite stored
+    nothing. The second try records so when it reads that head; the record stays when the
+    step stopped before the second try's record, when the second try's own rewrite met a
+    source's write, or when a source wrote the head after a rewrite refused for a leak.
+
+    Read from the records, a page at a time, not from the candidate pages: a page finds a
+    document the preview did not list by its head alone, and an included mirror's by a
+    stored version naming the person, which `speaker.purge_versions` purges. A head whose
+    plan still writes (one held, say) keeps its record.
 
     A key is a turn's label and words, which a turn the rewrite keeps can share with a
     removed one: a namesake whose participant has another email, or a turn with no
@@ -1451,38 +1450,21 @@ async def _record_kept(
     rewrite for a source's write: the document's record then counts no turn removed and
     no title rewritten, and the census no longer counts a removed turn a source writes
     back into that document."""
-    rows: list[Item] = []
-    for uri, d in heads.items():
-        if (value := recorded.get(uri)) is None:
-            continue
-        item = json.loads(value or "{}")
-        rev = int(item.get("rev") or 0)
-        if d.row.revision == rev + 1 and returned_turns(d, item, skip=frozenset()):
-            rows.append(("document", ns, uri, _kept_value(rev, bool(item.get("new")))))
-    await run.record(rows)
-
-
-async def _record_kept_found(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]]) -> None:
-    """`_record_kept` over the documents of a scope namespace found after the preview and
-    recorded with a turn to remove whose live head is the revision just above the record,
-    a page of records at a time. A candidate page finds such a document by its head
-    alone, so one whose head written since names the person by no strong match is on
-    none. A listed document is on one whatever its head holds, and an included mirror's
-    pages read every stored version, the recorded one too until `speaker.purge_versions`.
-    A document the pages judged this pass is judged again, to the same end."""
     async for rows in run.recorded("document", ns):
         docs = _by_key(rows)
-        found = [u for u, v in docs.items() if v.get("new") and v.get("removed")]
-        heads = await speaker_documents.version_heads(run.org, ns, found)
-        moved = [u for u in found if heads.get(u) == int(docs[u].get("rev") or 0) + 1]
-        recorded = {key: value for _kind, _ns, key, value in rows}
+        named = [u for u, v in docs.items() if v.get("removed")]
+        heads = await speaker_documents.version_heads(run.org, ns, named)
+        moved = [u for u in named if heads.get(u) == int(docs[u].get("rev") or 0) + 1]
         for page in _pages(moved):
-            idle: dict[str, LoadedDoc] = {}
+            kept: list[Item] = []
             for uri, d in (await speaker_documents.load_current(run.org, ns, page)).items():
+                item, rev = docs[uri], int(docs[uri].get("rev") or 0)
                 p = plan_document(run, ns, d, sel)
-                if p is None or not p.writes():
-                    idle[uri] = d
-            await _record_kept(run, ns, idle, recorded)
+                if d.row.revision != rev + 1 or (p is not None and p.writes()):
+                    continue
+                if returned_turns(d, item, skip=frozenset()):
+                    kept.append(("document", ns, uri, _kept_value(rev, bool(item.get("new")))))
+            await run.record(kept)
 
 
 async def _rewrite_page(
@@ -1501,13 +1483,10 @@ async def _rewrite_page(
     wait_turns: dict[str, int] = {}
     plans: list[tuple[LoadedDoc, Plan]] = []
     left: dict[str, LoadedDoc | None] = {}
-    idle: dict[str, LoadedDoc] = {}
     for uri, d in loaded.items():
         p = plan_document(run, ns, d, sel)
         if _left_person(run, ns, sel, uri, p):
             left[uri] = d
-        if p is None or not p.writes():
-            idle[uri] = d
         if p is None:
             continue
         if p.title_kept:
@@ -1519,10 +1498,7 @@ async def _rewrite_page(
             wait_turns[uri] = len(p.m.turn_ids)
             continue
         plans.append((d, p))
-    # Read once for both: `left` is part of `idle`.
-    documents = await run.values("document", ns, sorted(idle))
-    await _record_kept(run, ns, idle, documents)
-    await _record_gone(run, ns, left, deleted=False, documents=documents)
+    await _record_gone(run, ns, left, deleted=False)
     await run.record(titles)
     await _hold_waits(run, ns, waits, wait_turns, {u: loaded[u].source_name for u in waits})
     await _late_quoting(run, ns, plans)
@@ -1544,9 +1520,9 @@ async def _rewrite_retrying(
     purged (`speaker_decisions.late_edges` reads up to that revision); the versions below
     the fresh head go as below any recorded document, and `_count_documents` counts the
     document as one whose head moved past the record, with no turn removed. A step that
-    stops between the two records leaves the first, which its rerun replaces when the head
-    is the source's write just above the record and holds a turn the record names as
-    removed (`_record_kept`)."""
+    stops between the two records, or whose second rewrite meets a source's write that
+    leaves nothing to change, leaves a record `_record_kept` replaces after the live
+    pages, before the notes are retitled (in an included mirror, after its pages)."""
     r = await speaker_documents.rewrite_document(
         run.org, ns, d, p.m, p.retitle_at, erasure_id=run.erasure_id, actor=run.actor
     )

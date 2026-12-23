@@ -130,6 +130,10 @@ Then it writes from each build and reads from the other, and checks:
   the source; N-1 names `reads_as` in `ignored_args` beside a discovery switch it sets,
   and its rewrite of the row drops the mapping, which narrows what a bot reads (skipped
   where N-1 maps labels on sources);
+- while N-1 serves, N records no run's reads and refuses none: a bot that can write reads
+  under a run N opened and is served, and `loom.run_reads` holds no row of the gate's org;
+  a `run.begin` sent to N-1 with `parent_run` opens the run and names the field in
+  `ignored_args` (skipped where N-1 carries the run reads migration);
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
@@ -1092,6 +1096,7 @@ class Scenario:
         self.consent_revoke_across()
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
+        self.run_reads_wait_for_the_fleet()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
@@ -3176,6 +3181,46 @@ class Scenario:
             )
         finally:
             asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def run_reads_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N writes no row of a run's reads and refuses no read: N-1's
+        erasure has no step for the table, so N records nothing until every replica runs
+        its migration, and a bot that can write is served as before. N-1 opens a run sent
+        with `parent_run` and names the field in `ignored_args`, as it does any field it
+        does not know. A base build that carries the migration is no such replica."""
+        if any((self.builds["N-1"].tree / "schemas" / "migrations").glob("*_run_reads.sql")):
+            print("  skip  run reads: N-1 carries the run reads migration")
+            return
+        goal = {**self.ident, "goal": "mixed-version run reads"}
+        try:
+            run_id = str(self.call("N", "run.begin", goal).get("run_id") or "")
+            read = self.builds["N"].call(
+                self.token,
+                "memory.get",
+                {**self.ident, "memory_key": "facts/N"},
+                headers={"X-Loom-Run-Id": run_id},
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            run_id, read = "", {}
+        self.check(bool(run_id) and bool(read), "N serves a writing bot's read under its run")
+        held = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.run_reads WHERE org = {org:String}",
+            {"org": self.org},
+        )
+        self.check(held == "0", f"N records no run read while N-1 serves ({held} rows)")
+        try:
+            child = self.call("N-1", "run.begin", {**goal, "parent_run": run_id or "absent"})
+        except AssertionError as e:
+            print(f"  {e}")
+            child = {}
+        self.check(
+            bool(child.get("run_id"))
+            and "parent_run" in (child.get("ignored_args") or [])
+            and not child.get("parent_run"),
+            "N-1 opens a run sent with parent_run, naming the field in ignored_args",
+        )
 
     def audience_across(self) -> None:
         """A `knowledge.search` sent for the audience `everyone`, in the field or the
@@ -6549,8 +6594,7 @@ class Scenario:
             self.check(False, "loom.analysis_secrets opens under the servers' sealing root")
             return
         secrets = boundary.key_spellings(opened[0])
-        # An older build's probe errors can hold the pads in clear in the
-        # server log: its search starts now.
+        # N's entities are written: a refused read from now on quotes N's policies.
         since = sql(self.ch_port, "SELECT now()")
         self.logs_hold_no_key(since, {"k": "[" + ", ".join(map(sql_string, secrets)) + "]"})
 
@@ -6678,9 +6722,12 @@ class Scenario:
             time.sleep(2)
 
     def logs_hold_no_key(self, since: str, needles: dict[str, str]) -> None:
-        """No statement text or error in query_log, and no server log error
-        since `since`, holds a spelling of the key; each search first shows a
-        refused read of the probe reached that log."""
+        """No statement text or error in query_log, and no server log error,
+        holds a spelling of the key. Both logs are searched whole: query_log's
+        search covers both builds' entity writes, whose text holds the key, and
+        the server log's, which reads errors only, any error they raised. Each
+        search first shows that a refused read of the probe reached its log, in
+        the server log one since `since`."""
         sql(self.ch_port, "SYSTEM FLUSH LOGS query_log")
         refused = sql(
             self.ch_port,
@@ -6717,9 +6764,9 @@ class Scenario:
         self.check(quoted != "0", f"a probe's refused read reached the server log ({quoted})")
         errors = sql(
             self.ch_port,
-            "SELECT count() FROM system.text_log WHERE event_time >= {since:DateTime} "
-            "AND level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
-            {"since": since, **needles},
+            "SELECT count() FROM system.text_log "
+            "WHERE level = 'Error' AND multiSearchAnyCaseInsensitive(message, {k:Array(String)})",
+            needles,
             boundary.LOG_TEXT_CUT,
         )
         self.check(errors == "0", "no server log error holds the scope key")

@@ -35,6 +35,7 @@ from server.erasure.domain.receipts import NONCURRENT_RESIDUE, BucketReach
 from server.erasure.domain.scopes import (
     MEMORY_PRINCIPALS,
     RESOLVER,
+    SESSION_NAMESPACE_COLUMNS,
     SESSION_TABLES,
     WRITER,
     parse_session_scope,
@@ -71,6 +72,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     RUN_INTENT_CALLER_UP_TO,
+    RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
@@ -216,14 +218,18 @@ class Substrate:
     def predicate(self, scope_type: str) -> str | None:
         """The rows of a scope (namespace|user_id|session), one namespace's by
         `{ns:String}`; None when the scope does not count the table. A session's rows are
-        found by the column `SESSION_TABLES` names, or org-wide for a substrate whose
-        `ns_pred` is "1" (the transfer orgs)."""
+        found by the column `SESSION_TABLES` names, in the namespace of the column
+        `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose `ns_pred` is
+        "1" (the transfer orgs)."""
         if not self.counted_in(scope_type):
             return None
         if scope_type == "session":
             if not self.session_step:
                 return None
-            return "1" if self.ns_pred == "1" else session_pred(SESSION_TABLES[self.table])
+            if self.ns_pred == "1":
+                return "1"
+            column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
+            return session_pred(SESSION_TABLES[self.table], column)
         return (self.ns_pred or NS_EQ) if scope_type == "namespace" else self.user_pred
 
 
@@ -627,6 +633,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "read_receipts.delete",
         speaker_step="speaker.receipts",
     ),
+    # A run's record of the namespaces it read names the reader in `subjects`: a
+    # namespace erasure deletes the reads of the namespace, a user's the reads the user
+    # made or that were made for them, a session's the reads of the session, by the
+    # namespace its requests named as their own.
+    Substrate(
+        "loom.run_reads",
+        RUN_READ_READER_UP_TO,
+        "run_reads.delete",
+        "run_reads.delete",
+        session_step="run_reads.delete",
+    ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
     # the user posted (the counts stay, as the totals summed them).
@@ -688,8 +705,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
-    # that held the row of a call addressed by a row's id, and `handler_checks`, the
-    # namespaces the call's handler checked), so both scopes clear and count the
+    # that held the row of a call addressed by a row's id, `handler_checks`, the
+    # namespaces the call's handler checked, and `served_namespaces`, the ones it noted it
+    # served from), so both scopes clear and count the
     # org's rows (a cache — the cost is one miss per retried key); see
     # delete_idempotency_by_user.
     Substrate(

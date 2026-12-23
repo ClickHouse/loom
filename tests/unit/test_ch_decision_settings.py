@@ -142,6 +142,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    run_reads,
 )
 from server.memory.store import MemoryRow, entity_records, history
 from server.memory.store import decision_purge as decision_purge_store
@@ -1550,6 +1551,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         in_pg=False,
         ch=c,  # type: ignore[arg-type]
     ),
+    # A run's record labels its writes: its begin row, its levels and its markers.
+    "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
 }
 
 

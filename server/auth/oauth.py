@@ -2835,7 +2835,8 @@ async def _machine_tokens(
         issued_at=since,
         parent_subjects=[trust] if agent else None,
         parent_iats=[since] if agent else None,
-        # The bot's narrowing flags, on an agent's token too; none on an unflagged bot's.
+        # The bot's token flags (`BotFlags.in_token`), on an agent's token too; none on an
+        # unflagged bot's.
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
         cnf_jkt=jkt,
     )

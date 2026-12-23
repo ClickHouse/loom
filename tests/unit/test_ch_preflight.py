@@ -1138,6 +1138,34 @@ def test_a_reader_the_server_rejects_is_one_line_not_a_traceback(
     assert "DROP SETTINGS PROFILE IF EXISTS `loom_reader`" in ch.ran  # half-made, dropped
 
 
+@pytest.mark.parametrize("shown", [160, 20])
+def test_a_reader_statement_quoted_in_its_refusal_shows_no_password(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], shown: int
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_password", "S3cret-pw")
+
+    class Quotes(FakeCH):
+        def command(self, sql: str, **kwargs: Any) -> Any:
+            if sql.startswith("CREATE USER"):
+                # A syntax error quotes 160 characters from where parsing failed, then
+                # "..." when it cut; 20 ends inside the password.
+                at = sql.index("IDENTIFIED")
+                raise RuntimeError(
+                    f"Code: 62. DB::Exception: Syntax error: failed at position {at} "
+                    f"(IDENTIFIED): {sql[at : at + shown]}... Expected one of: token, Comma, "
+                    "HOST. (SYNTAX_ERROR)"
+                )
+            return super().command(sql, **kwargs)
+
+    monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "")
+    assert ch_setup._set_up(Quotes(), "loom", "loom_reader") == 1
+    err = capsys.readouterr().err
+    assert "could not create loom_reader: Code: 62." in err and "IDENTIFIED BY '…'" in err
+    assert "S3cr" not in err
+
+
 @pytest.mark.parametrize(
     ("setting", "value", "refused"),
     [
@@ -1169,6 +1197,39 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
         == "Code: 36. DB::Exception: Invalid password. (BAD_ARGUMENTS)"
     )
     assert error_line(TimeoutError()) == "TimeoutError"
+
+
+@pytest.mark.parametrize(
+    ("quoted", "shown"),
+    [
+        # As ClickHouse 26.12 quotes a CREATE USER it cannot parse.
+        (
+            "PROFILEX IDENTIFIED BY 'S3cret-pw' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
+            "PROFILEX IDENTIFIED BY '…' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
+        ),
+        (
+            "PROFILEX IDENTIFIED WITH sha256_password BY 'S3cret-pw', bcrypt_password BY 'S3c2'",
+            "PROFILEX IDENTIFIED WITH sha256_password BY '…', bcrypt_password BY '…'",
+        ),
+        # An escaped quote does not end the literal.
+        (
+            "PROFILEX identified by 'S3cret\\'pw' SETTINGS PROFILE 'r'",
+            "PROFILEX identified by '…' SETTINGS PROFILE 'r'",
+        ),
+        # ClickHouse's cut ends inside the literal: the rest of the line goes with it.
+        (
+            "PROFILEX IDENTIFIED BY 'S3cret-p... Expected one of: token",
+            "PROFILEX IDENTIFIED BY '…'",
+        ),
+        # No IDENTIFIED: a string after BY is no password.
+        ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
+    ],
+)
+def test_a_driver_error_line_quotes_no_password(quoted: str, shown: str) -> None:
+    from server.core.ch_errors import error_line
+
+    head = "Code: 62. DB::Exception: Syntax error: failed at position 28 (PROFILEX): "
+    assert error_line(RuntimeError(head + quoted)) == head + shown
 
 
 def test_the_recreate_hint_follows_the_admin_sql_only_for_an_existing_reader(

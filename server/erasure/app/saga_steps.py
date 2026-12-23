@@ -91,6 +91,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import graph_write_marks, kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
+from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -308,6 +309,46 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_read_receipts_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
+    """The runs' reads that name the user in `subjects`: as end user, token subject, run
+    family or one of the request's principals, under any spelling the directory ties to
+    the user (`_forget_recorded_reads`)."""
+    n = await ledger_steps.delete_run_reads_by_user(org, await folded_spellings(org, user_id))
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_reads_by_user(org: str, user_id: str) -> int:
+    """`_step_delete_run_reads_by_user` under the Postgres authority."""
+    n = await pg_steps.delete_pg_run_reads_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_run_reads_by_session(org: str, namespace: str, session_id: str) -> int:
+    """The runs' reads of one session of `namespace` (`_forget_recorded_reads`)."""
+    n = await ledger_steps.delete_run_reads_by_session(org, namespace, session_id)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_reads_by_session(org: str, namespace: str, session_id: str) -> int:
+    """`_step_delete_run_reads_by_session` under the Postgres authority."""
+    n = await pg_steps.delete_pg_run_reads_by_session(org, namespace, session_id)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _forget_recorded_reads(org: str) -> None:
+    """Move the org's watermark of runs' reads (`run_reads.ERASED_KIND`), so each process
+    records again a read it remembers recording, whose row the step may have deleted. On
+    every run, whatever the delete counted: a rerun after a delete that landed before a
+    crash finds no row, and must still move it."""
+    await grant_cache.changed(org, kind=ERASED_KIND)
 
 
 async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
@@ -1842,6 +1883,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
+    ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
+    ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -1886,6 +1929,8 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
+    ("run_reads.delete", _step_delete_run_reads_by_user),
+    ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
@@ -1946,6 +1991,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_person_aliases.delete",
         "pg_memory_principals.scrub",
         "pg_label_state.delete",
+        "pg_run_reads.delete",
     }
 )
 
@@ -2314,6 +2360,8 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
     ("run_ledger.delete", ledger_steps.delete_run_ledger_by_session),
+    ("run_reads.delete", _step_delete_run_reads_by_session),
+    ("pg_run_reads.delete", _step_delete_pg_run_reads_by_session),
     ("instance_transfers.drop", _step_drop_transfers_of_session),
 )
 

@@ -363,8 +363,9 @@ class RunClient:
         base_commit: str = "",
         task_id: str = "",
         presence: Literal["on", "off"] | None = "on",
+        parent_run: str = "",
     ) -> dict[str, Any]:
-        """Open a run. Returns {run_id, status, started_at, next}. Pass the
+        """Open a run. Returns {run_id, status, started_at, next, parent_run}. Pass the
         run_id on writes (memory.set, memory.update, observe.record); on
         memory.search or memory.ask a body run_id filters to the run's rows,
         so label reads with `run_scope` (the `X-Loom-Run-Id` header) instead.
@@ -382,8 +383,15 @@ class RunClient:
         may see that it runs: `on` shows its presence (never its goal or
         replies) to its repository's maintainers, as the deployment's
         `run_presence_scope` allows; None sends no choice, so a re-begin keeps
-        the stored one and a run no begin chose for stays `off`. Each is sent
-        only when set."""
+        the stored one and a run no begin chose for stays `off`.
+        `parent_run` names the run this run continues, one the caller's run
+        family began: the reads recorded for it count as this run's too, and
+        the answer echoes it once linked. A begin the server records nothing
+        for opens the run without the link and echoes none, so this raises
+        `NotAppliedError` after the run opened: with auth off, for a read-only
+        bot without a companion writer, before every replica runs the release
+        that records runs, and for a person while the replicas cannot be read
+        or an older release serves again. Each is sent only when set."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -403,6 +411,8 @@ class RunClient:
             payload["budget_seconds"] = budget_seconds
         if run_id:
             payload["run_id"] = run_id
+        if parent_run:
+            payload["parent_run"] = parent_run
         if session_id is not None:
             payload["session_id"] = session_id
         if user_id is not None:

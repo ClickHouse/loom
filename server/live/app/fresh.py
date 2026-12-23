@@ -12,7 +12,8 @@ can re-read. `verify` reads it:
   reader does not bind, a copy of an earlier source of the same name and a shared
   source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
 - a mirrored copy and a copy of a connected source read as one person, so a read for an
-  audience (`LiveReach.narrowed`) answers them `not_permitted`;
+  audience other than the caller or the person it reads as (`LiveReach.narrowed`)
+  answers them `not_permitted`;
 - a copy one of the source's active exclusion rules removes, judged on the copy as
   stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
   read applies a rule from its save, a rule whose change is still pending included.
@@ -208,8 +209,8 @@ async def verify(
 async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | None:
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
-    neither shared nor connected; `not_permitted` for a connected source the caller does
-    not own."""
+    neither shared nor connected; `not_permitted` for a connected source whose owner's
+    standing no longer holds, or one read other than in its owner's own sign-in session."""
     from server.knowledge.app import connected_accounts
 
     if (

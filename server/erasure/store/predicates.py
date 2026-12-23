@@ -32,10 +32,11 @@ NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
 
-def session_pred(column: str) -> str:
+def session_pred(column: str, namespace_column: str = "namespace") -> str:
     """One session's rows of a table that keys the session by `column`
-    (`scopes.SESSION_TABLES`)."""
-    return f"{NS_EQ} AND {column} = {{sid:String}}"
+    (`scopes.SESSION_TABLES`), in the namespace `namespace_column` names
+    (`scopes.SESSION_NAMESPACE_COLUMNS`)."""
+    return f"{namespace_column} = {{ns:String}} AND {column} = {{sid:String}}"
 
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
@@ -457,6 +458,13 @@ RECEIPT_READER = (
 # erasure's to delete, so a re-verify of the completed erasure runs the step up to that
 # second.
 RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A run read by the user: as end user, token subject, run family or one of the request's
+# principals, each stamped lower-cased into `subjects` when the row is written, so
+# `user_bloom` serves the step and the census.
+RUN_READ_READER = "hasAny(subjects, {spellings:Array(String)})"
+# What a census counts of them: the reads recorded up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`.
+RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND first_read_at <= {{recorded_at:DateTime}})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
