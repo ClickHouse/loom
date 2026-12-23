@@ -292,7 +292,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
     # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, and link suggestions.
+    # quote the key, link suggestions, and what agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
@@ -305,6 +305,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_conflicts",
                 "loom.decision_proposals",
                 "loom.memory_suggestions",
+                "loom.memory_change_requests",
                 "loom.code_answers",
                 "loom.llm_response_cache",
                 "loom.memory_ask_precedents",
@@ -874,6 +875,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_user_corrections",
             "loom.memory_suggestions",
             "loom.memory_suggestion_rejections",
+            "loom.memory_change_requests",
             "loom.procedure_runs",
             "loom.learnings_queue",
             "pg:loom.records",

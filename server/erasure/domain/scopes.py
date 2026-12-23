@@ -121,6 +121,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.memory_suggestion_jobs": "session_id",
     "loom.memory_suggestions": "session_id",
     "loom.memory_suggestion_rejections": "session_id",
+    "loom.memory_change_requests": "session_id",
     "loom.run_state": "session_id",
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
@@ -130,7 +131,17 @@ SESSION_TABLES: dict[str, str] = {
 # The column that names a session's namespace where `namespace` names another: a run's
 # reads hold the namespace read there, and the namespace the request named as its own.
 SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
+# The second session a row of a table above names, by the same rule: a request's asker,
+# where `session_id` is the memory's.
+_SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
+
+
+def session_columns(table: str) -> tuple[str, ...]:
+    """The columns that name a session in `table`, any of which puts a row in its erasure;
+    () for a table no session saga empties."""
+    named = (SESSION_TABLES.get(table), _SECOND_SESSION.get(table))
+    return tuple(column for column in named if column is not None)
 
 
 @dataclass(frozen=True, slots=True)

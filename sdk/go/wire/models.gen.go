@@ -1426,6 +1426,70 @@ type ChainSuggestion struct {
 	Sentence      string  `json:"sentence"`
 }
 
+// ChangeRequestCard is a model used by Loom operations.
+type ChangeRequestCard struct {
+	MemoryID        string             `json:"memory_id"`
+	MemoryKey       string             `json:"memory_key"`
+	Current         CurrentMemory      `json:"current"`
+	Suggestions     []ChangeSuggestion `json:"suggestions"`
+	MoreSuggestions *int64             `json:"more_suggestions,omitempty"`
+	MayDecide       *bool              `json:"may_decide,omitempty"`
+}
+
+// ChangeRequestDecideInput is a model used by Loom operations.
+type ChangeRequestDecideInput struct {
+	Org         string          `json:"org"`
+	Namespace   string          `json:"namespace"`
+	MemoryID    string          `json:"memory_id"`
+	Fingerprint string          `json:"fingerprint"`
+	Decision    string          `json:"decision"`
+	IfVersion   json.RawMessage `json:"if_version"`
+}
+
+// ChangeRequestDecideOutput is a model used by Loom operations.
+type ChangeRequestDecideOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Decided     bool               `json:"decided"`
+	State       *string            `json:"state,omitempty"`
+}
+
+// ChangeRequestsInput is a model used by Loom operations.
+type ChangeRequestsInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Fresh     *bool   `json:"fresh,omitempty"`
+	Limit     *int64  `json:"limit,omitempty"`
+	Cursor    *string `json:"cursor,omitempty"`
+}
+
+// ChangeRequestsOutput is a model used by Loom operations.
+type ChangeRequestsOutput struct {
+	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                `json:"mirrored,omitempty"`
+	Degraded    *[]string            `json:"degraded,omitempty"`
+	Cards       *[]ChangeRequestCard `json:"cards,omitempty"`
+	Total       *int64               `json:"total,omitempty"`
+	NextCursor  *string              `json:"next_cursor,omitempty"`
+}
+
+// ChangeSuggestion is a model used by Loom operations.
+type ChangeSuggestion struct {
+	Fingerprint string           `json:"fingerprint"`
+	Action      string           `json:"action"`
+	Value       json.RawMessage  `json:"value,omitempty"`
+	Reason      *string          `json:"reason,omitempty"`
+	Asked       int64            `json:"asked"`
+	Agents      int64            `json:"agents"`
+	AskedAgent  *string          `json:"asked_agent,omitempty"`
+	AskedAt     string           `json:"asked_at"`
+	ChangedBy   *string          `json:"changed_by,omitempty"`
+	ChangedAt   Optional[string] `json:"changed_at,omitempty"`
+}
+
 // ChangedFile is a model used by Loom operations.
 type ChangedFile struct {
 	Path        string    `json:"path"`
@@ -7409,6 +7473,16 @@ type CuratorWithheldOpinion struct {
 	MemoryKey string `json:"memory_key"`
 	Reason    string `json:"reason"`
 	Title     string `json:"title"`
+}
+
+// CurrentMemory is a model used by Loom operations.
+type CurrentMemory struct {
+	Value       json.RawMessage  `json:"value,omitempty"`
+	Withheld    *bool            `json:"withheld,omitempty"`
+	Version     int64            `json:"version"`
+	VersionText string           `json:"version_text"`
+	ChangedBy   *string          `json:"changed_by,omitempty"`
+	ChangedAt   Optional[string] `json:"changed_at,omitempty"`
 }
 
 // CurrentRuleView is a model used by Loom operations.
@@ -15996,6 +16070,18 @@ type MemoryChange struct {
 	VersionsInWindow  int64            `json:"versions_in_window"`
 }
 
+// MemoryChangeRequestDecideInput is the request to memory.change_request_decide.
+type MemoryChangeRequestDecideInput = ChangeRequestDecideInput
+
+// MemoryChangeRequestDecideOutput is the response from memory.change_request_decide.
+type MemoryChangeRequestDecideOutput = ChangeRequestDecideOutput
+
+// MemoryChangeRequestsInput is the request to memory.change_requests.
+type MemoryChangeRequestsInput = ChangeRequestsInput
+
+// MemoryChangeRequestsOutput is the response from memory.change_requests.
+type MemoryChangeRequestsOutput = ChangeRequestsOutput
+
 // MemoryChangesInput is the request to memory.changes.
 type MemoryChangesInput struct {
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
@@ -19055,6 +19141,12 @@ type MemoryStatusesOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        *[]MemoryStatus    `json:"rows,omitempty"`
 }
+
+// MemorySuggestChangeInput is the request to memory.suggest_change.
+type MemorySuggestChangeInput = SuggestChangeInput
+
+// MemorySuggestChangeOutput is the response from memory.suggest_change.
+type MemorySuggestChangeOutput = SuggestChangeOutput
 
 // MemorySuggestionDecideInput is the request to memory.suggestion_decide.
 type MemorySuggestionDecideInput struct {
@@ -26657,6 +26749,33 @@ type SuccessorRef struct {
 	Agent     string `json:"agent"`
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
+}
+
+// SuggestChangeInput is a model used by Loom operations.
+type SuggestChangeInput struct {
+	Org       string          `json:"org"`
+	Namespace string          `json:"namespace"`
+	MemoryID  *string         `json:"memory_id,omitempty"`
+	MemoryKey *string         `json:"memory_key,omitempty"`
+	Action    *string         `json:"action,omitempty"`
+	Value     json.RawMessage `json:"value,omitempty"`
+	Reason    *string         `json:"reason,omitempty"`
+	IfVersion json.RawMessage `json:"if_version,omitempty"`
+	Agent     *string         `json:"agent,omitempty"`
+	SessionID *string         `json:"session_id,omitempty"`
+	RunID     *string         `json:"run_id,omitempty"`
+}
+
+// SuggestChangeOutput is a model used by Loom operations.
+type SuggestChangeOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Recorded    bool               `json:"recorded"`
+	Asked       *int64             `json:"asked,omitempty"`
+	Agents      *int64             `json:"agents,omitempty"`
+	RejectedOn  Optional[string]   `json:"rejected_on,omitempty"`
 }
 
 // Suggestion is a model used by Loom operations.
