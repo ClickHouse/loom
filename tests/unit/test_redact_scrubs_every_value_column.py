@@ -297,8 +297,8 @@ async def test_the_traces_of_thousands_of_copies_are_one_read() -> None:
     """A redaction reads the source traces of its copies, where a correction's published row
     names its plan item. Under ClickHouse alone the copies of a key with 7,000 of them are
     one sequentially consistent read of their range, which leaves out the named version, the
-    version with other text after them and the rows of other keys. Fails when each copy is
-    read on its own."""
+    version after them and the rows of other keys. Fails when each copy is read on its
+    own."""
     from server.core.ch import sequential_reads_active
     from server.memory.store import history
     from tests.unit.clickhouse_local import ddl
@@ -315,8 +315,8 @@ async def test_the_traces_of_thousands_of_copies_are_one_read() -> None:
 
     org, namespace, agent, user_id, session_id, key = _KEY
     first, n_copies = 1_700_000_000_000_000_000, 7000
-    # The named version, its copies (one published by a correction), a version with other
-    # text, and the same versions of another key.
+    # The named version, its copies (one published by a correction), the version after them,
+    # and the same versions of another key.
     traces = {
         key: f"multiIf(number = 0, 'named', number = 5000, 'correction:cor-1:a', "
         f"number > {n_copies}, 'after', '')",

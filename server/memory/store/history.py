@@ -381,8 +381,9 @@ async def copy_traces(
 ) -> set[str]:
     """The source traces of the versions of `memory_id` on `key` from `first` to `last`: a
     redaction's later copies (`redaction_lineage.later_copies`), a contiguous run of the
-    key's versions, in one read whatever their number. Read as `find_history_target` reads a
-    version: under the Postgres authority from the journal and from ClickHouse."""
+    key's versions, in one read per store whatever their number. Read as
+    `find_history_target` reads a version: under the Postgres authority from the journal and
+    from ClickHouse."""
     ch = ch or _default_client()
     if pg.enabled():
         journal = await pg_memory.copy_traces(key, memory_id, first, last)
