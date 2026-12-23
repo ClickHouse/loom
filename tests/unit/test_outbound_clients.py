@@ -538,7 +538,7 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
         ), f"{name}: no function builds a pinned target"
 
 
-def test_no_other_module_reaches_a_live_engine_s_private_names() -> None:
+def test_no_other_module_reaches_into_a_live_engine() -> None:
     for name in _LIVE_PINNED:
         dotted = name.removesuffix(".py").replace("/", ".")
         reexports = _reexports(_modules(), dotted)
@@ -702,13 +702,13 @@ def _private_reach(
     return [f for _line, f in sorted(found)]
 
 
-# Each way another module could reach a live engine's private names: imported by name; read
-# through the module or a package above it, imported by name, by dotted path, with an alias,
-# relatively, or through names other modules re-export, one or two deep; a private name
-# written or deleted, a public one patched, and the engine replaced in its package; a read kept
-# when a function imports another module under the same name;
-# or a module that leads to the engine held in a local, a dict or an argument, whose reads
-# are not followed.
+# Each way another module could reach into a live engine: a private name imported by name;
+# one read through the module or a package above it, imported by name, by dotted path, with
+# an alias, relatively, or through names other modules re-export, one or two deep; a private
+# name written or deleted, a public one patched, the engine replaced in its package, and
+# writes through a re-exporting module and a re-export chain; a read kept when a function
+# imports another module under the same name; or a module that leads to the engine held in
+# a local, a dict or an argument, whose reads are not followed.
 _PLANTED_IMPORTER = """
 from server.live.app.engines.promql import _Target, check
 from server.live.app.engines import promql as p
@@ -739,6 +739,8 @@ promql._literal = str
 del promql._CLIENTS
 promql.registrations = fake
 engines.promql = fake
+qq.engines = fake
+q.promql.registrations = fake
 
 def shadow():
     from server.live.domain import promql
@@ -771,12 +773,15 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
         f"{name}:28 deletes _CLIENTS",
         f"{name}:29 writes registrations",
         f"{name}:30 writes promql",
+        f"{name}:31 writes engines",
+        f"{name}:32 writes registrations",
     ]
 
 
 def test_a_name_another_module_re_exports_is_followed() -> None:
-    # Listed so that each module re-exports a name only a later one binds: one pass alone
-    # finds only the first.
+    # The chain d, c, b, a is listed so that each module re-exports a name only a later one
+    # binds, which one pass alone does not find; e's handler binds a name to a module only a
+    # second pass knows re-exports.
     modules = [
         ("server/d.py", ast.parse("from server import c\n")),
         (
