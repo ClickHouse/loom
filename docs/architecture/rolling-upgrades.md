@@ -16567,7 +16567,37 @@ in ClickHouse as before.
      `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
      gate does not check this rule.
 
-719. **A legal hold read by address counts the head committed in Postgres**
+719. **Sources write links by their profiles** (no migration; rows of kinds `profile`
+     and `trust` in `loom.knowledge_source_rules`; wire change): N writes a source's
+     profile rows only once the link writers' gate reads open (`links_open`, rule 602),
+     and before it answers an apply, and an add that carries a profile, 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`). N-1's exclusion readers skip both kinds
+     (`PROFILE_RULE_KINDS`), so a profile row never blocks N-1's sync. N-1 reads no
+     profile and runs no contributor: its derive owns no `field:` or `stated:` link, so
+     it writes none and retracts none of N's, and an item it writes while it serves gets
+     no field or URL link from it. Each derivation record N writes holds the profile's
+     digest per class (`links=<16 hex>`), and N marks a copy behind whose record holds
+     another digest or none, which covers every record written before the upgrade and
+     every one N-1 writes in the mixed window. So, once N serves, the turns that compare
+     a source's stored copies derive each of them once again from its stored text, at
+     most 2,000 a turn, as a profile change does; a copy of a source whose turns compare
+     no stored copies takes its profile at its next write. N-1 compares no digest, so it
+     never marks N's records behind. N-1 names `profile` and `dry_run` in
+     `ignored_args`: its transport refuses a dry run (422 `UNKNOWN_ARGUMENT`), its update
+     handler reads an apply as an update that names no change and refuses it, and its
+     add stores the source without the profile, which
+     `loom knowledge source add --profile-file` reports with exit 1. A rollback leaves the
+     profile rows, which the earlier build skips, and the links and `moved` aliases
+     written, which it reads and erases as any link row and retracts with their item's
+     deletion or its source's removal. Since its derive owns no `field:` or `stated:`
+     link, the links N derived stop following their items' edits: a URL taken out of a
+     text, or a changed field value, keeps its link until the item is deleted, its source
+     is removed, or N serves again, when `behind` derives again every copy whose record
+     holds no digest ([links](links.md#profiles-and-trust)).
+     `tests/unit/test_profile_mixed_version.py` checks both builds' derives over each
+     other's rows; the mixed-version gate does not check this rule.
+
+720. **A legal hold read by address counts the head committed in Postgres**
      (`legal_holds._presence` and `legal_holds.held_originals` under the Postgres
      authority; no migration, no stored form, no step name, no wire change): N covers an
      address by the `source:` tags of the head ClickHouse stores and of the head committed

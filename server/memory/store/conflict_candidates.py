@@ -19,7 +19,6 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store.rows import Identity
-from server.memory.store.sql import with_label
 
 # The most peers a conflict check weighs per fact.
 PEER_LIMIT = 10
@@ -52,13 +51,15 @@ async def peer_candidates(
     where they apply; `hnsw` and `ivf` read as `codes_first`."""
     bound = {**params, "k": k}
     sql = _peer_candidates_sql(k, in_scope, quantized=False if method == "exact" else None)
-    rows: list[dict[str, Any]] = await ch.query_all(with_label(sql, label, bound), params=bound)
+    rows: list[dict[str, Any]] = await ch.query_all(
+        label_scope.fill(sql, label, bound), params=bound
+    )
     return rows
 
 
 def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | None = None) -> str:
     """Stage A: the namespace's nearest vectors, nothing else read, its namespace
-    condition left for `with_label`; `in_scope` is the read-scope clause (`scope_and`),
+    condition left for `label_scope.fill`; `in_scope` is the read-scope clause (`scope_and`),
     with a move's `not_renamed_key`.
 
     Only private vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row,
@@ -94,8 +95,8 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 # Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
 # undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
-# `with_label`. A row is named with its namespace, as in the pinned peers' join: the label
-# condition can admit a readable shadow beside the target, holding the same identity.
+# `label_scope.fill`. A row is named with its namespace, as in the pinned peers' join: the
+# label condition can admit a readable shadow beside the target, holding the same identity.
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
@@ -141,9 +142,10 @@ _PINNED_ROW_FILTER = """m.org = {org:String}
 
 
 def pinned_peers_sql(row_clause: str = "") -> str:
-    """The pinned peers within reach, nearest first, sent through `with_label`; `row_clause`
-    is appended to the memory row's filter (alias `m`): a move's `not_renamed_key`, and the
-    read scope's `scope_and` when only the writer's own pinned rows are read."""
+    """The pinned peers within reach, nearest first, sent through `label_scope.fill`;
+    `row_clause` is appended to the memory row's filter (alias `m`): a move's
+    `not_renamed_key`, and the read scope's `scope_and` when only the writer's own pinned
+    rows are read."""
     row_filter = _PINNED_ROW_FILTER + row_clause
     return f"""
         SELECT
@@ -177,7 +179,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
 
 
 # `pinned_skip` and the key's ngram index prune under FINAL, as in `pinned_peers_sql`.
-# Sent through `with_label` with every row of the namespace: the pin of a row the caller's
+# Sent through `label_scope.fill` with every row of the namespace: the pin of a row the caller's
 # label scope leaves out still guards its key.
 _PINNED_KEY_SQL = f"""
         SELECT toString(memory_id) AS memory_id, memory_key, namespace, user_id, session_id,
@@ -235,7 +237,7 @@ async def pinned_key_holders(
             "keys": sorted(keys),
             "scope_ids": sorted(scope_ids),
         }
-        sql = with_label(_PINNED_KEY_SQL, label_scope.every_row(writer.namespace), params)
+        sql = label_scope.fill(_PINNED_KEY_SQL, label_scope.every_row(writer.namespace), params)
         with query_step_tag("pinned_key"), sequential_reads():
             rows = await ch.query_all(sql, params=params)
     if not rows:

@@ -122,7 +122,7 @@ def test_oldest_first_orders_by_filing_time() -> None:
     assert oldest.replace("created_at ASC", "updated_at DESC") == newest_change
     for sql in (newest_change, oldest):
         assert f"FROM {reports_store.TABLE} FINAL" in sql
-        assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+        assert "WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
         assert sql.endswith("SETTINGS select_sequential_consistency = 1")
 
 
@@ -238,9 +238,9 @@ def test_the_fold_reads_one_namespace() -> None:
     sql, params = _sent(reports_store.fold_by_target)
     assert f"FROM {reports_store.TABLE} FINAL" in sql
     assert (
-        " WHERE org = {org:String} AND namespace = {ns:String} AND target_kind != '' GROUP BY "
+        " WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND target_kind != '' GROUP BY "
     ) in sql
-    assert params == {"org": "o", "ns": "ns", "n": 51}
+    assert params == {"org": "o", "ls_t0": "ns", "n": 51}
     assert sql.endswith(" LIMIT {n:UInt32} SETTINGS select_sequential_consistency = 1")
     group = sql.split(" GROUP BY ", 1)[1].split(" ORDER BY ", 1)[0]
     assert group == (

@@ -113,7 +113,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -314,15 +314,20 @@ async def keys_redacted(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> bool:
     """Whether any of `keys` in `namespace` has a redacted version. Read sequentially:
-    a stamp another replica just wrote must be seen."""
+    a stamp another replica just wrote must be seen. A guard: every version of the
+    namespace's names counts, one the request may not read too."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    sql = await label_scope.filled(
+        "SELECT 1 AS hit FROM loom.memory_versions "
+        "WHERE org = {org:String} AND /*key*/ "
+        "AND memory_key IN {keys:Array(String)} AND redacted_at IS NOT NULL LIMIT 1",
+        params,
+        org=org,
+        targets=[namespace],
+    )
     with sequential_reads():
-        row = await ch.query_one(
-            "SELECT 1 AS hit FROM loom.memory_versions "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND memory_key IN {keys:Array(String)} AND redacted_at IS NOT NULL LIMIT 1",
-            params={"org": org, "ns": namespace, "keys": keys},
-        )
+        row = await ch.query_one(sql, params=params)
     return row is not None
 
 

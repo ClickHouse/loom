@@ -1,7 +1,8 @@
 """Profile rows of `loom.knowledge_source_rules` on clickhouse-local against the production
 table: every exclusion reader skips them in SQL (the active rows, the rule ids, the rules
 version and the ruled sources), the read that blanks a removed source's rows takes them,
-and the rule number and the next version still pass every row."""
+the profile read names each row's source id, and the rule number and the next version
+still pass every row."""
 
 from __future__ import annotations
 
@@ -81,6 +82,19 @@ async def test_the_blanking_read_takes_profile_rows(tmp_path: Path) -> None:
         ("decks", "p_reference_a", "reference"),
         ("decks", "r_1", "title_contains"),
         ("notes", "p_facet_b", "facet"),
+    ]
+
+
+async def test_the_profile_read_names_the_source_id_of_each_row(tmp_path: Path) -> None:
+    """A profile reader keeps the rows of the source's own id: the read answers each
+    row's, an earlier source of the name's among them."""
+    ch = await _kept(tmp_path)
+    earlier = KnowledgeSource(ORG, NS, "decks", "gdrive", "11111111-2222-4333-8444-000000000003")
+    await store.insert([_row(earlier, "p_trust_own", "trust", AHEAD + 2)], ch=ch)
+    rows = await store.profile_rows(ORG, NS, ["decks"], ["profile", "trust"], ch=ch)
+    assert [(r["rule_id"], r["source_id"]) for r in rows] == [
+        ("p_profile", DECKS.source_id),
+        ("p_trust_own", earlier.source_id),
     ]
 
 

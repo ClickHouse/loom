@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, NamedTuple
 
+from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import own_write_reads
 from server.knowledge.app import copy_freshness, gaps
@@ -271,11 +272,21 @@ async def readable_reports(
     return {str(r["report_id"]): r for r in rows if _reads_report(r, admin=admin, person=person)}
 
 
+async def served_report(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
+    """The latest version of one report for a read that serves it: None when it does not
+    exist or the request's label scope leaves it out. `reports_store.latest` reads every
+    report, as the writes that share it must."""
+    row = await reports_store.latest(org, namespace, report_id)
+    if row is None or not label_scope.admits(row, await label_scope.scope(org, [namespace])):
+        return None
+    return row
+
+
 async def _read_report(
     org: str, namespace: str, report_id: str, *, admin: bool, person: str | None
 ) -> RefRead | None:
     """A report as its filer or an admin reads it."""
-    row = await reports_store.latest(org, namespace, report_id)
+    row = await served_report(org, namespace, report_id)
     if row is None or not _reads_report(row, admin=admin, person=person):
         return None
     return RefRead(int(row["version"]), "", row["reporter"])
