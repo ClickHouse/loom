@@ -1,8 +1,8 @@
 """`code.context_pack` with a `task`, cut by a reply budget: the cut parks the hits of the
 search the briefing was built around (`task_hits`, the transport's `PINNERS`), and every
 replay of the cut sends their `page` and builds the briefing again from them with no
-search. A hit whose unit was rewritten or removed since the cut is left out, and an
-unknown or expired page answers an empty briefing that says so."""
+search. A hit the index no longer holds by its key is left out, the lessons follow the
+text, and an unknown or expired page answers an empty briefing that says so."""
 
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ import pytest
 
 from server.code.api.models_context import CodeContextPackInput, CodeContextPackOutput
 from server.code.app import context as hc
-from server.code.app import task_hits
+from server.code.app import result_lessons, task_hits
 from server.code.app.index import task_pack as tp
 from server.code.app.search import handler as hs
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.memory.app import path_lessons
 from server.memory.app import search_pages as sp
 from server.memory.app.loom_search import handler as search_handler
 from server.observability import degradations
@@ -55,6 +56,16 @@ SYMBOL = {
     "kind": "symbol",
 }
 HITS = [_chunk(n) for n in range(8)] + [SYMBOL]
+LESSONS = [
+    {
+        "path": f"src/ledger_{n}.py",
+        "memory_key": f"ledger-rounding-{n}",
+        "namespace": "acme-team",
+        "excerpt": f"ledger_{n} rounds each entry to the cent before it sums them.",
+        "code_state": "current",
+    }
+    for n in range(4)
+]
 
 
 class _Repo:
@@ -78,8 +89,28 @@ class _Repo:
         return [{"path": p, "symbol_id": i} for p, i in self.held if i in ids]
 
 
+class _Lessons:
+    """The memories about the files a briefing names: `rows`, served to every call, and the
+    files each call read them for."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.read_for: list[list[str]] = []
+
+    async def __call__(self, input: Any, paths: Any, started: float, **_: Any) -> Any:
+        self.read_for.append(list(paths))
+        return path_lessons.Lessons([dict(row) for row in self.rows])
+
+
 @pytest.fixture
-def index(monkeypatch: pytest.MonkeyPatch) -> _Repo:
+def lessons(monkeypatch: pytest.MonkeyPatch) -> _Lessons:
+    found = _Lessons()
+    monkeypatch.setattr(result_lessons, "lessons_for", found)
+    return found
+
+
+@pytest.fixture
+def index(monkeypatch: pytest.MonkeyPatch, lessons: _Lessons) -> _Repo:
     repo = _Repo()
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
@@ -96,6 +127,14 @@ def index(monkeypatch: pytest.MonkeyPatch) -> _Repo:
 
     monkeypatch.setattr(tp, "build_task_pack", build)
     return repo
+
+
+@pytest.fixture
+def traced(monkeypatch: pytest.MonkeyPatch, index: _Repo) -> list[str]:
+    """The route of each code trace the handler stores."""
+    routes: list[str] = []
+    monkeypatch.setattr(hc, "schedule_code_trace", lambda **row: routes.append(row["route"]))
+    return routes
 
 
 @pytest.fixture
@@ -121,9 +160,10 @@ def _searching(monkeypatch: pytest.MonkeyPatch, hits: list[dict[str, Any]]) -> l
 
 
 async def _answer(arguments: dict[str, Any], chars: int | None) -> dict[str, Any]:
-    """The reply to `arguments` under a budget of `chars`, fitted as the transport fits it."""
+    """The reply of the op's handler, lessons included, to `arguments` under a budget of
+    `chars`, fitted as the transport fits it."""
     inp = CodeContextPackInput.model_validate(arguments)
-    out = await hc.handle_code_context_pack(inp)
+    out = await OP.handler(inp)
     payload = out.model_dump(mode="json")
     with bind_budget(ReplyBudget(chars, "call") if chars else ReplyBudget()):
         fitted = await fit_answer(OP, out, payload, input_obj=inp, auth=None, measure=HTTP_MEASURE)
@@ -150,7 +190,7 @@ async def _walk(chars: int, between: Callable[[], None] = lambda: None) -> list[
 
 
 async def test_a_cut_briefing_parks_its_hits_and_each_replay_builds_it_with_no_search(
-    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore
+    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore, traced: list[str]
 ) -> None:
     asked = _searching(monkeypatch, HITS)
     full = await _answer({"task": TASK}, None)
@@ -175,17 +215,38 @@ async def test_a_cut_briefing_parks_its_hits_and_each_replay_builds_it_with_no_s
     row = store.inserts[0][1][0]
     assert (row["org"], row["namespace"]) == (ORG, NS)
     assert set(index.models) == {"m"}
+    # A replay is traced apart from the calls that searched.
+    assert traced == ["pack_task"] * 2 + ["pack_task_page"] * (len(pages) - 1)
 
 
-async def test_a_hit_rewritten_or_removed_since_the_cut_is_left_out_and_the_page_says_so(
+async def test_a_cut_briefing_serves_its_text_then_its_lessons_each_once(
+    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore, lessons: _Lessons
+) -> None:
+    _searching(monkeypatch, HITS)
+    lessons.rows = LESSONS
+    full = await _answer({"task": TASK}, None)
+    assert [row["memory_key"] for row in full["lessons"]] == [r["memory_key"] for r in LESSONS]
+    pages = await _walk(BUDGET)
+    assert "".join(page["context"] for page in pages) == full["context"]
+    assert [row for page in pages for row in page["lessons"]] == full["lessons"]
+    # The text first: no page after the first that serves a lesson serves any text.
+    first = next(n for n, page in enumerate(pages) if page["lessons"])
+    assert first > 0 and not any(page["context"] for page in pages[first + 1 :])
+    assert not any(page.get("set_changed") for page in pages)
+    # Each replay reads the lessons again, for the files of the same briefing.
+    assert len(lessons.read_for) == len(pages) + 1
+    assert all(paths == lessons.read_for[0] for paths in lessons.read_for)
+
+
+async def test_a_hit_the_index_no_longer_holds_by_its_key_is_left_out_and_the_page_says_so(
     monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore
 ) -> None:
     _searching(monkeypatch, HITS)
 
-    def rewritten() -> None:
+    def unheld() -> None:
         index.held -= {(HITS[-2]["path"], HITS[-2]["unit_id"]), (SYMBOL["path"], "sym-1")}
 
-    pages = await _walk(BUDGET, between=rewritten)
+    pages = await _walk(BUDGET, between=unheld)
     assert pages[1].get("set_changed") is True
     served = "".join(page["context"] for page in pages)
     assert HITS[-2]["path"] not in served[len(pages[0]["context"]) :]
@@ -208,7 +269,7 @@ async def test_read_hits_keeps_the_hits_the_index_holds_in_parked_order(
 
 
 async def test_an_unknown_or_expired_page_answers_an_empty_briefing_with_no_search(
-    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore
+    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore, traced: list[str]
 ) -> None:
     asked = _searching(monkeypatch, HITS)
     degradations.begin()
@@ -218,6 +279,7 @@ async def test_an_unknown_or_expired_page_answers_an_empty_briefing_with_no_sear
     assert (out.context, out.source, out._searched) == ("", "task", None)
     assert asked == []
     assert degradations.current() == [f"code.context_pack: page_expired ({sp.PAGE_EXPIRED_REASON})"]
+    assert traced == ["pack_page_expired"]
 
 
 async def test_a_briefing_reads_its_own_pages_alone_and_no_search_reads_one(
@@ -246,7 +308,7 @@ async def test_a_briefing_reads_its_own_pages_alone_and_no_search_reads_one(
 
 
 async def test_a_task_whose_search_found_nothing_parks_no_hit_and_its_replay_serves_the_map(
-    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore
+    monkeypatch: pytest.MonkeyPatch, index: _Repo, store: PageStore, traced: list[str]
 ) -> None:
     asked = _searching(monkeypatch, [])
 
@@ -265,7 +327,7 @@ async def test_a_task_whose_search_found_nothing_parks_no_hit_and_its_replay_ser
     assert json.loads(store.inserts[0][1][0]["content"])["hits"] == []
     replay = await hc.handle_code_context_pack(CodeContextPackInput(task=TASK, page=handle))
     assert replay.source == "orientation" and replay.context == first.context
-    assert asked == [TASK]
+    assert asked == [TASK] and traced == ["pack_orientation", "pack_orientation_page"]
 
 
 @pytest.mark.parametrize(

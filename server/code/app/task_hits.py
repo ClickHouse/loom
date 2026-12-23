@@ -10,8 +10,11 @@ transport's `reply_budget.PINNERS` names) as a page of their own in `loom.contex
 and every replay sends its handle in `page`. A replay reads each hit again by its key, a
 chunk by its path and id under the embedding model the search read and a symbol by its id
 at its path, and the briefing is built from the hits the index still holds, as parked,
-with no search, rerank or model call (`read_hits`). A hit whose unit was rewritten or
-removed since is left out, so the briefing changes and the page says `set_changed`. A
+line spans included, with no search, rerank or model call (`read_hits`). A chunk's id
+names its path, scope and text and a symbol's its name and signature, so a chunk whose own
+text or scope changed, a symbol renamed or re-signed, and either one gone from its path
+are left out, while a chunk whose file changed elsewhere and a symbol whose body was
+rewritten are kept; a briefing that differs from the first page's says `set_changed`. A
 search that found nothing parks an empty list, whose replay serves the repository map
 again.
 """
@@ -33,8 +36,8 @@ if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
 
 OP: Final = "code.context_pack"
-# The version of a briefing's parked hits: one no search page reader reads, so a handle
-# sent to a search answers as an unknown page.
+# The version of a briefing's parked hits: one no other page is stored as and no search
+# page reader reads, so a handle sent to a search answers as an unknown page.
 PAGE_VERSION: Final = 5
 # The hit fields a briefing reads (`task_pack.build_task_pack`) and a page keeps: the key
 # a replay reads the hit again by, and where it is.
@@ -82,7 +85,7 @@ async def read_hits(repo: CodeRepo, org: str, ns: str, handle: str) -> list[dict
     order and as parked; None when the handle is unknown, not yet stored or expired, or
     names no page of a briefing's."""
     found = await search_pages.read_page(get_client(), org, ns, handle, version=PAGE_VERSION, op=OP)
-    if found is None or found[2].get("op") != OP:
+    if found is None:
         return None
     page = found[2]
     hits = [hit for hit in page.get("hits") or [] if isinstance(hit, dict)]
@@ -94,7 +97,8 @@ async def _held(
     repo: CodeRepo, org: str, ns: str, model: str, hits: Sequence[Mapping[str, Any]]
 ) -> set[tuple[str, str]]:
     """The (path, unit id) of each of `hits` the index holds now: a chunk under `model`,
-    whose id names its content, and a symbol defined at that path."""
+    whose id names its path, scope and text, and a symbol defined at that path, whose id
+    names its name and signature."""
     chunks = [(str(h["path"]), str(h["unit_id"])) for h in hits if h.get("kind") != "symbol"]
     symbols = [str(h["unit_id"]) for h in hits if h.get("kind") == "symbol"]
     chunk_rows, symbol_rows = await asyncio.gather(

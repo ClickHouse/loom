@@ -472,7 +472,8 @@ class _Fit:
     # The page of an answer continued by offset; None for any other shape.
     offset: _Offset | None = None
     # A cut of an answer continued by offset that names no replay: the call's arguments,
-    # which its `next` repeats, leave the page no room (`fit_reply`).
+    # which its `next` repeats, leave the page no room, or its pin could not be stored
+    # (`fit_reply`).
     plain: bool = False
     # Why the parker could not store the items a cut left out: each later step of the
     # cut is made with no `next`, rather than trying the store again (`_cut_items`).

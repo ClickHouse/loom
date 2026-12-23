@@ -135,6 +135,9 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
         )
 
     searched: task_hits.Searched | None = None
+    # A replay of a cut briefing is traced under its own route, as a code.search page is,
+    # so the calls that searched are told apart from their pages.
+    replay = ""
     if input.task.strip():
         if input.page:
             # A replay of a cut briefing: its hits as the first call's search found them,
@@ -146,8 +149,9 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
                     context="",
                     tokens_used=0,
                     source="task",
-                    trace_run_id=_trace(route="pack_task", ids=[], tokens=0),
+                    trace_run_id=_trace(route="pack_page_expired", ids=[], tokens=0),
                 )
+            replay = "_page"
         else:
             hits = await _task_hits(org, ns, input)
             searched = task_hits.Searched(org, ns, hits)
@@ -162,7 +166,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
                 tokens_used=tokens,
                 source="task",
                 merge_commit_sha="",
-                trace_run_id=_trace(route="pack_task", ids=named[:50], tokens=tokens),
+                trace_run_id=_trace(route=f"pack_task{replay}", ids=named[:50], tokens=tokens),
             )
             out._paths = named
             out._searched = searched
@@ -180,7 +184,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
         source="orientation",
         merge_commit_sha="",
         trace_run_id=_trace(
-            route="pack_orientation", ids=["map"] if map_text else [], tokens=tokens
+            route=f"pack_orientation{replay}", ids=["map"] if map_text else [], tokens=tokens
         ),
     )
     # A task whose search found nothing is answered the map: a cut parks the empty list,

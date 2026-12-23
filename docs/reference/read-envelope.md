@@ -752,18 +752,20 @@ so the cut parks the hits that search found, each by its key and line span with 
 and the `next` sends the page's handle in `page` beside the replay's fields. A call with
 `page` runs no search and asks no model: it reads each parked hit again by its key, a chunk
 under the embedding model the search read and a symbol at its path, and builds the
-briefing from the hits the index still holds, in the order the search ranked them. A hit
-whose file was indexed again with other content, or removed, since the cut is left out, so
-the briefing differs from the first page's and the replay says `set_changed: true`. A task
-whose search found nothing is answered the repository map, and its cut parks the empty
-list, so its replays serve the map with no search. A `page` that is unknown or expired
-answers an empty `context` with `source: "task"`, and `degraded` says
-`code.context_pack: page_expired (…)`: run the call again without `page`. A briefing of a
-pull request or of the map of a call with no task runs no search, so its cut parks nothing
-and its replays build it again. A page whose list cannot be stored is cut with no `next`,
-as a parked search's is ([continuing a cut answer](#continuing-a-cut-answer)). The page is
-kept for `search_page_ttl_s` under the code namespace and the caller's identity, and a
-search sent its handle answers `page_expired`.
+briefing from the hits the index still holds, in the order the search ranked them, each
+with the line span the first page served. A chunk hit is left out once its own text, scope
+or path changed or it was removed, and a symbol hit once its name or signature changed or
+it is no longer defined at that path: a chunk whose file changed elsewhere, or a symbol
+whose body was rewritten, is kept. A replay whose briefing differs from the first page's
+says `set_changed: true`. A task whose search found nothing is answered the repository map,
+and its cut parks the empty list, so its replays serve the map with no search. A `page`
+that is unknown or expired answers an empty `context` with `source: "task"`, and `degraded`
+says `code.context_pack: page_expired (…)`: run the call again without `page`. A briefing
+of a pull request or of the map of a call with no task runs no search, so its cut parks
+nothing and its replays build it again. A page whose list cannot be stored is cut with no
+`next`, as a parked search's is ([continuing a cut answer](#continuing-a-cut-answer)). The
+page is kept for `search_page_ttl_s` under the code namespace and the caller's identity,
+and a search sent its handle answers `page_expired`.
 
 ### Continuing a cut answer
 
