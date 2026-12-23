@@ -282,9 +282,11 @@ can stop both when it receives Ctrl-C.
   can start an intermediary whose process ID differs from the one in the health response.
   Creating `lite.stop` in the data directory requests a clean stop without a console,
   including while the supervisor waits for the server to become ready.
-  The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C and
-  says so (`Loom Lite's <server|extractor|model download> stops`); any other end of
-  its wait on the pipe is a `!` warning that says why.
+  The supervisor closes a pipe to each child. The server and the extractor handle the
+  closure as Ctrl-C, and the model download, which a blocked read keeps from handling
+  Ctrl-C, exits with 130; each says so
+  (`Loom Lite's <server|extractor|model download> stops`), and any other end of its
+  wait on the pipe is a `!` warning that says why.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
   up to 30 seconds for both children to exit, then kills any that remain.
   - Once the supervisor starts its children, a Ctrl-C or a termination signal is
