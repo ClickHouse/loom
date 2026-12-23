@@ -150,7 +150,9 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
     delete's."""
     texts = {"copy": "the harbour pilot boards at the outer buoy", "plain": "the ferry is late"}
     live = {key: _row(key, text) for key, text in texts.items()}
-    await pg_memory.commit_versions(list(live.values()), [{}, {}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        list(live.values()), [{}, {}], writer="human:test", rules={}, protection=frozenset()
+    )
 
     async def remove(key: str, *, refuse: bool) -> dict[str, Any]:
         gone = {**live[key], "version": rows.next_version(), "tombstoned_at": datetime.now(UTC)}
@@ -165,6 +167,7 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
             [{}],
             writer="human:test",
             rules={},
+            protection=frozenset(),
             refuse_values=refuse,
             caused=[pg_delete_checks.job(check)],
         )
@@ -176,7 +179,11 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
     withdrawn = await remove("copy", refuse=False)
     assert await refusals() == 0
     await pg_memory.commit_versions(
-        [_row("copy-again", texts["copy"])], [{}], writer="human:test", rules={}
+        [_row("copy-again", texts["copy"])],
+        [{}],
+        writer="human:test",
+        rules={},
+        protection=frozenset(),
     )
     copy = ("o", "ns", "a", "u1", "-", "copy")
     found = await pg_delete_checks.find_open(
@@ -188,7 +195,11 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
     assert await refusals() > 0
     with pytest.raises(ValidationError) as refused:
         await pg_memory.commit_versions(
-            [_row("plain-again", texts["plain"])], [{}], writer="human:test", rules={}
+            [_row("plain-again", texts["plain"])],
+            [{}],
+            writer="human:test",
+            rules={},
+            protection=frozenset(),
         )
     assert refused.value.extra["reason"] == "forgotten"
     plain = ("o", "ns", "a", "u1", "-", "plain")
