@@ -540,7 +540,12 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--org", required=True)
             s.add_argument("--tag", required=True)
             s.add_argument("--namespace", dest="namespaces", action="append", default=None)
-            s.add_argument("--owner-email", default="owner@example.com")
+            s.add_argument(
+                "--owner-email",
+                default="",
+                help="each namespace's owner: an account of the org or the caller's own "
+                "subject (`namespace.register` refuses anyone else); none by default",
+            )
             s.add_argument("--out", required=True)
             s.add_argument("--users", type=int, default=0, help="end users per namespace")
             s.add_argument("--memories", type=int, default=0, help="their memories, in all")

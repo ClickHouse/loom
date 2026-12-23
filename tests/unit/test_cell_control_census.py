@@ -270,6 +270,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/cli/move_pg.py": {
         ("_add_partitions", "CREATE TABLE", "{_qualified(name)}"): 1,
         ("_copy_table", "ALTER TABLE", "{_qualified(table.name)}"): 2,
+        # The copied tables' user triggers, off for the TRUNCATE that empties them.
+        ("_truncate", "ALTER TABLE", "{name}"): 2,
     },
     # A restore's and a move's staging table, built from the target table's own DDL.
     "server/core/schema/staging_tables.py": {

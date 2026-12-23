@@ -4,7 +4,8 @@ the Postgres memory authority into the target Postgres (docs/architecture/deploy
 Both databases run this build's schema: the move migrates the source first and prepares the
 target with this build's migrations, so every copied table has the same columns on both
 sides (`check_columns` refuses otherwise). The source is stopped, so nothing changes under
-the copy. The target's copied tables are emptied in one `TRUNCATE`, then each table is
+the copy. The target's copied tables are emptied in one `TRUNCATE`, with their user
+triggers off, as an append-only table refuses one by a trigger; then each table is
 copied whole with `COPY`, the tables a foreign key references before the tables that
 reference them, each in a transaction of its own with its user triggers off: a copied row
 already carries what a trigger derived at the source, and a trigger that counts rows into
@@ -292,6 +293,19 @@ async def _copy_table(src_dsn: str, dst_dsn: str, table: PgTable, fmt: str) -> t
         return int(str(status).rsplit(" ", 1)[-1] or 0), pipe.bytes
 
 
+async def _truncate(dst: Any, tables: list[PgTable]) -> None:
+    """Empty the target's copied tables in one `TRUNCATE`, in a transaction with their user
+    triggers off: an append-only table (`loom.governance_journal`) refuses a `TRUNCATE` by a
+    trigger, and the copy replaces its rows with the source's, the deployment's history."""
+    guarded = [_qualified(t.name) for t in tables if t.triggers]
+    async with dst.transaction():
+        for name in guarded:
+            await dst.execute(f"ALTER TABLE {name} DISABLE TRIGGER USER")
+        await dst.execute("TRUNCATE " + ", ".join(_qualified(t.name) for t in tables))
+        for name in guarded:
+            await dst.execute(f"ALTER TABLE {name} ENABLE TRIGGER USER")
+
+
 async def _sequences(src: Any, dst: Any) -> int:
     rows = await src.fetch(
         "SELECT sequencename AS name, last_value, start_value FROM pg_sequences "
@@ -335,7 +349,7 @@ async def copy_all_async(
         for t in tables:
             if t.partitioned:
                 report.partitions_created += await _add_partitions(src, dst, t.name)
-        await dst.execute("TRUNCATE " + ", ".join(_qualified(t.name) for t in tables))
+        await _truncate(dst, tables)
         gate = asyncio.Semaphore(max(1, parallel))
 
         async def one(t: PgTable) -> None:

@@ -175,6 +175,12 @@ next epoch on the target: a process whose `LOOM_PG_DSN` still names the source P
 finds another epoch than its ClickHouse records and refuses to start, and so does a move
 of those stores.
 
+The copy turns each table's triggers off while it empties and fills it, which only the
+table's owner may do, so the move's role owns the target's tables. That includes the
+governance journal, whose triggers refuse every other change: give the journal to its own
+owner role ([governance journal store](backup-and-recovery.md#governance-journal-store)) after the move, as on the
+source.
+
 ## A large deployment
 
 - **Pre-copy while it serves.** `--allow-live` copies every ClickHouse table while the
