@@ -67,6 +67,7 @@ TRANSIENT_TABLES = {
     "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
+    "run_reads": "a run older than run_reads_retention_days can no longer be cited",
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -451,6 +452,7 @@ def test_the_journal_files() -> None:
         "370_copy_backfill_gate.sql",
         "371_speaker_mirror_versions_gate.sql",
         "372_memory_protection_gate.sql",
+        "373_run_reads.sql",
     ]
 
 

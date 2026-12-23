@@ -1,4 +1,5 @@
-"""The mark of a served memory that only a person may change."""
+"""The mark of a served memory that only a person may change, and the counts of those
+memories in a namespace that its administrator is answered."""
 
 from __future__ import annotations
 
@@ -6,6 +7,7 @@ import asyncio
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from server.core.ch import get_client
 from server.memory.domain import protection
 from server.memory.domain.proposal_review import row_field
 from server.memory.store import protected_reads
@@ -42,3 +44,13 @@ async def mark_protected(
         return
     for model, namespace in held:
         model.protected = namespace in guarded
+
+
+def forget_rule(org: str, namespace: str) -> None:
+    """Drop this replica's cached rule of the namespace, once a change of it is stored."""
+    protected_reads.forget(org, namespace)
+
+
+async def protected_counts(org: str, namespace: str) -> tuple[int, int] | None:
+    """`protected_reads.counts` on the shared client."""
+    return await protected_reads.counts(get_client(), org, namespace)

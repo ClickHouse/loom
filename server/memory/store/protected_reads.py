@@ -21,12 +21,20 @@ COUNTED_KEYS: Final = 10_000
 
 async def guarded(org: str, namespaces: Collection[str]) -> set[str]:
     """Which of `namespaces` have the protection on, each answer kept 30 seconds."""
-    unread = [n for n in namespaces if _rules.get((org, n)) is None]
+    known = {n: _rules.get((org, n)) for n in namespaces}
+    unread = [n for n, on in known.items() if on is None]
     if unread:
+        before = _rules.generation
         found = await review_gate.read(_default_client(), org, unread, current=False)
         for namespace, rules in found.items():
-            _rules.put((org, namespace), protection.rule_on(rules.protection))
-    return {n for n in namespaces if _rules.get((org, n))}
+            known[namespace] = on = protection.rule_on(rules.protection)
+            _rules.put((org, namespace), on, generation=before)
+    return {n for n, on in known.items() if on}
+
+
+def forget(org: str, namespace: str) -> None:
+    """Drop this replica's answer, once it has stored a change of the namespace's rule."""
+    _rules.pop((org, namespace))
 
 
 async def namespaces_with_rule(limit: int) -> list[str]:

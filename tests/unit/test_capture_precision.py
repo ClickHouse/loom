@@ -20,7 +20,9 @@ import pytest
 
 from bench import capture_precision as cp
 from bench.extraction_eval import _norm
+from server.observability import cost_accumulator
 from server.observability.cost_accumulator import turn_cost_usd
+from tests.unit.clock_fake import ManualClock
 
 FIXTURE = json.loads(cp.FIXTURE.read_text(encoding="utf-8"))
 SESSION = {"turns": [{"role": "user", "content": "x" * 20}, {"role": "assistant", "content": "y"}]}
@@ -1433,6 +1435,7 @@ SETTINGS = {
     "llm_model": LLM,
     "memory_extract_verify_models": "verifier-a",
     "memory_conflict_resolver_enabled": True,
+    "conflict_resolver_model": "resolver-a",
     "memory_extract_compact_prompt_max_chars": 1200,
 }
 
@@ -1613,6 +1616,244 @@ async def test_preflight_unpriced_extraction_model_exits_2(
     _only_preflight_wrote(server)
 
 
+def _local_run(model: str, *, free: bool, **named: Any) -> tuple[StubServer, dict[str, Any]]:
+    """A server on the `local` provider whose replies name `model`, and its settings: the
+    verifiers and fallback off, the resolver on the server's model and link suggestions off
+    (their model hosted), unless `named` sets them."""
+    server = StubServer(llm_provider="local", llm_model=model)
+    server.capture = lambda body: httpx.Response(
+        200, json={"tokens_in": 1000, "tokens_out": 100, "llm_model": model}
+    )
+    settings = {
+        **SETTINGS,
+        "llm_provider": "local",
+        "llm_model": model,
+        "memory_extract_verify_models": "(off)",
+        "llm_fallback_model": "(off)",
+        "conflict_resolver_model": model,
+        "memory_link_suggestions_enabled": False,
+        "memory_link_suggestions_model": "gpt-6.1-sol",
+        "local_llm_free": free,
+        **named,
+    }
+    return server, settings
+
+
+@pytest.mark.parametrize(
+    ("model", "named"),
+    [
+        ("qwen-local:3b", {}),
+        ("qwen-local:3b", {"memory_extract_verify_models": "qwen-local:3b"}),
+        # Models named apart from the server's resolve to the server's provider.
+        (
+            "qwen-local:3b",
+            {
+                "memory_extract_verify_models": "qwen-judge:1b",
+                "llm_fallback_model": "qwen-local:7b",
+                "conflict_resolver_model": "qwen-local:7b",
+                "memory_link_suggestions_enabled": True,
+                "memory_link_suggestions_model": "qwen-local:7b",
+            },
+        ),
+        # An empty resolver model follows the server's own, as the snapshot shows it.
+        ("qwen-local:3b", {"conflict_resolver_model": "(llm_model: qwen-local:3b)"}),
+        # A local server's model named as a hosted one is the server's own model: $0, where
+        # its hosted rate would show at the stub's token counts.
+        ("gpt-6-astra", {}),
+    ],
+    ids=["own-server", "local-verifier", "other-local-models", "follows-main", "hosted-name"],
+)
+async def test_a_local_model_is_priced_as_the_server_bills_it(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    named: dict[str, Any],
+) -> None:
+    """A model the server runs on its `local` provider bills as LOCAL_MODEL_PRICE ($0),
+    whatever its name, while the settings make that server the operator's own
+    (`local_llm_free`), so the run goes ahead at $0 and prices each reply the same way.
+    Fails when the check reads the model under its own name, which no table lists, or the
+    meter prices a reply under another name than the check."""
+    # The table warns once per process for each unpriced name; this run must see its own.
+    monkeypatch.setattr(cost_accumulator, "_UNPRICED_SEEN", set())
+    server, settings = _local_run(model, free=True, **named)
+    flags = ("--repeats", "1", "--concurrency", "1")
+    code = await run_live(tmp_path, server, *flags, settings=settings)
+    out = capsys.readouterr().out
+    assert code == cp.EXIT_MISS  # nothing stored
+    cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
+    assert "~$0.00 of $6.00" in cost
+    assert not [r for r in caplog.records if "no price for model" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    ("model", "free", "named", "expected"),
+    [
+        ("qwen-local:3b", False, {}, cp.MSG_UNPRICED.format(model="qwen-local:3b")),
+        # On a metered server a model named `local` bills as `local:local`, unpriced.
+        (
+            "local",
+            False,
+            {},
+            cp.MSG_UNPRICED_LOCAL_NAME.format(model="local", billed="local:local"),
+        ),
+        (
+            "qwen-local:3b",
+            True,
+            {
+                "memory_extract_verify_models": "claude-opus-5-5, qwen-local:3b",
+                "llm_fallback_model": "gpt-6-sol",
+            },
+            cp.MSG_HOSTED_MODELS.format(
+                url=URL,
+                models="claude-opus-5-5 (LOOM_MEMORY_EXTRACT_VERIFY_MODELS), "
+                "gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)",
+            ),
+        ),
+        (
+            "qwen-local:3b",
+            True,
+            {"llm_fallback_model": "gpt-6-sol"},
+            cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)"),
+        ),
+        (
+            "qwen-local:3b",
+            True,
+            {"conflict_resolver_model": "gpt-6.1-sol"},
+            cp.MSG_HOSTED_MODELS.format(
+                url=URL, models="gpt-6.1-sol (LOOM_CONFLICT_RESOLVER_MODEL)"
+            ),
+        ),
+        (
+            "qwen-local:3b",
+            True,
+            {"memory_link_suggestions_enabled": True},
+            cp.MSG_HOSTED_MODELS.format(
+                url=URL, models="gpt-6.1-sol (LOOM_MEMORY_LINK_SUGGESTIONS_MODEL)"
+            ),
+        ),
+    ],
+    ids=[
+        "metered",
+        "metered-local",
+        "hosted-verifier",
+        "hosted-fallback",
+        "hosted-resolver",
+        "hosted-links",
+    ],
+)
+async def test_a_local_run_it_cannot_price_refuses_before_a_write(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    model: str,
+    free: bool,
+    named: dict[str, Any],
+    expected: str,
+) -> None:
+    """On a metered server a local model has no price under the name the server bills it
+    by, and on a free one a hosted verifier or fallback model, whose tokens a reply counts
+    under the local model, or a hosted conflict resolver or link-suggestion model, whose
+    calls no reply counts, cannot be priced: each refuses before a write, naming what to
+    change. Fails when the check prices a metered model or any of those hosted models at
+    $0."""
+    server, settings = _local_run(model, free=free, **named)
+    code = await run_live(tmp_path, server, settings=settings)
+    assert (code, capsys.readouterr().out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
+
+
+@pytest.mark.parametrize("header", ["", "X-Customer-Id"], ids=["own-server", "metered"])
+def test_the_settings_say_whether_the_local_server_is_free(
+    monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    """`server_settings()` marks the local server free as the server's own ledger decides
+    (`is_free_local_server`): a customer header names a customer for a gateway to meter
+    by, so a run against it is not priced at $0. Fails when the flag ignores the server's
+    settings."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(settings, "inference_customer_header", header)
+    assert cp.server_settings()["local_llm_free"] is (not header)
+
+
+@pytest.mark.parametrize(
+    ("flags", "timeout_s"),
+    [((), cp.CAPTURE_TIMEOUT_S), (("--capture-timeout-s", "500"), 500.0)],
+    ids=["default", "set"],
+)
+async def test_capture_timeout_s_bounds_every_post(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+    timeout_s: float,
+) -> None:
+    """--capture-timeout-s is the timeout of each POST the run sends, for a model on a CPU
+    that answers after the default, CAPTURE_TIMEOUT_S: fails when a POST keeps the default
+    past the flag."""
+    seen: list[float] = []
+    real = cp.apost_json
+
+    async def recording(*args: Any, timeout_s: float, **kwargs: Any) -> Any:
+        seen.append(timeout_s)
+        return await real(*args, timeout_s=timeout_s, **kwargs)
+
+    monkeypatch.setattr(cp, "apost_json", recording)
+    await run_live(tmp_path, StubServer(), "--repeats", "1", "--concurrency", "1", *flags)
+    assert seen and set(seen) == {timeout_s}
+
+
+async def test_capture_timeout_s_bounds_a_deferred_batch(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With --deferred, --capture-timeout-s is how long the run polls a batch, in place of
+    DEFERRED_WAIT_S: a model too slow for the server's write deadline runs deferred, where
+    a worker extracts it outside any request. Fails when polling stops at DEFERRED_WAIT_S or
+    the message names another wait than the one kept."""
+    clock = ManualClock()
+    monkeypatch.setattr(cp, "time", clock)
+    monkeypatch.setattr(cp, "DEFERRED_POLL_S", 0)
+    polls: list[float] = []
+
+    def status(body: dict[str, Any]) -> dict[str, Any]:
+        polls.append(clock.t)
+        clock.advance(100.0)  # on every poll, so no batch is polled forever
+        return {"batches": [{"status": "pending"}]}
+
+    server = StubServer()
+    _defer_cases(server)
+    server.status = status
+    flags = ("--repeats", "1", "--concurrency", "1", "--deferred", "--capture-timeout-s", "1200")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    reason = "deferred batch q1 still pending after 1200s"
+    assert (
+        _withheld_line(capsys.readouterr().out)
+        == f"  withheld          case task repeat 0: {reason}"
+    )
+    # Polled every 100 s until the clock reached 1200 s: 12 polls, where DEFERRED_WAIT_S's
+    # 900 s would stop at 9.
+    assert (len(polls), polls[0], clock.t) == (12, 0.0, 1200.0)
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "soon"])
+def test_capture_timeout_s_refuses_a_value_not_above_0(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A timeout of 0 or less makes httpx give up at once, which the preflight would blame
+    on the server's extraction: argparse refuses it, naming the value."""
+    with pytest.raises(SystemExit) as exit_info:
+        cp.parse_args(["--capture-timeout-s", value])
+    assert exit_info.value.code == 2
+    assert f"--capture-timeout-s: {value} is not" in capsys.readouterr().err
+
+
 async def test_preflight_resolver_off_exits_2(
     tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1746,7 +1987,7 @@ async def test_report_header_names_models(
     assert out[0] == "capture-precision: 5 cases, 7 captures, 7 labelled items, repeats=1"
     assert out[1] == (
         f"  server            {URL}  llm provider-a/{LLM}  extraction {EXTRACTOR}  "
-        "verify verifier-a  resolver on"
+        "verify verifier-a  resolver resolver-a"
     )
 
 
@@ -1902,7 +2143,7 @@ async def test_pipeline_error_withholds(
 
 
 def test_max_usd_counts_in_flight() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR, spent_usd=5.0, answered=10)
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name, spent_usd=5.0, answered=10)
     meter.in_flight = 1
     assert meter.fits_one_more()  # 5.0 + 2 x 0.5 = 6.0
     meter.in_flight = 2
@@ -1910,7 +2151,7 @@ def test_max_usd_counts_in_flight() -> None:
 
 
 def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR)
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
     meter.record({"tokens_in": 1_000_000, "cached_tokens_in": 600_000, "tokens_out": 100_000})
     first = turn_cost_usd(
         EXTRACTOR, input_tokens=400_000, output_tokens=100_000, cache_read_tokens=600_000
@@ -1921,7 +2162,7 @@ def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None
 
 
 def test_cost_meter_prices_a_reply_under_the_model_it_names() -> None:
-    meter = cp.CostMeter(6.0, EXTRACTOR)
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
     meter.record({"tokens_in": 1000, "tokens_out": 100, "llm_model": LLM})
     assert meter.spent_usd == pytest.approx(
         turn_cost_usd(LLM, input_tokens=1000, output_tokens=100)

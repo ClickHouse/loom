@@ -1057,6 +1057,10 @@ class AuthSettings(BaseModel):
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+    # Days a run's record of the namespaces it read is kept: a run begun within it may be
+    # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
+    # their expiry from the write, so a change applies to rows written after it.
+    run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -10994,6 +10998,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # to 18 million when the oldest began 20 or 25 days ago; it takes 820 to 900 ms at
     # p50 and 1,020 ms at most with 5,000 active runs, 380 to 470 ms at p50 with 1,000.
     "run.active": {"presence": 800, "intents": 1500},
+    # "recorded": a begin whose run's reads are recorded (docs/features/runs.md) writes the
+    # run's begin row before its run row, one insert a majority of the replicas hold
+    # before it returns, then reads it back with sequential consistency; a supplied id
+    # first reads whether another run family began it, and its own id's too when one did.
+    # "parent": a recorded begin with `parent_run` also reads the parent's begin row (and
+    # the bot row of a parent another family's bot began), then the parent rows of the
+    # run's chain one level a read, one level for each run it continues (16 at most), and
+    # writes the parent row, a second such insert, once the begin row reads back as its
+    # family's. Priced from their statements over the base begin; not measured.
+    "run.begin": {"recorded": 500, "parent": 1000},
     "session.brief_save": {
         "model": 90000,
     },

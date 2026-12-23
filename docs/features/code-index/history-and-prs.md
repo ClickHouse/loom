@@ -1328,8 +1328,11 @@ other receipts
 kept per person, code namespace and scope, so `src/` and `src/billing/` have one each, and
 it never moves back: the newest pull request a position names wins. An agent sets
 `remember` only when its person asks to mark the area as read, since a read on someone's
-behalf would move them past pull requests they never saw. `remembered` says whether the
-newest pull request listed is now your position, and `remember_cause` why not:
+behalf would move them past pull requests they never saw. The position is written once
+the list may leave: a list refused because its run's record of the namespaces read could
+not be stored ([run reads](../runs.md#run-reads-and-parent-runs)) keeps none.
+`remembered` says whether the newest pull request listed is now your position, and
+`remember_cause` why not:
 
 | `remember_cause`   | Meaning                                                                                                                  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ |

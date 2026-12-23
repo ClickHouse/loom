@@ -3395,6 +3395,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("run.begin", &[("parent_run", "parent_run")]),
     (
         "search.query",
         &[
@@ -49415,6 +49416,12 @@ pub struct FactRow {
     pub current: bool,
     #[serde(default = "default_fact_row_not_current_reason")]
     pub not_current_reason: Option<String>,
+    #[serde(default = "default_fact_row_via_inverse")]
+    pub via_inverse: bool,
+    #[serde(default = "default_fact_row_read_from")]
+    pub read_from: Option<String>,
+    #[serde(default = "default_fact_row_relation_stored")]
+    pub relation_stored: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49745,6 +49752,12 @@ pub struct PathEdge {
     pub valid_from: Option<String>,
     #[serde(default = "default_path_edge_valid_to")]
     pub valid_to: Option<String>,
+    #[serde(default = "default_path_edge_via_inverse")]
+    pub via_inverse: bool,
+    #[serde(default = "default_path_edge_read_from")]
+    pub read_from: Option<String>,
+    #[serde(default = "default_path_edge_relation_stored")]
+    pub relation_stored: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50178,6 +50191,12 @@ pub struct TraversalNode {
     pub via_relation: String,
     #[serde(default = "default_traversal_node_via_direction")]
     pub via_direction: String,
+    #[serde(default = "default_traversal_node_via_inverse")]
+    pub via_inverse: bool,
+    #[serde(default = "default_traversal_node_read_from")]
+    pub read_from: Option<String>,
+    #[serde(default = "default_traversal_node_relation_stored")]
+    pub relation_stored: Option<String>,
     #[serde(default = "default_traversal_node_via_provenance")]
     pub via_provenance: String,
     #[serde(default = "default_traversal_node_valid_from")]
@@ -126489,6 +126508,8 @@ pub struct RunBeginOutput {
     pub started_at: String,
     #[serde(default = "default_run_begin_output_next")]
     pub next: String,
+    #[serde(default = "default_run_begin_output_parent_run")]
+    pub parent_run: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126660,6 +126681,12 @@ pub struct RunBeginInput {
         deserialize_with = "present_nullable"
     )]
     pub presence: Option<Option<RunBeginInputPresence>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub parent_run: Option<String>,
 }
 impl RunBeginInput {
     pub fn new(goal: impl Into<String>) -> Self {
@@ -126687,6 +126714,7 @@ impl RunBeginInput {
             base_commit: None,
             task_id: None,
             presence: None,
+            parent_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -126779,6 +126807,10 @@ impl RunBeginInput {
     }
     pub fn presence_null(mut self) -> Self {
         self.presence = Some(None);
+        self
+    }
+    pub fn parent_run(mut self, parent_run: impl Into<String>) -> Self {
+        self.parent_run = Some(parent_run.into());
         self
     }
     pub async fn send(
@@ -152179,6 +152211,15 @@ fn default_fact_row_current() -> bool {
 fn default_fact_row_not_current_reason() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fact_row_via_inverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_fact_row_read_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fact_row_relation_stored() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_facts_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -152201,6 +152242,15 @@ fn default_path_edge_valid_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_path_edge_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_path_edge_via_inverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_path_edge_read_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_path_edge_relation_stored() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_path_output_identity() -> Option<Vec<IdentityEntry>> {
@@ -152241,6 +152291,15 @@ fn default_traversal_node_via_relation() -> String {
 }
 fn default_traversal_node_via_direction() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_traversal_node_via_inverse() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_traversal_node_read_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_traversal_node_relation_stored() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_traversal_node_via_provenance() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -163121,6 +163180,9 @@ fn default_run_begin_output_status() -> RunBeginOutputStatus {
     serde_json::from_str("\"active\"").expect("schema default")
 }
 fn default_run_begin_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_begin_output_parent_run() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_compare_revisions_side_pass_share() -> Option<f64> {

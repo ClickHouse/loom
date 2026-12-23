@@ -219,6 +219,7 @@ async def post_handler_rows(
                     response_headers=replay_headers,
                     row_namespace=recorded,
                     handler_checks=checks,
+                    served_namespaces=request_work.served_namespaces(),
                 ),
             )
         )

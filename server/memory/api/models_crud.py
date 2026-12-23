@@ -1242,8 +1242,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `instruction_refs`, the scope fields and the code
-    # state. Empty = every field. See MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields
+    # and the code state. Empty = every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the

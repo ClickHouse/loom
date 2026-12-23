@@ -662,6 +662,30 @@ def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode(
     assert set(RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
+def test_a_runs_reads_leave_by_a_lightweight_delete_in_every_scope() -> None:
+    """A namespace's, a user's or a session's run reads sit in every monthly part, so a
+    mutation would rewrite the whole table: each step masks the rows instead."""
+    from server.memory.store import run_reads
+
+    assert ledger_steps.RUN_READS_TABLE == run_reads.TABLE
+    ch = _StubCH(count=2)
+    steps = (
+        ledger_steps.delete_run_reads_by_namespace("o", ["a", "b"], ch=ch),
+        ledger_steps.delete_run_reads_by_user("o", ["Alice", "alice@example.com"], ch=ch),
+        ledger_steps.delete_run_reads_by_session("o", "team", "s1", ch=ch),
+    )
+    assert [asyncio.run(step) for step in steps] == [2, 2, 2]
+    for sql, params in ch.commands:
+        assert " ".join(sql.split()).startswith("DELETE FROM loom.run_reads WHERE"), sql
+        assert params["org"] == "o"
+    namespace, user, session = (sql for sql, _ in ch.commands)
+    assert "namespace IN {ns:Array(String)}" in namespace
+    assert predicates.RUN_READ_READER in user
+    assert ch.commands[1][1]["spellings"] == ["alice", "alice@example.com"]
+    assert "session_id = {sid:String}" in session
+    assert all(" FINAL" not in count for count, _ in ch.counts)  # a plain MergeTree
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
@@ -691,3 +715,36 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
             assert (sub.user_step is not None) == (
                 sub.table in erasure_census.census_tables("user_id")
             )
+
+
+@pytest.mark.parametrize("prefix", ["", "pg_"])
+def test_a_users_or_a_sessions_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
+    monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """A process remembers the reads it recorded, so it would skip a read whose row the
+    step deleted: each step moves the org's watermark, even when the delete found no row."""
+    from server.core import grant_cache
+    from server.memory.domain.run_reads import ERASED_KIND
+
+    moved: list[tuple[str, str]] = []
+
+    async def changed(org: str, *, kind: str) -> None:
+        moved.append((org, kind))
+
+    async def none(*_args: Any) -> int:
+        return 0
+
+    async def spellings(_org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    for name in ("delete_run_reads_by_user", "delete_run_reads_by_session"):
+        monkeypatch.setattr(ledger_steps, name, none)
+        monkeypatch.setattr(steps_pg, f"delete_pg_{name.removeprefix('delete_')}", none)
+    step = f"{prefix}run_reads.delete"
+    by_user = dict(saga_steps._LATE_STEPS_USER)[step]
+    by_session = dict(saga_steps.SESSION_STEPS)[step]
+    asyncio.run(by_user("o", "alice"))
+    asyncio.run(by_session("o", "team", "s1"))
+    assert moved == [("o", ERASED_KIND), ("o", ERASED_KIND)]

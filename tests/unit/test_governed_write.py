@@ -16,6 +16,7 @@ import pytest
 
 from server.core import ch, governance_journal, org_admins
 from server.core.errors import GovernanceOutboxUnavailable, PreconditionFailedError
+from server.core.governance_fields import TABLE_KEYS
 from server.core.governance_journal import Change
 from server.core.store import governance_outbox
 
@@ -314,6 +315,52 @@ async def test_a_stored_reader_replaces_the_table_read(
         "loom.namespace_grants", [_grant(role="admin")], journal.write(), stored=held
     )
     assert journal.reads == [] and journal.effects() == ["write", "widening"]
+
+
+# The governance tables whose Postgres head keys its rows apart from the ClickHouse table.
+KEYED_APART = sorted(
+    t
+    for t in governance_journal.PG_GOVERNANCE_TABLES
+    if t in TABLE_KEYS and not TABLE_KEYS[t].in_postgres
+)
+
+
+class _Reads:
+    """A ClickHouse client that answers every read with no row, and keeps each statement."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
+        self.statements.append(sql)
+        return []
+
+
+def _keyed(table: str) -> dict[str, str]:
+    return dict.fromkeys(TABLE_KEYS[table].names, "k")
+
+
+@pytest.mark.parametrize("table", KEYED_APART)
+async def test_under_postgres_a_write_with_no_stored_rows_to_a_head_keyed_apart_refuses(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    monkeypatch.setattr(governance_journal.pg, "enabled", lambda: True)
+    reads = _Reads()
+    monkeypatch.setattr(governance_journal.ch, "get_client", lambda: reads)
+    with pytest.raises(RuntimeError, match="keys its rows apart"):
+        await governance_journal.governed_write(table, [_keyed(table)], journal.write())
+    assert journal.log == [] and reads.statements == []
+
+
+@pytest.mark.parametrize("table", KEYED_APART)
+async def test_under_clickhouse_alone_a_head_keyed_apart_reads_its_table(
+    monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    monkeypatch.setattr(governance_journal.pg, "enabled", lambda: False)
+    reads = _Reads()
+    assert await governance_journal.stored_rows(table, [_keyed(table)], client=reads) == []
+    (sql,) = reads.statements
+    assert sql.startswith(f"SELECT * FROM {table} FINAL WHERE ")
 
 
 async def test_a_statement_field_must_be_ordinary(journal: Journal, strict_guard: None) -> None:

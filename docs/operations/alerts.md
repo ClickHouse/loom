@@ -2127,6 +2127,51 @@ refused meanwhile logs a `not_ready_refusal` error line with its request id.
 - `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
   replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
 
+## LoomRunLabelUnavailable
+
+For 10 minutes, Loom refused content calls or `run.begin` calls with 503
+`BACKEND_UNAVAILABLE`, reason `run_label_unavailable`: the run's record of the namespaces
+a call served could not be stored, so nothing the call found was sent
+([run reads](../features/runs.md#run-reads-and-parent-runs)).
+
+- A bot that can write is refused before its call runs, or once a read answered, an
+  audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
+  included. A call that writes is refused only before it writes; one whose record fails
+  after it wrote is served, its run marked incomplete.
+- A person's call is served, its run marked incomplete. It is refused only when the run
+  the request names cannot be read, or when no marker lands either. Under `fleet_unread`
+  nothing is written for persons, since an older release may be serving.
+
+`loom.run.label_refusals` counts the refusals of bots and persons alike, by `reason`:
+
+- `store_unavailable`: the record's waited insert failed, or the run a request names could
+  not be read, or the record's quorum inserts queued past their wait. Its insert waits for
+  a majority of the table's replicas, so on two ClickHouse replicas one replica down is
+  enough; `run.begin` is refused then too, a person's included, and counted here.
+- `label_state`: the namespaces' label state could not be read.
+- `served_unknown`: the namespaces an answer served from could not be read.
+- `answer_too_large`: a bot's answer held more items than Loom reads to name their
+  namespaces. The call is refused with 422 `SCOPE_TOO_LARGE`, which a narrower call
+  clears, so the alert leaves this reason out.
+- `fleet_unread`: the record had begun in the deployment, or the process could not read
+  whether it had, and the process could not read which releases its replicas run.
+- `store`: a person's read whose incomplete marker failed too: the store took no write.
+
+First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
+stored, and `clickhouse_reachable` whether ClickHouse answers.
+
+Then:
+
+- On two ClickHouse replicas, bring the stopped replica back; the refusals end once both
+  take writes. To serve through the next outage, configure the Postgres authority
+  (`LOOM_PG_DSN`) or add a third replica in a third zone, so a majority survives one
+  replica.
+- With `label_state`, read the `label_state_unavailable` refusals of the same window: the
+  label state's read fails for every op, not only this one.
+- With `served_unknown`, the server log names the answer whose items could not be read.
+- With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
+  live replicas, and whether the record has begun, from the same store.
+
 ## Related
 
 - [Billing](billing.md)
