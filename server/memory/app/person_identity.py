@@ -156,8 +156,8 @@ async def identify_principal(
 ) -> PersonIdentity:
     """The person keys of the account `subject` names by its handle, a verified email or a
     verified alias: the keys of every email-shaped spelling the directory ties to it
-    (`aliases.verified_tie`), basis `email`, and `alias` when there are several. `()` when
-    no account holds `subject` verified, since a sent email is only a claim; links no
+    (`aliases.verified_tie`), with no basis, since nothing counts them. `()` when no
+    account holds `subject` verified, since a sent email is only a claim; links no
     upstream id. `include_inactive` keys a deactivated account too. Raises when the
     directory cannot be read or the entity key cannot load: a caller that admits by the
     keys refuses."""
@@ -165,11 +165,8 @@ async def identify_principal(
     if not known:
         return PersonIdentity()
     await entity_key.ensure()
-    keys = email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)])
-    if not keys:
-        return PersonIdentity()
     return PersonIdentity(
-        tuple(keys), frozenset({"email", "alias"} if len(keys) > 1 else {"email"})
+        tuple(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
     )
 
 

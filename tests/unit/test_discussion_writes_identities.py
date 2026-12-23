@@ -168,6 +168,28 @@ async def test_stamp_keeps_each_map_and_batches_the_participants(
     ]
 
 
+async def test_an_unkeyed_participant_is_handed_no_identifier_and_gets_no_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A participant `unkeyed` names reaches identification with no identifier, so none
+    of its identifiers is hashed or read; the others of its map and every other map's are
+    stamped as usual."""
+    ident = Identified(monkeypatch)
+    first = replace(sw.meeting("zoom://a", []).turn_map, participants=(ANA, BEN))
+    second = replace(sw.meeting("zoom://b", []).turn_map, participants=(ANA,))
+    out = await discussion_writes.stamp(SPEAKER_SRC, [first, second], unkeyed=[(0,), ()])
+    assert ident.emails() == [["", "ben@acme.com", "ana@acme.com"]]
+    assert [[p.person_keys for p in tm.participants] for tm in out] == [
+        [(), ("key-ben@acme.com",)],
+        [("key-ana@acme.com",)],
+    ]
+    assert [p.email for tm in out for p in tm.participants] == [
+        "ana@acme.com",
+        "ben@acme.com",
+        "ana@acme.com",
+    ]
+
+
 async def test_only_an_upstream_author_id_may_link(monkeypatch: pytest.MonkeyPatch) -> None:
     """A chat member's id may link its record; a meeting store's user id never does, as
     `Participant.upstream_id` says."""

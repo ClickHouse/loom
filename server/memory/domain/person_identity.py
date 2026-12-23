@@ -68,7 +68,7 @@ class IdentityScope:
 @dataclass(frozen=True, slots=True)
 class PersonIdentity:
     keys: tuple[str, ...] = ()  # sorted person keys; () leaves the quoted name unresolved
-    basis: frozenset[str] = frozenset()  # email, alias, upstream_id: for counters, never stored
+    basis: frozenset[str] = frozenset()  # email, upstream_id: for counters, never stored
 
 
 def identity_keys(own: Sequence[str], linked: Sequence[str]) -> tuple[tuple[str, ...], bool]:

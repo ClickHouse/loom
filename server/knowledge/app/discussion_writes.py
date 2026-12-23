@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -170,16 +170,23 @@ async def _turn_held(src: KnowledgeSource) -> HeldSet:
         return turn.held
 
 
-async def stamp(src: KnowledgeSource, maps: Sequence[TurnMap]) -> list[TurnMap]:
+async def stamp(
+    src: KnowledgeSource, maps: Sequence[TurnMap], *, unkeyed: Sequence[Collection[int]] = ()
+) -> list[TurnMap]:
     """`maps`, one out per map in and in order, with each participant's person identity
     (`person_identity.identify`): the key of its verified email and the keys of the person
     record its own upstream id names in `src`'s identity stream, which writes into the
     registration's namespace, a mirrored source's too. A participant's name is never
-    read, and a store id's record a sync turn read is not read again (`turn_reads`)."""
+    read, and a store id's record a sync turn read is not read again (`turn_reads`).
+    `unkeyed`, when given, holds per map the indexes of the participants that get no keys:
+    they go to `identify` with no identifier, so nothing of theirs is hashed or read."""
+    skips = unkeyed or [()] * len(maps)
     refs = [
-        ParticipantRef(p.email, p.email_verified, p.store_id, linkable=bool(p.upstream_id))
-        for tm in maps
-        for p in tm.participants
+        ParticipantRef()
+        if i in skip
+        else ParticipantRef(p.email, p.email_verified, p.store_id, linkable=bool(p.upstream_id))
+        for tm, skip in zip(maps, skips, strict=True)
+        for i, p in enumerate(tm.participants)
     ]
     scope = IdentityScope(src.namespace, src.name)
     turn = _TURN_READS.get()
@@ -386,5 +393,7 @@ __all__ = [
     "head_maps",
     "record_turn_map",
     "record_turn_maps",
+    "stamp",
+    "turn_optout",
     "write_item",
 ]

@@ -1045,10 +1045,11 @@ def _init_discussion_instruments(meter: Any) -> None:
     )
     _person_identified = meter.create_counter(
         name="loom.person.identified",
-        description="Turn-map participants identified at a sync write, by basis: email or "
-        "upstream_id (each once per participant), none, fleet_wait (a replica runs an older "
-        "build, or the replica heartbeats cannot be read) or unavailable (the entity key or "
-        "the record read failed)",
+        description="Turn-map participants identified at a sync write or the turn backfill, "
+        "by basis: email or upstream_id (each once per participant), none, fleet_wait (a "
+        "replica runs an older build, or the replica heartbeats cannot be read) or "
+        "unavailable (the entity key or the record read failed, beside email when the "
+        "participant's own email gave a key)",
         unit="1",
     )
 

@@ -54,7 +54,7 @@ async def test_an_accounts_spellings_and_alias_give_every_key(
 ) -> None:
     for subject in ACTIVE:
         found = await person_identity.identify_principal(ORG, subject)
-        assert found == PersonIdentity(_keys(*ACTIVE), frozenset({"email", "alias"}))
+        assert found == PersonIdentity(_keys(*ACTIVE))
     assert {a["include_inactive"] for a in directory} == {False}
 
 
@@ -65,7 +65,7 @@ async def test_one_verified_email_is_one_key(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(aliases, "verified_tie", verified_tie)
     found = await person_identity.identify_principal(ORG, "ana")
-    assert found == PersonIdentity(_keys("ana@example.com"), frozenset({"email"}))
+    assert found == PersonIdentity(_keys("ana@example.com"))
 
 
 @pytest.mark.usefixtures("entity_hash_key", "directory")
@@ -79,7 +79,7 @@ async def test_a_deactivated_account_is_keyed_only_when_asked(
 ) -> None:
     assert await person_identity.identify_principal(ORG, "bo@example.com") == PersonIdentity()
     found = await person_identity.identify_principal(ORG, "bo@example.com", include_inactive=True)
-    assert found == PersonIdentity(_keys(*GONE), frozenset({"email", "alias"}))
+    assert found == PersonIdentity(_keys(*GONE))
     assert [a["include_inactive"] for a in directory] == [False, True]
 
 
