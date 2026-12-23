@@ -218,13 +218,16 @@ place does.
 Each store keeps `loom.deployment_moves`, one row per move and role (`source`, `target`),
 replaced as the move's state changes: `copying`, then `moved`, and for the source
 `released` once the operator lets it serve again, which keeps where it moved to and when.
-A row names a Postgres by `host:port/database` alone, the URL's query read as a driver
-reads it; a target Postgres whose host cannot be read is refused. A move that copies the
-ClickHouse writes the source's row `copying` before anything of the target, then the
-target's; one that keeps the ClickHouse writes the target's row there. So the source's
-ClickHouse records every move of it that has not finished. When the move ends, the
-target's row is set `moved`, then the source's; a run that finds the target's row
-`moved` for this source and the source's missing or `copying` writes the source's alone.
+A row names a Postgres by `host:port/database` alone, read from the URL as asyncpg reads
+it (`deployment_shapes.postgres_parts`): a target Postgres URL that names no host or no
+database, or names a service, is refused. A move that copies the ClickHouse prepares the
+target, then writes the source's row `copying` before its first copy, then the target's;
+one that keeps the ClickHouse writes the target's row there. So the source's ClickHouse
+records every move of it that has not finished, and every row `copying` there but an
+absorb's is one (`_begun`): no move or absorb copies the table, so a row is not matched by
+how the source was spelled when it was written. When the move ends, the target's row is
+set `moved`, then the source's; a run that finds the target's row `moved` and the
+source's `copying` under its id, or missing, writes the source's alone.
 Two fences keep two copies of one deployment from serving at once:
 
 - **The source's ClickHouse.** At boot, before Postgres or the migrations, a server whose
@@ -254,10 +257,13 @@ it moves to, and its target may serve. A rerun naming the target resumes:
   move of this source to the named target, that move keeps the ClickHouse and already
   wrote there the record it moves to (a switch's freeze, the next epoch): the records are
   not compared.
-- **What the target holds.** The target's own row marks the resume, which skips the
-  check that the target holds no other deployment. The record names the target Postgres
-  by its address alone, so a resume refuses a target Postgres that records another
-  deployment, and names the abandon when it cannot read it.
+- **What the target holds.** A resume needs the target's own row and the source's under
+  one move id (`_resumed`), and skips the check that the target holds no other
+  deployment. A target ClickHouse that holds a row `copying` this run does not resume (an
+  abandoned move's, or another deployment's move under way) is refused before that check
+  (`_check_unclaimed`). The record names the target Postgres by its address alone, so a
+  resume refuses a target Postgres that records another deployment, and names the abandon
+  when it cannot read it.
 - **Taken over.** Once the target ClickHouse and Postgres hold the next epoch and the
   source Postgres does not (`_epoch_taken`), or a switch to Postgres began on the target
   ClickHouse, the targets are the deployment's (`_taken_over`): servers named with them
@@ -268,11 +274,15 @@ it moves to, and its target may serve. A rerun naming the target resumes:
   checked before the first row.
 
 `--abandon` deletes the source's rows of its unfinished moves, after which a run may name
-another target. It is refused once the source's records disagree with its configuration
-(`_check_recorded`): a move that keeps the ClickHouse wrote the record it moves to, and its
-target serves the deployment. A move to another ClickHouse writes nothing on the source
-before its fence, so its abandon is the operator's word that the target serves nothing;
-the target keeps what was copied, and its own row.
+another target. For a move that keeps the ClickHouse it is refused once the source's
+records disagree with its configuration (`_check_recorded`): the move wrote the record it
+moves to, and its target serves the deployment. It is refused too while a switch to
+Postgres has marked a copy of the memory (`loom.authority_copy`, which
+`loom authority switch --abort` keeps), which every erasure, redaction and purge also
+updates: the operator truncates the marker, as for an abandoned pre-copy. A move to another
+ClickHouse writes no authority record on the source before its fence, so its abandon is
+the operator's word that the target serves nothing; the target keeps what was copied and
+its own row, which no later run resumes.
 
 Nothing is deleted from the source.
 
@@ -527,7 +537,7 @@ merge`.
   others' orgs when it was taken, so none of them is named. A refusal of the whole source
   keeps its own advice for the source's other orgs, which are absorbed from where they
   went: those of no absorb that landed here, whenever it landed, the first 20 named
-  (`_landed_orgs`).
+  (`_landed_records`).
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

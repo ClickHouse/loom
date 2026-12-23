@@ -198,16 +198,19 @@ of those stores.
   target Postgres that records another deployment. A move that keeps the ClickHouse
   resumes past the authority record it already wrote there: a switch to Postgres frozen
   or done, or the next epoch of a move of the Postgres alone. The source's ClickHouse
-  records the move from its first write: until it finishes, a run naming another target
-  is refused.
+  records the move from before its first copy: until it finishes, a run naming another
+  target is refused.
 - **Abandon.** A move whose target is gone, or turned out to be the wrong one, is
   forgotten with `loom deployment move --abandon --apply` (`--move --abandon --apply` for
   Loom Lite), which deletes its record on the source's ClickHouse; without `--apply` it
   lists the move. It is refused once the move wrote the record it moves to there (a
   switch frozen, the next epoch of a move of the Postgres alone): the target serves the
-  deployment from then on, and the move finishes with a run naming it. What the move
-  copied stays on its target: start nothing on it, and empty or drop it before a move
-  names it again.
+  deployment from then on, and the move finishes with a run naming it. It is refused too
+  while a switch to Postgres has marked a copy of the memory (`loom.authority_copy`,
+  which `loom authority switch --abort` keeps): truncate it (`TRUNCATE TABLE
+loom.authority_copy`) and discard that Postgres first, as for an abandoned pre-copy.
+  What the move copied stays on its target: start nothing on it, and empty or drop it
+  before a move names it again, which refuses it until then.
 - **Parallelism.** `--parallel N` copies N tables at once (default 4). Each partition is
   read from the source and written to the target as it arrives, compressed; the move's
   host holds no copy.
@@ -273,8 +276,10 @@ same bucket settings.
 | `the move to <target> already wrote the record it moves to`                        | `--abandon` refuses: the target serves the deployment, so run the move again naming it, which finishes it                                |
 | `processes serve from the target`                                                  | stop them: the resumed move copies into the target again, until the target takes the move over                                           |
 | `the target Postgres records deployment <id>, and this deployment is <id>`         | the resume names another deployment's Postgres: name the one the move began with                                                         |
+| `the target ClickHouse holds what the move <id> from <source> copied`              | an abandoned move, or another deployment's under way: give the move an empty database                                                    |
+| `a switch to Postgres marked a copy of this deployment's memory`                   | `--abandon` refuses: truncate `loom.authority_copy` and discard that copy's Postgres, then abandon                                       |
 | `the move's target Postgres cannot be read`                                        | bring it back, or `--abandon --apply` the move                                                                                           |
-| `name the target Postgres by a URL with its host`                                  | give the host in the URL, or a local socket's directory as `?host=`                                                                      |
+| `name the target Postgres by a URL with its host and database`                     | give the host and the database in the URL, or a local socket's directory as `?host=`, and no `service`                                   |
 | `the source still serves`                                                          | stop every process, or pass `--allow-live` for a pre-copy pass                                                                           |
 | `this move keeps the ClickHouse`                                                   | stop every process of the source and run the move without `--allow-live`                                                                 |
 | `this deployment is not on this command's Loom version`                            | upgrade it in place first ([upgrades](upgrades.md)), then move it with the same build                                                    |

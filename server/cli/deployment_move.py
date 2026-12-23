@@ -53,6 +53,7 @@ from server.identity.domain.deployment_shapes import (
     RANK,
     postgres_address,
     postgres_mismatch,
+    postgres_parts,
 )
 
 # A table or database a store does not hold: it holds none of the rows read there.
@@ -206,11 +207,12 @@ def target_side(args: argparse.Namespace, source: Side) -> Side:
             "this deployment keeps its memory in Postgres: a move keeps it there, so name "
             "the target Postgres too (--to-postgres); no move goes back to ClickHouse alone"
         )
-    if pg_dsn and not postgres_address(pg_dsn):
+    if pg_dsn and not all(postgres_parts(pg_dsn)):
         # The move's records name it by its address alone, which tells a resume from a run
-        # into another database.
+        # into another database: a database the driver picks from the user or the
+        # environment, or a service file's, is not in it.
         raise MoveRefused(
-            "name the target Postgres by a URL with its host: "
+            "name the target Postgres by a URL with its host and database, and no service: "
             "postgresql://user@host:port/database, or ?host=/its/socket/directory"
         )
     shape = POSTGRES if pg_dsn else CLICKHOUSE
@@ -258,8 +260,8 @@ def check_not_moved_away(source: Side) -> None:
 
 def check_unfinished(source: Side, target: Side) -> None:
     """Refuse a run naming another target than a move of this source that stopped part
-    way, which the source's ClickHouse records (`_unfinished`): that move may have written
-    the record it moves to, and its target may serve. It finishes where it began, or is
+    way, which the source's ClickHouse records (`_begun`): that move may have written the
+    record it moves to, and its target may serve. It finishes where it began, or is
     abandoned (`--abandon`).
 
     Then the source's records are compared as a boot compares them: the ClickHouse record
@@ -269,9 +271,7 @@ def check_unfinished(source: Side, target: Side) -> None:
     records the next epoch. A move that keeps the ClickHouse and stopped part way already
     wrote there the record it moves to (a switch's freeze, a Postgres move's next epoch),
     beside its target's row: its rerun resumes it, and the records are not compared."""
-    client = move_ch.connect(source.clickhouse)
-    database = source.clickhouse.database
-    begun = [m for m in _moves(client, database) if _unfinished(m, source)]
+    begun = _begun(source)
     if other := [m for m in begun if m["target"] != target.describe()]:
         raise MoveRefused(
             f"a move of this deployment to {other[-1]['target']} stopped part way: run it "
@@ -279,7 +279,24 @@ def check_unfinished(source: Side, target: Side) -> None:
             f"{_command(source, '--abandon --apply')}"
         )
     if not any(m["role"] == "target" for m in begun):
-        _check_recorded(source, _recorded_authority(client, database))
+        client = move_ch.connect(source.clickhouse)
+        _check_recorded(source, _recorded_authority(client, source.clickhouse.database))
+
+
+def _begun(source: Side) -> list[dict[str, Any]]:
+    """The moves of this deployment that stopped part way, as its own ClickHouse records
+    them: every row there in state `copying` but an absorb's. Only a move of these stores
+    writes one (the source's row of a move to another ClickHouse, the target's of one that
+    keeps it), and no move or absorb copies the table, so a row is not matched by how its
+    source was spelled when it was written: a user or host name changed since finds it."""
+    from server.core.absorbs_here import ABSORB_PREFIX
+
+    client = move_ch.connect(source.clickhouse)
+    return [
+        m
+        for m in _moves(client, source.clickhouse.database)
+        if m["state"] == "copying" and not str(m["move_id"]).startswith(ABSORB_PREFIX)
+    ]
 
 
 def _command(source: Side, flags: str) -> str:
@@ -536,10 +553,16 @@ def _cmd_move(args: argparse.Namespace) -> int:
     try:
         if settings.cell:
             raise MoveRefused("a cell of a cells deployment moves with `loom cell`, not alone")
+        if args.abandon:
+            if args.to_clickhouse or args.to_postgres or args.allow_live or args.release_source:
+                raise MoveRefused(
+                    "--abandon goes without --to-clickhouse, --to-postgres, --allow-live and "
+                    "--release-source: it forgets every move of this deployment that stopped "
+                    "part way"
+                )
+            return _abandon(args.apply)
         if args.release_source:
             return _release_source()
-        if args.abandon:
-            return _abandon(args.apply)
         return _move(args)
     except MoveRefused as e:
         print(f"✗ {e}", file=sys.stderr)
@@ -583,43 +606,75 @@ def _release_source() -> int:
 
 
 def _abandon(apply: bool) -> int:
-    """Forget the moves of this deployment that stopped part way (`_unfinished`): delete
-    their rows on the source's ClickHouse, which refuse a run naming another target. Their
-    targets keep what was copied, and a target's own row of the move. Refused once a move
-    wrote here the record it moves to (`_check_recorded`): a switch's freeze or a Postgres
-    move's next epoch, after which the target serves the deployment, and the move finishes
-    with a run naming it."""
+    """Forget the moves of this deployment that stopped part way (`_begun`): delete their
+    rows on the source's ClickHouse, which refuse a run naming another target. Their
+    targets keep what was copied, and a target's own row of the move, which a later run
+    naming that target does not resume (`_resumed`). A move that keeps the ClickHouse may
+    have written there the record it moves to (a switch's freeze, a Postgres move's next
+    epoch), after which the target serves the deployment: its abandon is refused once the
+    source's records disagree with its configuration (`_check_recorded`), and the move
+    finishes with a run naming its target. A switch's marked copy is refused too
+    (`_check_no_copy_mark`)."""
     from server.core.datetimes import iso_utc_ms
 
     source = source_side()
     client = move_ch.connect(source.clickhouse)
     database = source.clickhouse.database
-    begun = [m for m in _moves(client, database) if _unfinished(m, source)]
+    begun = _begun(source)
     if not begun:
         print("✓ no move of this deployment stopped part way: nothing to abandon")
         return 0
-    try:
-        _check_recorded(source, _recorded_authority(client, database))
-    except MoveRefused as e:
-        raise MoveRefused(
-            f"the move to {begun[-1]['target']} already wrote the record it moves to on these "
-            f"stores ({e}): run it again naming that target, which finishes it"
-        ) from None
+    if kept := [m for m in begun if m["role"] == "target"]:
+        try:
+            _check_recorded(source, _recorded_authority(client, database))
+        except MoveRefused as e:
+            raise MoveRefused(
+                f"the move to {kept[-1]['target']} already wrote the record it moves to on "
+                f"these stores ({e}): run it again naming that target, which finishes it"
+            ) from None
+        if not source.pg_dsn:
+            _check_no_copy_mark(client, database)
     for m in begun:
         print(f"  the move {m['move_id']} to {m['target']}, last run {iso_utc_ms(m['updated_at'])}")
     if not apply:
         print("dry run: nothing was written; run again with --apply to abandon", file=sys.stderr)
         return 0
-    client.command(
-        f"DELETE FROM `{database}`.{MOVES_TABLE} WHERE move_id IN {{m:Array(String)}}",
-        parameters={"m": [str(m["move_id"]) for m in begun]},
-        settings={"lightweight_deletes_sync": 2},
-    )
+    forget_moves(client, database, [str(m["move_id"]) for m in begun])
     print(
         "✓ abandoned. What the move copied stays on its target, which nothing should serve: "
         "empty or drop it"
     )
     return 0
+
+
+def forget_moves(client: Any, database: str, move_ids: list[str]) -> None:
+    """Delete the rows of the moves `move_ids` in `database`.deployment_moves, waited for."""
+    client.command(
+        f"DELETE FROM `{database}`.{MOVES_TABLE} WHERE move_id IN {{m:Array(String)}}",
+        parameters={"m": move_ids},
+        settings={"lightweight_deletes_sync": 2},
+    )
+
+
+def _check_no_copy_mark(client: Any, database: str) -> None:
+    """Refuse while a switch to Postgres marked a copy of this deployment's memory
+    (`loom.authority_copy`, which `loom authority switch --abort` keeps): every erasure,
+    redaction and purge here also updates that copy, and fails while its Postgres is gone.
+    The operator who abandons the copy truncates the marker, as for an abandoned pre-copy
+    (docs/architecture/authority-migration.md)."""
+    try:
+        marked = client.query(f"SELECT count() FROM `{database}`.authority_copy").result_rows
+    except Exception as e:  # a store without the table holds no mark
+        if ch_errors.error_code(e) not in MISSING:
+            raise
+        return
+    if int(marked[0][0] or 0):
+        raise MoveRefused(
+            "a switch to Postgres marked a copy of this deployment's memory "
+            "(loom.authority_copy), which every erasure, redaction and purge here updates "
+            "too: once no switch will finish, truncate it (`TRUNCATE TABLE "
+            "loom.authority_copy`) and discard that copy's Postgres, then abandon the move"
+        )
 
 
 def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
@@ -680,9 +735,11 @@ def _move(args: argparse.Namespace) -> int:
         print("✓ the move had landed here; the source's record is written now: it refuses to serve")
         _print_next(source, target, steps)
         return 0
-    resuming = _resumable(tgt, target, source)
+    resumed = _resumed(tgt, target, source)
+    resuming = resumed is not None
     taken = resuming and _check_resumed(tgt, source, target, steps)
     if not resuming:
+        _check_unclaimed(tgt, target)
         _check_targets(tgt, target, steps)
     if not args.allow_live:
         _check_stopped(source)
@@ -693,11 +750,12 @@ def _move(args: argparse.Namespace) -> int:
     if steps.copy_clickhouse:
         # The target's too, now migrated: before the first row is copied.
         move_ch.telemetry_database(tgt, target.clickhouse.database)
-    move_id = _move_id(tgt, target, source)
+    move_id = resumed or _move_id(target, source)
     record = partial(_write_move, source=source, target=target, started=started, move_id=move_id)
     if steps.copy_clickhouse:
-        # First, on the source: a run naming another target is refused from then on
-        # (`check_unfinished`). A move that keeps the ClickHouse has its target's row there.
+        # On the source, before the first row is copied: a run naming another target is
+        # refused from then on (`check_unfinished`), and a resume needs this row
+        # (`_resumed`). A move that keeps the ClickHouse has its target's row there.
         src = move_ch.connect(source.clickhouse)
         record(src, source.clickhouse.database, role="source", state="copying")
     record(tgt, target.clickhouse.database, role="target", state="copying")
@@ -879,7 +937,7 @@ def _next_epoch(tgt: Any, target: Side) -> None:
     print(f"  ✓ the deployment's authority record is at epoch {epoch} on the target")
 
 
-def _epoch_taken(tgt: Any, source: Side, target: Side) -> bool:
+def _epoch_taken(tgt: Any, source: Side, target: Side, held: dict[str, Any] | None) -> bool:
     """Whether a move stopped after `_next_epoch`: the target's ClickHouse and Postgres
     record the same deployment and epoch, and the source's Postgres another. The copy
     brings the source's record, so the two targets agree before the epoch moves too; a
@@ -888,7 +946,6 @@ def _epoch_taken(tgt: Any, source: Side, target: Side) -> bool:
     if recorded is None:
         return False
     pair = (str(recorded["deployment_id"]), int(recorded["epoch"]))
-    held = asyncio.run(_postgres_deployment(target.pg_dsn))
     if held is None or (str(held["deployment_id"]), int(held["epoch"])) != pair:
         return False
     left = asyncio.run(_postgres_deployment(source.pg_dsn))
@@ -906,6 +963,7 @@ def _check_resumed(tgt: Any, source: Side, target: Side, steps: Steps) -> bool:
 
     from server.core.errors import caller_text
 
+    held = None
     if steps.copy_postgres:
         try:
             held = asyncio.run(_postgres_deployment(target.pg_dsn))
@@ -915,26 +973,30 @@ def _check_resumed(tgt: Any, source: Side, target: Side, steps: Steps) -> bool:
                 f"or abandon the move with {_command(source, '--abandon --apply')}"
             ) from None
         ours = _recorded_authority(move_ch.connect(source.clickhouse), source.clickhouse.database)
-        theirs, mine = (str(r["deployment_id"]) if r else "" for r in (held, ours))
+        theirs = str(held["deployment_id"]) if held else ""
+        mine = str(ours["deployment_id"]) if ours else ""
         if theirs and mine and theirs != mine:
             raise MoveRefused(
                 f"the target Postgres records deployment {theirs}, and this deployment is "
                 f"{mine}: the move copies over no other deployment's"
             )
-    if _taken_over(tgt, source, target, steps):
+    if _taken_over(tgt, source, target, steps, held):
         print("✓ the target took the move over: nothing is copied into it again", flush=True)
         return True
     _check_target_stopped(tgt, target, steps)
     return False
 
 
-def _taken_over(tgt: Any, source: Side, target: Side, steps: Steps) -> bool:
+def _taken_over(
+    tgt: Any, source: Side, target: Side, steps: Steps, held: dict[str, Any] | None
+) -> bool:
     """Whether the target serves the deployment already: a Postgres copy's epoch is on it
     (`_epoch_taken`), or a switch of the target ClickHouse began (it records `migrating`
     or `postgres`). Servers named with the target may have written there since, and a
-    copy would put the source's rows back over theirs, its authority record with them."""
+    copy would put the source's rows back over theirs, its authority record with them.
+    `held` is what the target Postgres records."""
     if steps.copy_postgres:
-        return _epoch_taken(tgt, source, target)
+        return _epoch_taken(tgt, source, target, held)
     if steps.copy_clickhouse and steps.switch_authority:
         recorded = _recorded_authority(tgt, target.clickhouse.database)
         return recorded is not None and recorded["authority"] != "clickhouse"
@@ -965,55 +1027,57 @@ def _authority(side: Side) -> str:
     return "postgres" if side.shape == POSTGRES else "clickhouse"
 
 
-def _unfinished(move: dict[str, Any], source: Side, target: Side | None = None) -> bool:
-    """Whether `move` is a record of a move of this source that stopped part way, to
-    `target` when one is named: its target's row until the move lands, and the source's
-    row, which a move that copies the ClickHouse writes on it first."""
-    return bool(
-        move["source"] == source.describe()
-        and move["state"] == "copying"
-        and (target is None or move["target"] == target.describe())
-    )
+def _resumed(tgt: Any, target: Side, source: Side) -> str | None:
+    """The move this run resumes: one the source's ClickHouse records as stopped part way
+    to this target (`_begun`) whose target's row is `copying` there too. A move abandoned
+    since left its target's row and no row on the source: it is not resumed."""
+    ids = {str(m["move_id"]) for m in _begun(source) if m["target"] == target.describe()}
+    for m in reversed(_moves(tgt, target.clickhouse.database)):
+        if m["role"] == "target" and m["state"] == "copying" and str(m["move_id"]) in ids:
+            return str(m["move_id"])
+    return None
 
 
-def _resumable(tgt: Any, target: Side, source: Side) -> bool:
-    """Whether the target is in the middle of a move of this source to it: its own row."""
-    return any(
-        m["role"] == "target" and _unfinished(m, source, target)
-        for m in _moves(tgt, target.clickhouse.database)
-    )
+def _check_unclaimed(tgt: Any, target: Side) -> None:
+    """Refuse a target ClickHouse that holds a move's row `copying` which this run does not
+    resume: what an abandoned move copied, or another deployment's move under way. Its
+    tables hold a copy that may have served, and a run would copy over it."""
+    from server.core.absorbs_here import ABSORB_PREFIX
+
+    for m in _moves(tgt, target.clickhouse.database):
+        moving = m["role"] == "target" and m["state"] == "copying"
+        if moving and not str(m["move_id"]).startswith(ABSORB_PREFIX):
+            raise MoveRefused(
+                f"the target ClickHouse holds what the move {m['move_id']} from "
+                f"{m['source']} copied, which did not finish: an abandoned move, or another "
+                "deployment's under way. Give the move an empty database"
+            )
 
 
 def _unfenced(tgt: Any, target: Side, source: Side) -> dict[str, Any] | None:
-    """A move of this source the target finished whose record on the source is missing or
-    still `copying`: the source would still serve. A source released since keeps its
-    record, and serves."""
+    """A move of this source the target finished whose record on the source is still
+    `copying` or missing: the source would still serve. The move is matched by its id on
+    the source, or, with no row there, by its source's address. A source released since
+    keeps its record, and serves."""
+    on_source = _moves(move_ch.connect(source.clickhouse), source.clickhouse.database)
+    copying = {m["move_id"] for m in on_source if m["role"] == "source" and m["state"] == "copying"}
+    fenced = {m["move_id"] for m in on_source if m["role"] == "source"} - copying
     finished = [
         m
         for m in _moves(tgt, target.clickhouse.database)
-        if m["role"] == "target" and m["source"] == source.describe() and m["state"] == "moved"
+        if m["role"] == "target"
+        and m["state"] == "moved"
+        and (m["move_id"] in copying or m["source"] == source.describe())
     ]
-    if not finished:
-        return None
-    there = {
-        m["move_id"]
-        for m in _moves(move_ch.connect(source.clickhouse), source.clickhouse.database)
-        if m["role"] == "source" and m["state"] != "copying"
-    }
-    return next((m for m in reversed(finished) if m["move_id"] not in there), None)
+    return next((m for m in reversed(finished) if m["move_id"] not in fenced), None)
 
 
-def _move_id(tgt: Any, target: Side, source: Side) -> str:
-    """The move of this source to this target that stopped part way, from the target's row,
-    or the source's when the run that wrote it stopped before the target's; else a new
-    one."""
-    for client, database in (
-        (tgt, target.clickhouse.database),
-        (move_ch.connect(source.clickhouse), source.clickhouse.database),
-    ):
-        for m in reversed(_moves(client, database)):
-            if _unfinished(m, source, target):
-                return str(m["move_id"])
+def _move_id(target: Side, source: Side) -> str:
+    """The move a run cut off between the source's row and the target's began to this
+    target (`_begun`), else a new one."""
+    for m in reversed(_begun(source)):
+        if m["target"] == target.describe():
+            return str(m["move_id"])
     return uuid.uuid4().hex[:16]
 
 

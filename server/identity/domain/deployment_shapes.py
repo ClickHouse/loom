@@ -125,19 +125,56 @@ def bring_in(shape: str) -> list[BringIn]:
 
 
 def postgres_address(dsn: str) -> str:
-    """`host:port/database` of a Postgres URL, with no user or password, its query's `host`,
-    `port` and `dbname` in place of the URL's own as a driver reads them; '' for a DSN in
-    another form or one that names no host, whose address this does not read."""
-    parsed = urllib.parse.urlsplit(dsn)
+    """`host:port/database` of a Postgres URL as asyncpg reads it, with no user or password
+    (`postgres_parts`); '' where it names no host."""
+    hosts, database = postgres_parts(dsn)
+    return hosts + (f"/{database}" if hosts and database else "")
+
+
+def postgres_parts(dsn: str) -> tuple[str, str]:
+    """The hosts and the database of a Postgres URL as asyncpg reads them: the URL's own
+    hosts, each with its port or 5432, and the database its path names; the query's `host`
+    and `port` only when the URL names no host, and its `dbname` or `database` only when
+    it has no path. Several hosts are listed as the URL gives them. No hosts for a DSN in
+    another form, one that names no host, one whose port is not a number, and one that
+    names a service, whose file a connection reads the rest from; no database where the
+    URL names none, which the driver then takes from the user or the environment."""
+    try:
+        parsed = urllib.parse.urlsplit(dsn)
+    except ValueError:  # a bracket out of place, which asyncpg's parse refuses too
+        return "", ""
     if parsed.scheme not in ("postgres", "postgresql"):
-        return ""
+        return "", ""
     query = dict(urllib.parse.parse_qsl(parsed.query))
-    host = query.get("host") or parsed.hostname
-    if not host:
-        return ""
-    port = query.get("port") or parsed.port or 5432
-    database = query.get("dbname") or parsed.path.strip("/")
-    return f"{host}:{port}" + (f"/{database}" if database else "")
+    if "service" in query:
+        return "", ""
+    hostspec = parsed.netloc.rpartition("@")[2]
+    if hostspec:
+        hosts, ports = hostspec.split(","), [""]
+    else:
+        hosts, ports = query.get("host", "").split(","), query.get("port", "").split(",")
+    if not hosts[0]:
+        return "", ""
+    where = []
+    for i, spec in enumerate(hosts):
+        default = ports[i] if i < len(ports) and ports[i] else ports[0] or "5432"
+        if spec.startswith("["):
+            addr, _, rest = spec[1:].partition("]")
+            addr, port = f"[{addr}]", rest.removeprefix(":")
+        elif spec.startswith("/"):
+            addr, port = spec, ""
+        else:
+            addr, _, port = spec.partition(":")
+            addr = urllib.parse.unquote(addr)
+        if not (port or default).isdigit():
+            return "", ""
+        where.append(f"{addr}:{port or default}")
+    database = (
+        urllib.parse.unquote(parsed.path[1:])
+        if parsed.path
+        else query.get("dbname") or query.get("database", "")
+    )
+    return ",".join(where), database
 
 
 def postgres_requires_tls(dsn: str) -> bool:

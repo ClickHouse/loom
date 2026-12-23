@@ -106,7 +106,11 @@ def test_no_move_goes_from_postgres_back_to_clickhouse_alone() -> None:
         ("host=pg.example user=loom password=secret", "", False),
         # The query names the host, port and database in place of the URL's own.
         ("postgresql:///a?host=/run/postgresql", "/run/postgresql:5432/a", False),
-        ("postgresql://loom:secret@h/?dbname=b&port=6543", "h:6543/b", False),
+        # The URL's host and path win over the query, as asyncpg reads them.
+        ("postgresql://loom:secret@h/?dbname=b&port=6543", "h:5432", False),
+        ("postgresql://loom@pg1/loom?host=pg2&database=z", "pg1:5432/loom", False),
+        ("postgresql://loom@h1:5432,h2/loom", "h1:5432,h2:5432/loom", False),
+        ("postgresql://loom@h:none/loom", "", False),
         ("postgresql:///loom?password=secret", "", False),
     ],
 )
@@ -114,6 +118,60 @@ def test_a_postgres_address_names_no_user_or_password(dsn: str, address: str, tl
     assert shapes.postgres_address(dsn) == address
     assert "secret" not in shapes.postgres_address(dsn)
     assert shapes.postgres_requires_tls(dsn) is tls
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://loom:secret@h/?dbname=b&port=6543",
+        "postgresql://loom@pg1/loom?host=pg2",
+        "postgresql:///a?host=/run/postgresql",
+        "postgresql://h?dbname=b&port=6543",
+        "postgresql://loom@h1:5432,h2:5433/loom",
+        "postgresql://loom@%2Frun%2Fpg/loom",
+        "postgresql://loom@[::1]:6000/x",
+        "postgresql://loom@h/loom?database=z",
+        "postgresql://?host=h&port=7000&dbname=d",
+        "postgres://loom@db.example:6432/loom?sslmode=require",
+    ],
+)
+def test_a_postgres_address_is_where_asyncpg_connects(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The address a move records names the hosts, ports and database asyncpg connects
+    to, read by asyncpg's own parser with no environment or service file to fill in."""
+    from asyncpg import connect_utils
+
+    for name in ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PGSERVICEFILE", str(tmp_path / "none"))
+    addrs, params = connect_utils._parse_connect_dsn_and_args(
+        dsn=dsn,
+        host=None,
+        port=None,
+        user=None,
+        password=None,
+        passfile=str(tmp_path / "none"),
+        database=None,
+        ssl=None,
+        service=None,
+        servicefile=None,
+        direct_tls=None,
+        server_settings=None,
+        target_session_attrs=None,
+        krbsrvname=None,
+        gsslib=None,
+    )
+
+    def named(addr: Any) -> str:
+        if isinstance(addr, str):  # a socket: <directory>/.s.PGSQL.<port>
+            directory, _, port = addr.rpartition("/.s.PGSQL.")
+            return f"{directory}:{port}"
+        host, port = addr
+        return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+    hosts = ",".join(named(a) for a in addrs)
+    assert shapes.postgres_parts(dsn) == (hosts, params.database or "")
 
 
 class _Fakes:

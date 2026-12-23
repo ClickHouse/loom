@@ -1029,14 +1029,17 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
     here. Where this deployment serves any of those orgs from the source as well
     (`_served_from`), the deletion of each on one of the two deployments, in place of the
     refusal's own advice; a refusal of the whole source keeps that advice for the source's
-    other orgs, which no absorb of it that landed here brought (`_landed_orgs`). Else the
-    abandon of the absorb `absorb_id` while one lets it go."""
+    other orgs, which no absorb of it that landed here brought, whenever it landed. Else
+    the abandon of the absorb `absorb_id` while one lets it go."""
     taken = refused.orgs
-    both = [o for o in _served_from(checked, absorb_id, refused) if taken is None or o in taken]
+    landed = _landed_records(checked)
+    both = [
+        o for o in _served_from(checked, absorb_id, refused, landed) if taken is None or o in taken
+    ]
     if not both:
         return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
-    served = {*both, *_landed_orgs(checked)} if taken is None else set(checked.held_there)
-    rest = [o for o in checked.held_there if o not in served]
+    here = {*both, *(o for _, orgs in landed for o in orgs)}
+    rest = [o for o in checked.held_there if o not in here] if taken is None else []
     listed = ", ".join(rest[:20]) + (" …" if len(rest) > 20 else "")
     others = f". For {listed}: {refused.advice}" if rest else ""
     return AbsorbRefused(
@@ -1045,7 +1048,12 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
     )
 
 
-def _served_from(checked: _Checked, absorb_id: str, refused: _Taken) -> list[str]:
+def _served_from(
+    checked: _Checked,
+    absorb_id: str,
+    refused: _Taken,
+    landed: list[tuple[dict[str, Any], list[str]]],
+) -> list[str]:
     """The orgs this deployment serves from the source that the source still served when
     the row `refused` names was written there: those of each absorb of the source that
     landed here before that time, whatever its key, and under the Postgres authority those
@@ -1056,43 +1064,38 @@ def _served_from(checked: _Checked, absorb_id: str, refused: _Taken) -> list[str
     both serve its orgs (`_Fence.write`). One whose fence the source holds (its row reads
     `copied`, this absorb's own, `_same_absorb`) left the source refusing its orgs, all
     but those an admin reactivated in the source's directory since. A pass's key need not
-    be the key of the absorb that brought the orgs."""
-    from server.cli import consolidate_ch as cc
-
-    (src, source), (dst, target) = checked.there, checked.here
-    landed = _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
+    be the key of the absorb that brought the orgs. `landed` holds each absorb of the
+    source that landed here with the orgs it recorded (`_landed_records`)."""
+    src, source = checked.there
     served: list[str] = []
     active: set[str] | None = None
-    for row in landed:
+    for row, recorded in landed:
         key = str(row["move_id"])
         fence = _move_row(src, source.database, key, "source")
         mine = fence is not None and _same_absorb(fence, row)
         raced = fence is not None and fence["state"] == "moved" and not mine
         if not raced and as_aware_utc(row["updated_at"]) >= as_aware_utc(refused.at):
             continue
-        orgs = cc.recorded_orgs(cc.recorded(dst, target.database, key))
         if fence is not None and fence["state"] == "copied" and mine:
             if active is None:
                 active = _active_there(checked)
-            orgs = [o for o in orgs if o in active]
-        served += orgs
+            recorded = [o for o in recorded if o in active]
+        served += recorded
     side = checked.pg_side
-    if side is not None and absorb_id not in {str(row["move_id"]) for row in landed}:
+    if side is not None and absorb_id not in {str(row["move_id"]) for row, _ in landed}:
         served += side.copied_orgs(absorb_id) or []
     return list(dict.fromkeys(served))
 
 
-def _landed_orgs(checked: _Checked) -> set[str]:
-    """The orgs each absorb of the source that landed here recorded, whenever it landed:
-    this deployment serves them, and no absorb of them is advised."""
+def _landed_records(checked: _Checked) -> list[tuple[dict[str, Any], list[str]]]:
+    """Each absorb of the source that landed here, whole, with the orgs it recorded."""
     from server.cli import consolidate_ch as cc
 
     dst, target = checked.here
-    return {
-        o
+    return [
+        (row, cc.recorded_orgs(cc.recorded(dst, target.database, str(row["move_id"]))))
         for row in _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
-        for o in cc.recorded_orgs(cc.recorded(dst, target.database, str(row["move_id"])))
-    }
+    ]
 
 
 def _active_there(checked: _Checked) -> set[str]:
