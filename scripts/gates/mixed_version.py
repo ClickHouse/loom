@@ -352,7 +352,7 @@ Then it writes from each build and reads from the other, and checks:
   (both skipped where N-1 has no analysis plane);
 - while N-1, which has no erasure step for `loom.chunk_ivf`, serves, a document N adds
   has no row in the table, and once N-1 stops one N adds has a row there for each chunk
-  that carries a vector (rule 687; skipped where N-1 carries the table's migration);
+  that carries a vector (rule 694; skipped where N-1 carries the table's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
   so N hands the lease over to it.
@@ -6953,7 +6953,7 @@ class Scenario:
 
     def chunk_copy_waits_for_the_fleet(self) -> None:
         """N writes no row to `loom.chunk_ivf`, the coded copy of document vectors, while
-        N-1, whose erasure has no step for the table, serves (rule 687): a document N adds
+        N-1, whose erasure has no step for the table, serves (rule 694): a document N adds
         has chunks and no copy row, so an erasure N-1 runs has none to leave behind. Once
         N-1 stops, a document N adds has a copy row for each chunk that carries a vector,
         and N-1 starts again. N, having seen every replica at the table's migration, then

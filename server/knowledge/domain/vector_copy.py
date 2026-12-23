@@ -16,10 +16,10 @@ from typing import Any, Final
 
 from server.core import label_scope
 
-# The migration that adds the table (schemas/migrations/359_chunk_ivf.sql). A write
+# The migration that adds the table (schemas/migrations/361_chunk_ivf.sql). A write
 # takes copy rows only once every live replica runs it: an older replica's erasure has
 # no step for the table. Tied to the file by tests/unit/test_vector_copy_rows.py.
-COPY_MIGRATION: Final = 359
+COPY_MIGRATION: Final = 361
 
 # The columns a write sets; `ch.insert` adds the retention stamps (`STAMPED_TABLES`) and
 # the table's default places the row's partition.

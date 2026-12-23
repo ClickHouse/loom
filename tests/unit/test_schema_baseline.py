@@ -437,7 +437,7 @@ def test_the_journal_files() -> None:
         "358_compliance_exports.sql",
         "359_slack_mining_notice_gate.sql",
         "360_sql_views_leave_out_shadows.sql",
-        "359_chunk_ivf.sql",
+        "361_chunk_ivf.sql",
     ]
 
 
