@@ -1383,8 +1383,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
     # and with `fresh` `fresh` and `fresh_unavailable`), the answer's `audience`, and with
     # `links` the graph and how it was read (`applied`, `ignored_args`,
-    # `namespaces_unread_count`): a read with `links` that names no other field reads the
-    # graph alone. An unknown name is refused (reason `unknown_field`). Unset = every field.
+    # `namespaces_unread_count`): a read with `links` that names `source_uri` alone reads
+    # the graph alone, and any other names read the document. An unknown name is refused
+    # (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.

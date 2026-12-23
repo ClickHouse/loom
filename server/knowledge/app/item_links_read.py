@@ -1263,10 +1263,10 @@ class _Hop:
     the order its read takes them, each node's links read and the links it serves, and
     the degree and cut each node read shows, by address."""
 
-    frontier: list[SeedRef] = field(default_factory=list)
-    reads: dict[SeedRef, NodeLinks] = field(default_factory=dict)
-    expand: dict[SeedRef, list[LogicalLink]] = field(default_factory=dict)
-    updates: dict[str, dict[str, Any]] = field(default_factory=dict)
+    frontier: Sequence[SeedRef] = ()
+    reads: Mapping[SeedRef, NodeLinks] = field(default_factory=dict)
+    expand: Mapping[SeedRef, list[LogicalLink]] = field(default_factory=dict)
+    updates: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
     def node(self, ref: SeedRef) -> FrontierNode:
         """`ref` as the hop expands it: the links it serves and the address each names."""
@@ -1401,30 +1401,33 @@ class _Walk:
         for ref in await with_keys(self.scope.org, reached):
             if ref.keys and ref.node_key not in walked:
                 refs.setdefault(ref.node_key, ref)
-        ahead = _Hop(
-            reads={
-                ref: replace(nl, copies=ends[ref.address].copies)
-                for ref, nl in (await self.read(list(refs.values()), self.lim.hub_degree)).items()
-            }
-        )
+        reads = {
+            ref: replace(nl, copies=ends[ref.address].copies)
+            for ref, nl in (await self.read(list(refs.values()), self.lim.hub_degree)).items()
+        }
+        frontier: list[SeedRef] = []
+        expand: dict[SeedRef, list[LogicalLink]] = {}
+        updates: dict[str, dict[str, Any]] = {}
         for ref in refs.values():
-            links, update = self.expansion(ref, ahead.reads[ref], seed=False, hop=hop)
-            ahead.updates[ref.address] = update
+            links, update = self.expansion(ref, reads[ref], seed=False, hop=hop)
+            updates[ref.address] = update
             if not update.get("hub"):
-                ahead.expand[ref] = links
-                ahead.frontier.append(ref)
-        return ahead
+                expand[ref] = links
+                frontier.append(ref)
+        return _Hop(frontier, reads, expand, updates)
 
     async def items_read(self, seeds: Sequence[SeedRef]) -> _Hop:
         """Read the items a walk starts from as the first hop's nodes: each item an
         address a link can name, by address key, is walked whatever its degree."""
         frontier = sorted((s for s in seeds if s.keys), key=lambda r: r.node_key)
-        ahead = _Hop(frontier, await self.read(frontier, SEED_ORDER_MAX))
+        reads = await self.read(frontier, SEED_ORDER_MAX)
+        expand: dict[SeedRef, list[LogicalLink]] = {}
+        updates: dict[str, dict[str, Any]] = {}
         for seed in frontier:
-            ahead.expand[seed], ahead.updates[seed.address] = self.expansion(
-                seed, ahead.reads[seed], seed=True, hop=0
+            expand[seed], updates[seed.address] = self.expansion(
+                seed, reads[seed], seed=True, hop=0
             )
-        return ahead
+        return _Hop(frontier, reads, expand, updates)
 
     def own_page(self, items: _Hop, after: WalkPoint | None) -> tuple[SeedRef, WalkCursor] | None:
         """The item read, and the `limit` cursor that serves its own links past `after`,
@@ -1503,21 +1506,11 @@ class _Walk:
                 break
         await _with_kinds(self.scope.org, kinds)
         _record_unresolved(unresolved)
-        applied: tuple[Applied, ...] = ()
-        if self.depth < self.req.depth:
-            applied = (
-                Applied(
-                    field="links.depth",
-                    requested=self.req.depth,
-                    served=self.depth,
-                    setting="knowledge_links_traverse_max_hops",
-                ),
-            )
         return LinkWalk(
             nodes,
             served,
             cut,
-            applied,
+            _depth_applied(self.req.depth, self.depth, "knowledge_links_traverse_max_hops"),
             depth=self.depth,
             start=after or start,
             resume=self.resume,
@@ -1591,18 +1584,23 @@ class _Walk:
             again = WalkCursor(mode, 1, cursor.node, point.position, self.as_of)
             return self.call.next(self.req, again, graph_only=True)
 
-        applied: tuple[Applied, ...] = ()
-        if self.req.depth > 1:
-            applied = (Applied(field="links.depth", requested=self.req.depth, served=1),)
         return LinkWalk(
             [node],
             served,
             cut,
-            applied,
+            _depth_applied(self.req.depth, 1),
             start=WalkPoint(1, seed.node_key, after),
             resume=resume,
             plan=self.scope.plan,
         )
+
+
+def _depth_applied(requested: int, served: int, setting: str | None = None) -> tuple[Applied, ...]:
+    """The `applied` entry of a walk served at fewer hops than `requested`, naming the
+    `setting` that bounded it; none for a walk of every hop asked for."""
+    if served >= requested:
+        return ()
+    return (Applied(field="links.depth", requested=requested, served=served, setting=setting),)
 
 
 async def _neighbours(

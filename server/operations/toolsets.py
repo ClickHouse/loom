@@ -670,7 +670,7 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision", "links"}),
 }
 
 

@@ -862,16 +862,22 @@ current time, with `date: "created"` when the question asks when something was w
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
 `collapse_documents`, `bodies`, `literal` and `uri_prefix`. `loom_fetch` offers
-`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
-corpus mode also reads a long document a page at a time and the revision a citation
-names. An option the read surface lists that the op does not take is not offered. The
-model is never offered a namespace, the reply budget, a live read (`loom_search`'s
+`source_uri`, `chars`, `lines`, `revision` and `links`, in both modes, so an answer
+outside corpus mode also reads a long document a page at a time, the revision a
+citation names and the items linked to a document. `links` is offered without the
+nested options the MCP listing hides (`authority`, `as_of`, `derived`), which a call may
+still name. The walk reads under the answer's token, so its graph holds only what the
+asker may read. A graph node verifies no citation: the answer reads the item to cite it.
+The `next` of a cut graph or node is accepted as the server built it, its `fields`
+included, and a read that names `fields`, the graph alone, verifies no citation of its
+document. An option the read surface lists that the op does not take is not offered.
+The model is never offered a namespace, the reply budget, a live read (`loom_search`'s
 `live`, `loom_fetch`'s `fresh`), `fields`, `format` or `snippet_chars` (the citation
 check reads results whole), `loom_fetch`'s `items` (it checks one document a reply), or
-the link and facet options, and a call that names one is refused as outside the tool's
-schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the host
-replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`: the
-answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
+`loom_search`'s link and facet options, and a call that names one is refused as outside
+the tool's schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the
+host replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`:
+the answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
 other is refused as a change of the answer's scope. The host sends `loom_search` no
 namespace; the connection forces `namespace_scope: "this"`, an empty `namespaces` and
 `explain: false`, so the search reads the connection's default namespace alone, which

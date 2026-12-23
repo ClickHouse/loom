@@ -886,9 +886,10 @@ cut and its `next`, and the graph then takes what the items leave. A graph cut t
 budget serves the items read and the most links that fit; one that fits not even the
 items read is refused with `ReplyBudgetTooSmallError`, as a graph alone that fits no
 link is. The graph is kept whatever `fields` names. A read with `links` whose `fields`
-name only fields every answer keeps, as each graph's `next` does with `source_uri`, asks
-for the graph alone and reads no document: of one item, it finds the item as a read of
-several finds each (`_seeds`) and answers `found` and the graph. Where it finds no live
+name `source_uri` alone, as each graph's `next` does, asks for the graph alone and reads
+no document: of one item, it finds the item as a read of several finds each (`_seeds`)
+and answers `found` and the graph. Any other `fields` read the document whole
+(`item_links_read.graph_only`). Where it finds no live
 item the reader may read, as before every live replica reads the link tables, and for a
 read that asks for a draft or reads its source (`fresh`), the whole read answers, so a
 renamed address keeps `replaced_by` and a document held as a draft its drafts. The
