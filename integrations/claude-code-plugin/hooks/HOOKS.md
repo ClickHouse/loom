@@ -2742,13 +2742,15 @@ they had already run; none had the flag on its first <program> run.` The
   A piece counts once, for the first tool call that holds it after the memory
   came. It counts no more once a prompt or an earlier call held it, nor in the
   call that brought the memory: the note about a file comes because the agent
-  opens that file. A call that began before the memory came does not count
-  either (`duration_ms`), and a subagent uses only what it was served itself.
+  opens that file. That call counts for a memory served before it. A call that
+  began before the memory came does not count either (`duration_ms`), and a
+  subagent uses only what it was served itself.
   The hooks that print a memory note it, a primer's rows, a prompt's, a
   subagent's and an error's recall and a file's rows included, except a line
-  that only names a record and its file. loom-record notes prompts, tool calls
-  and the rows a Loom tool answered; in Codex loom-run notes the prompt and
-  loom-capture the rest. The log (`likely-used`) holds keys and 8-digit hashes, never text.
+  that only names a record and its file, and a row that the primer's cut left
+  out. loom-record notes prompts, tool calls and the rows a Loom tool answered;
+  in Codex loom-run notes the prompt and loom-capture the rest. The log
+  (`likely-used`) holds keys and 8-digit hashes, never text.
   Only keys of the session's own namespace are sent, and those of the person's
   private notes in this field alone, which the server shows nobody else. A
   prompt or a call off the record is not noted, and a session that ever went

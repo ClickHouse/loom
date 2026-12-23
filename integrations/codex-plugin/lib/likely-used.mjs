@@ -10,7 +10,7 @@
 //   {t, e: "served", a, k: [key], h: [hash]}  a memory put in the context of the agent `a`,
 //                                             "" for the main thread
 //   {t, e: "call", a, h}                      a tool call of the agent `a`, at its start
-//   {t, e: "said", h}                         a prompt, or the call that brought a memory
+//   {t, e: "said", h}                         a prompt
 //
 // Loaded by likelyUsedLib (lib/recall-gate.mjs), which reads the switch.
 
@@ -48,7 +48,7 @@ const COMMON = new Set([
 /** The specific pieces of `text`, hashed, each once and at most `max`: those of `commands`
  *  (`{ program, sub }`, error-signature.mjs's) that have a subcommand, its flags, its
  *  variables and the last two parts of each path with an extension. */
-export function piecesOf(text, commands, max) {
+function piecesOf(text, commands, max) {
   const words = [
     ...commands.filter(({ sub }) => sub).map(({ program, sub }) => `${program} ${sub}`),
     ...(text.match(FLAG) ?? []),
@@ -104,17 +104,26 @@ export const fileRecords = (rows, home) =>
     .filter((row) => row.private || row.id.startsWith(`${home}/`))
     .map(({ id, line }) => ({ keys: [id.slice(id.indexOf("/") + 1)], text: line }));
 
+/** Note what the tool call of `payload` uses, at its start: a memory that came while it
+ *  ran did not lead to it. */
+function noteToolCall(payload) {
+  const h = callPieces(payload);
+  if (!h.length) return;
+  const t = Date.now() - (Number(payload.duration_ms) || 0);
+  note(payload.session_id, { t, e: "call", a: payload.agent_id || "", h });
+}
+
 /** Note the memories put in the context of `agentId`: `records` are `{ keys, text }` each,
- *  `text` as printed. `call` is the payload of the tool call that brought them. */
+ *  `text` as printed. `call` is the payload of the tool call that brought them, noted before
+ *  them: it uses what the agent was served earlier, and not these. */
 export function noteServed(sessionId, agentId, records, { call } = {}) {
   const lines = records
     .filter(({ keys }) => keys.length)
     .map(({ keys, text }) => ({ k: keys, h: servedPieces(text) }))
     .filter(({ h }) => h.length);
   if (!lines.length) return;
+  if (call) noteToolCall(call);
   const t = Date.now();
-  const said = call ? callPieces(call) : [];
-  if (said.length) note(sessionId, { t, e: "said", h: said });
   for (const line of lines) note(sessionId, { t, e: "served", a: agentId || "", ...line });
 }
 
@@ -140,10 +149,10 @@ function toolRecords({ tool_input: input, tool_response: result, cwd }) {
 
 /** Note a finished tool call, failed or not, and the memories it served. */
 export function noteAgentCall(payload) {
-  const { session_id: sessionId, agent_id: agentId, duration_ms: tookMs } = payload;
-  const h = callPieces(payload);
-  if (h.length) note(sessionId, { t: Date.now() - (Number(tookMs) || 0), e: "call", a: agentId || "", h });
-  if (MEMORY_SERVED_TOOL_RE.test(payload.tool_name)) noteServed(sessionId, agentId, toolRecords(payload));
+  noteToolCall(payload);
+  if (MEMORY_SERVED_TOOL_RE.test(payload.tool_name)) {
+    noteServed(payload.session_id, payload.agent_id, toolRecords(payload));
+  }
 }
 
 // Lines of one moment: a call that began as a memory came did not use it.

@@ -125,6 +125,7 @@ import {
   opensConversation,
   ownsMcpEntry,
   primerBundleBudget,
+  primerHolds,
   primerPackText,
   recallFollows,
   refusedStartOutput,
@@ -542,8 +543,11 @@ async function main() {
   process.stdout.write(sessionStartOutput(primer, notice));
   const likely = result ? await likelyUsedLib() : null;
   if (likely) {
+    // The primer's cut can leave out a row that the pack holds.
     const records = (result.blocks || []).flatMap((b) =>
-      blockItems(b).items.map((item) => ({ ...item, section: b.section })),
+      blockItems(b)
+        .items.filter(({ text }) => primerHolds(primer, text))
+        .map((item) => ({ ...item, section: b.section })),
     );
     likely.noteServed(payload.session_id, payload.agent_id, likely.packRecords(records, scope.namespace));
   }

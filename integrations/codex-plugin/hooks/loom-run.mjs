@@ -233,7 +233,9 @@ async function main() {
       view.everOff || gitMs < 100
         ? []
         : ownCommitsSince(payload.cwd, state.start_head, { since: state.at, timeoutMs: gitMs });
-    const likely = (await likelyUsedLib())?.likelyUsed(sessionId) ?? [];
+    // None once the session went off the record: what was typed or run while it was off is
+    // not noted, so a piece the person had named then would count for a memory.
+    const likely = view.everOff ? [] : ((await likelyUsedLib())?.likelyUsed(sessionId) ?? []);
     // Awaited, then an exit at once: a host gives its SessionEnd hooks a
     // short shared budget (Codex one second), and a process that lingers
     // past its own request is reported as cancelled even after the row

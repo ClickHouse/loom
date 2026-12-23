@@ -16,6 +16,7 @@ import { writeRunBegun } from "../lib/run-hook.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
 import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { shown } from "../lib/shown-records.mjs";
 import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { writeVocabularyStub } from "../lib/vocabulary.mjs";
@@ -938,7 +939,9 @@ test("the pack request names the session's run", async (t) => {
 });
 
 test("a subagent's records are not the main thread's", async (t) => {
-  const { run, start, tmp } = await fixture(t, PACK, "on");
+  const [memories] = PACK.blocks;
+  const pack = { ...PACK, blocks: [{ ...memories, rendered: `${memories.rendered}: \`make test-unit\`` }] };
+  const { run, start, tmp } = await fixture(t, pack, "on");
   const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
   const started = (agent) => subagentStart(start, transcript_path, agent);
   // One that names no id is shown the record, and the list is no one's.
@@ -947,6 +950,12 @@ test("a subagent's records are not the main thread's", async (t) => {
   assert.match(recalled(await started({ agent_id: "a1" })), /use the unit suite/);
   assert.match(recalled(await run("why did this test fail?")), /use the unit suite/);
   assert.deepEqual([shownIn(tmp), shownIn(tmp, "a1"), shownIn(tmp, "a2")], [["memory:n/k"], ["memory:n/k"], []]);
+  // Each is noted for the agent it was given to, for the run's likely used keys.
+  const noted = withTmpdir(tmp, () => readLog("likely-used", "session")).map(({ e, a, k }) => [e, a, k]);
+  assert.deepEqual(noted, [
+    ["served", "a1", ["k"]],
+    ["served", "", ["k"]],
+  ]);
   // The main thread's list is not read for a start without an id, and its own is for "a1".
   assert.match(recalled(await started({})), /use the unit suite/);
   assert.deepEqual(await started({ agent_id: "a1" }), SILENT);

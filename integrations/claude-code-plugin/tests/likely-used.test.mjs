@@ -116,6 +116,18 @@ test("the note at a file is not used by the call that opened, edited or patched 
     }
   }));
 
+test("the call that brings a note uses one served before it", (t) =>
+  inSession(t, (later) => {
+    serve({ keys: ["start"], text: "- [start] Roles are read in server/auth.py." });
+    later();
+    const call = { ...bash(""), tool_name: "Edit", tool_input: { file_path: "/w/server/auth.py" } };
+    const line = "- Tokens are checked in server/auth.py. [id: auth]";
+    noteServed(SESSION, "", fileRecords([{ id: `${HOME}/auth`, line, binding: false }], HOME), { call });
+    later(50);
+    noteAgentCall(call);
+    assert.deepEqual(likelyUsed(SESSION), ["start"]);
+  }));
+
 test("a subagent uses only what it was served itself", (t) =>
   inSession(t, (later) => {
     serve(NOTE);

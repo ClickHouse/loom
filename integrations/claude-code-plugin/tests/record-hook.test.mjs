@@ -23,7 +23,7 @@ import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
-import { noteServed } from "../lib/likely-used.mjs";
+import { likelyUsed, noteServed } from "../lib/likely-used.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -2722,6 +2722,33 @@ test("a call is noted once, and a server that refuses the likely used keys still
     await run("UserPromptSubmit", { prompt: "run make seed" });
     await run("PostToolUse", { tool_input: { command: "make seed" } });
     assert.deepEqual(noted(), ["served", "said", "call", "call"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session that went off the record names no likely used key at its close, back on the record too", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  const run = (event, extra) => runLauncher([event], env(box, loom.url), payload(event, box, extra));
+  try {
+    const note = { keys: ["ch-port"], text: "- [ch-port] Start it with `make ch-up`." };
+    withTmpdir(box.tmp, () => noteServed(SESSION, "", [note]));
+    await run("PostToolUse", { tool_input: { command: "make ch-up" } });
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => likelyUsed(SESSION)),
+      ["ch-port"],
+    );
+    for (const prompt of ["loom: off-record", "loom: on-record"]) await run("UserPromptSubmit", { prompt });
+    assert.equal((await run("SessionEnd")).code, 0);
+    await arrived(loom, ["run.complete"]);
+    await quiet(box);
+    const close = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.equal(close.metadata.off_record, true);
+    assert.equal("memories_likely_used" in close, false);
   } finally {
     await loom.close();
     await removeSandbox(box);

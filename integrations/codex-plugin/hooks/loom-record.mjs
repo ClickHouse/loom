@@ -82,9 +82,11 @@
 // the launcher does itself is the ledger's, keeping the run's begin and
 // counting which store a tool call saved to, and memory's: noting the files a
 // tool call read or edited in the recall mode `topic`, reading the test
-// report at SessionEnd for the cost of a run that outlived its command, and
+// report at SessionEnd for the cost of a run that outlived its command,
 // noting the runs of a shell command for the repository's command conventions
-// and what a slow one took for its command cost.
+// and what a slow one took for its command cost, and noting what a prompt and a
+// tool call name, and the memories a Loom tool served, for the run's likely used
+// keys.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";

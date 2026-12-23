@@ -26,6 +26,7 @@ from server.identity.api.models_namespace_catalog import NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -463,6 +464,15 @@ def test_a_labelled_stream_line_is_replayed_for_its_task_alone() -> None:
     assert unlabelled and se.load_replay(path, "sre_alert_investigation") == unlabelled
     for task in {rec["task"] for rec in labelled}:
         assert se.load_replay(path, task) == [r for r in whole if r.get("task", task) == task]
+
+
+def test_the_server_takes_every_body_of_the_good_stream() -> None:
+    """A field an op requires over HTTP can be one an MCP call leaves out, such as the
+    `run_id` of `run.complete`: the server then refuses the replayed line."""
+    for rec in se.load_replay(se.REPLAYS_DIR / "good_agent.jsonl"):
+        ids = {"org": ORG, "namespace": "n", "agent": "a"}
+        body = se.bind_identity(rec["op"], se.substitute(rec["body"], **ids), **ids)
+        OPERATIONS_BY_NAME[rec["op"]].input_model.model_validate(body)
 
 
 def test_bad_fixture_reproduces_the_anti_patterns_on_purpose() -> None:
