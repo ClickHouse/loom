@@ -16,13 +16,13 @@ ALTER TABLE loom.audit_checkpoints
 
 -- The removals a recount reads as lawful. Every receipt delete writes one marker per
 -- receipt it removes, with the record's own time and hash, before the delete: `erased` for
--- an erasure or an org's deletion, removal_id the erasure's saga id; `revoked` for the
--- purge of a rolling source whose credential was revoked, removal_id the source's id and
--- the time the revocation was learned. The verifier writes one `expired` marker per stream
--- as retention advances, whose record_ts covers every window ending at or before it. A
--- removed receipt's marker drops at drop_after, past the longest receipt retention the
--- setting accepts, so expiry covers its window first whatever the retention; expired
--- markers, and a row left at the default 0, never drop.
+-- an erasure, removal_id the erasure's saga id, and for an org's deletion, with an empty
+-- removal_id; `revoked` for the purge of a rolling source whose credential was revoked,
+-- removal_id the source's id and the time the revocation was learned. The verifier writes
+-- one `expired` marker per stream as retention advances, whose record_ts covers every
+-- window ending at or before it. A removed receipt's marker drops at drop_after, past the
+-- longest receipt retention the setting accepts, so expiry covers its window first
+-- whatever the retention; expired markers, and a row left at the default 0, never drop.
 -- Deployment data: hashes, times and removal ids, no org, person or content.
 CREATE TABLE IF NOT EXISTS loom.audit_removal_markers
 (

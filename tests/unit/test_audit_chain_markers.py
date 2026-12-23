@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
-from dataclasses import replace
+import functools
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -54,12 +55,8 @@ def test_the_receipt_tables_are_named_alike_everywhere() -> None:
 
 ROOT = Path(__file__).resolve().parents[2]
 STORE = read_receipts.__name__
-# What deletes rows: a statement, or the erasure's delete helpers.
-DELETES = frozenset(
-    {"delete_scoped", "count_then_mutate", "run_lightweight_delete", "run_mutation"}
-)
-# What writes the markers: the erasure's writer, or the writer a store delete takes.
-MARKERS = frozenset({"mark", "mark_erased"})
+# The names a marker writer goes by: the erasure's, and the one a store delete takes.
+MARKER_WRITERS = frozenset({"mark", "mark_erased"})
 # The sites that delete receipts and name no marker writer, each with what marks for it.
 MARKED_SITES = {
     "server.erasure.store.mutations.count_then_mutate": (
@@ -67,99 +64,163 @@ MARKED_SITES = {
         "`mark_erased` for a receipt table (`steps_ledgers._delete_receipts`)"
     ),
 }
+# The sites that name a receipt table and delete other rows only, each with why.
+OTHER_DELETES = {
+    "server.erasure.app.speaker_saga._speaker_residue": (
+        "names the receipt tables to label the person's receipts left; a document read "
+        "it makes can drop a Postgres document head that lost its row "
+        "(`pg_documents.drop_unbacked`)"
+    ),
+}
+_Def = ast.FunctionDef | ast.AsyncFunctionDef
+_Ref = tuple[str, str]  # (module, name)
 
 
-def _receipt_deletes(source: str, module: str) -> dict[str, bool]:
-    """Each function of `module` that names a receipt table and deletes, by its dotted
-    name, and whether it names a marker writer. A receipt table is named by a
-    `loom.read_receipts*` literal, `RECEIPT_TABLES`, the receipt store's `TABLE` or
-    `PRIVATE_TABLE` (through any alias), or a module constant built from one of them."""
+@dataclass(frozen=True)
+class _Function:
+    refs: frozenset[_Ref]  # the names it reads, resolved through the module's imports
+    receipt_literal: bool  # a `loom.read_receipts*` literal
+    statement: bool  # a literal of a DELETE statement, or a bare "DELETE" command
+    calls: frozenset[_Ref]
+    writer: bool  # names a marker writer
+
+
+@dataclass(frozen=True)
+class _Module:
+    constants: dict[str, tuple[frozenset[_Ref], bool]]  # module constant: refs, literal
+    functions: dict[str, _Function]  # by qualified name
+
+
+def _parse(name: str, source: str, modules: frozenset[str]) -> _Module:
+    """One module's constants and functions, each name resolved to the module that
+    defines it: `from M import C` to (M, C), `alias.C` to (M, C) when `alias` is module M,
+    any other name to this module's own."""
     tree = ast.parse(source)
-    stores: set[str] = set()
-    tables = {"TABLE", "PRIVATE_TABLE"} if module == STORE else set()
+    aliases: dict[str, str] = {}
+    names: dict[str, _Ref] = {}
+    docstrings: set[int] = set()  # no statement
+    parts: set[int] = set()  # the parts of f-strings: no bare command
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            for alias in node.names:
-                if f"{node.module}.{alias.name}" == STORE:
-                    stores.add(alias.asname or alias.name)
-                elif node.module == STORE and alias.name in ("TABLE", "PRIVATE_TABLE"):
-                    tables.add(alias.asname or alias.name)
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                base = ".".join([*name.split(".")[: -node.level], *([base] if base else [])])
+            for a in node.names:
+                if f"{base}.{a.name}" in modules:
+                    aliases[a.asname or a.name] = f"{base}.{a.name}"
+                else:
+                    names[a.asname or a.name] = (base, a.name)
         elif isinstance(node, ast.Import):
-            stores |= {a.asname for a in node.names if a.name == STORE and a.asname}
+            aliases |= {a.asname: a.name for a in node.names if a.asname}
+        elif isinstance(node, ast.JoinedStr):
+            parts |= {id(v) for v in node.values}
+        elif (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+        ):
+            docstrings.add(id(node.body[0].value))
 
-    def names_receipts(node: ast.AST) -> bool:
-        for n in ast.walk(node):
-            if isinstance(n, ast.Constant) and "loom.read_receipts" in str(n.value):
-                return True
-            if isinstance(n, ast.Name) and (n.id == "RECEIPT_TABLES" or n.id in tables):
-                return True
-            if isinstance(n, ast.Attribute) and (
-                n.attr == "RECEIPT_TABLES"
-                or (
-                    n.attr in ("TABLE", "PRIVATE_TABLE")
-                    and isinstance(n.value, ast.Name)
-                    and n.value.id in stores
-                )
-            ):
-                return True
-        return False
+    def ref(n: ast.expr) -> _Ref | None:
+        if isinstance(n, ast.Name):
+            return names.get(n.id, (name, n.id))
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+            module = aliases.get(n.value.id)
+            return (module, n.attr) if module else None
+        return None
 
-    grew = True
-    while grew:
-        grew = False
-        for st in tree.body:
-            if (
-                isinstance(st, (ast.Assign, ast.AnnAssign))
-                and st.value
-                and names_receipts(st.value)
-            ):
-                targets = st.targets if isinstance(st, ast.Assign) else [st.target]
-                for t in targets:
-                    if isinstance(t, ast.Name) and t.id not in tables:
-                        tables.add(t.id)
-                        grew = True
-    fns = [
-        (f"{module}.{n.name}", n)
-        for n in tree.body
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ] + [
-        (f"{module}.{c.name}.{n.name}", n)
+    def facts(root: ast.AST) -> _Function:
+        refs: set[_Ref] = set()
+        calls: set[_Ref] = set()
+        literal = statement = writer = False
+        for n in ast.walk(root):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings:
+                literal |= "loom.read_receipts" in n.value
+                statement |= "DELETE FROM" in n.value or "DELETE WHERE" in n.value
+                statement |= id(n) not in parts and n.value.strip() == "DELETE"
+            elif isinstance(n, (ast.Name, ast.Attribute)):
+                writer |= getattr(n, "id", getattr(n, "attr", "")) in MARKER_WRITERS
+                if (r := ref(n)) is not None:
+                    refs.add(r)
+            if isinstance(n, ast.Call) and (r := ref(n.func)) is not None:
+                calls.add(r)
+        return _Function(frozenset(refs), literal, statement, frozenset(calls), writer)
+
+    constants = {}
+    for st in tree.body:
+        if isinstance(st, (ast.Assign, ast.AnnAssign)) and st.value is not None:
+            f = facts(st.value)
+            for t in st.targets if isinstance(st, ast.Assign) else [st.target]:
+                if isinstance(t, ast.Name):
+                    constants[t.id] = (f.refs, f.receipt_literal)
+    defs = [(n.name, n) for n in tree.body if isinstance(n, _Def)] + [
+        (f"{c.name}.{n.name}", n)
         for c in tree.body
         if isinstance(c, ast.ClassDef)
         for n in c.body
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if isinstance(n, _Def)
     ]
-    found: dict[str, bool] = {}
-    for name, fn in fns:
-        nodes = list(ast.walk(fn))
-        called = {
-            getattr(n.func, "attr", getattr(n.func, "id", ""))
-            for n in nodes
-            if isinstance(n, ast.Call)
-        }
-        statement = any(
-            isinstance(n, ast.Constant)
-            and ("DELETE FROM" in str(n.value) or "DELETE WHERE" in str(n.value))
-            for n in nodes
-        )
-        if names_receipts(fn) and (statement or called & DELETES):
-            found[name] = any(
-                getattr(n, "attr", getattr(n, "id", None)) in MARKERS
-                for n in nodes
-                if isinstance(n, (ast.Name, ast.Attribute))
-            )
-    return found
+    return _Module(constants, {q: facts(n) for q, n in defs})
+
+
+@functools.cache
+def _server() -> dict[str, str]:
+    paths = sorted((ROOT / "server").rglob("*.py"))
+    dotted = [".".join(p.relative_to(ROOT).with_suffix("").parts) for p in paths]
+    return {d.removesuffix(".__init__"): p.read_text() for d, p in zip(dotted, paths, strict=True)}
+
+
+@functools.cache
+def _server_parsed() -> dict[str, _Module]:
+    modules = frozenset(_server())
+    return {name: _parse(name, source, modules) for name, source in _server().items()}
+
+
+def _receipt_deletes(extra: dict[str, str] | None = None) -> dict[str, bool]:
+    """Each function of `server/` (with `extra`'s modules in place of or beside its own)
+    that names a receipt table and deletes, by its dotted name, and whether it names a
+    marker writer. A receipt table is named by a `loom.read_receipts*` literal or a module
+    constant that holds one, in any module, built from one or imported. A function
+    deletes when its literals hold a DELETE statement or a bare "DELETE" command, or it
+    calls a function that deletes, found by adding callers until a pass adds none."""
+    parsed = dict(_server_parsed())
+    if extra:
+        modules = frozenset(_server()) | frozenset(extra)
+        parsed |= {name: _parse(name, source, modules) for name, source in extra.items()}
+    constants = {(name, c): v for name, m in parsed.items() for c, v in m.constants.items()}
+    receipt = {k for k, (_, literal) in constants.items() if literal}
+    grew = True
+    while grew:
+        grew = False
+        for k, (refs, _) in constants.items():
+            if k not in receipt and refs & receipt:
+                receipt.add(k)
+                grew = True
+    functions = {(name, q): f for name, m in parsed.items() for q, f in m.functions.items()}
+    deletes = {k for k, f in functions.items() if f.statement}
+    grew = True
+    while grew:
+        grew = False
+        for k, f in functions.items():
+            if k not in deletes and f.calls & deletes:
+                deletes.add(k)
+                grew = True
+    return {
+        f"{module}.{q}": functions[module, q].writer
+        for module, q in deletes
+        if functions[module, q].receipt_literal or functions[module, q].refs & receipt
+    }
 
 
 def test_every_receipt_delete_names_a_marker_writer() -> None:
     """Every function of `server/` that names a receipt table and deletes names a marker
-    writer (`mark_erased`, or the `mark` a store delete takes) or is a site `MARKED_SITES`
-    names, so a new or changed receipt delete cannot skip the markers."""
-    found: dict[str, bool] = {}
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-        found |= _receipt_deletes(path.read_text(), module)
-    assert {name for name, marks in found.items() if not marks} == set(MARKED_SITES)
+    writer (`mark_erased`, or the `mark` a store delete takes), or is a site
+    `MARKED_SITES` or `OTHER_DELETES` names, so a new or changed receipt delete cannot
+    skip the markers."""
+    found = _receipt_deletes()
+    unmarked = {name for name, marks in found.items() if not marks}
+    assert unmarked == set(MARKED_SITES) | set(OTHER_DELETES)
     assert {
         "server.erasure.store.steps_ledgers._delete_receipts",
         "server.erasure.store.org_scope.delete_orgs",
@@ -192,20 +253,48 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
         ),
         (
             "server.erasure.store.steps",
+            "from server.erasure.store.mutations import run_mutation\n"
             "from server.insights.domain.audit_chain import RECEIPT_TABLES\n"
             "_TABLES = (*RECEIPT_TABLES, 'loom.memory')\n"
             "class Step:\n"
             "    async def run(self, ch):\n"
             "        for table in _TABLES:\n"
-            "            await run_mutation(table, 'org = 1', ch=ch)\n",
+            "            await run_mutation(\n"
+            "                table, mutation='DELETE', where='org = 1', params={}, ch=ch)\n",
             "Step.run",
+        ),
+        # a delete helper whose literals hold no statement, through the one it calls
+        (
+            "server.erasure.store.steps",
+            "from server.erasure.store import mutations\n"
+            "from server.insights.domain import audit_chain\n"
+            "async def step(ch):\n"
+            "    for table in audit_chain.RECEIPT_TABLES:\n"
+            "        await mutations.delete_counted(ch, table, 'org = 1', {})\n",
+            "step",
+        ),
+        # a wrapper of the bare command, under a table set another module builds
+        (
+            "server.erasure.workers.compaction",
+            "from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES as TABLES\n"
+            "from server.erasure.store.mutations import submit_mutation\n"
+            "async def _drop(table, ch):\n"
+            "    await submit_mutation(\n"
+            "        table, mutation='DELETE', where='1', params={}, tag='t', ch=ch)\n"
+            "async def compact(ch):\n"
+            "    for table in TABLES:\n"
+            "        await _drop(table, ch)\n",
+            "compact",
         ),
     ],
 )
 def test_the_scan_finds_a_receipt_delete_with_no_marker(
     module: str, source: str, site: str
 ) -> None:
-    assert _receipt_deletes(source, module) == {f"{module}.{site}": False}
+    found = _receipt_deletes({module: source})
+    assert {name: marks for name, marks in found.items() if name.startswith(f"{module}.")} == {
+        f"{module}.{site}": False
+    }
 
 
 def test_a_store_receipt_delete_runs_the_marker_writer_it_requires_first() -> None:

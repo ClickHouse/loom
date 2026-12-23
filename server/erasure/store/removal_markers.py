@@ -1,9 +1,9 @@
 """The audit chain's markers of removed receipts (`loom.audit_removal_markers`): before any
 statement deletes read receipts, it writes one marker per receipt it will remove, with the
 receipt's time and record hash (`audit_chain.RECEIPT_HASH_SQL`), its reason and the id of
-what removed it: `erased` under the erasure's saga id for an erasure's step (a
-namespace's, a reader's, a person's) and for an org's deletion (`mark_erased`), `revoked`
-under the source's id and learned time for a revocation purge
+what removed it: `erased` for an erasure's step (a namespace's, a reader's, a person's),
+under the erasure's saga id, and for an org's deletion, with an empty removal id
+(`mark_erased`); `revoked` under the source's id and learned time for a revocation purge
 (`server/erasure/app/receipt_markers.py`). A recount of a sealed window then reads the
 removal as lawful, never as a deletion. Only receipts from the receipt stream's start
 (`RECEIPTS_FROM_SQL`) are marked: no seal holds an earlier one. A step run again writes

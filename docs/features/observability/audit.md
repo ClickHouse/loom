@@ -232,17 +232,18 @@ Receipts leave lawfully in three ways, and each leaves a marker in
 - **`erased`** and **`revoked`**: every statement that deletes receipts first writes one
   marker per receipt it removes, with the receipt's time and record hash, its reason and
   the id of what removed it (`removal_id`). An erasure's step (a namespace's, a user's, a
-  person's) and an org's deletion write `erased`, under the erasure's id, after the
-  step's count found any; the purge of a rolling source whose credential was revoked
-  writes `revoked`, under the source's id and the time the revocation was learned
-  (`<source id>@<learned_at>`), as its `knowledge.source.copies_purged` row names them.
-  Each writes one insert per slice of consecutive hours holding at most 2,000,000 such
-  receipts, an hour holding more a slice of its own. The seal and the recount read the
-  live receipts and those hashes as one set, so a removal leaves the window's figures as
-  they were sealed. A failed marker insert, a receipt stamped before its slice's first
-  insert that the read after the slice's last insert (of up to three, seconds apart)
-  still finds with no marker, or a migration ledger that names no start for the receipt
-  stream, fails the step or the purge pass before anything is deleted.
+  person's) writes `erased`, under the erasure's id, after the step's count found any, and
+  an org's deletion writes `erased` with an empty removal id; the purge of a rolling
+  source whose credential was revoked writes `revoked`, under the source's id and the time
+  the revocation was learned (`<source id>@<learned_at>`), as its
+  `knowledge.source.copies_purged` row names them. Each writes one insert per slice of
+  consecutive hours holding at most 2,000,000 such receipts, an hour holding more a slice
+  of its own. The seal and the recount read the live receipts and those hashes as one set,
+  so a removal leaves the window's figures as they were sealed. A failed marker insert, a
+  receipt stamped before its slice's first insert that the read after the slice's last
+  insert (of up to three, seconds apart) still finds with no marker, or a migration ledger
+  that names no start for the receipt stream, fails the step or the purge pass before
+  anything is deleted.
 - **`expired`**: each pass writes, per stream whose retention is set
   (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
   last sealed window end at or before one day past its retention's cut. A window ending

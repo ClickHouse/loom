@@ -153,10 +153,11 @@ WindowState = Literal[
     "signature",
 ]
 # The reasons of a removed receipt's marker, each written before its delete with the
-# receipt's time and hash: `erased` by an erasure or an org's deletion, under the erasure's
-# id; `revoked` by the purge of a rolling source whose credential was revoked, under the
-# source's id and the time the revocation was learned. The seal and the recount read the
-# hashes of both with the live receipts as one set. `expired` is the verifier's coverage.
+# receipt's time and hash: `erased` by an erasure, under the erasure's id, and by an org's
+# deletion, with an empty removal id; `revoked` by the purge of a rolling source whose
+# credential was revoked, under the source's id and the time the revocation was learned.
+# The seal and the recount read the hashes of both with the live receipts as one set.
+# `expired` is the verifier's coverage.
 RemovedReason = Literal["erased", "revoked"]
 REMOVED_REASONS: Final[tuple[RemovedReason, ...]] = ("erased", "revoked")
 REMOVED_SQL: Final = (
