@@ -78,14 +78,14 @@ items that pass (`user_correction_grouping_min` is a target, not a gate); and `k
 the trials whose captures recorded their user turns (`key_share_min`). A server without
 memory.user_corrections.list prints every correction line as n/a and gates none.
 
-A real run spends provider money: it needs a server with a real LLM provider and the conflict
-resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
-scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat, each memory as
-memory.list answers it; a memory with no `stage` or `said_by` reads them from its tags, type,
-pin and attestation as the server does) with no server and no Node; an optional
-`"_events": {case_id: [[event, ...], ...]}` and `"_turns": {case_id: [n, ...]}` script the
-correction events (turn ids `s<session>-t<turn>`) and the user turns each repeat recorded.
-tests/unit/test_capture_precision.py runs it.
+A real run needs a server with a real LLM provider and the conflict resolver on, spends
+provider money on a hosted model and hours on a local one, and never runs in CI. Ask before
+running it. `--dry SCRIPTED.json` scores scripted memories (`{case_id: [[memory, ...], ...]}`,
+one list per repeat, each memory as memory.list answers it; a memory with no `stage` or
+`said_by` reads them from its tags, type, pin and attestation as the server does) with no
+server and no Node; an optional `"_events": {case_id: [[event, ...], ...]}` and
+`"_turns": {case_id: [n, ...]}` script the correction events (turn ids `s<session>-t<turn>`)
+and the user turns each repeat recorded. tests/unit/test_capture_precision.py runs it.
 
 `--compare BEFORE.csv AFTER.csv` pairs two runs of one fixture, model and repeat count item
 by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
@@ -263,7 +263,8 @@ MSG_HEALTH = (
 )
 MSG_FAKE_LLM = (
     "capture-precision: {url} runs the fake LLM (/v1/health fake_llm=true), which extracts "
-    "nothing real. Start it with a real LLM provider and key, then run again."
+    "nothing real. Start it with a real LLM provider (and its key, if it needs one), then run "
+    "again."
 )
 MSG_ENV_MISMATCH = (
     "capture-precision: LOOM_ENV_FILE names {env} but {url} runs {served}. Point LOOM_ENV_FILE "

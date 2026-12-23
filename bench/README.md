@@ -771,7 +771,8 @@ nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmark
 
 `capture_precision.py` measures whether a capture of a coding session stores a rule only
 when the user decided it, and still keeps what the session found out about the code. A
-real run spends provider money and runs only on request:
+real run spends provider money on a hosted model and hours on a local one, and runs only on
+request:
 
 ```bash
 make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
@@ -889,7 +890,8 @@ the exact-prompt cache, so every repeat runs the model again, and inline, so eac
 carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
 The cap counts the captures' replies only: the conflict resolver and link suggestions run in
 workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and
-their spend is not counted.
+their spend is not counted. A capture's reply adds the extraction verifiers' tokens to the
+extraction model's, so a verifier that costs more than the extraction model counts low.
 
 **A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
 makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
