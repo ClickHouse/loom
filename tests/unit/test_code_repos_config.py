@@ -512,6 +512,8 @@ _UNNAMED: dict[str, tuple[object, str]] = {
     "string": (_MARKED_URL, "it is a string, not an object"),
     "array": ([_MARKED_URL, _TOKEN_MARK], "it is an array, not an object"),
     "null": (None, "it is null, not an object"),
+    "boolean": (True, "it is a boolean, not an object"),
+    "number": (7, "it is a number, not an object"),
 }
 
 

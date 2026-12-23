@@ -117,6 +117,31 @@ def test_repo_cfg_names_why_the_scalar_entry_was_skipped(
     )
 
 
+@pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
+def test_repo_cfg_keeps_the_org_remedy_for_an_entry_read_with_an_error(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Fails when a command run under a mistyped `--org`, for a namespace whose entry the
+    loader read, exits with that entry's configuration error: the entry is configured
+    under another org, so the exit names the org to pass, and the error is no reason
+    the entry is missing."""
+    from server.cli import code_run
+    from server.code.domain.index import repos
+
+    _no_config_errors(monkeypatch)
+    entry = {"namespace": "code-clickhouse", "classification": "restricted", "org_readable": True}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(argparse.Namespace(org="clickhousee", namespace=namespace))
+    assert repos.config_errors_for("code-clickhouse") == [
+        "code repo code-clickhouse: classification=restricted overrides org_readable=true"
+    ]
+    assert str(ex.value) == (
+        "clickhousee/code-clickhouse is not a configured code repo entry: pass --org "
+        "clickhouse for clickhouse/code-clickhouse, or configure clickhousee/code-clickhouse"
+    )
+
+
 def test_repo_cfg_refuses_the_default_namespace_whose_entry_another_check_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1002,7 +1002,7 @@ def _unnamed_entry(index: int, e: Any) -> str:
     for an object, what it is for any other value. None of its values, which can be a
     remote or a token: the error is logged."""
     if isinstance(e, dict):
-        what = f"its 'namespace' is missing or empty (its keys: {sorted(map(str, e))!r})"
+        what = f"its 'namespace' is missing or empty (its keys: {sorted(e)!r})"
     else:
         what = f"it is {_JSON_KINDS.get(type(e), 'a number')}, not an object"
     return f"code repo entry at index {index} of LOOM_CODE_REPOS_JSON skipped: {what}"

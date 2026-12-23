@@ -16963,7 +16963,12 @@ in ClickHouse as before.
      does. A `loom code` command of N that reads the entry, run for the namespace of a
      skipped entry, passed or the default, exits with the reason and runs no other
      entry in its place; a command that takes only the namespace, as `loom code stats`
-     does, runs on the rows stored for it, as on N-1. N
+     does, runs on the rows stored for it, as on N-1; and a command that selects among
+     the configured entries leaves the skipped entry out:
+     `loom code forget-tier --namespace` for it exits 2 and names no configured entry,
+     where N-1 drops the tier's record, and `forget-tier` with no `--namespace`,
+     `scip-delta`, `entries` and `vector-twin --all-namespaces` run over the entries N
+     reads. N
      starts no clone and no fetch for such a URL, whichever entry holds it (rule 667).
      N-1 reads the entry. For an `https://` URL, its scheme in lower case, whose user
      info is its one fault, a user name, or a user name and a token, that holds no
@@ -16973,8 +16978,10 @@ in ClickHouse as before.
      state and the detail of the `cloning` stage, which `code.index_status` and
      `code.repos` return and `loom code stats` prints. For any other URL N skips the
      entry for, as a password under `ssh://`, an `https://` URL with user info and a
-     query, or one whose scheme is written in upper case, it starts no job, stores no
-     URL and shows the fixed reason of rule 667. Where a maintainer sets
+     query, or one whose scheme is written in upper case, it starts no job, its
+     workers store no URL and it shows the fixed reason of rule 667; its
+     `loom code init` over a mirror directory that already exists stores the remote as
+     written. Where a maintainer sets
      the entry's access or retires it on N-1, the entry's row of `loom.code_repos`
      holds the URL as written too: no build starts a job from that row and no op
      returns its remote, and `loom instance export` of either build lists the remote
@@ -16983,8 +16990,9 @@ in ClickHouse as before.
      does not, a replica of
      N-1 lists the entry in `code.repos`, and a replica of N leaves it out and answers
      `code.index_status` for its namespace as for one no entry indexes, and
-     `code.repo.add_branch` for the namespace answers `REMOTE_REFUSED` on N-1 and
-     `NOT_A_REPO` on N. Both builds
+     `code.repo.add_branch` for the namespace answers `REMOTE_REFUSED` on N-1 once
+     the entry has its first index, `REPO_NOT_INDEXED` before it, and `NOT_A_REPO` on
+     N. Both builds
      read the same rows and neither rewrites or removes one: the index stays stored
      while N does not read the entry, and N's mirror sweep removes nothing while the
      configuration error holds. N returns and prints a stored `repo_remote`, and
