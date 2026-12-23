@@ -132,9 +132,10 @@ async def upload_delta(
     poll_s: float = POLL_S,
 ) -> Upload:
     """Upload the delta file at `delta` to `namespace` through `code.scip_ingest`, in
-    parts of at most `part_bytes` under one batch id, then ask `code.scip_status` every
-    `poll_s` seconds until the batch is applied or failed, for at most `wait_s` seconds
-    (0: return once the parts are in, as `pending`). The apply runs on the server's
+    parts of at most `part_bytes` under one batch id, then ask `code.scip_status` at once
+    and every `poll_s` seconds after until the batch is applied or failed, for at most
+    `wait_s` seconds, a request in flight included (0: return once the parts are in, as
+    `pending`). The apply runs on the server's
     `code_scip_apply` worker. `org` names another org than the agent's; "" sends the agent's.
     A refused part raises the server's error; sending the same batch again is idempotent."""
     parts = split_parts(await asyncio.to_thread(Path(delta).read_bytes), part_bytes)
@@ -157,9 +158,12 @@ async def upload_delta(
             part["org"] = org
         await agent.client.code.scip_ingest(part)
     deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline:
-        await asyncio.sleep(min(poll_s, max(deadline - time.monotonic(), 0.0)))
-        status = await agent.client.code.scip_status(asked)
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            status = await asyncio.wait_for(agent.client.code.scip_status(asked), left)
+        except TimeoutError:
+            break
         if status["status"] in ("applied", "failed"):
             return Upload(batch_id, len(parts), status["status"], status.get("error", ""))
+        await asyncio.sleep(min(poll_s, max(deadline - time.monotonic(), 0.0)))
     return Upload(batch_id, len(parts), "pending")

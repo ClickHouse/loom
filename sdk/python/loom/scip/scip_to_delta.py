@@ -1567,16 +1567,17 @@ _TS_TYPE_KINDS = frozenset({"class", "interface", "type", "enum"})
 
 
 def _index_head(data: bytes, scip_pb2: Any, skips: _Skips) -> tuple[str, str]:
-    """The scheme and the manager (its first two tokens) of the first non-local symbol
-    in the index: (`cxx`, …) for scip-clang, (`scip-python`, …), (`scip-typescript`, …),
-    (`scip-go`, `gomod`); the JVM producers are one maven scheme under the spellings of
-    `JVM_SCHEMES`, (`scip-java`, `maven`) or (`semanticdb`, `maven`) for scip-java and
-    (`scip`, `maven`) for the SemanticDB converter. Reads up to that symbol only."""
+    """The scheme and the manager (its first two tokens) of the first global symbol
+    in the index (a syntax-only occurrence names none): (`cxx`, …) for scip-clang,
+    (`scip-python`, …), (`scip-typescript`, …), (`scip-go`, `gomod`); the JVM producers
+    are one maven scheme under the spellings of `JVM_SCHEMES`, (`scip-java`, `maven`) or
+    (`semanticdb`, `maven`) for scip-java and (`scip`, `maven`) for the SemanticDB
+    converter. Reads up to that symbol only."""
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for symbol in itertools.chain(
             (si.symbol for si in doc.symbols), (occ.symbol for occ in doc.occurrences)
         ):
-            if not symbol.startswith("local "):
+            if symbol and not symbol.startswith("local "):
                 scheme, _, rest = symbol.partition(" ")
                 return scheme, rest.partition(" ")[0]
     return "", ""
@@ -1586,11 +1587,17 @@ def _project_root(data: bytes, scip_pb2: Any) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
     a file:// URI), or None when the metadata record is absent. Metadata
     records before the first document merge into one message, as the protobuf
-    parser merges a repeated singular message."""
+    parser merges a repeated singular message; one that does not decode is a
+    ValueError, as an index whose records do not."""
+    from google.protobuf.message import DecodeError  # type: ignore[import-untyped]
+
     md = scip_pb2.Metadata()
     for field, payload in _top_level_records(data):
         if field == 1:
-            md.MergeFromString(payload)
+            try:
+                md.MergeFromString(payload)
+            except DecodeError as e:
+                raise ValueError(f"the index's metadata does not decode ({e})") from e
         elif field == 2:
             break  # metadata precedes documents; do not scan the whole index
     root = str(md.project_root or "")

@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +107,7 @@ async def _upload(server: _Server, delta: Path, **kw: Any) -> Any:
     agent = Agent("acme", "", "loom-cli", base_url="http://example.invalid")
     try:
         return await upload_delta(
-            agent, delta, namespace="api", producer="scip-go", commit=SHA, poll_s=0, **kw
+            agent, delta, namespace="api", producer="scip-go", commit=SHA, **{"poll_s": 0, **kw}
         )
     finally:
         await agent.close()
@@ -153,6 +154,40 @@ def test_a_failed_apply_and_one_not_waited_for(
     server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
     done = asyncio.run(_upload(server, delta, wait_s=0))
     assert (done.status, server.asked) == ("pending", [])
+
+
+class _SlowServer(_Server):
+    """Answers `code.scip_status` only after `delay` seconds, noting when each status
+    request started (time.monotonic)."""
+
+    def __init__(self, delay: float, *statuses: dict[str, Any]) -> None:
+        super().__init__(*statuses)
+        self.delay = delay
+        self.started: list[float] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:  # type: ignore[override]
+        if request.url.path == "/v1/code.scip_status":
+            self.started.append(time.monotonic())
+            await asyncio.sleep(self.delay)
+        return super().__call__(request)
+
+
+@pytest.mark.parametrize(
+    ("delay", "wait_s", "status"), [(0.5, 0.05, "pending"), (0.0, 10.0, "applied")]
+)
+def test_the_wait_bounds_the_whole_polling_phase(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, delay: float, wait_s: float, status: str
+) -> None:
+    """The status is asked at once, not after the first interval: a wait shorter than the
+    interval still asks once, before the deadline, and a status request still in flight
+    at the deadline ends the wait as pending."""
+    delta = tmp_path / "delta.json"
+    delta.write_text("{}")
+    server = _wired(monkeypatch, tmp_path, _SlowServer(delay, APPLIED))
+    began = time.monotonic()
+    done = asyncio.run(_upload(server, delta, wait_s=wait_s, poll_s=10))
+    assert done.status == status and time.monotonic() - began < min(wait_s, 5) + 0.3
+    assert len(server.started) == 1 and server.started[0] - began < wait_s
 
 
 def _cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
@@ -224,6 +259,11 @@ def test_a_refused_part_and_an_unreadable_index_exit_2(
     bad.write_bytes(b"\xff\xff\xff")
     code, _out, err = _cli(capsys, *_args(bad))
     assert code == 2 and "scip-upload" in err and server.parts == []
+    # a metadata record that does not decode, read for the default source root
+    bad.write_bytes(b"\x0a\x01\xff")
+    argv = _args(bad)
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and "metadata does not decode" in err and server.parts == []
 
 
 def test_the_default_part_fits_the_servers_default_cap() -> None:
@@ -257,6 +297,44 @@ def test_a_typescript_index_without_its_checkout_is_refused(
     argv[argv.index("clang")] = "typescript"
     code, _out, err = _cli(capsys, *argv)
     assert code == 2 and "--source-root" in err and server.parts == []
+
+
+def _syntax_first(index: Path) -> None:
+    """A syntax-only occurrence (no symbol, as the schema allows) put first in the
+    index's first document."""
+    from loom.scip.scip_to_delta import _ensure_scip_pb2
+
+    pb = _ensure_scip_pb2().Index()
+    pb.ParseFromString(index.read_bytes())
+    occurrences = list(pb.documents[0].occurrences)
+    del pb.documents[0].occurrences[:]
+    pb.documents[0].occurrences.add().range.extend([0, 0, 6])
+    pb.documents[0].occurrences.extend(occurrences)
+    index.write_bytes(pb.SerializeToString())
+
+
+def test_a_syntax_only_occurrence_does_not_hide_the_scheme(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The scheme is read from the first occurrence that names a symbol: an index whose
+    first occurrence names none converts as before on its checkout, and a checkout that
+    declares package b twice is still refused."""
+    root, index = _ts_index(tmp_path)
+    plain = write_delta_file(index, tmp_path / "plain.json", commit=SHA, producer="scip-typescript")
+    _syntax_first(index)
+    got = write_delta_file(index, tmp_path / "syntax.json", commit=SHA, producer="scip-typescript")
+    assert (got["symbols"], got["edges"]) == (plain["symbols"], plain["edges"]) == (3, 2)
+    _copy_b_to_aa(root)
+    out = tmp_path / "d.json"
+    package = "package b is at b in the index and at aa, b in the checkout"
+    with pytest.raises(ValueError, match=re.escape(package)):
+        write_delta_file(index, out, commit=SHA, producer="scip-typescript")
+    assert not out.exists()
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = [*_args(index)]
+    argv[argv.index("clang")] = "typescript"
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and package in err and server.parts == []
 
 
 def _copy_b_to_aa(root: Path) -> None:
