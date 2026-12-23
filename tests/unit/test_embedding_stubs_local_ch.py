@@ -2,9 +2,10 @@
 schema.sql defines it. With merges stopped, the stub versions of keys filled,
 tombstoned, poisoned, spent or held since wait beside older stubs that are due: each key
 is judged by its newest row before the window's limit, so the due stubs come back, a held
-stub does not, and an older tombstoned row hides no newer live stub. The fakes elsewhere
-stand in for these reads; here they run (`tests/integration/test_embedding_dim_index.py`
-runs them on a live ClickHouse)."""
+stub does not, and an older tombstoned row hides no newer live stub. A stub row in
+another month's partition than its key's filled row, which no merge drops, takes no slot
+either. The fakes elsewhere stand in for these reads; here they run
+(`tests/integration/test_embedding_dim_index.py` runs them on a live ClickHouse)."""
 
 from __future__ import annotations
 
