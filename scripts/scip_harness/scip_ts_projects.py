@@ -2570,11 +2570,11 @@ def _named_moved(
     an entry whose file name is all extension, or `.` before one, as for a `main` `.`,
     which names the package's own directory, takes any module of its directory. Where a
     link leads back to the package (`linked`), the package counts as one a config of
-    unknown suffixes takes (`_resolution_moved`): any module below it, or below a
-    directory a link in it leads to, and a link the window changes below it or on the way
-    to it. Through the link the compiler tries the package's own path as a file before its
-    directory, a suffix after it, so `/native` takes `native.ts` in the package and
-    `/x/native` `x/native.ts`, whatever its fields name."""
+    unknown suffixes takes (`_resolution_moved`): any module below it, or below a directory
+    a link in it leads to or at the file one leads to, and a link the window changes below
+    it or on the way to it. Through the link the compiler tries the package's own path as a
+    file before its directory, a suffix after it, so `/native` takes `native.ts` in the
+    package and `/x/native` `x/native.ts`, whatever its fields name."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
     # a config whose options are unknown may read no `exports`, as Node10 through a link
@@ -3073,10 +3073,10 @@ def _resolution_moved(
     the checkout does not, or a link the window changes lies on the way to it; or the
     window adds or deletes a module below such a directory, or below a package a config
     whose suffixes are unknown takes (`unknown`), or below a directory a link in one of
-    those leads to (`_linked_below`), walked only where the window adds or deletes a
-    module and none of them is the checkout's root, which holds every module. The
-    rewrite's one target per export (`package_sources`) leaves out the others a consumer
-    can take."""
+    those leads to or at the file one leads to (`_linked_below`), walked only where the
+    window adds or deletes a module and none of them is the checkout's root, which holds
+    every module. The rewrite's one target per export (`package_sources`) leaves out the
+    others a consumer can take."""
     files: list[Path] = []
     roots: list[Path] = []
     for (_name, pkg_dir, data), keys in packages:
@@ -3101,8 +3101,7 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
     the top as the compiler reads it, and so did one it deletes there at the base, where
     the head holds no directory at the link's target and the walk lists the link, which
     leads nowhere, among the files. A link to a file names that file, which a module the
-    window adds or deletes there is. The listing tells a link from its entry's type, with
-    no call a file."""
+    window adds or deletes there is."""
     names: set[str] = set()
     seen: set[Path] = set()
     todo = [Path(os.path.realpath(top)) for top in tops]
@@ -3110,22 +3109,12 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
         if (top := todo.pop()) in seen or not top.is_relative_to(root):
             continue
         seen.add(top)
-        below = [top]
-        while below:
-            try:
-                listing = os.scandir(below.pop())
-            except OSError:
-                continue
-            with listing:
-                for entry in listing:
-                    walked = entry.name != "node_modules" and not entry.name.startswith(".")
-                    if not entry.is_symlink():
-                        if walked and entry.is_dir(follow_symlinks=False):
-                            below.append(Path(entry.path))
-                    elif walked or not entry.is_dir():
-                        link = Path(entry.path)
-                        names |= _reported_names(link, root, root)
-                        todo.append(Path(os.path.realpath(link)))
+        for at, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+            entries = (Path(at, n) for n in [*dirs, *files])
+            for link in (p for p in entries if os.path.islink(p)):
+                names |= _reported_names(link, root, root)
+                todo.append(Path(os.path.realpath(link)))
     return names
 
 

@@ -16832,9 +16832,9 @@ in ClickHouse as before.
      or until a module an N pass owes in that entry's place (above) builds on N from the
      entry's base or in full, which ends the marks: the pass read the entry, or found it
      written after its read, before an N-1 pass dropped it, and the module runs in that
-     pass or from the key the pass wrote. A file that pass's window hands on or deletes
-     is not among those: a run of that pass applies or retires it, or leaves its module
-     owed from the window's base, as above.
+     pass or from the key the pass wrote. The module's build does not end the mark of a
+     file that pass's window hands on or deletes: a run of that pass applies or retires
+     it, or leaves its module owed from the window's base, as above.
      N's harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the

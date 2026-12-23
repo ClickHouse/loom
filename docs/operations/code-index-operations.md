@@ -1217,10 +1217,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   from the directory of the config that sets them (any package, where a config of the
   chain cannot be read), reaches it so, under its own suffixes (under unknown ones, any
   module whose name begins with an entry's name, and where a link leads back to the
-  package any module below it or below a directory a link in it leads to, as the
-  compiler tries the package's own path through the link as a file, a suffix after it),
-  by each target as written, and where the config lies in the package and sets
-  `outDir` or `declarationDir`, which the compiler reads an output path below as
+  package any module below it, below a directory a link in it leads to or at the file one
+  leads to, as the compiler tries the package's own path through the link as a file, a
+  suffix after it), by each target as written, and where the config lies in the package
+  and sets `outDir` or `declarationDir`, which the compiler reads an output path below as
   its source below the root of the sources, by any module of the package with the
   target's file name, and any module of it for a pattern target. A source that begins
   with a UTF-16 byte order mark counts as one that names the package whatever it
@@ -1248,8 +1248,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   that path joined with each subpath an entry of `exports` names, as a file and then as
   a directory, which Node10, reading no `exports`, tries (`feature.ts`, then
   `feature/index.ts`, for `./feature`; for a subpath of another extension the subpath as
-  written and its declaration, `styles.d.css.ts` for `./styles.css`, `data.json` and
-  `data.d.json.ts` for `./data.json`), both counted under every resolution, or any
+  written and its declaration, `styles.css` and `styles.d.css.ts` for `./styles.css`,
+  `data.json` and `data.d.json.ts` for `./data.json`), both counted under every resolution, or any
   module below the source root a pattern target's entries lie in. A link the window
   changes at such a root or on the way to it counts whether either end shows a directory
   there: for `./*` exported through `./current/*.js`, then `./fallback/*.js`, a window
