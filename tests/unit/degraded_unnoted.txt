@@ -691,7 +691,7 @@ server/memory/app/proposals.py::policy_for::1                                   
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
 server/memory/app/read_batch.py::Table.send::1                                         telemetry
 server/memory/app/read_receipts.py::_never_fails.safe::1                               telemetry
-server/memory/app/read_receipts.py::_note_items::1                                     write  # the run record's served namespaces: an answer whose items do not read counts as unknown, so the record refuses a bot that can write; the answer is whole
+server/memory/app/read_receipts.py::_note_items::1                                     fail_closed  # the run record's served namespaces: an answer whose items do not read counts as unknown, so the record refuses a bot that can write; the answer is whole
 server/memory/app/read_receipts.py::_record::1                                         telemetry
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
 server/memory/app/record_publish.py::send_held::2                                      write  # a job whose release failed is due again once its lease ends
@@ -708,7 +708,7 @@ server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1             
 server/memory/app/run_feedback.py::record_report::1                                    write  # a usage label of a run's report: its failure is logged and left out of the close's event counts
 server/memory/app/run_reads.py::durability_shape::1                                    telemetry  # Health's probe of the run record's storage shape: unread, it reports none and keeps that for the hour
 server/memory/app/run_reads.py::identity::1                                            write  # the run record's reader columns: an unread reader names the token's subject alone; the answer is whole
-server/memory/app/run_reads.py::recorder::1                                            write  # whether a delegated read is recorded: an unread bot row records, and the record fails closed on its own write
+server/memory/app/run_reads.py::recorder::1                                            fail_closed  # whether a delegated read is recorded: an unread bot row records, and the record fails closed on its own write
 server/memory/app/run_retention.py::apply::1                                           write
 server/memory/app/scan_ceiling.py::refresh::1                                          logged_only_nonanswer  # the deferred count beside a write
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
