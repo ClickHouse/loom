@@ -612,10 +612,13 @@ _SESSION_ERASURES = (
 # reads, with its latest time: `erasure.completed` names the scope as the saga shows it
 # (`saga._audit_completed`), and outlives the ledger row for the audit log's retention
 # (`_late_erasures`). An apply's rerun is a completion too: it may be the only receipt.
+# And its earliest: the scope writes unfenced from a first completion on, which a later run
+# the ledger keeps alone may not have run every step after (`_first_completion`).
 _RECEIPTS = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_type') AS scope_type, "
-    "JSONExtractString(subject, 'scope_value') AS scope_value, max(ts) AS last_at "
+    "JSONExtractString(subject, 'scope_value') AS scope_value, max(ts) AS last_at, "
+    "min(ts) AS first_at "
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') != 'session' "
     "GROUP BY id, org, scope_type, scope_value"
@@ -1007,7 +1010,7 @@ async def _entries(
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:  # each completed: the export refused an unfinished one
-        left = ("status", "completed_at", "verified_at", "census_at", "run_from")
+        left = ("status", "completed_at", "verified_at", "census_at", "run_from", "first_at")
         scope = {c: v for c, v in r.items() if c not in left}
         scope["requested_at"] = _when(r["requested_at"])
         if r["scope_type"] == "session":
@@ -1015,6 +1018,9 @@ async def _entries(
             scope["verified_at"] = _when(r["verified_at"]) if r["verified_at"] else ""
             # And the latest start of a run it completed: its deletes came after it.
             scope["run_from"] = _when(r["run_from"]) if r.get("run_from") else ""
+        else:
+            # Its first completion, from which its scope wrote unfenced (`_first_completion`).
+            scope["first_at"] = _when(r.get("first_at") or r["completed_at"])
         yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
@@ -1759,7 +1765,7 @@ async def _late_erasures(
     from server.core.ch_stream import stream_rows
     from server.erasure.store.ledger import LIVE_LEDGER
 
-    read = {str(r["id"]) for r in held}
+    read = {str(r["id"]): r for r in held}
     late: dict[str, dict[str, Any]] = {}
     stored: dict[str, str] = {}
     for r in await ch.query_all(_LEDGER_LATE.format(live=LIVE_LEDGER)):
@@ -1767,6 +1773,7 @@ async def _late_erasures(
         _latest(late, r, read, kept)
     # The whole audit log, streamed: a read under the read limit could fail the export.
     async for r in stream_rows(ch, _RECEIPTS, {}):
+        _first_completion(read, r.pop("first_at"), str(r["id"]))
         _latest(late, r, read, kept)
     entries = sorted(late.values(), key=lambda e: e["completed"])
     for e in entries:
@@ -1774,10 +1781,23 @@ async def _late_erasures(
     return [{"kind": LATE, "at": _when(e.pop("completed")), **e} for e in entries]
 
 
+def _first_completion(held: dict[str, dict[str, Any]], at: Any, erasure_id: str) -> None:
+    """The earliest receipt `at` of an erasure the ledger read holds (`held`) kept as its
+    `first_at`, when it is earlier than its ledger row's completion or a receipt read
+    before. The ledger keeps a saga's latest row: the recovery worker can run one again
+    that it listed failed before a resume completed it, and that run runs only the steps
+    the listed row lacked, so its scope's writes from the first completion on may be in a
+    copy and in the store, which kept them (`_erasure`)."""
+    if (r := held.get(erasure_id)) is None or r["scope_type"] == "session":
+        return
+    first = min(_at(t) for t in (at, r.get("first_at") or r["completed_at"]))
+    r["first_at"] = first
+
+
 def _latest(
     late: dict[str, dict[str, Any]],
     r: dict[str, Any],
-    read: set[str],
+    read: Collection[str],
     kept: Callable[[str], bool],
 ) -> None:
     """`r`'s completion kept in `late` when it is the latest of its erasure, one the
@@ -4030,11 +4050,13 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     lacks (`_ledger_unproven`). One that holds none runs every step, which finds nothing
     to delete, and writes the apply's receipt, which closes a start of the saga the backup
     copied. Every other saga but a speaker's fences its scope's writes while it runs, and
-    its scope may write again once it completed: one that completed before the backup's
-    end and the skew may find those writes, which the store kept, in a copy that holds
-    rows of its scope, or in the rows no census counts (a grant, a group membership) that
-    a step left to run changes, and no time in every table tells them from the rows it
-    removed. It is not carried, and no step runs (`_held_since`). A speaker's saga fences
+    its scope may write again once it completed: one that first completed before the
+    backup's end and the skew (the record's `first_at`: a later run the ledger keeps alone
+    may have run only the steps a failed row it listed lacked) may find those writes, which
+    the store kept, in a copy that holds rows of its scope, or in the rows no census counts
+    (a grant, a group membership) that a step left to run changes, and no time in every
+    table tells them from the rows it removed. It is not carried, and no step runs
+    (`_held_since`). A speaker's saga fences
     none, so one requested before then is not carried in such a copy either. Nor is one
     whose completed row in the copy is an earlier run's, in any copy (`_last_run_in_copy`):
     its later run ran again the steps the failed row it resumed from lacked, which the copy
@@ -4090,10 +4112,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     # A session saga runs every step again.
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
+    # Any other from its first completion: a later run may have run only some steps again.
     speaker = e["scope_type"] == "speaker"
     if (
         e["scope_type"] != "session"
-        and _before_backup_end(run, _at(e["requested_at" if speaker else "at"]))
+        and _before_backup_end(run, _at(e["requested_at" if speaker else "first_at"]))
         and (why := await _held_since(run, e, done))
     ):
         run.not_carried.add(erasure_id)
@@ -4144,8 +4167,8 @@ def _held_by_earlier_run() -> str:
 
 
 async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
-    """Why erasure `e`, which completed before the backup's end and the clocks' skew (a
-    speaker's: was requested), is not carried in the copy, or '' when its run there
+    """Why erasure `e`, which first completed before the backup's end and the clocks' skew
+    (a speaker's: was requested), is not carried in the copy, or '' when its run there
     changes no row written since: the copy holds rows of its scope, or a step it would
     run changes rows no census counts (`census.STEP_ONLY_TABLES`, such as a grant), the
     steps `done` in the copy aside, and a table the backup copied after the erasure may

@@ -1403,10 +1403,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   clocks' skew, before `--point`'s whole second: a step's checkpoint is stamped on the
   clock of the process that ran it, so one that landed while the backup ran may read up to
   that much earlier. Its saga fences its scope's writes while it runs, but for a speaker's,
-  and its scope writes again once it completed: one that completed before 6 seconds after
-  `--backup-end`'s whole second (the backup's own time may follow it by up to a second)
-  may leave a table the backup copied after it holding what its scope wrote since, which
-  the store kept, and no time in every table tells those rows from the ones it deleted.
+  and its scope writes again once it completed: one that first completed before 6 seconds
+  after `--backup-end`'s whole second (the backup's own time may follow it by up to a
+  second) may leave a table the backup copied after it holding what its scope wrote since,
+  which the store kept, and no time in every table tells those rows from the ones it
+  deleted. The file's `first_at` is the erasure's earliest receipt: the ledger keeps a
+  saga's latest row, and a later run of it, as below, may have run only some steps again.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it

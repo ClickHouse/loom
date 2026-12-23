@@ -558,6 +558,7 @@ def _erasure(at: datetime, erasure_id: str = "00000000-0000-0000-0000-0000000000
         "actor": "human:dave",
         "mirror_marked": False,
         "requested_at": _iso(at - timedelta(seconds=30)),
+        "first_at": _iso(at),
     }
 
 
@@ -1420,6 +1421,36 @@ def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_
     assert _run(path, apply=True, ch=copy.ch) == 3
     assert copy.issued == []
     assert "change rows no census counts" in capsys.readouterr().out
+
+
+def test_an_erasure_a_later_run_completed_after_the_backup_is_held_by_its_first_completion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The recovery worker can run a saga again that it listed failed after its
+    `grants.revoke`, once a resume completed it: that run runs only the steps after it and
+    completes six minutes after the point. The copy holds the first completion, 2 seconds
+    before the point and within the skew, so untrusted, and a grant made during the
+    2-minute backup, which the source kept. The record's first completion is before the
+    backup's end: a step left to run changes rows no census counts, so it is not carried,
+    dry run included, and no step runs. With no earlier completion it runs."""
+    done = _ch_user_steps()
+    first = POINT - timedelta(seconds=2)
+    held = (first, _ledger("completed", [*done, "x.y"]))
+
+    def trusted(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [row for at, row in (held,) if at < params["before"].replace(tzinfo=UTC)]
+
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted)
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    end = POINT + timedelta(minutes=2)
+    later = _erasure(POINT + timedelta(minutes=6))
+    for apply in (False, True):
+        path = _record(tmp_path, later | {"first_at": _iso(first)})
+        assert _run(path, apply=apply, ch=copy.ch, backup_end=end) == 3
+        assert copy.issued == []
+        assert "change rows no census counts" in capsys.readouterr().out
+    assert _run(_record(tmp_path, later), apply=True, ch=copy.ch, backup_end=end) == 0
+    assert copy.names() == ["erasure"]
 
 
 def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_its_scope(
@@ -2454,6 +2485,8 @@ def test_the_export_names_an_erasure_the_store_completed_that_the_ledger_read_le
     # mirror its receipt shows as `-`.
     late.append(receipt | {"id": "e-band2", "scope_type": "namespace", "scope_value": "-"})
     late[-1] |= {"last_at": "2000-01-01 00:00:09"}
+    for r in late:
+        r["first_at"] = r["last_at"]
     ledger_late = [
         receipt | {"id": "e-lost", "last_at": "2000-01-01 00:00:02"},
         {"id": "e-sp", "org": "o", "scope_type": "speaker", "scope_value": ""}
@@ -2479,6 +2512,42 @@ def test_the_export_names_an_erasure_the_store_completed_that_the_ledger_read_le
     assert lines[-1] == {"kind": "end", "entries": 11}
     # The apply reads the record whole: the kind is one of its own.
     assert restore_carry._checked(out)["format"] == restore_carry.FORMAT
+
+
+def test_the_export_carries_the_first_completion_of_an_erasure_a_later_run_completed_again(
+    tmp_path: Path,
+) -> None:
+    """The ledger keeps the latest row of a saga, and the recovery worker can complete one
+    again that a resume completed first: the scope wrote unfenced from the first
+    completion on, which its earliest receipt names, and the apply reads it
+    (`_held_since`). One with no earlier receipt names its ledger completion."""
+    receipt = {"org": "o", "scope_type": "user_id", "scope_value": "u1", "id": "e-1"}
+    late = [receipt | {"first_at": "1999-12-31 23:58:00", "last_at": "2000-01-01 00:00:00"}]
+    ledger = [
+        {
+            "id": "e-2",
+            "org": "o",
+            "scope_type": "user_id",
+            "scope_value": "u2",
+            "purge": True,
+            "requester": "ops",
+            "urgency": "normal",
+            "mirror_marked": False,
+            "requested_at": "1999-12-31T23:59:00Z",
+            "status": "completed",
+            "completed_at": "2000-01-01T00:00:00Z",
+            "verified_at": None,
+        }
+    ]
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(_store(late=late, ledger=ledger), out)) == 0
+    lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
+    firsts = {e["id"]: (e["first_at"], e["at"]) for e in lines if e["kind"] == "erasure"}
+    assert firsts == {
+        "e-1": ("1999-12-31T23:58:00+00:00", "2000-01-01T00:00:00+00:00"),
+        "e-2": ("2000-01-01T00:00:00+00:00", "2000-01-01T00:00:00+00:00"),
+    }
+    assert not [e for e in lines if e["kind"] == restore_carry.LATE]
 
 
 def _late(at: datetime, erasure_id: str = "e-old", **scope: str) -> dict[str, Any]:
