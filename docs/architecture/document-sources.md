@@ -5099,8 +5099,8 @@ statements and census keys against these, and its tests pin each one:
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
   never overlaps a turn of the other build.
 - **A paused source waits for N everywhere.** `knowledge.source.update` stores a native
-  source's pause only once every live process runs `363_source_pause_gate.sql`
-  (`SOURCE_PAUSE_MIGRATION`, rule 698 of [rolling upgrades](rolling-upgrades.md)): an
+  source's pause only once every live process runs `364_source_pause_gate.sql`
+  (`SOURCE_PAUSE_MIGRATION`, rule 699 of [rolling upgrades](rolling-upgrades.md)): an
   older build syncs a paused source and its rewrite of the row's options drops the flag.
   A resume waits for nothing.
 - **The sync on every workers pod.** N runs the sync worker on every workers pod under

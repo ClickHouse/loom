@@ -148,8 +148,8 @@ _CONSENT_AUDIENCES_SINCE: Final = 357
 _INHERITANCE_SINCE: Final = 339
 # schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
 _REPO_AUDIENCE_SINCE: Final = 354
-# schemas/migrations/363_source_pause_gate.sql, from which a native source's pause is stored.
-_SOURCE_PAUSE_SINCE: Final = 363
+# schemas/migrations/364_source_pause_gate.sql, from which a native source's pause is stored.
+_SOURCE_PAUSE_SINCE: Final = 364
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
