@@ -35,7 +35,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Protocol
 
@@ -397,18 +397,25 @@ def export_entries(data: dict[str, Any]) -> list[tuple[str, Any]]:
     return [(".", exports)]
 
 
-def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None) -> list[Path]:
+def _own_paths(
+    pkg_dir: Path,
+    data: dict[str, Any],
+    keys: Container[str] | None,
+    reached_at: Collection[Path] = (),
+) -> list[Path]:
     """The package's own path as a file, for `.`, and that path joined with the subpath of
     each other entry of `keys` (`export_entries`, each without), a pattern's aside, as a
     file and then as a directory: through a link in node_modules the compiler tries them
     before the package's fields, a module suffix after the name, where it reads no
     `exports` (tsc 5.9.3). For `.` it does so under Node10, and where the package has no
     `exports` under `bundler`, and under `node16` and `nodenext` from a file of CommonJS
-    format: `lib.ts` beside the package's directory `lib/`, which the compiler reaches
-    where the package's entry in node_modules lies in a directory linked to the package's
-    parent, as a scope directory linked to `packages/` is; through a link of the
-    package's own it tries a file beside the link instead, and counting the sibling there
-    rebuilds more, never less. It strips a known extension from the name first,
+    format, at each path in node_modules the package is reached at (`reached_at`), as it
+    adds the extension to that path as text and follows the links on the way:
+    `node_modules/@x/lib.ts`, which through a scope directory linked to `packages/` is
+    `packages/lib.ts`, beside `lib/`, or beside a link `packages/lib` that leads to the
+    package elsewhere, and `packages/ui.ts` for `@x/ui` in `packages/ui-kit/` that a link
+    `packages/ui` leads to. With no such path given the package's directory stands for
+    one, `lib.ts` beside `lib/`. It strips a known extension from the name first,
     `chart.ts` before `chart.js.ts` for `chart.js/`, and reads the text after another
     name's last dot as an extension, whose declaration it tries (`_declaration`),
     `lib.d.v2.ts` for `lib.v2/`, and with a module suffix joined to the name as text
@@ -421,8 +428,10 @@ def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None)
     (`_declaration`), `styles.d.css.ts` for `./styles.css` and `data.json` for
     `./data.json`, or the same forms of the path a `typesVersions` pattern that matches
     the subpath sends it to, which it reads instead; both count."""
-    own = keys is None or "." in keys
-    files = _as_file(pkg_dir.parent, pkg_dir.name) if own else []
+    files: list[Path] = []
+    if keys is None or "." in keys:
+        for at in reached_at or [pkg_dir]:
+            files += _as_file(at.parent, at.name)
     for key, _target in export_entries(data):
         if key == "." or "*" in key or (keys is not None and key not in keys):
             continue
@@ -463,6 +472,7 @@ def resolution_candidates(
     *,
     roots: bool = True,
     own_path: bool = True,
+    reached_at: Collection[Path] = (),
 ) -> tuple[list[Path], list[Path]]:
     """The files the compiler can resolve an import of an entry of the package whose
     `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
@@ -487,9 +497,10 @@ def resolution_candidates(
     another form moves the alias it writes instead (`_source_for`). Without `keys`, the
     forms the rewrite maps a target to count as well: more than the compiler takes
     through a link, so a window rebuilds more, never less. Where `own_path`, the
-    package's own path counts too, alone and joined with each entry's subpath
-    (`_own_paths`), which the compiler tries through a link where it reads no `exports`,
-    the configs' resolution unknown here, so under each, `exports` or not."""
+    package's own path counts too, alone, at each path in node_modules the package is
+    reached at (`reached_at`, its directory where none is given), and joined with each
+    entry's subpath (`_own_paths`), which the compiler tries through a link where it reads
+    no `exports`, the configs' resolution unknown here, so under each, `exports` or not."""
     named = [
         leaf
         for key, target in export_entries(data)
@@ -501,7 +512,7 @@ def resolution_candidates(
         named += [
             v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
         ]
-    files = _own_paths(pkg_dir, data, keys) if own_path else []
+    files = _own_paths(pkg_dir, data, keys, reached_at) if own_path else []
     heads: dict[str, None] = {}  # a pattern target's part before its `*`, once each
     for rel in (r for target in named for r in _redirected(target, data)):
         head, star, _ = rel.partition("*")

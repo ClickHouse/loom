@@ -4916,7 +4916,9 @@ def test_the_own_name_check_reads_a_config_that_emits_first_and_skips_its_match(
     Each check runs once, in whatever order."""
     calls: list[Any] = []
 
-    def moved(_root: Path, _rewrite: Any, _pkg: Any, how: Any, _window: Any, _link: bool) -> bool:
+    def moved(
+        _root: Path, _rewrite: Any, _pkg: Any, how: Any, _window: Any, _link: bool, _at: Any
+    ) -> bool:
         calls.append(how)
         return emitted_moves and how[1]
 
@@ -4928,7 +4930,7 @@ def test_the_own_name_check_reads_a_config_that_emits_first_and_skips_its_match(
         (native, True, False): {"b"},
         (plain, False, False): {"c"},
     }
-    moving = _MOD._named_moving(Path("/r"), None, {pkg[1]: (pkg, tries)}, None, ())
+    moving = _MOD._named_moving(Path("/r"), None, {pkg[1]: (pkg, tries)}, None, (), {})
     assert moving == ([(pkg, {"b"})] if emitted_moves else [])
     skipped = set() if emitted_moves else {(native, False, False)}
     assert sorted(calls, key=repr) == sorted(set(tries) - skipped, key=repr)
@@ -5746,6 +5748,64 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
     assert moved == (True, frozenset())
     listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
     out = _run("has-config", tmp_path, changed, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize("own", [False, True], ids=["other", "own"])
+@pytest.mark.parametrize("unknown", [False, True], ids=["node10", "suffixes-unknown"])
+@pytest.mark.parametrize(
+    ("real", "name"),
+    [("libs/lib", "lib"), ("packages/ui-kit", "ui")],
+    ids=["linked-package", "renamed-package"],
+)
+def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_beside_its_entry(
+    tmp_path: Path, real: str, name: str, unknown: bool, own: bool, deletes: bool
+) -> None:
+    """`node_modules/@x` is a link to `packages`, and `packages/<name>` a link to `real`,
+    where `@x/<name>` lies: `libs/lib` for `@x/lib`, or `packages/ui-kit` for `@x/ui`.
+    `src/use.ts` of `app`, or of the package, imports it under Node10, or under a config
+    that extends `@s/settings/base`, under `[".native", ""]` the check cannot read. The
+    compiler adds the suffix and the extension to the path of the entry
+    `node_modules/@x/<name>` and follows the scope's link, so it tries `packages/lib.ts`,
+    or `packages/lib.native.ts`, beside the link that leads to the package, not
+    `libs/lib.ts` beside the package: the import takes that file at one end and
+    `index.ts` at the other, where the window adds it or deletes it (tsc 5.9.3), which
+    moves the import."""
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, f"{real}/package.json", json.dumps({"name": f"@x/{name}"}))
+    _write(tmp_path, f"{real}/index.ts", "export const f = 1;\n")
+    link = tmp_path / "packages" / name
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(os.path.relpath(tmp_path / real, link.parent))
+    importer = real if own else "packages/app"
+    if not own:
+        _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    if unknown:
+        _ranged_settings(tmp_path, [".native", ""], scope="@s")
+        config = {"extends": "@s/settings/base", "include": ["src"]}
+    else:
+        options = {"module": "CommonJS", "moduleResolution": "Node10"}
+        config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, f"{importer}/tsconfig.json", json.dumps(config))
+    use = f'import {{ f }} from "@x/{name}";\nexport {{ f }};\n'
+    _write(tmp_path, f"{importer}/src/use.ts", use)
+    changed = f"packages/{name}{'.native' if unknown else ''}.ts"
+    if deletes:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / changed).unlink()
+    else:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [changed]) if deletes else ([changed], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, [importer], paths=False)
+    assert moved == (not own, frozenset({importer} if own else ()))
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, changed, "--base", base, importer, listed_as=listed_as)
     assert out.returncode == 0, out.stderr
 
 

@@ -1218,63 +1218,65 @@ memory the workers process has. The full index of such a tree takes about an hou
   chain cannot be read), reaches it so, under its own suffixes (under unknown ones, any
   module whose name begins with an entry's name, and where a link leads back to the
   package any module below it, below a directory a link in it leads to or at the file one
-  leads to, or whose path begins with its own less its extension (`lib.native.ts` beside
-  `lib/`, `chart.native.ts` beside `chart.js/`), as the compiler tries the package's own
-  path through the link as a file, a suffix joined to it as text), by each target as
-  written, and where the config lies in the package and sets `outDir` or `declarationDir`,
-  which the compiler reads an output path below as its source below the root of the
-  sources, by any module of the package with the target's file name, and any module of it
-  for a pattern target. A source that begins with a UTF-16 byte order mark counts as one
-  that names the package whatever it holds, as the compiler decodes it as UTF-16 and the
-  check reads bytes. A window that moves such an import rebuilds those configs' projects,
-  not every member, and the config check then counts it: every member the window rebuilds
-  converts whole, and with no member list, where the configs read are the checkout's
-  `tsconfig.json`, with a `package.json` beside it or not, and each package's, the whole
-  workspace. Without the rewrite only a package a `node_modules/<name>` leads to counts,
-  in or above a member's directory or a directory its `include` or `files` reach outside
-  it, or below one of those, as pnpm links a package into the `node_modules` of each
-  package that depends on it, since the compiler resolves a file's import from the file's
-  own directory up; each `node_modules` is read once for every config. The compiler
-  resolves such a package by the importing file's conditions, so the window moves its
-  imports where it adds or deletes a file the compiler can take for one of the package's
-  entries, or changes a link on the way to one: of each export target under
-  every condition, and of its `types`, `typings`, `module`, `main` and `index`, each where
-  `typesVersions` sends it too, the same forms with each extension the compiler tries,
-  `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, and for a target
-  of another extension the declaration the compiler tries for it, `src/index.d.css.ts`
-  for `src/index.css` and `src/data.d.json.ts` for `src/data.json`, the package's own
-  path as a file, which the compiler tries before its directory, a suffix after it
-  (`lib.ts` beside a package in `lib/`, `chart.ts` then `chart.js.ts` for `chart.js/`,
-  `lib.d.v2.ts` for `lib.v2/`, `lib.native.ts` under `.native`, `lib/native.ts`
-  under `/native`; under Node10, and where the package has no `exports` under `bundler`,
-  and under `node16` and `nodenext` from a file of CommonJS format), that path joined
-  with each subpath an entry of `exports` names, as a file and then as a directory, which
-  Node10, reading no `exports`, tries (`feature.ts`, then `feature/index.ts`, for
-  `./feature`; for a subpath of another extension the subpath as written and its
-  declaration, `styles.css` and `styles.d.css.ts` for `./styles.css`, `data.json` and
-  `data.d.json.ts` for `./data.json`), both counted under every resolution, or any
-  module below the source root a pattern target's entries lie in. A link the window
-  changes at such a root or on the way to it counts whether either end shows a directory
-  there: for `./*` exported through `./current/*.js`, then `./fallback/*.js`, a window
-  that deletes the link `current` or leads it nowhere moves the import to `fallback/`,
-  though neither end lists `current/` as a directory. A subpath import of a package with
-  no `exports` names no entry, and one a pattern entry takes counts by the entry's target
-  alone, not by the package's own path. The rewrite leaves a config whose `extends`
-  chain it cannot follow as it is, and patches no project a config references unless it
-  patches that project's config too, while the indexer builds such a project under its own
-  options, so a package such a config or project reaches through a link from a file's
-  directory counts as it does without the rewrite. So does a package a config the rewrite
-  patches reaches through a link, for an entry the compiler can resolve through that link:
-  one with no source at an end of the window, or a subpath below an entry of a pattern
-  export, which the rewrite never aliases; one an alias in effect for the config takes,
-  its own or one its `extends` chain gives it, which the rewrite leaves as it is and the
-  check does not resolve, so it counts whether that alias finds a file or not; or one
-  whose alias names a file no `moduleSuffixes` entry of the config finds, as where they
-  hold no empty entry. Each counts by its target as written, `dist/` for `./dist/*.js`;
-  the alias of any other entry resolves before the link. With the rewrite or without it,
-  the compiler tries each `moduleSuffixes` entry of the config that takes the package on
-  each of those names and on the file an alias names, as text joined before the
-  extension: `src/index.native.ts` under `.native`, or `src/index/native.ts` under
+  leads to, or whose path begins with its path in node_modules, read through the links on
+  the way, less its extension (`lib.native.ts` beside `lib/`, `chart.native.ts` beside
+  `chart.js/`), as the compiler tries the package's own path through the link as a file, a
+  suffix joined to it as text), by each target as written, and where the config lies in
+  the package and sets `outDir` or `declarationDir`, which the compiler reads an output
+  path below as its source below the root of the sources, by any module of the package
+  with the target's file name, and any module of it for a pattern target. A source that
+  begins with a UTF-16 byte order mark counts as one that names the package whatever it
+  holds, as the compiler decodes it as UTF-16 and the check reads bytes. A window that
+  moves such an import rebuilds those configs' projects, not every member, and the config
+  check then counts it: every member the window rebuilds converts whole, and with no
+  member list, where the configs read are the checkout's `tsconfig.json`, with a
+  `package.json` beside it or not, and each package's, the whole workspace. Without the
+  rewrite only a package a `node_modules/<name>` leads to counts, in or above a member's
+  directory or a directory its `include` or `files` reach outside it, or below one of
+  those, as pnpm links a package into the `node_modules` of each package that depends on
+  it, since the compiler resolves a file's import from the file's own directory up; each
+  `node_modules` is read once for every config. The compiler resolves such a package by
+  the importing file's conditions, so the window moves its imports where it adds or
+  deletes a file the compiler can take for one of the package's entries, or changes a link
+  on the way to one: of each export target under every condition, and of its `types`,
+  `typings`, `module`, `main` and `index`, each where `typesVersions` sends it too, the
+  same forms with each extension the compiler tries, `src/index.ts` and `src/index.d.ts`
+  beside `src/index.js` among them, and for a target of another extension the declaration
+  the compiler tries for it, `src/index.d.css.ts` for `src/index.css` and
+  `src/data.d.json.ts` for `src/data.json`, the package's own path as a file, at its path
+  in node_modules read through the links on the way, which the compiler tries before its
+  directory, a suffix after it (`lib.ts` beside a package in `lib/` that a scope directory
+  linked to `packages/` reaches, or beside a link `packages/lib` that leads to it
+  elsewhere, `chart.ts` then `chart.js.ts` for `chart.js/`, `lib.d.v2.ts` for `lib.v2/`,
+  `lib.native.ts` under `.native`, `lib/native.ts` under `/native`; under Node10, and
+  where the package has no `exports` under `bundler`, and under `node16` and `nodenext`
+  from a file of CommonJS format), that path joined with each subpath an entry of
+  `exports` names, as a file and then as a directory, which Node10, reading no `exports`,
+  tries (`feature.ts`, then `feature/index.ts`, for `./feature`; for a subpath of another
+  extension the subpath as written and its declaration, `styles.css` and `styles.d.css.ts`
+  for `./styles.css`, `data.json` and `data.d.json.ts` for `./data.json`), both counted
+  under every resolution, or any module below the source root a pattern target's entries
+  lie in. A link the window changes at such a root or on the way to it counts whether
+  either end shows a directory there: for `./*` exported through `./current/*.js`, then
+  `./fallback/*.js`, a window that deletes the link `current` or leads it nowhere moves
+  the import to `fallback/`, though neither end lists `current/` as a directory. A subpath
+  import of a package with no `exports` names no entry, and one a pattern entry takes
+  counts by the entry's target alone, not by the package's own path. The rewrite leaves a
+  config whose `extends` chain it cannot follow as it is, and patches no project a config
+  references unless it patches that project's config too, while the indexer builds such a
+  project under its own options, so a package such a config or project reaches through a
+  link from a file's directory counts as it does without the rewrite. So does a package a
+  config the rewrite patches reaches through a link, for an entry the compiler can resolve
+  through that link: one with no source at an end of the window, or a subpath below an
+  entry of a pattern export, which the rewrite never aliases; one an alias in effect for
+  the config takes, its own or one its `extends` chain gives it, which the rewrite leaves
+  as it is and the check does not resolve, so it counts whether that alias finds a file or
+  not; or one whose alias names a file no `moduleSuffixes` entry of the config finds, as
+  where they hold no empty entry. Each counts by its target as written, `dist/` for
+  `./dist/*.js`; the alias of any other entry resolves before the link. With the rewrite
+  or without it, the compiler tries each `moduleSuffixes` entry of the config that takes
+  the package on each of those names and on the file an alias names, as text joined before
+  the extension: `src/index.native.ts` under `.native`, or `src/index/native.ts` under
   `/native`, before `src/index.ts`, and under suffixes with no empty entry, where none
   finds that file, the alias's name with each extension it adds, `src/index.native.tsx`
   among them, so a file of such a name counts too. The suffixes, the resolution and the
@@ -1284,9 +1286,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   its `extends` chain cannot be read, or the config an entry names is unknown, as under a
   `typesVersions` version range, the suffixes are unknown, and where the compiler
   resolves the package itself, or the rewrite patches a config that takes it, any module
-  the window adds or deletes in it counts, and one beside it whose path begins with the
-  package's less its extension, `packages/lib.native.ts` for `packages/lib` and
-  `packages/chart.native.ts` for `packages/chart.js`, as the compiler joins a suffix
+  the window adds or deletes in it counts, and one whose path begins with the package's
+  path in node_modules, read through the links on the way, less its extension,
+  `packages/lib.native.ts` for `@x/lib` and `packages/chart.native.ts` for `@x/chart.js`
+  through a scope directory linked to `packages/`, as the compiler joins a suffix
   to that path as text. A window that adds or deletes only files no export reaches, or
   under the rewrite reaches after the file it takes, converts the files it changed. Such
   a rebuild lists as deleted each tracked file it no longer compiles (one a tsconfig's

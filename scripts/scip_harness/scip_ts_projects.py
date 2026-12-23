@@ -2355,14 +2355,14 @@ def sources_moved_for(
     at_base = _FilesAtBase(root, added, deleted)
     # each moved own-name resolution, then those of packages a source of which names them
     window = (at_base, added | deleted, relinked)
-    moving = _named_moving(root, rewrite, named, window, linked_back)
+    moving = _named_moving(root, rewrite, named, window, linked_back, links.reached_at)
     moved_packages = [pkg for pkg, _reaching in moving]
     every_scope = [*scoped, *dots.walked_scopes()]
     naming = _naming_themselves(root, rewrite, moved_packages, every_scope, linked_back)
     by_name = frozenset(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
-    reach = _Reach(aliased, linked, patching, suffixes, unknown, bare)
+    reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, links.reached_at)
     moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
     return SourcesMoved(moved, by_name)
 
@@ -2374,8 +2374,9 @@ class _Reach(NamedTuple):
     the rewrite patches takes under suffixes unknown here), the configs the
     rewrite patches that take each, with their options and shape numbers, the module
     suffixes of the configs that take each, the packages a config of unknown suffixes
-    takes, and those a config with no empty suffix takes; each config the rewrite patches
-    with the packages a file of it can resolve through a link (`_Links.reaching`)."""
+    takes, those a config with no empty suffix takes, and the paths in node_modules each
+    is reached at (`_Links.reached_at`); each config the rewrite patches with the packages
+    a file of it can resolve through a link (`_Links.reaching`)."""
 
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]]
     linked: dict[Path, frozenset[str] | None]
@@ -2383,6 +2384,7 @@ class _Reach(NamedTuple):
     suffixes: dict[Path, set[str]]
     unknown: set[Path]
     bare: set[Path]
+    reached_at: dict[Path, set[Path]]
 
 
 def _aliased_moved(
@@ -2397,7 +2399,7 @@ def _aliased_moved(
     relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
     config reaches through a link (`reach`, `sources_moved_for`)."""
     aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
-    patching, unknown = reach.patching, reach.unknown
+    patching, unknown, reached_at = reach.patching, reach.unknown, reach.reached_at
     if relinked and aliased:
         read = _ReadPaths()
         asked: list[Path] = []
@@ -2420,7 +2422,7 @@ def _aliased_moved(
             linked[pkg_dir] = keys
     reached = [(aliased[pkg_dir], keys) for pkg_dir, keys in linked.items()]
     if reached and _resolution_moved(
-        root, rewrite, reached, at_base, touched, relinked, suffixes, unknown
+        root, rewrite, reached, at_base, touched, relinked, suffixes, unknown, reached_at
     ):
         return True
     for _name, pkg_dir, _data in aliased.values():
@@ -2518,11 +2520,12 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
 
 def _extensionless(root: Path, own: Path) -> str:
     """The `root`-relative path the compiler joins a module suffix to as text where it
-    reads a package's own path `own` as a file: `own` in the real path of its directory,
-    less a known extension (`_SUFFIXED_EXT`), or else less the text from the last dot of
-    its name, which it reads as one, `packages/chart` for `packages/chart.js` and
-    `packages/lib` for `packages/lib.v2`, whose declaration it tries as
-    `packages/lib.d.v2.ts` (tsc 5.9.3)."""
+    reads a package's own path `own` as a file, a path in node_modules such as
+    `node_modules/@x/chart.js` or the package's directory: `own` in the real path of its
+    directory, less a known extension (`_SUFFIXED_EXT`), or else less the text from the
+    last dot of its name, which it reads as one. Through a scope directory linked to
+    `packages/`, that is `packages/chart` for `@x/chart.js` and `packages/lib` for
+    `@x/lib.v2`, whose declaration it tries as `packages/lib.d.v2.ts` (tsc 5.9.3)."""
     name = own.name
     if found := _SUFFIXED_EXT.search(name):
         name = name[: found.start()]
@@ -2543,15 +2546,17 @@ def _named_moving(
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]],
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
     linked: Collection[Path],
+    reached_at: dict[Path, set[Path]],
 ) -> list[tuple[tuple[str, Path, dict[str, Any]], set[str]]]:
     """Each package of `named`, with the projects of the configs that reach it by its own
     name under one `_Tries`, whose import of it the `window` moves (`_named_moved`), a
-    link leading back to it where it is one of `linked`. For configs that read an output
-    path as their source (`_emitted`) the check reads what it reads for those that do not,
-    and more: where it finds no move for the first, there is none for the second under the
-    same suffixes and the same reach, so the first are read first. A package every config
-    of a project may reach, where its `include` is unknown (`_included_elsewhere`), then
-    costs one check where nothing moves."""
+    link leading back to it where it is one of `linked`, reached at the paths in
+    node_modules `reached_at` holds for it (`_Links.reached_at`). For configs that read an
+    output path as their source (`_emitted`) the check reads what it reads for those that
+    do not, and more: where it finds no move for the first, there is none for the second
+    under the same suffixes and the same reach, so the first are read first. A package
+    every config of a project may reach, where its `include` is unknown
+    (`_included_elsewhere`), then costs one check where nothing moves."""
     moving = []
     for pkg, tries in named.values():
         still: set[tuple[frozenset[str] | None, bool]] = set()
@@ -2559,7 +2564,7 @@ def _named_moving(
             tried, emitted, by_link = how
             if (tried, by_link) in still:
                 continue
-            if _named_moved(root, rewrite, pkg, how, window, pkg[1] in linked):
+            if _named_moved(root, rewrite, pkg, how, window, pkg[1] in linked, reached_at):
                 moving.append((pkg, tries[how]))
             elif emitted:
                 still.add((tried, by_link))
@@ -2573,12 +2578,14 @@ def _named_moved(
     how: _Tries,
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
     linked: bool,
+    reached_at: dict[Path, set[Path]],
 ) -> bool:
     """Whether a `window`, the base it reads (`_FilesAtBase`), the paths it adds or deletes
     and those it relinks, moves an import the files of `package` make by its own name, or
     by a `#` import (`_named_entries`), under configs that try the module suffixes, read
     output paths and reach the package as `how` says (`_Tries`): by each entry's target as
-    written, through a link by every form (`_resolution_moved`), and where they read an
+    written, through a link by every form (`_resolution_moved`), the package's own path
+    read at each path in node_modules `reached_at` holds for it, and where they read an
     output path as its source, by its file name (`_emitted_moved`). Where the suffixes are
     unknown (None), a module whose name starts with an entry's file name less its
     extension counts too, as the compiler puts a suffix between the two (`_suffixed`), and
@@ -2586,21 +2593,23 @@ def _named_moved(
     which names the package's own directory, takes any module of its directory. Where the
     suffixes are unknown and a link leads back to the package (`linked`), the package
     counts as one a config of unknown suffixes takes (`_resolution_moved`): any module
-    below it or whose path starts with its own less its extension, or below a directory a
-    link in it leads to or at the file one leads to, and a link the window changes below
-    it, on the way to it or at a path that starts with its own less its extension. Through
-    the link the compiler tries the package's own path as a file before its directory, a
-    suffix after it, so `/native` takes `native.ts` in the package and `/x/native`
-    `x/native.ts`, and where the package's entry in node_modules lies in a directory
-    linked to the package's parent, `.native` takes `lib.native.ts` beside `lib/` and
-    `chart.native.ts` beside `chart.js/`, whatever its fields name."""
+    below it, or whose path starts with one of its paths in node_modules, read through the
+    links on the way, less its extension, or below a directory a link in it leads to or at
+    the file one leads to, and a link the window changes below it, on the way to it or at
+    a path that starts so. Through the link the compiler tries the package's own path as a
+    file before its directory, a suffix after it, so `/native` takes `native.ts` in the
+    package and `/x/native` `x/native.ts`, and through a scope directory linked to
+    `packages/`, `.native` takes `packages/lib.native.ts` for `@x/lib` and
+    `packages/chart.native.ts` for `@x/chart.js`, whatever its fields name."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
     # a config whose options are unknown may read no `exports`, as Node10 through a link
     entries = _named_entries(rewrite, package, by_link or tried is None)
     suffixes = {package[1]: {"", *(tried or ())}}
     unknown = {package[1]} if linked and tried is None else set()
-    if _resolution_moved(root, rewrite, entries, at_base, touched, relinked, suffixes, unknown):
+    if _resolution_moved(
+        root, rewrite, entries, at_base, touched, relinked, suffixes, unknown, reached_at
+    ):
         return True
     if emitted and _emitted_moved(root, rewrite, entries, touched, tried):
         return True
@@ -2610,8 +2619,9 @@ def _named_moved(
     for (_name, pkg_dir, data), keys in entries:
         # not the package's own path, alone or joined with a subpath, which the compiler
         # tries through a link alone, where any module below the package or whose path
-        # starts with its own less its extension counts (`linked`), `lib.native.ts` beside
-        # `lib/` and `chart.native.ts` beside `chart.js/` among them
+        # starts with its path in node_modules, read through the links on the way, less its
+        # extension counts (`linked`), `packages/chart.native.ts` for `@x/chart.js` through
+        # a scope directory linked to `packages/` among them
         files, _roots = rewrite.resolution_candidates(
             pkg_dir, data, at_base, keys, roots=False, own_path=False
         )
@@ -3081,38 +3091,43 @@ def _resolution_moved(
     relinked: frozenset[str],
     suffixes: dict[Path, set[str]],
     unknown: set[Path],
+    reached_at: dict[Path, set[Path]],
 ) -> bool:
     """Whether a window that adds or deletes `touched` and relinks `relinked` moves an
     import the compiler resolves to an entry of one of `packages` with no alias, each with
     the keys of the entries it resolves so, or None for each, by the files it can take for
     each entry and the directories a pattern target's entries lie in, at the base or the
-    head (`scip_ts_paths.resolution_candidates`, of the module `rewrite`): a file it can
-    take, under any condition, the importing file's or another's, a declaration beside the
-    file a target names, or where `typesVersions` sends it, under each module suffix of a
-    config that takes the package (`suffixes`, `_suffixed`), is one the base lacks or
-    holds and the checkout does not, or a link the window changes lies on the way to it;
-    or the window adds or deletes a module below such a directory, or below a package a
-    config whose suffixes are unknown takes (`unknown`), or one whose path, or that of a
-    link it changes, starts with that package's less its extension, as the compiler joins
-    a suffix to that as text (`_extensionless`: `packages/lib.native.ts` for
-    `packages/lib` under `.native`, `packages/chart.native.ts` for `packages/chart.js`;
+    head (`scip_ts_paths.resolution_candidates`, of the module `rewrite`, the package's
+    own path read at each path in node_modules `reached_at` holds for it, or at its
+    directory where it holds none): a file it can take, under any condition, the
+    importing file's or another's, a declaration beside the file a target names, or where
+    `typesVersions` sends it, under each module suffix of a config that takes the package
+    (`suffixes`, `_suffixed`), is one the base lacks or holds and the checkout does not,
+    or a link the window changes lies on the way to it; or the window adds or deletes a
+    module below such a directory, or below a package a config whose suffixes are unknown
+    takes (`unknown`), or one whose path, or that of a link it changes, starts with one
+    of those paths of that package, read through the links on the way, less its
+    extension, as the compiler joins a suffix to that as text (`_extensionless`: through
+    a scope directory linked to `packages/`, `packages/lib.native.ts` for `@x/lib` under
+    `.native`, wherever the package lies, `packages/chart.native.ts` for `@x/chart.js`;
     `packages/lib2/` counts too, which rebuilds more, never less), or below a directory a
-    link in one of those leads to or at the file such a link leads to (`_linked_below`),
-    walked only where the window adds or deletes a module and none of them is the
-    checkout's root, which holds every module. The rewrite's one target per export
-    (`package_sources`) leaves out the others a consumer can take."""
+    link in one of those directories and packages leads to or at the file such a link
+    leads to (`_linked_below`), walked only where the window adds or deletes a module and
+    none of them is the checkout's root, which holds every module. The rewrite's one
+    target per export (`package_sources`) leaves out the others a consumer can take."""
     files: list[Path] = []
     roots: list[Path] = []
     # the paths of the packages of unknown suffixes as the compiler joins one to them as
     # text, each less its extension (`_extensionless`)
     beside: list[str] = []
     for (_name, pkg_dir, data), keys in packages:
-        got, below = rewrite.resolution_candidates(pkg_dir, data, at_base, keys)
+        at = reached_at.get(pkg_dir) or {pkg_dir}
+        got, below = rewrite.resolution_candidates(pkg_dir, data, at_base, keys, reached_at=at)
         files += _suffixed(got, suffixes[pkg_dir])
         roots += below
         if pkg_dir in unknown:
             roots.append(pkg_dir)
-            beside.append(_extensionless(root, pkg_dir))
+            beside += [_extensionless(root, own) for own in at]
     if relinked and _reads_through(root, relinked, [*files, *roots]):
         return True
     if any(path.is_file() != at_base.is_file(path) for path in files):
@@ -3164,7 +3179,10 @@ class _Links:
     (`scip_ts_paths.package_tree`), one of which a file of a config can lie below
     (`within`), and `dots` those below a dot-directory, which that walk passes over
     (`_DotWalks`). Each `node_modules`, or its scope directory, is listed once (`_listed`),
-    so a name it does not list, which leads nowhere, is passed over unresolved."""
+    so a name it does not list, which leads nowhere, is passed over unresolved. Each
+    package keeps the `node_modules/<name>` paths read so far that lead to it
+    (`reached_at`), at which the compiler reads its own path as a file
+    (`scip_ts_paths._own_paths`)."""
 
     def __init__(
         self,
@@ -3193,6 +3211,8 @@ class _Links:
         self.held: dict[str, frozenset[str] | None] = {}
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
+        # each package with the paths in node_modules `at` found leading to it
+        self.reached_at: dict[Path, set[Path]] = {}
 
     def at(self, directory: str) -> frozenset[Path]:
         """The packages the `node_modules` in `directory` leads to by their names."""
@@ -3209,11 +3229,13 @@ class _Links:
                     )
             out: set[Path] = set()
             for name in names:
+                entry = os.path.join(modules, name)
                 # realpath reads a link that loops as it stands, where resolve() raises
                 # before Python 3.13
-                real = Path(os.path.realpath(os.path.join(modules, name)))
+                real = Path(os.path.realpath(entry))
                 if (pkg_dir := self.named[name].get(real)) is not None:
                     out.add(pkg_dir)
+                    self.reached_at.setdefault(pkg_dir, set()).add(Path(entry))
             found = self.read[directory] = frozenset(out)
         return found
 
